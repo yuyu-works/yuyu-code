@@ -26,14 +26,7 @@ struct QuotaView: View {
       if board.empty {
         nothing
       } else {
-        if board.fleet == nil { tools }
-        if board.cards.isEmpty && board.balances.entries.isEmpty {
-          (oneHost ? Text("No plan account is signed in on this computer.") : Text("No plan account is signed in."))
-            .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
-            .padding(.bottom, 4)
-        } else if !board.cards.isEmpty && board.fleet == nil {
-          accountList
-        }
+        plans
         ForEach(board.included) { source in
           IncludedQuota(source: source, now: board.now, mode: displayMode).padding(.top, 10)
         }
@@ -47,6 +40,19 @@ struct QuotaView: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder private var plans: some View {
+    if board.fleet == nil { tools }
+    if board.cards.isEmpty && board.balances.entries.isEmpty {
+      let title: Text =
+        oneHost ? Text("No plan account is signed in on this computer.") : Text("No plan account is signed in.")
+      title
+        .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+        .padding(.bottom, 4)
+    } else if !board.cards.isEmpty && board.fleet == nil {
+      accountList
+    }
   }
 
   // MARK: Tools
@@ -71,7 +77,7 @@ struct QuotaView: View {
 
   private var accountList: some View {
     let large = board.cards.count <= 3 || type.isAccessibilitySize
-    let columns = large ? 1 : max(2, Int((width + 10) / 190))
+    let columns: Int = large ? 1 : max(2, Int((width + 10) / 190))
     let ids = board.cards.map(\.id)
     return LazyVGrid(
       columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: columns), spacing: 10
@@ -223,7 +229,7 @@ struct QuotaReorder: ViewModifier {
   let ids: [String]
   let on: Bool
   let move: ([String]) -> Void
-  static let space = "quota-cards"
+  nonisolated static let space = "quota-cards"
 
   @State private var frame = CGRect.zero
   @State private var held = false
@@ -234,6 +240,18 @@ struct QuotaReorder: ViewModifier {
   @Environment(\.quotaFrames) private var frames
 
   func body(content: Content) -> some View {
+    positioned(content)
+      .gesture(QuotaHold(on: on, follow: follow))
+      .sensoryFeedback(.impact(weight: .light), trigger: held) { _, now in now }
+      .accessibilityActions {
+        if on, let index = ids.firstIndex(of: id) {
+          if index > 0 { Button("Move up") { step(from: index, to: index - 1) } }
+          if index < ids.count - 1 { Button("Move down") { step(from: index, to: index + 1) } }
+        }
+      }
+  }
+
+  private func positioned(_ content: Content) -> some View {
     content
       .shadow(color: .black.opacity(held ? 0.16 : 0), radius: 17, y: 12)
       .scaleEffect(held ? 1.015 : 1)
@@ -245,14 +263,6 @@ struct QuotaReorder: ViewModifier {
         frame = next
         frames.all[id] = next
         keep()
-      }
-      .gesture(QuotaHold(on: on, follow: follow))
-      .sensoryFeedback(.impact(weight: .light), trigger: held) { _, now in now }
-      .accessibilityActions {
-        if on, let index = ids.firstIndex(of: id) {
-          if index > 0 { Button("Move up") { step(from: index, to: index - 1) } }
-          if index < ids.count - 1 { Button("Move down") { step(from: index, to: index + 1) } }
-        }
       }
   }
 
@@ -351,14 +361,15 @@ private struct QuotaHold: UIGestureRecognizerRepresentable {
 }
 
 /// Where the cards are, for the one that is dragged.
-final class QuotaFrames {
+@MainActor final class QuotaFrames {
+  nonisolated static let fallback = QuotaFrames()
   var all: [String: CGRect] = [:]
   nonisolated init() {}
 }
 
 extension EnvironmentValues {
   @Entry var quotaCurrencySymbols = UsageCurrencySymbols()
-  @Entry var quotaFrames = QuotaFrames()
+  @Entry var quotaFrames = QuotaFrames.fallback
 }
 
 // MARK: A card
@@ -955,72 +966,87 @@ private struct QuotaSourceView: View {
     let groups = card.limits.quotaGroups(now: now)
     let headed = groups.count > 1 || groups.first.map { $0.kind != .plan } ?? false
     VStack(alignment: .leading, spacing: 0) {
-      Button {
-        if let route = source.route { app.open(route) }
-      } label: {
-        QuotaHead(
-          name: card.title, tier: card.tier, trail: source.twin ? source.hostName : source.route == nil ? "" : manage,
-          icon: source.route == nil ? nil : .chevronRight
-        ) { mark }
-      }
-      .buttonStyle(.plain)
-      .disabled(source.route == nil)
-      VStack(alignment: .leading, spacing: 0) {
-        ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
-          if headed {
-            Text(verbatim: QuotaCardView.name(group.kind))
-              .font(Typography.scaled(13, .medium, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
-              .padding(.top, index == 0 ? -2 : 6)
-          }
-          ForEach(group.windows) { window in
-            QuotaWindowRow(
-              window: window, scope: headed ? QuotaCardView.name(group.kind) : nil, now: now,
-              displayMode: displayMode, open: binding(window))
-          }
+      sourceHeader
+      sourceWindows(groups, headed: headed)
+      sourceBalances(noWindows: groups.isEmpty)
+      if card.state == "error" { sourceError(noWindows: groups.isEmpty) }
+      if let key = source.ringKey { ringToggle(key) }
+    }
+    .modifier(QuotaGround())
+  }
+
+  private var sourceHeader: some View {
+    let trail: String = source.twin ? source.hostName : source.route == nil ? "" : manage
+    return Button {
+      if let route = source.route { app.open(route) }
+    } label: {
+      QuotaHead(
+        name: card.title, tier: card.tier, trail: trail,
+        icon: source.route == nil ? nil : .chevronRight
+      ) { mark }
+    }
+    .buttonStyle(.plain)
+    .disabled(source.route == nil)
+  }
+
+  private func sourceWindows(_ groups: [QuotaGroup], headed: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+        if headed {
+          Text(verbatim: QuotaCardView.name(group.kind))
+            .font(Typography.scaled(13, .medium, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+            .padding(.top, index == 0 ? -2 : 6)
         }
-      }
-      .padding(.top, headed || groups.isEmpty ? 0 : -5)
-      .opacity(card.state == "ready" ? 1 : 0.42)
-      ForEach(Array(card.balances.enumerated()), id: \.offset) { index, balance in
-        let label = balance.localizedLabel()
-        let base = label.isEmpty ? ProviderBalance.localizedLabel("Prepaid balance") : label
-        let note = balance.expiryNote(now: now).map { "\(base) · \($0)" } ?? base
-        QuotaLine(
-          title: Text("\(UsageFormat.balance(balance.amount, balance.currency, symbols: currencySymbols)) left"),
-          note: Text(verbatim: note),
-          bare: groups.isEmpty && index == 0
-        ) { EmptyView() }
-      }
-      if card.state == "error" {
-        QuotaLine(
-          title: Text("Couldn’t read plan usage").foregroundStyle(Palette.usageBad),
-          note: card.observedAt.map {
-            let host = app.host(source.hostId)
-            let at = UsageFormat.date(host?.clock.local($0) ?? $0)
-            return Text(
-              verbatim: UsageFormat.lastRead(at, now: UsageFormat.date(now), offline: host?.mayAnswer == false))
-          },
-          bare: groups.isEmpty && card.balances.isEmpty
-        ) {
-          QuotaButton("Retry") {
-            Task { await QuotaSources.shared.read(app.hosts.filter { $0.id == source.hostId }, again: true) }
-          }
-        }
-      }
-      if let key = source.ringKey {
-        QuotaLine(
-          title: Text("Include in main ring"), note: Text("Count it in Plan quota")
-        ) {
-          Toggle(
-            "Include in main ring",
-            isOn: Binding(
-              get: { QuotaSources.shared.ring.contains(key) }, set: { QuotaSources.shared.setRing(key, $0) })
-          )
-          .toggleStyle(SoftToggleStyle()).labelsHidden()
+        ForEach(group.windows) { window in
+          QuotaWindowRow(
+            window: window, scope: headed ? QuotaCardView.name(group.kind) : nil, now: now,
+            displayMode: displayMode, open: binding(window))
         }
       }
     }
-    .modifier(QuotaGround())
+    .padding(.top, headed || groups.isEmpty ? 0 : -5)
+    .opacity(card.state == "ready" ? 1 : 0.42)
+  }
+
+  private func sourceBalances(noWindows: Bool) -> some View {
+    ForEach(Array(card.balances.enumerated()), id: \.offset) { index, balance in
+      let label = balance.localizedLabel()
+      let base = label.isEmpty ? ProviderBalance.localizedLabel("Prepaid balance") : label
+      let note = balance.expiryNote(now: now).map { "\(base) · \($0)" } ?? base
+      QuotaLine(
+        title: Text("\(UsageFormat.balance(balance.amount, balance.currency, symbols: currencySymbols)) left"),
+        note: Text(verbatim: note),
+        bare: noWindows && index == 0
+      ) { EmptyView() }
+    }
+  }
+
+  private func sourceError(noWindows: Bool) -> some View {
+    QuotaLine(
+      title: Text("Couldn’t read plan usage").foregroundStyle(Palette.usageBad),
+      note: card.observedAt.map {
+        let host = app.host(source.hostId)
+        let at = UsageFormat.date(host?.clock.local($0) ?? $0)
+        return Text(
+          verbatim: UsageFormat.lastRead(at, now: UsageFormat.date(now), offline: host?.mayAnswer == false))
+      },
+      bare: noWindows && card.balances.isEmpty
+    ) {
+      QuotaButton("Retry") {
+        Task { await QuotaSources.shared.read(app.hosts.filter { $0.id == source.hostId }, again: true) }
+      }
+    }
+  }
+
+  private func ringToggle(_ key: String) -> some View {
+    let included: Binding<Bool> = Binding(
+      get: { QuotaSources.shared.ring.contains(key) }, set: { QuotaSources.shared.setRing(key, $0) })
+    return QuotaLine(
+      title: Text("Include in main ring"), note: Text("Count it in Plan quota")
+    ) {
+      Toggle("Include in main ring", isOn: included)
+        .toggleStyle(SoftToggleStyle()).labelsHidden()
+    }
   }
 
   private var manage: String { String(localized: "Manage") }

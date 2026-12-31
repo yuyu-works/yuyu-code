@@ -56,49 +56,57 @@ struct FleetList: View {
           row(card).modifier(QuotaReorder(id: card.id, ids: ids, on: custom, move: reorder))
         }
       } else {
-        ForEach(["need", "used", "early", "blank"], id: \.self) { kind in
-          if let list = fleet.kinds[kind], !list.isEmpty {
-            heading(QuotaFleet.label(kind), list.count)
-            if kind == "used" { FleetHistogram(values: fleet.resets, due: false) }
-            ForEach(list.prefix(3)) { card in row(card) }
-            if list.count > 3 {
-              Button {
-                filter.kind = kind
-              } label: {
-                HStack {
-                  Text("See all \(list.count)", tableName: "Yuyu")
-                  Image(icon: .chevronRight)
-                }.frame(maxWidth: .infinity, minHeight: 42).contentShape(Rectangle())
-              }.buttonStyle(.plain).foregroundStyle(UsageStyle.blue).background(UsageStyle.card)
-            }
-          }
-        }
-        if let count = fleet.counts["ok"], count > 0 {
-          heading(QuotaFleet.label("ok"), count)
-          ForEach(fleet.groups.indices, id: \.self) { index in
-            let group = fleet.groups[index]
-            let number = fleet.cells[index].count { $0.kind == "ok" }
-            if number > 0 {
-              Button {
-                filter.kind = "ok"
-                filter.group = QuotaFleet.key(group)
-              } label: {
-                HStack {
-                  if let key = group.agent { AgentMark(key, size: 21) }
-                  Text(verbatim: QuotaFleet.name(group, names))
-                  Spacer()
-                  UsageNumber.text(String(number), 16)
-                  Image(icon: .chevronRight)
-                }.padding(.horizontal, 14).frame(minHeight: 50).background(UsageStyle.card)
-              }.buttonStyle(.plain)
-            }
-          }
-        }
+        statusGroups
+        readyGroups
         if YuyuBrand.SUBSCRIPTION_DATES { FleetHistogram(values: fleet.due, due: true).padding(.top, 14) }
       }
     }
     .coordinateSpace(.named(QuotaReorder.space))
     .font(Typography.scaled(14, relativeTo: .body))
+  }
+
+  @ViewBuilder private var statusGroups: some View {
+    ForEach(["need", "used", "early", "blank"], id: \.self) { kind in
+      if let list = fleet.kinds[kind], !list.isEmpty {
+        heading(QuotaFleet.label(kind), list.count)
+        if kind == "used" { FleetHistogram(values: fleet.resets, due: false) }
+        ForEach(list.prefix(3)) { card in row(card) }
+        if list.count > 3 {
+          Button {
+            filter.kind = kind
+          } label: {
+            HStack {
+              Text("See all \(list.count)", tableName: "Yuyu")
+              Image(icon: .chevronRight)
+            }.frame(maxWidth: .infinity, minHeight: 42).contentShape(Rectangle())
+          }.buttonStyle(.plain).foregroundStyle(UsageStyle.blue).background(UsageStyle.card)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private var readyGroups: some View {
+    if let count = fleet.counts["ok"], count > 0 {
+      heading(QuotaFleet.label("ok"), count)
+      ForEach(fleet.groups.indices, id: \.self) { index in
+        let group = fleet.groups[index]
+        let number: Int = fleet.cells[index].count { $0.kind == "ok" }
+        if number > 0 {
+          Button {
+            filter.kind = "ok"
+            filter.group = QuotaFleet.key(group)
+          } label: {
+            HStack {
+              if let key = group.agent { AgentMark(key, size: 21) }
+              Text(verbatim: QuotaFleet.name(group, names))
+              Spacer()
+              UsageNumber.text(String(number), 16)
+              Image(icon: .chevronRight)
+            }.padding(.horizontal, 14).frame(minHeight: 50).background(UsageStyle.card)
+          }.buttonStyle(.plain)
+        }
+      }
+    }
   }
 
   private func heading(_ text: String, _ count: Int) -> some View {
@@ -142,17 +150,7 @@ private struct FleetAccount: View, Equatable {
             }
             Spacer(minLength: 0)
             if !card.blocked {
-              VStack(alignment: .trailing, spacing: 3) {
-                if let tight = card.account.fullest {
-                  UsageNumber.text(String(mode.showsRemaining ? 100 - tight.percent : tight.percent) + "%", 16)
-                    .foregroundStyle(
-                      card.account.kind == "used"
-                        ? Palette.usageBad : card.account.kind == "early" ? Palette.usageWarn : Palette.ink)
-                }
-                Text(verbatim: card.fleetStatus(now, left: mode.showsRemaining))
-                  .font(Typography.facts).foregroundStyle(Palette.ink3).multilineTextAlignment(.trailing)
-                  .lineLimit(2).minimumScaleFactor(0.7)
-              }.frame(maxWidth: 155, alignment: .trailing)
+              reading
             }
           }.frame(minHeight: 50).contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -163,6 +161,21 @@ private struct FleetAccount: View, Equatable {
       }
     }.padding(.horizontal, 14).padding(.vertical, 7).background(UsageStyle.card)
       .overlay(alignment: .bottom) { Divider().padding(.leading, 48) }
+  }
+
+  private var reading: some View {
+    VStack(alignment: .trailing, spacing: 3) {
+      if let tight = card.account.fullest {
+        let percent: Int = mode.showsRemaining ? 100 - tight.percent : tight.percent
+        let ink: Color =
+          card.account.kind == "used"
+          ? Palette.usageBad : card.account.kind == "early" ? Palette.usageWarn : Palette.ink
+        UsageNumber.text(String(percent) + "%", 16).foregroundStyle(ink)
+      }
+      Text(verbatim: card.fleetStatus(now, left: mode.showsRemaining))
+        .font(Typography.facts).foregroundStyle(Palette.ink3).multilineTextAlignment(.trailing)
+        .lineLimit(2).minimumScaleFactor(0.7)
+    }.frame(maxWidth: 155, alignment: .trailing)
   }
 }
 

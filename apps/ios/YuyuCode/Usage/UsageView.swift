@@ -70,8 +70,33 @@ struct UsageView: View {
   }
 
   var body: some View {
-    let hosts = hosts
-    let snapshot = snapshots.read(
+    let hosts: [HostModel] = self.hosts
+    let snapshot = pageSnapshot(hosts)
+    let quota = snapshot.quota
+    let names = snapshot.names
+    let plans: Int? = quota.summary == .reading && quota.cards.isEmpty ? nil : quota.cards.count
+    let second: String = UsagePageRules.second(plans: plans, providers: quota.balances.entries.count, last: lastTab)
+    let balance = second == "balance"
+    let quotaTitle: String = balance ? String(localized: "Balance") : String(localized: "Plan quota")
+    let pageTitle: String = part == .stats ? String(localized: "Usage statistics") : quotaTitle
+    let title: String = scrolled ? pageTitle : String(localized: "Usage")
+
+    let scroll = scrollContent(hosts, quota, names, quotaTitle: quotaTitle, balance: balance)
+    let styled = pageLayout(scroll, quota: quota, second: second)
+    let headed = titleBar(styled, hosts, quota, names, title: title, balance: balance)
+    let drawers = accountDrawers(headed, quota, names)
+    let saved = pagePreferences(drawers, numbers: snapshot.numbers)
+    let reading = readingTasks(saved, hosts, quota)
+    #if DEBUG
+      let page = gallery(reading)
+    #else
+      let page = reading
+    #endif
+    return pageEvents(page, quota, names)
+  }
+
+  private func pageSnapshot(_ hosts: [HostModel]) -> UsageSnapshots.Value {
+    snapshots.read(
       .init(
         hosts: hosts.map(ObjectIdentifier.init), hidden: hidden, sort: sort, order: savedOrder, now: now,
         focus: model.focus, owner: ObjectIdentifier(app.account.pairingAccount))
@@ -88,13 +113,11 @@ struct UsageView: View {
         now: now.timeIntervalSince1970 * 1000, cache: cardCache)
       return UsageSnapshots.Value(numbers: numbers, names: names, quota: quota)
     }
-    let (numbers, names, quota) = (snapshot.numbers, snapshot.names, snapshot.quota)
-    let second = UsagePageRules.second(
-      plans: quota.summary == .reading && quota.cards.isEmpty ? nil : quota.cards.count,
-      providers: quota.balances.entries.count, last: lastTab)
-    let balance = second == "balance"
-    let quotaTitle = balance ? String(localized: "Balance") : String(localized: "Plan quota")
-    let detail = quota.cards.first { $0.id == opened }
+  }
+
+  @ViewBuilder private func scrollContent(
+    _ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames, quotaTitle: String, balance: Bool
+  ) -> some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
         if app.hosts.isEmpty {
@@ -104,29 +127,13 @@ struct UsageView: View {
           .padding(.top, 40)
         } else {
           if !filter.searching {
-            UsageTabs(
-              part: Binding(get: { part }, set: show), title: quotaTitle,
-              count: balance ? quota.balances.page.needs : quota.cards.filter { $0.risk != .other }.count
-            )
-            .onGeometryChange(for: CGFloat.self) {
-              $0.size.height
-            } action: {
-              tabsHeight = $0
-            }
+            tabs(quota, title: quotaTitle, balance: balance)
           }
           switch part {
           case .stats: stats(hosts, quota, names)
           case .quota:
             if let fleet = quota.fleet { large(fleet, quota, names) }
-            QuotaView(
-              board: quota, spending: model.spending, selected: $selected,
-              statistics: {
-                model.showRecentCost()
-                show(.stats)
-              }, hosts: hosts, oneHost: hosts.count == 1,
-              sort: Binding(get: { sort }, set: { storedSort = $0 }), opened: $opened,
-              visible: model.markVisible, retry: { card in Task { await model.retry(card.card) } },
-              reorder: { savedOrder = $0.joined(separator: "\t") })
+            quotaPage(hosts, quota)
           }
         }
       }
@@ -134,105 +141,169 @@ struct UsageView: View {
       .frame(maxWidth: 900)
       .frame(maxWidth: .infinity)
     }
-    .contentMargins(.bottom, 32, for: .scrollContent)
-    .scrollPosition($position)
-    .modifier(BalanceDestination(selected: $selected))
-    .onChange(of: second, initial: true) { _, name in lastTab = name }
-    .environment(\.quotaCurrencySymbols, currencySymbols(quota))
-    .background(UsageStyle.ground.ignoresSafeArea())
-    .onScrollGeometryChange(for: Bool.self) {
-      $0.contentOffset.y + $0.contentInsets.top > tabsHeight
-    } action: { _, value in
-      scrolled = value
-    }
-    .modifier(
-      UsageBar(
-        model: model, hosts: hosts, hostId: $hostId, hidden: $hidden, now: now,
-        part: part, balance: balance, filter: $filter,
-        title: scrolled
-          ? (part == .stats ? String(localized: "Usage statistics") : quotaTitle) : String(localized: "Usage"),
-        tools: tools(hosts, quota, names), top: { position.scrollTo(edge: .top) })
-    )
-    .drawer(isPresented: Binding(get: { detail != nil }, set: { if !$0 { opened = nil } })) {
-      if let detail {
-        QuotaAccountDrawer(
-          card: detail, now: quota.now, displayMode: mode, retry: { Task { await model.retry(detail.card) } },
-          statistics: {
-            opened = nil; open(detail)
-          },
-          settings: { host, agent in
-            opened = nil; app.open(.manage(host, .agent(agent)))
-          }
-        ).id(detail.id)
+  }
+
+  private func tabs(_ quota: QuotaBoard, title: String, balance: Bool) -> some View {
+    let selection: Binding<UsagePart> = Binding(get: { part }, set: show)
+    let count: Int = balance ? quota.balances.page.needs : quota.cards.filter { $0.risk != .other }.count
+    return UsageTabs(part: selection, title: title, count: count)
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.height
+      } action: {
+        tabsHeight = $0
       }
+  }
+
+  private func quotaPage(_ hosts: [HostModel], _ quota: QuotaBoard) -> some View {
+    let selection: Binding<QuotaSort> = Binding(get: { sort }, set: { storedSort = $0 })
+    return QuotaView(
+      board: quota, spending: model.spending, selected: $selected,
+      statistics: {
+        model.showRecentCost()
+        show(.stats)
+      }, hosts: hosts, oneHost: hosts.count == 1,
+      sort: selection, opened: $opened,
+      visible: model.markVisible, retry: { card in Task { await model.retry(card.card) } },
+      reorder: { savedOrder = $0.joined(separator: "\t") })
+  }
+
+  private func pageLayout(_ content: some View, quota: QuotaBoard, second: String) -> some View {
+    return
+      content
+      .contentMargins(.bottom, 32, for: .scrollContent)
+      .scrollPosition($position)
+      .modifier(BalanceDestination(selected: $selected))
+      .onChange(of: second, initial: true) { _, name in lastTab = name }
+      .environment(\.quotaCurrencySymbols, currencySymbols(quota))
+      .background(UsageStyle.ground.ignoresSafeArea())
+  }
+
+  private func titleBar(
+    _ content: some View, _ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames,
+    title: String, balance: Bool
+  ) -> some View {
+    return
+      content
+      .onScrollGeometryChange(for: Bool.self) {
+        $0.contentOffset.y + $0.contentInsets.top > tabsHeight
+      } action: { _, value in
+        scrolled = value
+      }
+      .modifier(
+        UsageBar(
+          model: model, hosts: hosts, hostId: $hostId, hidden: $hidden, now: now,
+          part: part, balance: balance, filter: $filter,
+          title: title,
+          tools: tools(hosts, quota, names), top: { position.scrollTo(edge: .top) })
+      )
+  }
+
+  private func accountDrawers(_ content: some View, _ quota: QuotaBoard, _ names: UsageNames) -> some View {
+    let detail = quota.cards.first { $0.id == opened }
+    let showingDetail: Binding<Bool> = Binding(get: { detail != nil }, set: { if !$0 { opened = nil } })
+    return
+      content
+      .drawer(isPresented: showingDetail) {
+        if let detail {
+          QuotaAccountDrawer(
+            card: detail, now: quota.now, displayMode: mode, retry: { Task { await model.retry(detail.card) } },
+            statistics: {
+              opened = nil; open(detail)
+            },
+            settings: { host, agent in
+              opened = nil; app.open(.manage(host, .agent(agent)))
+            }
+          ).id(detail.id)
+        }
+      }
+      .onChange(of: detail?.id) { previous, id in
+        if let previous, id == nil, opened == previous { opened = nil }
+      }
+      .onChange(of: quota.fleet == nil) { if quota.fleet == nil { filter = FleetFilter() } }
+      .drawer(isPresented: $pickingAccount) {
+        UsageAccountPicker(
+          cards: quota.cards, model: model, names: names, pickingWindow: pickingWindow,
+          windows: { Self.windows($0, now: quota.now) })
+      }
+  }
+
+  private func pagePreferences(_ content: some View, numbers: UsageAccountNumbers) -> some View {
+    return
+      content
+      .onChange(of: part, initial: true) { _, value in
+        #if DEBUG
+          if UsageGallery.isOn { return }
+        #endif
+        UserDefaults.standard.set(value == .quota, forKey: "usageShowsQuota")
+      }
+      .onChange(of: numbers, initial: true) { _, next in
+        if let data = try? JSONEncoder().encode(next) { recorded = data }
+      }
+      .onChange(of: hidden) { toast = nil }
+      .overlay(alignment: .bottom) { toastView }
+      .ignoresSafeArea(.keyboard, edges: .bottom)
+  }
+
+  private func readingTasks(_ content: some View, _ hosts: [HostModel], _ quota: QuotaBoard) -> some View {
+    let connected = hosts.filter { $0.state.isConnected && $0.known.contains(.agents) }.map(\.id)
+    let expiredRead = ExpiredRead(foreground: app.foreground, cards: expired(quota))
+    return
+      content
+      .task(id: visits) {
+        guard !Task.isCancelled else { return }
+        model.catalog = UsageNames(hosts: app.hosts).order
+        if phase == .active { await model.open(hosts) } else { model.pause() }
+      }
+      .task(id: connected) {
+        await model.openLimits(hosts)
+      }
+      .task { await tick() }
+      .task(id: expiredRead) {
+        guard app.foreground else { return }
+        let (cards, board) = (expired(quota), quota.cards)
+        // Its own task: the answer changes the id, which would cancel the read that brought it.
+        Task { await model.readExpired(cards, of: board) }
+      }
+      .onDisappear { model.leftPage() }
+  }
+
+  #if DEBUG
+    private func gallery(_ content: some View) -> some View {
+      content
+        .frame(maxWidth: UsageGallery.width ?? .infinity)
+        .task { await stage() }
     }
-    .onChange(of: detail?.id) { previous, id in
-      if let previous, id == nil, opened == previous { opened = nil }
-    }
-    .onChange(of: quota.fleet == nil) { if quota.fleet == nil { filter = FleetFilter() } }
-    .drawer(isPresented: $pickingAccount) {
-      UsageAccountPicker(
-        cards: quota.cards, model: model, names: names, pickingWindow: pickingWindow,
-        windows: { Self.windows($0, now: quota.now) })
-    }
-    .onChange(of: part, initial: true) { _, value in
-      #if DEBUG
-        if UsageGallery.isOn { return }
-      #endif
-      UserDefaults.standard.set(value == .quota, forKey: "usageShowsQuota")
-    }
-    .onChange(of: numbers, initial: true) { _, next in
-      if let data = try? JSONEncoder().encode(next) { recorded = data }
-    }
-    .onChange(of: hidden) { toast = nil }
-    .overlay(alignment: .bottom) { toastView }
-    .ignoresSafeArea(.keyboard, edges: .bottom)
-    .task(id: visits) {
-      guard !Task.isCancelled else { return }
-      model.catalog = UsageNames(hosts: app.hosts).order
-      if phase == .active { await model.open(hosts) } else { model.pause() }
-    }
-    .task(id: hosts.filter { $0.state.isConnected && $0.known.contains(.agents) }.map(\.id)) {
-      await model.openLimits(hosts)
-    }
-    .task { await tick() }
-    .task(id: ExpiredRead(foreground: app.foreground, cards: expired(quota))) {
-      guard app.foreground else { return }
-      let (cards, board) = (expired(quota), quota.cards)
-      // Its own task: the answer changes the id, which would cancel the read that brought it.
-      Task { await model.readExpired(cards, of: board) }
-    }
-    .onDisappear { model.leftPage() }
-    #if DEBUG
-      .frame(maxWidth: UsageGallery.width ?? .infinity)
-      .task { await stage() }
-    #endif
-    .onChange(of: app.foreground) { _, front in
-      if front { now = .now }
-    }
-    .onChange(of: quota.cards.map(\.id), initial: true) { find(quota) }
-    .onChange(of: hostId) { old, _ in
-      opened = nil
-      if old != nil { wanted = nil }
-      filter = FleetFilter()
-      model.resetFiltersForHostChange()
-    }
-    .onChange(of: sort) { old, new in
-      // The own order starts as the one that showed.
-      guard new == .custom, order.isEmpty else { return }
-      savedOrder = quota.cards.map(\.id).joined(separator: "\t")
-    }
-    .onChange(of: model.refusal) { _, text in
-      guard let text else { return }
-      say(names.failure(text))
-      model.refusal = nil
-    }
-    .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-      // Today, and the activity that ends on it, move on.
-      now = .now
-      model.load()
-    }
-    .drawer(isPresented: $datesShown) { dates }
+  #endif
+
+  private func pageEvents(_ content: some View, _ quota: QuotaBoard, _ names: UsageNames) -> some View {
+    return
+      content
+      .onChange(of: app.foreground) { _, front in
+        if front { now = .now }
+      }
+      .onChange(of: quota.cards.map(\.id), initial: true) { find(quota) }
+      .onChange(of: hostId) { old, _ in
+        opened = nil
+        if old != nil { wanted = nil }
+        filter = FleetFilter()
+        model.resetFiltersForHostChange()
+      }
+      .onChange(of: sort) { old, new in
+        // The own order starts as the one that showed.
+        guard new == .custom, order.isEmpty else { return }
+        savedOrder = quota.cards.map(\.id).joined(separator: "\t")
+      }
+      .onChange(of: model.refusal) { _, text in
+        guard let text else { return }
+        say(names.failure(text))
+        model.refusal = nil
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+        // Today, and the activity that ends on it, move on.
+        now = .now
+        model.load()
+      }
+      .drawer(isPresented: $datesShown) { dates }
   }
 
   @ViewBuilder private func large(_ fleet: QuotaFleet, _ quota: QuotaBoard, _ names: UsageNames) -> some View {
@@ -254,7 +325,8 @@ struct UsageView: View {
       if !filter.searching {
         HStack {
           Spacer()
-          QuotaOrder(sort: Binding(get: { sort }, set: { storedSort = $0 }))
+          let selection: Binding<QuotaSort> = Binding(get: { sort }, set: { storedSort = $0 })
+          QuotaOrder(sort: selection)
         }
       }
       FleetList(
@@ -497,47 +569,55 @@ private struct UsageBar: ViewModifier {
       .navigationTitle(Text("Usage"))
       .toolbar {
         ToolbarItem(placement: .principal) {
-          if filter.searching {
-            TextField(String(localized: "Search accounts", table: "Yuyu"), text: $filter.query)
-              .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focused)
-              .onAppear { focused = true }.frame(maxWidth: .infinity)
-          } else {
-            VStack(spacing: 1) {
-              Button(action: top) { Text(verbatim: title) }.buttonStyle(.plain).font(
-                Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15)
-              )
-              .lineLimit(1).accessibilityAddTraits(.isHeader)
-              subtitle
-            }
-          }
+          principal
         }
         ToolbarItem(placement: .topBarTrailing) {
-          if filter.searching {
-            Button("Cancel") { filter = FleetFilter() }
-          } else {
-            GlassGroup {
-              if part == .stats {
-                tools
-              } else if !balance {
-                Button {
-                  withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
-                } label: {
-                  GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
-                }
-                .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
-                .accessibilityIdentifier("usage-privacy")
-              }
-              Button {
-                Task { await model.refresh() }
-              } label: {
-                GlassGroupIcon(.refresh, size: 20).modifier(UsageSpin(on: model.busy && !still))
-              }
-              .disabled(model.busy || !hosts.contains { $0.state.isConnected })
-              .accessibilityLabel(Text("Read again"))
-            }
-          }
+          actions
         }.yuyuSharedBackgroundHidden()
       }
+  }
+
+  @ViewBuilder private var principal: some View {
+    if filter.searching {
+      TextField(String(localized: "Search accounts", table: "Yuyu"), text: $filter.query)
+        .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focused)
+        .onAppear { focused = true }.frame(maxWidth: .infinity)
+    } else {
+      VStack(spacing: 1) {
+        Button(action: top) { Text(verbatim: title) }.buttonStyle(.plain).font(
+          Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15)
+        )
+        .lineLimit(1).accessibilityAddTraits(.isHeader)
+        subtitle
+      }
+    }
+  }
+
+  @ViewBuilder private var actions: some View {
+    if filter.searching {
+      Button("Cancel") { filter = FleetFilter() }
+    } else {
+      GlassGroup {
+        if part == .stats {
+          tools
+        } else if !balance {
+          Button {
+            withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
+          } label: {
+            GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
+          }
+          .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
+          .accessibilityIdentifier("usage-privacy")
+        }
+        Button {
+          Task { await model.refresh() }
+        } label: {
+          GlassGroupIcon(.refresh, size: 20).modifier(UsageSpin(on: model.busy && !still))
+        }
+        .disabled(model.busy || !hosts.contains { $0.state.isConnected })
+        .accessibilityLabel(Text("Read again"))
+      }
+    }
   }
 
   @ViewBuilder private var subtitle: some View {

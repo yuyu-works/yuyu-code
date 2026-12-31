@@ -3,37 +3,48 @@ import YuyuKit
 
 struct UsageBalances {
   struct Entry: Identifiable {
+    let card: UsageBalanceAccounts.Card
     let host: HostModel
-    let provider: HostModelProvider
-    let input: UsagePageRules.Provider
-    let reading: UsagePageRules.Money
-    let agents: [String]
-    var id: String { input.id }
+    let hostLabel: String?
+    var id: String { card.id }
+    var provider: HostModelProvider { card.source.provider }
+    var actionProvider: HostModelProvider { card.target.provider }
+    var reading: UsagePageRules.Money { card.reading }
+    var agents: [String] { card.agents }
   }
+
   let entries: [String: Entry]
   let page: UsagePageRules.BalancePage
+  let accountCount: Int
   let codes: [String]
 
   init(_ hosts: [HostModel]) {
-    var list: [Entry] = []
+    var sources: [UsageBalanceAccounts.Source] = []
     for host in hosts where !host.providers.isEmpty {
       let agents = host.setUpAgents
       for provider in host.providers where !provider.isLocal {
-        let input = UsagePageRules.Provider(
-          id: QuotaSources.key(host.id, provider.id), local: false,
-          reader: provider.balanceSpec?.reader, balance: provider.balance)
         let bound = agents.filter {
           AgentProviderRouting.isOn(provider, for: $0.id, in: host.agentProviders[$0.id])
         }
-        list.append(
-          Entry(
-            host: host, provider: provider, input: input, reading: UsagePageRules.money(input),
-            agents: bound.map(\.id)))
+        sources.append(
+          .init(
+            hostId: host.id, provider: provider, online: host.state.isConnected, agents: bound.map(\.id)))
       }
     }
-    entries = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    page = UsagePageRules.balancePage(list.map(\.input))
-    codes = list.compactMap(\.reading.currency) + list.flatMap { $0.provider.balance?.parts?.map(\.currency) ?? [] }
+    let result = UsageBalanceAccounts(sources)
+    let byID = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var entries: [String: Entry] = [:]
+    for card in result.cards {
+      guard let host = byID[card.target.hostId] else { continue }
+      let label = card.showHost ? byID[card.source.hostId]?.displayName : nil
+      entries[card.id] = Entry(card: card, host: host, hostLabel: label)
+    }
+    self.entries = entries
+    page = result.page
+    accountCount = result.accountCount
+    codes =
+      result.cards.compactMap(\.reading.currency)
+      + result.cards.flatMap { $0.source.provider.balance?.parts?.map(\.currency) ?? [] }
   }
 }
 
@@ -57,44 +68,56 @@ struct UsageBalanceSection: View {
       } else {
         heading.padding(.vertical, 10)
       }
-      if !mixed && title.kind == "metered", let spending,
-        let amount = UsageWords.costSummary(spending.month, symbols: symbols)
-      {
-        Button(action: statistics) {
-          HStack {
-            Text("Est. cost in the last 30 days", tableName: "Yuyu").font(Typography.facts)
-            Spacer(minLength: 4)
-            UsageNumber.text(amount, 20).lineLimit(1).minimumScaleFactor(0.6)
-            Image(icon: .chevronRight)
-          }.padding(16).usageSurface()
-        }.buttonStyle(.plain)
-      }
-      if !order.cards.isEmpty {
-        let count = type.isAccessibilitySize ? 1 : max(2, Int((width + 10) / 190))
-        LazyVGrid(
-          columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: count), spacing: 10
-        ) {
-          ForEach(order.cards, id: \.self) { id in
-            if let item = balances.entries[id] { UsageBalanceCard(item: item, blind: false, selected: $selected) }
-          }
-        }
-      }
-      if !order.none.isEmpty {
-        Text("Balance unavailable", tableName: "Yuyu").font(.headline).padding(.top, 10)
-        LazyVStack(spacing: 0) {
-          ForEach(order.none, id: \.self) { id in
-            if let item = balances.entries[id] {
-              if id != order.none.first { Divider() }
-              UsageBalanceCard(item: item, blind: true, selected: $selected)
-            }
-          }
-        }.padding(.horizontal, 14).usageSurface()
-      }
+      recentCost
+      providerCards
+      unavailable
     }
     .onGeometryChange(for: CGFloat.self) {
       $0.size.width
     } action: {
       width = $0
+    }
+  }
+
+  @ViewBuilder private var recentCost: some View {
+    if !mixed && title.kind == "metered", let spending,
+      let amount = UsageWords.costSummary(spending.month, symbols: symbols)
+    {
+      Button(action: statistics) {
+        HStack {
+          Text("Est. cost in the last 30 days", tableName: "Yuyu").font(Typography.facts)
+          Spacer(minLength: 4)
+          UsageNumber.text(amount, 20).lineLimit(1).minimumScaleFactor(0.6)
+          Image(icon: .chevronRight)
+        }.padding(16).usageSurface()
+      }.buttonStyle(.plain)
+    }
+  }
+
+  @ViewBuilder private var providerCards: some View {
+    if !order.cards.isEmpty {
+      let count: Int = type.isAccessibilitySize ? 1 : max(2, Int((width + 10) / 190))
+      LazyVGrid(
+        columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: count), spacing: 10
+      ) {
+        ForEach(order.cards, id: \.self) { id in
+          if let item = balances.entries[id] { UsageBalanceCard(item: item, blind: false, selected: $selected) }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private var unavailable: some View {
+    if !order.none.isEmpty {
+      Text("Balance unavailable", tableName: "Yuyu").font(.headline).padding(.top, 10)
+      LazyVStack(spacing: 0) {
+        ForEach(order.none, id: \.self) { id in
+          if let item = balances.entries[id] {
+            if id != order.none.first { Divider() }
+            UsageBalanceCard(item: item, blind: true, selected: $selected)
+          }
+        }
+      }.padding(.horizontal, 14).usageSurface()
     }
   }
 
@@ -125,11 +148,7 @@ struct UsageBalanceSection: View {
   private var note: String {
     var items: [String] = []
     if title.kind == "sum" || title.kind == "keys" {
-      let count = balances.entries.values.count { entry in
-        if title.kind == "keys" { return (entry.reading.left ?? 0) > 0 }
-        return (entry.reading.amount ?? entry.reading.old ?? 0) > 0
-      }
-      items.append(String(localized: "Across \(count) accounts", table: "Yuyu"))
+      items.append(String(localized: "Across \(balances.accountCount) accounts", table: "Yuyu"))
       let codes = Set((title.sums ?? []).map(\.currency))
       let costs = (spending?.week ?? []).compactMap { item -> String? in
         guard codes.contains(item.currency), let cost = item.parts.cost, cost > 0 else { return nil }
@@ -183,8 +202,12 @@ private struct UsageBalanceCard: View {
     Button(action: settings) {
       HStack(spacing: 5) {
         ProviderMark(provider: item.provider, size: 18)
-        Text(verbatim: item.provider.name).font(Typography.scaled(14, .semibold, relativeTo: .body))
-          .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.7)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(verbatim: item.provider.name).font(Typography.scaled(14, .semibold, relativeTo: .body))
+          if let host = item.hostLabel {
+            Text(verbatim: host).font(Typography.facts).foregroundStyle(Palette.ink3)
+          }
+        }.lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.7)
         Spacer(minLength: 0)
       }.contentShape(Rectangle())
     }.buttonStyle(.plain)
@@ -268,7 +291,7 @@ private struct UsageBalanceCard: View {
   private var website: some View {
     Button {
       Task {
-        guard let id = item.provider.presetId,
+        guard let id = item.actionProvider.presetId,
           let state = try? await item.host.client.providerPresets(),
           let link = state.presets.first(where: { $0.id == id })?.dashboardUrl,
           let url = URL(string: link), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil
@@ -286,7 +309,7 @@ private struct UsageBalanceCard: View {
     busy = true
     defer { busy = false }
     do {
-      _ = try await item.host.client.refreshProviderBalance(item.provider.id)
+      _ = try await item.host.client.refreshProviderBalance(item.actionProvider.id)
       await item.host.refreshProviders()
       error = false
     } catch { self.error = true }
@@ -298,10 +321,11 @@ struct BalanceDestination: ViewModifier {
   @State private var bindings: [String: AgentProvidersConfig]?
 
   func body(content: Content) -> some View {
-    content.navigationDestination(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
+    let showingProvider: Binding<Bool> = Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })
+    return content.navigationDestination(isPresented: showingProvider) {
       if let item = selected {
         ModelProviderDetailPage(
-          host: item.host, provider: item.provider, bindings: $bindings,
+          host: item.host, provider: item.actionProvider, bindings: $bindings,
           onChanged: { _ in Task { await item.host.refreshProviders() } },
           onRemoved: { _ in Task { await item.host.refreshProviders() } }
         )

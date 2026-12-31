@@ -79,6 +79,11 @@ extension UsagePageRules {
 
   public static func balancePage(_ list: [Provider]) -> BalancePage {
     let pairs = list.filter { !$0.local }.map { (id: $0.id, value: money($0)) }
+    return balancePage(cards: pairs, totals: pairs.map(\.value))
+  }
+
+  /// Action counts describe the visible cards. Monetary totals count each account once.
+  static func balancePage(cards pairs: [(id: String, value: Money)], totals: [Money]) -> BalancePage {
     let values = pairs.map(\.value)
     let cards = pairs.filter { !$0.value.blind }.sorted { $0.value.rank < $1.value.rank }.map(\.id)
     let order = BalanceOrder(cards: cards, none: pairs.filter { $0.value.blind }.map(\.id))
@@ -88,7 +93,7 @@ extension UsagePageRules {
     func sums(_ value: (Money) -> Double?) -> [Sum] {
       var amounts: [String: Double] = [:]
       var codes: [String] = []
-      for item in values {
+      for item in totals {
         guard let code = item.currency, let amount = value(item), amount > 0 else { continue }
         if amounts[code] == nil { codes.append(code) }
         amounts[code, default: 0] += amount

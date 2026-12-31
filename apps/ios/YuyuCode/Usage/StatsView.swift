@@ -28,37 +28,16 @@ struct StatsView: View {
           .opacity(model.behind ? 0.5 : 1)
           .disabled(model.behind)
         } else {
-          Group {
-            UsageFigureGrid(
-              board: board, measure: Binding(get: { model.measure }, set: { model.measure = $0 }), picked: picked)
-            if board.needsHours {
-              if model.loading && (board.readingHours || model.showingSaved || board.isPreview) {
-                Text("Reading…").foregroundStyle(Palette.ink3)
-              } else if hosts.contains(where: \.state.isConnected) {
-                HStack {
-                  Text("By hour").foregroundStyle(Palette.ink3)
-                  UsageAction(title: Text("Try again")) { model.load() }
-                }
-              } else {
-                Text("Not known for this range while the computer is offline.").foregroundStyle(Palette.ink3)
-              }
-            } else if !board.isPreview {
-              panels(board)
-            }
-            UsageEndNote(text: Text(verbatim: note(board)))
-          }
-          .disabled(model.behind)
-          .opacity(model.behind ? 0.5 : 1)
-          .animation(.easeOut(duration: 0.15), value: model.behind)
+          statistics(board)
         }
       } else if model.error == nil, hosts.contains(where: \.mayAnswer) {
         UsageWaiting()
       } else {
-        UsageNothing(
-          icon: .chartLine, title: model.error == nil ? Text("No computer is online") : Text("Couldn’t read usage"),
-          note: model.error.map { Text(verbatim: names.failure($0)) }
-            ?? Text("Usage shows here once one of them is back.")
-        ) {
+        let title: Text = model.error == nil ? Text("No computer is online") : Text("Couldn’t read usage")
+        let message: Text =
+          model.error.map { Text(verbatim: names.failure($0)) }
+          ?? Text("Usage shows here once one of them is back.")
+        UsageNothing(icon: .chartLine, title: title, note: message) {
           if model.error != nil { UsageAction(title: Text("Try again")) { model.load() } }
         }
       }
@@ -70,9 +49,39 @@ struct StatsView: View {
     }
   }
 
+  private func statistics(_ board: UsageBoard) -> some View {
+    let measure: Binding<UsageMeasure> = Binding(get: { model.measure }, set: { model.measure = $0 })
+    return Group {
+      UsageFigureGrid(board: board, measure: measure, picked: picked)
+      if board.needsHours {
+        hourlyStatus(board)
+      } else if !board.isPreview {
+        panels(board)
+      }
+      UsageEndNote(text: Text(verbatim: note(board)))
+    }
+    .disabled(model.behind)
+    .opacity(model.behind ? 0.5 : 1)
+    .animation(.easeOut(duration: 0.15), value: model.behind)
+  }
+
+  @ViewBuilder private func hourlyStatus(_ board: UsageBoard) -> some View {
+    if model.loading && (board.readingHours || model.showingSaved || board.isPreview) {
+      Text("Reading…").foregroundStyle(Palette.ink3)
+    } else if hosts.contains(where: \.state.isConnected) {
+      HStack {
+        Text("By hour").foregroundStyle(Palette.ink3)
+        UsageAction(title: Text("Try again")) { model.load() }
+      }
+    } else {
+      Text("Not known for this range while the computer is offline.").foregroundStyle(Palette.ink3)
+    }
+  }
+
   private func panels(_ board: UsageBoard) -> some View {
     let wide = width >= 700 && !type.isAccessibilitySize
     let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 10)) : AnyLayout(VStackLayout(spacing: 0))
+    let group: Binding<UsageGroup> = Binding(get: { model.group }, set: { model.group = $0 })
     return layout {
       VStack(spacing: 0) {
         UsageTrendCard(board: board, names: names, model: model, picked: $picked)
@@ -82,7 +91,7 @@ struct StatsView: View {
       VStack(spacing: 0) {
         UsageBreakdownCard(
           board: board, names: names, cache: model.cacheSelected,
-          group: Binding(get: { model.group }, set: { model.group = $0 }), drill: drill)
+          group: group, drill: drill)
         UsageActivityCard(board: board)
         if !wide, let hours = board.hours { UsageHoursCard(hours: hours, board: board) }
       }.frame(maxWidth: .infinity)
@@ -229,10 +238,11 @@ struct UsageRangeBar: View {
 
   var body: some View {
     let custom = if case .custom = model.range, model.window == nil { true } else { false }
+    let selection: Binding<UsageRange> = Binding(
+      get: { model.window == nil ? model.range : .custom(from: 0, to: 0) }, set: { model.choose(range: $0) })
     HStack(spacing: 8) {
       Segmented(
-        selection: Binding(
-          get: { model.window == nil ? model.range : .custom(from: 0, to: 0) }, set: { model.choose(range: $0) }),
+        selection: selection,
         options: UsageRange.segments, track: UsageStyle.track(), height: 34, thumb: UsageStyle.pair(0xffffff, 0x4b4b50)
       ) { range in
         // All six labels must fit. Cap the font where UIKit scales it, before each label shrinks independently.

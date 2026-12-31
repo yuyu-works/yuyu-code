@@ -76,7 +76,7 @@ public enum UsagePageRules {
     var lead: [Window] { groups.first { !$0.plain.isEmpty }?.plain ?? [] }
     public var fullest: Window? { lead.min { $0.fuller(than: $1) } }
     private var blocked: Window? { lead.filter(\.used).min { $0.reset > $1.reset } }
-    public var back: Double? { blocked?.resetsAt }
+    public var back: Double? { kind == "used" ? blocked?.resetsAt : nil }
     var out: Double? { lead.compactMap(\.runsOutAt).min() }
     var covered: Window? { lead.first { $0.reached && $0.covered } }
 
