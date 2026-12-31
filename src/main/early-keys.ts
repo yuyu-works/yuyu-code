@@ -59,3 +59,25 @@ export function fitEarly(
   if (keys.size > limit || oauth.size > limit) return false
   return [...keys.values()].every((v) => v.size <= inputs)
 }
+
+// Work on copies until the smaller file has been written successfully.
+export function withoutEarly<T extends Vault & { early?: Record<string, string[]> }>(store: T): T {
+  const keys = new Map(store.keys)
+  const targets = new Map(store.targets)
+  const oauth = new Map(store.oauth)
+  for (const [id, names] of Object.entries(store.early ?? {})) {
+    if (names.includes('')) oauth.delete(id)
+    const values = new Map(keys.get(id))
+    const lists = new Map(targets.get(id))
+    for (const name of names) {
+      if (!name) continue
+      values.delete(name)
+      lists.delete(name)
+    }
+    if (values.size) keys.set(id, values)
+    else keys.delete(id)
+    if (lists.size) targets.set(id, lists)
+    else targets.delete(id)
+  }
+  return { ...store, keys, targets, oauth, early: {} }
+}

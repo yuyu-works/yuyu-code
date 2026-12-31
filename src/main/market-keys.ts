@@ -38,7 +38,7 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import { t, tEnglish } from './i18n'
-import { earlyNames, fitEarly } from './early-keys'
+import { earlyNames, fitEarly, withoutEarly } from './early-keys'
 import { MarketKeyVersions } from './market-key-version'
 import { MarketReplacementKeys, type DeviceEdit } from './market-replacement-keys'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
@@ -700,13 +700,6 @@ function parsePatch(raw: unknown): {
   }
 }
 
-interface KeysFile {
-  version: typeof VERSION
-  encrypted: boolean
-  /** The system's encryption of the contents' JSON in base64, or the contents themselves. */
-  contents: string | MarketKeysPush
-}
-
 /**
  * How long the keys and sign-in of an uninstalled server are held, in memory only, so Undo of the
  * uninstall brings the server back as it was.
@@ -754,6 +747,8 @@ export interface MarketKeysOptions {
   changed(contents: MarketKeysPush): void
   log: Logger
   now?: () => number
+  /** Tests can exercise the sealed file limit with a small vault. */
+  maxSealedChars?: number
 }
 
 function changedInputs(
@@ -814,7 +809,7 @@ export class MarketKeys {
   ) {}
 
   static async load(options: MarketKeysOptions): Promise<MarketKeys> {
-    const { file, cipher, log } = options
+    const { file, cipher, log, maxSealedChars = MAX_SEALED_CHARS } = options
     const read = await readJsonFile(file)
     let contents: Contents = {
       keys: new Map(),
@@ -887,7 +882,7 @@ export class MarketKeys {
         // Encrypted from now on where the system can.
         resave ||= parsed !== null && (version !== VERSION || !options.plainTextAllowed)
       } else {
-        const opened = await openSecretJson(cipher, stored, MAX_SEALED_CHARS)
+        const opened = await openSecretJson(cipher, stored, maxSealedChars)
         if (opened.kind === 'unavailable') {
           log.warn('System keyring unavailable. Keeping market-keys.json read-only.')
           readOnly = 'undecryptable'
@@ -1924,7 +1919,7 @@ export class MarketKeys {
   }
 
   private async save(contents: Contents, clearedPlugin?: string): Promise<void> {
-    const { file, cipher, plainTextAllowed } = this.options
+    const { file, cipher, plainTextAllowed, maxSealedChars = MAX_SEALED_CHARS } = this.options
     const encrypted = await canProtectSecrets(cipher)
     if (!encrypted && !plainTextAllowed) {
       throw new MarketKeysError('unavailable', t('marketKeys.cannotEncrypt'))
@@ -1966,26 +1961,34 @@ export class MarketKeys {
       this.pendingProviderRemovals.clear()
       return
     }
-    const plain = {
-      ...contentsObject(contents),
-      early: contents.early ?? {},
+    const plain = (value: Contents) => ({
+      ...contentsObject(value),
+      early: value.early ?? {},
       ...(cleared.size
         ? { clearedPlugins: { source: 'user', revision, plugins: [...cleared] } }
         : {}),
+    })
+    const seal = async (value: Contents) =>
+      (await cipher.encrypt(JSON.stringify(plain(value)))).toString('base64')
+    let saved = contents
+    let encoded = encrypted ? await seal(contents) : plain(contents)
+    if (typeof encoded === 'string' && encoded.length > maxSealedChars) {
+      saved = withoutEarly(contents)
+      encoded = await seal(saved)
+      if (encoded.length > maxSealedChars)
+        throw new MarketKeysError('unavailable', 'The encrypted key store is too large')
     }
-    const stored: KeysFile = {
-      version: VERSION,
-      encrypted,
-      contents: encrypted
-        ? (await cipher.encrypt(JSON.stringify(plain))).toString('base64')
-        : plain,
-    }
+    const stored = { version: VERSION, encrypted, contents: encoded }
     await writeFileAtomic(file, `${JSON.stringify(stamped(file, stored), null, 2)}\n`, FILE_MODE)
     this.clearedPlugins = cleared
     this.clearRevision = revision
     // Every successful write includes all pending removals in the serialized queue.
     this.pendingProviderRemovals.clear()
     this.storedPlainText = !encrypted
+    if (saved !== contents) {
+      Object.assign(contents, saved)
+      if (contents === this.contents) this.options.changed(this.contentsForHost())
+    }
   }
 
   private run<T>(task: () => Promise<T>): Promise<T> {
