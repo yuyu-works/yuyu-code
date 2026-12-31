@@ -12308,7 +12308,7 @@ steps:
         h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
       },
       note: (text = 'Check undo') => h.engine.note(id, text),
-      retry: (text: string) => h.engine.retry(id, 'inspect', text),
+      retry: (text: string | null) => h.engine.retry(id, 'inspect', text),
       view: () => h.engine.get(id),
       record: () => h.store.get(id)!,
       savedGrant: () => h.store.get(id)?.rounds[0]?.remoteGrant,
@@ -12534,20 +12534,74 @@ steps:
 
     it('rechecks a legacy retry after an offline inspection', async () => {
       const h = await failedLegacyStep(false)
+      const note = 'Check the offline cache first'
+      const pending = Promise.withResolvers<void>()
       try {
-        h.peer.online = false
-        await h.retry('Try while offline')
-        await settle()
-        expect(h.record().rounds[0]?.stuck?.reason).toBe('no_report')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        h.peer.beforeInspect = () => pending.promise
+        await h.retry(note)
+        expect(h.view().needs).toEqual([])
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(h.view().needs).toMatchObject([
+          { kind: 'stuck', reason: 'no_report', retryNote: note },
+        ])
         expect(h.sentModes).toEqual([])
-        h.peer.online = true
-        await h.retry('Try again')
+        pending.resolve()
+        await h.retry(null)
         await settle()
         expect(h.calls.map((c) => c.kind)).toEqual([
           'inspect_session',
           'inspect_session',
           'send_session',
         ])
+        const sent = h.calls.filter((c) => c.kind === 'send_session')
+        expect(sent[0]!.text.split(note)).toHaveLength(2)
+        expect(h.sentModes).toHaveLength(1)
+      } finally {
+        pending.resolve()
+        vi.useRealTimers()
+        h.close()
+      }
+    })
+
+    it.each(['Replace the note', ''])('honors a retry draft edited to "%s"', async (edit) => {
+      const h = await failedLegacyStep(false)
+      const note = 'Initial instructions'
+      try {
+        h.peer.online = false
+        await h.retry(note)
+        await settle()
+        expect(h.sentModes).toEqual([])
+        await h.restart()
+        expect(h.view().needs).toMatchObject([{ kind: 'stuck', retryNote: note }])
+        h.peer.online = true
+        await h.retry(edit)
+        await settle()
+        const sent = h.calls.filter((c) => c.kind === 'send_session')
+        expect(sent).toHaveLength(1)
+        expect(sent[0]!.text).not.toContain(note)
+        if (edit) expect(sent[0]!.text.split(edit)).toHaveLength(2)
+      } finally {
+        h.close()
+      }
+    })
+
+    it('does not restore a retry note after losing the send receipt', async () => {
+      const h = await failedLegacyStep(false)
+      const note = 'Only send this once'
+      try {
+        h.peer.loseAnswer = true
+        await h.retry(note)
+        await settle()
+        expect(h.view().needs).toMatchObject([{ kind: 'stuck', reason: 'no_report' }])
+        expect(h.view().needs[0]).not.toHaveProperty('retryNote')
+        h.peer.loseAnswer = false
+        await h.retry(null)
+        await settle()
+        const sent = h.calls.filter((c) => c.kind === 'send_session')
+        expect(sent).toHaveLength(2)
+        expect(sent[0]!.text).toContain(note)
+        expect(sent[1]!.text).not.toContain(note)
       } finally {
         h.close()
       }

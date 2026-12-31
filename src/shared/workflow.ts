@@ -820,7 +820,15 @@ export type TaskNeed =
       question?: string
     }
   | { kind: 'blocked'; stepId: string; reason: BlockedReason }
-  | { kind: 'stuck'; stepId: string; roundId: string; reason: StuckReason; detail: string | null }
+  | {
+      kind: 'stuck'
+      stepId: string
+      roundId: string
+      reason: StuckReason
+      detail: string | null
+      /** A retry note confirmed unsent before dispatch. */
+      retryNote?: string
+    }
   | (ErrorTemplate & {
       kind: 'end_merge'
       stepId: string

@@ -5833,7 +5833,7 @@ export class TaskEngine implements TaskSessionHooks {
     hostId: string,
     sessionId: string,
     text: string,
-    options?: { sendToken?: number; onlyOnNotFound?: boolean },
+    options?: { sendToken?: number; onlyOnNotFound?: boolean; retryNote?: string | null },
   ): Promise<void> {
     if (this.closed) return
     const found = this.roundOf(taskId, roundId)
@@ -5881,6 +5881,8 @@ export class TaskEngine implements TaskSessionHooks {
     if (options?.onlyOnNotFound && answer.code !== 'not_found') return
     await this.locked(() => {
       if (!active()) return
+      const rt = this.remoteRuntime.get(round.id)
+      if (options?.sendToken !== undefined && rt?.sendToken !== options.sendToken) return
       if (answer.code === 'not_found' && isRecordDamaged(answer.data)) {
         // Its agent never got the message, so a reminder is still owed once the session reads.
         round.reminded = false
@@ -5891,8 +5893,6 @@ export class TaskEngine implements TaskSessionHooks {
         round.sessionId = null
         this.stick(round, 'session_gone', null)
       } else {
-        const rt = this.remoteRuntime.get(round.id)
-        if (options?.sendToken !== undefined && rt?.sendToken !== options.sendToken) return
         // An RPC timeout can lose the ack after the remote session already began executing.
         if (
           sent &&
@@ -5915,6 +5915,10 @@ export class TaskEngine implements TaskSessionHooks {
             ? `Could not reach remote host "${hostLabel}" (${answer.message}).`
             : answer.message || `Could not message remote step session on "${hostLabel}".`
         this.stick(round, reason, detail)
+      }
+      // Only a failed preflight proves this retry never reached the other computer.
+      if (!sent && options?.retryNote && round.retryNote === options.retryNote && round.stuck) {
+        round.stuck.retryUnsent = true
       }
       this.save(task)
       this.syncRemoteEvents()
@@ -7851,7 +7855,7 @@ export class TaskEngine implements TaskSessionHooks {
     const task = this.task(taskId)
     if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
     if (task.circuitBreaker?.tripped) throw new HostError('conflict', t('tasks.pausedByBreaker'))
-    const text = note?.trim() || null
+    let text = note?.trim() || null
     const ending = task.ending
     const endingRound = task.rounds.find((r) => r.id === ending?.roundId)
     if (ending && endingRound?.stepId === stepId) {
@@ -7905,7 +7909,7 @@ export class TaskEngine implements TaskSessionHooks {
             held.hostId,
             held.sessionId,
             message,
-            { sendToken },
+            { sendToken, retryNote: text },
           )
         } else {
           this.deps.agentInbox?.resolveOpenForSessions?.([held.sessionId], {
@@ -7919,6 +7923,8 @@ export class TaskEngine implements TaskSessionHooks {
       }
     } else if (round?.stuck) {
       const { reason, detail } = round.stuck
+      // Omitted uses the saved draft. An explicit empty string clears it.
+      if (note === null && round.stuck.retryUnsent) text = round.retryNote
       const outsideText =
         reason === 'paths_outside'
           ? `This step changed files outside its allowed_paths:\n${detail ?? ''}\n\nUndo those changes before you report the step again; ${PRODUCT_NAME} checks the files once more.`
@@ -7973,7 +7979,7 @@ export class TaskEngine implements TaskSessionHooks {
             round.hostId,
             round.sessionId,
             message,
-            { sendToken },
+            { sendToken, retryNote: text },
           )
         } else if (round.structuredReport) {
           const step = stepOf(task.workflow, stepId)!

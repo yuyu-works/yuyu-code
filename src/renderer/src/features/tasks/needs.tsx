@@ -1049,7 +1049,7 @@ function BlockedCard({
       : (view.autoPool ?? null)
   const [draftPool, setDraftPool] = useState<AutoModelCandidate[] | null>(currentTaskPool)
   const { busy, error, run } = useTaskRequest(view.id)
-  const retry = useRetry(view, need.stepId, taskNeedKey(need), busy)
+  const retry = useRetry(view, need, busy)
   const hostId = hostOfPath(view.projectPath)
   const step = stepTitle(view.workflow, need.stepId)
   const held = heldRound(view, need.stepId)
@@ -1220,7 +1220,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
   const [pinning, setPinning] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const { busy, error, run } = useTaskRequest(view.id)
-  const retry = useRetry(view, need.stepId, taskNeedKey(need))
+  const retry = useRetry(view, need)
   const round = view.rounds.find((r) => r.id === need.roundId)
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
   const canOpen = Boolean(session || (round?.sessionId && round.hostId))
@@ -1349,7 +1349,7 @@ function MergeCard({
   need: Extract<TaskNeed, { kind: 'end_merge' }>
 }) {
   const { t } = useTranslation('tasks')
-  const retry = useRetry(view, need.stepId, taskNeedKey(need))
+  const retry = useRetry(view, need)
   return (
     <Card
       icon={GitMergeIcon}
@@ -1530,9 +1530,17 @@ function CircuitBreakerCard({
 const BUTTONS = 'flex flex-wrap items-center justify-end gap-2'
 
 /** Retry with an optional note for the step's agent: the field for the card, the button for its foot. */
-function useRetry(view: TaskView, stepId: string, draftKey: string, externalBusy = false) {
+function useRetry(
+  view: TaskView,
+  need: Extract<TaskNeed, { kind: 'blocked' | 'stuck' | 'end_merge' }>,
+  externalBusy = false,
+) {
   const { t } = useTranslation('tasks')
-  const note = useTasksStore((s) => getTaskNeedDraft(s.needDrafts, view.id, draftKey).text)
+  const { stepId } = need
+  const draftKey = taskNeedKey(need)
+  const key = taskNeedDraftKey(view.id, draftKey)
+  const retryNote = need.kind === 'stuck' ? need.retryNote : undefined
+  const note = useTasksStore((s) => (key && s.needDrafts[key]?.text) ?? retryNote ?? '')
   const { busy, error, run } = useTaskRequest(view.id)
   const disabled = busy || externalBusy
   return {
@@ -1542,7 +1550,17 @@ function useRetry(view: TaskView, stepId: string, draftKey: string, externalBusy
     field: (
       <NoteField
         value={note}
-        onChange={(value) => useTasksStore.getState().setNeedDraftText(view.id, draftKey, value)}
+        onChange={(value) => {
+          const store = useTasksStore.getState()
+          if (retryNote) {
+            store.seedNeedDraft(view.id, draftKey, {
+              text: retryNote,
+              choice: null,
+              attachments: [],
+            })
+          }
+          store.setNeedDraftText(view.id, draftKey, value)
+        }}
         placeholder={t('retry.notePlaceholder')}
       />
     ),
@@ -1555,7 +1573,7 @@ function useRetry(view: TaskView, stepId: string, draftKey: string, externalBusy
             host('tasks.retry', {
               taskId: view.id,
               stepId,
-              ...(note.trim() ? { note: note.trim() } : {}),
+              ...(note.trim() || retryNote ? { note: note.trim() } : {}),
             }),
           )
         }

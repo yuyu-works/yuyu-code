@@ -138,6 +138,7 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
         roundId: round.id,
         reason: round.stuck.reason,
         detail: round.stuck.detail,
+        ...(round.stuck.retryUnsent && round.retryNote ? { retryNote: round.retryNote } : {}),
       })
     } else if (WORKING.has(round.state) && round.hostId && round.remoteMessages?.[0]?.waiting) {
       needs.push({

@@ -128,7 +128,7 @@ beforeEach(() => {
   originalHosts = api.hosts
   const handle = (hostId: string | null, method: string, params: unknown): Promise<unknown> => {
     calls.push({ hostId, method, params })
-    if (method === 'tasks.triggerInput') {
+    if (method === 'tasks.triggerInput' || method === 'tasks.retry') {
       if (pending) return pending
       return Promise.resolve({ ...makeRetriedManualTaskView(), needs: [] })
     }
@@ -167,6 +167,33 @@ function retryCard() {
   if (!root) throw new Error('Missing protected retry card')
   return within(root as HTMLElement)
 }
+
+it.each([null, 'Check the new log', ''])(
+  'shows an unsent retry note and honors edit %j',
+  async (edit) => {
+    const view = makeRetriedManualTaskView({ attachments: [] })
+    const retryNote = 'Check the offline cache first'
+    const stuck = { reason: 'no_report' as const, detail: null }
+    const round = { ...view.rounds[0]!, stepId: 'work', state: 'stuck' as const, stuck }
+    view.rounds = [round]
+    view.needs = [{ kind: 'stuck', stepId: 'work', roundId: round.id, ...stuck, retryNote }]
+    render(
+      <TooltipProvider>
+        <StepNeedCards view={view} stepId="work" />
+      </TooltipProvider>,
+    )
+    await settle()
+    const field = retryCard().getByRole<HTMLTextAreaElement>('textbox')
+    expect(field.value).toBe(retryNote)
+    if (edit !== null) fireEvent.change(field, { target: { value: edit } })
+    expect(field.value).toBe(edit ?? retryNote)
+    fireEvent.click(retryCard().getByRole('button', { name: 'Retry' }))
+    await settle()
+    expect(calls.filter((c) => c.method === 'tasks.retry')).toMatchObject([
+      { params: { taskId: view.id, stepId: 'work', note: edit ?? retryNote } },
+    ])
+  },
+)
 
 describe('#13010 PersonCard prefills pending retry input for review, edit, or explicit clear', () => {
   it('keeps a pending step answer and the newer draft when returning to its card', async () => {
