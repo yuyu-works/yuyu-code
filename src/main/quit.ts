@@ -126,6 +126,8 @@ interface PendingAnswer {
   updateRequestId: string | null
   acknowledged: boolean
   nativeOpen: boolean
+  saving?: boolean
+  saveUpdate?: (pending: PendingAnswer) => Promise<void>
   acknowledge(): void
   fallBack(): void
   resolve(resolution: AskResolution): void
@@ -252,7 +254,9 @@ export class QuitFlow {
       const waitableSessions = sessions.filter(restartWaitsFor).length
       const backgroundTerminals = terminals.filter((terminal) => terminal.background).length
       const terminalDetails = summarizeBusyTerminalDetails(terminals)
-      const unsavedFiles = this.unsavedFiles().length + this.unsavedGuardCount()
+      // A page can clear its dirty list before its save receipt reaches us.
+      const files = this.pending?.saving ? this.pending.request.unsaved : this.unsavedFiles()
+      const unsavedFiles = files.length + this.unsavedGuardCount()
       return {
         sessions: sessions.length,
         waitableSessions,
@@ -362,16 +366,34 @@ export class QuitFlow {
   respond(id: number, answer: QuitAnswer, sender?: WebContents): void {
     const save = this.fileSaves.get(id)
     if (save && save.owner === sender && typeof answer === 'boolean') return save.finish(answer)
-    if (this.pending?.request.id !== id || (sender && this.pending.contents !== sender)) return
+    const pending = this.pending
     if (
-      answer === 'save' &&
-      (!this.pending.request.unsaved.length ||
-        !['quit', 'restart'].includes(this.pending.request.reason))
+      !pending ||
+      pending.request.id !== id ||
+      (sender && pending.contents !== sender) ||
+      pending.saving
     )
       return
-    if (answer === 'background' && !this.pending.request.keepRunning) return
-    if (answer === 'when-idle' && !this.pending.request.whenIdle) return
-    this.pending.resolve({ answer, by: 'local' })
+    if (answer === 'save') {
+      if (!pending.request.unsaved.length || pending.request.reason === 'close') return
+      if (pending.saveUpdate) {
+        pending.saving = true
+        void pending.saveUpdate(pending).catch((error: unknown) => {
+          if (this.pending !== pending) return
+          log.error('Could not save files for update', error)
+          this.dismissRendererPrompt(pending)
+          pending.resolve({ answer: false, by: 'local' })
+        })
+        return
+      }
+    }
+    if (answer === 'background' && !pending.request.keepRunning) return
+    if (answer === 'when-idle' && !pending.request.whenIdle) return
+    pending.resolve({ answer, by: 'local' })
+  }
+
+  isSavingUpdate(requestId: string): boolean {
+    return this.pending?.updateRequestId === requestId && this.pending.saving === true
   }
 
   /**
@@ -385,6 +407,7 @@ export class QuitFlow {
   ): boolean {
     const pending = this.pending
     if (!pending || pending.updateRequestId !== requestId) return false
+    if (pending.saving && action !== 'cancel') return action === 'now'
     if (action === 'whenIdle' && !pending.request.whenIdle) return false
     const answer: QuitAnswer = action === 'now' ? true : action === 'whenIdle' ? 'when-idle' : false
     this.dismissRendererPrompt(pending)
@@ -714,7 +737,10 @@ export class QuitFlow {
     }
   }
 
-  private async saveShownFiles(shown: Map<number, UnsavedFile[]>): Promise<boolean> {
+  private async saveShownFiles(
+    shown: Map<number, UnsavedFile[]>,
+    reason: QuitRequest['reason'],
+  ): Promise<UnsavedFile[]> {
     const results = await Promise.all(
       [...shown].map(async ([page, files]) => {
         if (!files.length) return []
@@ -734,7 +760,7 @@ export class QuitFlow {
           try {
             sendEvent(owner, 'app:confirm-quit', {
               id,
-              reason: 'quit',
+              reason,
               saveOnly: true,
               unsaved: files,
               sessions: [],
@@ -746,18 +772,35 @@ export class QuitFlow {
             finish(false)
           }
         })
+        if (reason === 'update' && saved) return []
         const requested = new Set(files.map(fileKey))
         const dirty = this.unsaved.get(page)?.filter((file) => requested.has(fileKey(file))) ?? []
         return dirty.length || saved ? dirty : files
       }),
     )
+    return results.flat()
+  }
+
+  private checkSavedFiles(
+    failures: UnsavedFile[],
+    prompt?: PendingAnswer,
+    shownGuards?: Map<number, string[]>,
+  ): boolean {
     if (this.systemShuttingDown) return true
-    const failures = results.flat()
-    if (!failures.length) return true
+    if (prompt) failures.push(...additions(failures, this.unsavedFiles(), fileKey))
+    const names = shownGuards
+      ? this.unsavedGuardEntries().flatMap(({ webContentsId, names }) =>
+          additions(shownGuards.get(webContentsId), names, guardKey),
+        )
+      : []
+    if (!failures.length && !names.length) return true
+    if (prompt) this.dismissRendererPrompt(prompt)
     const options: Electron.MessageBoxOptions = {
       type: 'warning',
       message: t('quit.saveFailed'),
-      detail: failures.map((file) => [file.projectPath, file.path].join(' / ')).join('\n'),
+      detail: [...failures.map((file) => [file.projectPath, file.path].join(' / ')), ...names].join(
+        '\n',
+      ),
     }
     const window = shownWindow()
     const warning = window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options)
@@ -793,6 +836,7 @@ export class QuitFlow {
     const runId = ++this.runSeq
     this.phase = 'asking'
     const isUpdate = reason === 'update' || reason === 'move'
+    let updateSave: PendingAnswer | undefined
     let shownFiles = new Map<number, UnsavedFile[]>()
     const shownGuards = new Map<number, string[]>()
     const initiator = options?.initiator ?? LOCAL_UPDATE_INITIATOR
@@ -882,6 +926,13 @@ export class QuitFlow {
                 activeChoices = emitConfirmation(activeBusy)
               }
               const whenIdle = reason === 'update' && activeChoices.includes('whenIdle')
+              const saveUpdate = async (pending: PendingAnswer) => {
+                const failures = await this.saveShownFiles(shownFiles, 'update')
+                if (this.pending !== pending) return
+                const saved = this.checkSavedFiles(failures, pending, shownGuards)
+                if (saved) updateSave = pending
+                pending.resolve({ answer: saved, by: 'local' })
+              }
               resolution = await this.ask(
                 {
                   id: this.nextId++,
@@ -896,18 +947,19 @@ export class QuitFlow {
                   whenIdle,
                 },
                 undefined,
-                { remoteInitiated, updateRequestId },
+                { remoteInitiated, updateRequestId, saveUpdate: isUpdate ? saveUpdate : undefined },
               )
             }
+          }
+          if (resolution.answer === 'save' && !isUpdate && !this.systemShuttingDown) {
+            const failures = await this.saveShownFiles(shownFiles, reason)
+            resolution.answer = this.checkSavedFiles(failures)
+            shownFiles.clear()
           }
         } finally {
           if (isUpdate && !resolution.silent && runId === this.runSeq) {
             this.deps.onUpdateConfirmation?.(null)
           }
-        }
-        if (resolution.answer === 'save' && !this.systemShuttingDown) {
-          resolution.answer = await this.saveShownFiles(shownFiles)
-          shownFiles.clear()
         }
         const { answer } = resolution
         if (!this.systemShuttingDown) {
@@ -1016,12 +1068,6 @@ export class QuitFlow {
       }
     }
     const effectiveReason: QuitReason = this.systemShuttingDown ? 'quit' : reason
-    // Before the hosts stop, so a failed move leaves the app as it was. The move fires before-quit,
-    // which is held while this runs, and opens the copy once this process has exited.
-    if (effectiveReason === 'move' && !(await this.deps.moveApp())) {
-      this.phase = 'idle'
-      return
-    }
     let exitCommitted = false
     const commitExit = (): void => {
       if (exitCommitted) return
@@ -1049,7 +1095,24 @@ export class QuitFlow {
     ) {
       // Update restarts without resume can still be aborted by native host confirmation (UAC).
       await this.deps.clearUpdateResume?.().catch(() => {})
-    } else {
+    }
+    // Recording the resume state can yield to edits in any still-visible window.
+    if (updateSave && !this.checkSavedFiles([], updateSave, shownGuards)) {
+      if (capturedUpdateResume) await this.deps.clearUpdateResume?.().catch(() => {})
+      this.phase = 'idle'
+      this.deps.onUpdateCancelled?.({ requestId, by: 'local', code: 'user_cancelled' })
+      return
+    }
+    // Move before stopping the hosts so a failed move leaves the app as it was.
+    if (effectiveReason === 'move' && !(await this.deps.moveApp())) {
+      if (updateSave) this.dismissRendererPrompt(updateSave)
+      this.phase = 'idle'
+      return
+    }
+    if (
+      !shouldResumeAfterUpdate &&
+      !(effectiveReason === 'update' && this.deps.onUpdateRestarting)
+    ) {
       // Quitting, restarting, moving (already succeeded), or system shutdown is now irreversible:
       // hide windows immediately before disk I/O or host shutdown begins.
       commitExit()
@@ -1064,6 +1127,7 @@ export class QuitFlow {
       })
       if (prepared) prepareResult = prepared
       if (prepareResult === 'aborted') {
+        if (updateSave) this.dismissRendererPrompt(updateSave)
         if (capturedUpdateResume) await this.deps.clearUpdateResume?.().catch(() => {})
         this.phase = 'idle'
         return
@@ -1302,6 +1366,7 @@ export class QuitFlow {
     options: {
       remoteInitiated?: boolean
       updateRequestId?: string | null
+      saveUpdate?: PendingAnswer['saveUpdate']
       nativeOnly?: boolean
     } = {},
   ): Promise<AskResolution> {
@@ -1339,7 +1404,7 @@ export class QuitFlow {
       // A page that goes away or stops responding mid-question cannot answer; local prompts fall
       // back to a native dialog once, while remote update requests remain open for the initiating device.
       const fallBack = (): void => {
-        if (this.pending !== pending || pending.nativeOpen) return
+        if (this.pending !== pending || pending.nativeOpen || pending.saving) return
         detachPageListeners()
         if (remoteInitiated) {
           this.dismissRendererPrompt(pending)
@@ -1358,6 +1423,7 @@ export class QuitFlow {
         updateRequestId: options.updateRequestId ?? null,
         acknowledged: false,
         nativeOpen: false,
+        saveUpdate: options.saveUpdate,
         acknowledge: () => {
           if (this.pending !== pending || pending.nativeOpen) return
           pending.acknowledged = true
@@ -1367,6 +1433,9 @@ export class QuitFlow {
         resolve: (resolution) => {
           if (this.pending !== pending) return
           this.pending = null
+          if (pending.saving) {
+            for (const save of this.fileSaves.values()) save.finish(false)
+          }
           detachPageListeners()
           resolve(resolution)
         },
