@@ -8,6 +8,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
@@ -44,6 +45,73 @@ class RemoteDesktopScreenTouchTest {
     @Test fun compactPhone() = clickPicture(320, 568, true, 28f)
     @Test fun splitScreen() = clickPicture(360, 400, false, 22f)
     @Test fun tabletWindow() = clickPicture(800, 820, true, 32f)
+
+    @Test
+    fun twoTapsOnControlsOnlyOpenAndCloseThePanel() = withDesktop(874, 402, true, 1728, 1117) {
+        val reading = YuyuStrings.tf("%@ ms", "24")
+        val controls = YuyuStrings.t("Controls (remote desktop)")
+        val center = scene.assertButtonOnScreen(controls).boundsInRoot.center
+        assertEquals(836f, center.x, 1f)
+        assertEquals(104.5f, center.y, 1f)
+        val label = scene.assertButtonOnScreen(reading).boundsInRoot
+        tap(center)
+        assertTrue(panelOpen())
+        assertTrue(scene.textNodes().none { (node, text) ->
+            text.layoutInput.text.text == reading && node.boundsInRoot.overlaps(label)
+        })
+        tap(center)
+        assertFalse(panelOpen())
+        assertFalse(scene.allNodes().any {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(YuyuStrings.t("Hide keyboard")) == true
+        })
+        assertEquals(center, scene.assertButtonOnScreen(controls).boundsInRoot.center)
+        assertTrue(inputs().isEmpty())
+    }
+
+    @Test
+    fun openPanelKeepsToolbarUntilDismissalOrResize() {
+        fun window(width: Float, height: Float, reading: Float) = RemoteDesktopLayoutInput(
+            width, height, computeLetterboxRect(width, height, 1728, 1117).bounds,
+            insetBottom = 14f, latencyHeight = reading, showShortcuts = true,
+        )
+        val screen = mutableStateOf(window(874f, 402f, 48f))
+        val open = mutableStateOf(false)
+        lateinit var layout: RemoteDesktopLayout
+        LargeTextAndNarrowLayoutTest().withScene(874, 402, 1f, content = {
+            val input = if (open.value) screen.value.copy(showShortcuts = false, latencyHeight = 0f) else screen.value
+            layout = rememberRemoteDesktopLayout(input, open.value)
+        }) {
+            for ((height, reading) in listOf(402f to 48f, 402f to 88f, 402f to 0f, 320f to 88f)) {
+                screen.value = window(874f, height, reading)
+                settle()
+                val before = layout
+                val controls = before.targets.getValue(RemoteDesktopControl.CONTROLS)
+                if (height == 320f) assertTrue(checkNotNull(before.latency).left < before.picture.left)
+                open.value = true
+                settle()
+                assertEquals(before.toolbar, layout.toolbar)
+                assertTrue(layout.targets.getValue(RemoteDesktopControl.CONTROLS).contains(controls.center))
+                assertFalse(layout.targets.getValue(RemoteDesktopControl.KEYBOARD).contains(controls.center))
+                assertTrue(layout.latency == null && layout.shortcuts == null)
+                open.value = false
+                screen.value = window(874f, 402f, 0f)
+                settle()
+                assertEquals(0f, layout.toolbar.top, 0f)
+            }
+            screen.value = window(874f, 402f, 48f)
+            settle()
+            open.value = true
+            settle()
+            screen.value = window(820f, 402f, 48f)
+            settle()
+            assertEquals(820f, layout.toolbar.right, 0f)
+            assertEquals(0f, layout.toolbar.top, 0f)
+            screen.value = window(402f, 874f, 0f)
+            settle()
+            assertFalse(layout.sideways)
+            assertEquals(796f, layout.toolbar.top, 0f)
+        }
+    }
 
     @Test
     fun anUnobstructedReadingStillOpensControls() = withDesktop(402, 874, true, 1920, 1080) {

@@ -490,7 +490,7 @@ fun RemoteDesktopScreen(
             fontScale = fontScale,
             latencyHeight = latencyHeight,
         )
-        val layout = remember(placement) { remoteDesktopLayout(placement) }
+        val layout = rememberRemoteDesktopLayout(placement, panelOpen)
         val fittedRect = with(density) {
             VideoCanvasRect(
                 left = layout.picture.left.dp.toPx(),
@@ -1066,6 +1066,16 @@ private fun RemoteDesktopChrome(content: @Composable () -> Unit) {
     ) {
         YuyuProtectedSurface(content)
     }
+}
+
+/** Keep a second tap on Controls when opening the panel hides the shortcut column and latency. */
+@Composable
+internal fun rememberRemoteDesktopLayout(input: RemoteDesktopLayoutInput, panelOpen: Boolean): RemoteDesktopLayout {
+    var lastToolbar by remember(input.width, input.height, input.tablet) { mutableStateOf<Rect?>(null) }
+    val pinned = if (panelOpen && input.width > input.height) lastToolbar else null
+    val layout = remember(input, pinned) { remoteDesktopLayout(input, pinned) }
+    SideEffect { lastToolbar = layout.toolbar }
+    return layout
 }
 
 /** Measure the padded label, but leave it unplaced and out of hit testing when it would intercept a tap. */

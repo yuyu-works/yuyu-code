@@ -175,9 +175,9 @@ private const val MOUSE_KEYS_WIDTH =
  * the toolbar by moving into the opposite bar. On a tablet or with shortcuts visible, the picture
  * can also move or get smaller to avoid the mouse keys.
  */
-internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktopLayout {
+internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, pinnedToolbar: Rect? = null): RemoteDesktopLayout {
     val sideways = input.width > input.height && !input.tablet
-    var toolbar = if (sideways) sideToolbar(input) else bottomToolbar(input)
+    var toolbar = pinnedToolbar ?: if (sideways) sideToolbar(input) else bottomToolbar(input)
     val clear = if (sideways) {
         Rect(input.insetLeft, input.insetTop, toolbar.left, input.height)
     } else {
@@ -260,7 +260,7 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
         picture = picture,
         toolbar = toolbar,
         strip = if (sideways) {
-            Rect(toolbar.left, if (aboveToolbar) toolbar.top else 0f, input.width, input.height)
+            Rect(toolbar.left, if (toolbar.top > input.insetTop) toolbar.top else 0f, input.width, input.height)
         } else {
             Rect(0f, toolbar.top, input.width, input.height)
         },
