@@ -423,6 +423,30 @@ private final class RemoteDesktopStubChannel: HostChannel {
     }
   }
 
+  @Test(arguments: [RemoteDesktopNoticeCode.screenLocked, .uipiBlocked], [true, false])
+  func soundWarningOnlyRevealsNoticesStillInEffect(_ code: RemoteDesktopNoticeCode, cleared: Bool) {
+    struct Message: Identifiable {
+      let id = UUID()
+      let code: RemoteDesktopNoticeCode
+    }
+    var notices = RemoteDesktopNotices<Message>()
+    let warning = Message(code: code)
+    notices.current = warning
+    let sound = Message(code: .unknown)
+    notices.brief = sound
+    #expect(notices.visible?.id == sound.id)
+    if cleared {
+      let end: RemoteDesktopNoticeCode = code == .screenLocked ? .screenUnlocked : .uipiCleared
+      if end.effect(on: notices.current?.code, message: "") == .clear { notices.current = nil }
+    }
+    notices.dismiss(sound.id)
+    #expect(notices.visible?.id == (cleared ? nil : warning.id))
+    let next = Message(code: .permissionLost)
+    notices.current = next
+    notices.dismiss(sound.id)
+    #expect(notices.visible?.id == next.id)
+  }
+
   @Test func blankUnknownNoticeDoesNotReplaceCaptureFailure() throws {
     let known = try #require(RemoteDesktopNoticeCode(rawValue: "capture_failed"))
     let wire = try #require(RemoteDesktopHostToViewerControl(json: [

@@ -802,6 +802,22 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   public var staysAfterEnd: Bool { self == .permissionLost }
 }
 
+/// A brief message can expire while the condition underneath changes or ends.
+public struct RemoteDesktopNotices<Notice: Identifiable> {
+  public var current: Notice? {
+    didSet { if current != nil { brief = nil } }
+  }
+  public var brief: Notice?
+  public var visible: Notice? { brief ?? current }
+
+  public init() {}
+
+  public mutating func dismiss(_ id: Notice.ID) {
+    guard visible?.id == id else { return }
+    if brief != nil { brief = nil } else { current = nil }
+  }
+}
+
 /// Whether the pointer is drawn on this device rather than in the picture, as the user chose here
 /// for every computer.
 public enum RemoteDesktopPointerPreference {

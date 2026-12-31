@@ -152,7 +152,8 @@ final class RemoteDesktopStream {
   private(set) var localIdrPerMin: Int = 0
   private(set) var localDroppedFrames: Int = 0
   private(set) var connectionState: ConnectionState
-  private(set) var notice: Notice?
+  private var notices = RemoteDesktopNotices<Notice>()
+  var notice: Notice? { notices.visible }
   private(set) var privacy = RemoteDesktopPrivacy()
   private(set) var sound: RemoteDesktopAudioListener?
   @ObservationIgnored private let soundOwner = MediaAudioPlaybackOwner.remoteDesktop(UUID())
@@ -317,7 +318,7 @@ final class RemoteDesktopStream {
   }
 
   var pictureNotice: (card: RemoteDesktopNoticeCode?, banner: String?) {
-    displaySwitch.pictureNotice(notice?.code)
+    displaySwitch.pictureNotice(notices.current?.code)
   }
 
   var offersWakeRetry: Bool { displaySwitch.offersWakeRetry }
@@ -716,7 +717,7 @@ final class RemoteDesktopStream {
         self.mode = result.mode
         self.activeController = result.activeController
       } catch {
-        self.notice = Notice(
+        self.notices.current = Notice(
           code: .unknown,
           rawCode: "takeover_failed",
           message: error.localizedDescription,
@@ -792,7 +793,7 @@ final class RemoteDesktopStream {
         {
           self.pictureSize = CGSize(width: previous.width, height: previous.height)
         }
-        self.notice = Notice(
+        self.notices.current = Notice(
           code: .unknown, rawCode: "display_failed", message: error.localizedDescription, isOwn: true)
         self.requestKeyframeRecovery()
       }
@@ -857,13 +858,13 @@ final class RemoteDesktopStream {
 
   var canDismissNotice: Bool { notice.map { displaySwitch.canDismissNotice($0.code) } ?? false }
 
-  func dismissNotice() {
+  func dismissNotice(_ id: UUID) {
     guard canDismissNotice else { return }
-    notice = nil
+    notices.dismiss(id)
   }
 
   private func sayTextIsTooLong() {
-    notice = Notice(
+    notices.current = Notice(
       code: .unknown, rawCode: "clipboard_long",
       message: String(localized: "The text you copied is too long to carry over. The limit is a million characters."),
       isOwn: true)
@@ -908,23 +909,22 @@ final class RemoteDesktopStream {
 
   /// Shows what the host says, or takes away what is over.
   private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String) {
-    switch code.effect(on: notice?.code, message: message) {
-    case .show: notice = Notice(code: code, rawCode: rawCode, message: message)
+    switch code.effect(on: notices.current?.code, message: message) {
+    case .show: notices.current = Notice(code: code, rawCode: rawCode, message: message)
     case .showBriefly:
       if notice?.isOwn == true { return }
       showBriefly(Notice(code: code, rawCode: rawCode, message: message))
-    case .clear: notice = nil
+    case .clear: notices.current = nil
     case .keep: break
     }
   }
 
   private func showBriefly(_ brief: Notice) {
-    notice = brief
+    notices.brief = brief
     briefNoticeTask?.cancel()
     briefNoticeTask = Task { [weak self] in
       try? await Task.sleep(for: RemoteDesktopNoticeCode.unknownStays)
-      guard !Task.isCancelled, let self, self.notice?.id == brief.id else { return }
-      self.notice = nil
+      if !Task.isCancelled { self?.notices.dismiss(brief.id) }
     }
   }
 
@@ -1337,7 +1337,7 @@ final class RemoteDesktopStream {
     guard let currentNode, !currentNode.sameRoute(as: target) else {
       app.setPreferredRelay(choice)
       if routeKind == .lanDirect || routeKind == .direct || routeKind == .p2p {
-        notice = Notice(
+        notices.current = Notice(
           code: .unknown, rawCode: "direct",
           message: RemoteDesktopText.string("Connected directly. No node is needed."), isOwn: true)
       }
@@ -1354,7 +1354,7 @@ final class RemoteDesktopStream {
   /// Keep watching the old route until the user agrees. Only a picture commits the new preference.
   private func switchNode(to target: RDNode, preference: RelayPreference?) {
     guard nodeSwitchTask == nil, nodeChange == nil, started, sceneActive, !isAskingHost else { return }
-    if notice?.isReturnFailure == true { notice = nil }
+    if notices.current?.isReturnFailure == true { notices.current = nil }
     guard terms == currentTerms, let app = host.app, let remote = host.remote,
       availableNodes.contains(where: { $0.sameRoute(as: target) }),
       phase.isEnded || binarySession != nil,
@@ -1385,7 +1385,7 @@ final class RemoteDesktopStream {
   }
 
   private func switchFailed(timedOut: Bool = false) {
-    notice = Notice(
+    notices.current = Notice(
       code: .unknown, rawCode: timedOut ? "approval_timeout" : "node_unavailable",
       message: timedOut
         ? RemoteDesktopText.string("Relay node approval timed out")
@@ -1475,7 +1475,7 @@ final class RemoteDesktopStream {
       hasRenderedFrame = false
       usingJpegFallback = false
       fallbackImage = nil
-      notice = nil
+      notices = .init()
       agentOperator = nil
       resetCursorForDisplayChange()
     }
@@ -1679,7 +1679,7 @@ final class RemoteDesktopStream {
     case .notice(let code, let rawCode, let message, _):
       let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
-      switch code.effect(on: notice?.code, message: message) {
+      switch code.effect(on: notices.current?.code, message: message) {
       case .clear:
         take(code, rawCode, message)
       case .show, .showBriefly:
@@ -2174,7 +2174,7 @@ final class RemoteDesktopStream {
 
   /// The first picture of a stream takes the place of what was on screen.
   private func pictureCame() {
-    if notice?.code.endsWithPicture == true { notice = nil }
+    if notices.current?.code.endsWithPicture == true { notices.current = nil }
     guard displaySwitch.needsPicture else { return }
     let first = !displaySwitch.gotPicture
     let fit = displaySwitch.fitGeneration
@@ -2533,8 +2533,8 @@ final class RemoteDesktopStream {
 
   private func applyDisplaysUpdate(_ update: RemoteDesktopDisplaySwitch.Change, readyViewer: String? = nil) {
     if let readyViewer {
-      if RemoteDesktopNoticeCode.viewerReady(readyViewer, previous: viewerId, showing: notice?.code,
-        repeated: &repeatedNotices) == .clear { notice = nil }
+      if RemoteDesktopNoticeCode.viewerReady(readyViewer, previous: viewerId, showing: notices.current?.code,
+        repeated: &repeatedNotices) == .clear { notices.current = nil }
       viewerId = readyViewer
     }
     // Correcting a restored display already clears input and the old picture in selectDisplay.
@@ -2549,7 +2549,7 @@ final class RemoteDesktopStream {
       flushBinaryReceiveAcks()
     }
     if update.recovered {
-      if RemoteDesktopNoticeCode.displayReady.effect(on: notice?.code, message: "") == .clear { notice = nil }
+      if RemoteDesktopNoticeCode.displayReady.effect(on: notices.current?.code, message: "") == .clear { notices.current = nil }
       recovery.reset()
     }
     if let active = activeDisplay, active.width > 0, active.height > 0 {

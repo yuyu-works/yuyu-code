@@ -387,7 +387,7 @@ struct RemoteDesktopView: View {
       {
         notice(
           Text(verbatim: text), icon: .alert, tint: Self.warning,
-          onDismiss: stream.canDismissNotice ? { stream.dismissNotice() } : nil
+          onDismiss: stream.canDismissNotice ? { stream.dismissNotice(sent.id) } : nil
         )
         .transition(.move(edge: .top).combined(with: .opacity))
       }
