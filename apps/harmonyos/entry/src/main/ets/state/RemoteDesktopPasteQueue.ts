@@ -10,8 +10,8 @@ const MAX_DELTA = 10_000;
 interface WaitingPaste {
   kind: 'paste';
   platform: string;
-  held: Promise<DesktopPaste | undefined>;
-  image: () => boolean;
+  held: Promise<DesktopPaste | undefined> | DesktopPaste | undefined;
+  order: number;
   target: number;
   revision: number;
 }
@@ -34,16 +34,14 @@ export class RemoteDesktopPasteQueue {
   }
 
   paste(platform: string, share: boolean, read: DesktopPasteReader, failed: () => void,
-    target = 0, revision = 0): void {
+    order: number, target: number, revision: number): void {
     if (this.room() < 1) return;
     // Every gesture has its own short-lived system grant, even for the same copy.
-    let image = false;
     const held = new Promise<DesktopPaste | undefined>(resolve => {
       const cancel = (): void => finish(undefined);
       const finish = (data?: DesktopPaste, failure = false): void => {
         if (!this.reads.delete(cancel)) return;
         clearTimeout(timer);
-        image = share && !!data?.shareable && !data.text && !!data.image;
         resolve(data && !share ? { text: data.text, shareable: false } : data);
         if (failure) failed();
       };
@@ -56,11 +54,9 @@ export class RemoteDesktopPasteQueue {
         fail();
       }
     });
-    this.waiting.push({ kind: 'paste', platform, held, target, revision, image: () => image });
-  }
-
-  get hasImage(): boolean {
-    return this.waiting.some(item => item.kind === 'paste' && item.image());
+    const item: WaitingPaste = { kind: 'paste', platform, held, order, target, revision };
+    void held.then(data => { item.held = data; });
+    this.waiting.push(item);
   }
 
   input(value: RemoteDesktopInputEvent): void {

@@ -609,16 +609,22 @@ test('switching, replacing, losing or sleeping the screen disarms a pending imag
   }
 });
 
-test('a repeated paste never holds a click, key or text behind the last image fragment', async t => {
+test('input waits for the second read and precedes the last image fragment', async t => {
   clock(t);
   for (const event of [click, key, typing]) {
     const f = await desktop(t);
     await f.paste();
     const [frame] = f.frames(OFFER);
     let reads = 0;
-    f.viewer.paste('darwin', () => { reads++; return new Promise(() => {}); });
+    const second = Promise.withResolvers();
+    f.viewer.paste('darwin', () => { reads++; return second.promise; });
     f.viewer.input(event);
     await f.write(clipFrame(WANT, frame.id));
+    assert.deepEqual(f.messages('input'), []);
+    second.resolve(local());
+    await setImmediate();
+    assert.deepEqual(f.messages('input').map(m => m.event), [event]);
+    assert.deepEqual(f.frames(CONTENT), []);
     await tick(t, 350);
     const [input] = f.messages('input');
     const [last] = f.frames(CONTENT);
@@ -1091,7 +1097,7 @@ function focusActions(f, getData) {
       assert.equal(hardware(2038, KeyType.Down, 1), true);
       hardware(2038, KeyType.Up, 1);
     },
-    key: down => hardware(2017, down ? KeyType.Down : KeyType.Up),
+    key: (down, code = 2017) => hardware(code, down ? KeyType.Down : KeyType.Up),
     mouse: action => controls.onMouse[0]({ action: 'MouseAction.' + action, x: 160, y: 120, button: 'MouseButton.Left' }),
     inactive() {
       stage.inactive = true;
@@ -1389,3 +1395,141 @@ test('a later image read can replace an earlier offer but cannot revive a cancel
     assert.equal(f.frames(CANCEL).length, first === 'offered' ? 1 : 0);
   }
 });
+
+for (const mode of ['keys', 'text', 'leave', 'blur', 'revoked', 'alternate', 'both pending', 'second first']) {
+  test('two pending paste reads keep A, B and a click in order with ' + mode, async t => {
+    clock(t);
+    const f = await desktop(t, { change: 7, pluginVersion: '1.2.0' });
+    const a = Promise.withResolvers(), b = Promise.withResolvers();
+    let reads = 0;
+    const ui = focusActions(f, async () => {
+      if (++reads === 1) return a.promise;
+      return mode === 'alternate' ? copyData('', [() => b.promise]) : b.promise;
+    });
+    const keys = mode !== 'text';
+    const type = (code, down) => {
+      if (keys) ui.key(down, code === 'A' ? 2017 : 2018);
+      else if (down) f.viewer.input({ kind: 'text', text: code });
+    };
+    ui.shortcut();
+    await tick(t, 85);
+    ui.shortcut();
+    assert.equal(reads, 2);
+    await setImmediate();
+    await tick(t, 25);
+    type('A', true);
+    await tick(t, 25);
+    type('A', false);
+    if (mode === 'leave') ui.mouse('LEAVE_WINDOW');
+    if (mode === 'blur') ui.blur();
+    await tick(t, 15);
+    if (mode === 'second first') b.resolve(copyData(''));
+    else if (mode !== 'both pending') a.resolve(copyData(''));
+    await tick(t, 30);
+    type('B', true);
+    await tick(t, 30);
+    type('B', false);
+    ui.mouse('Press');
+    ui.mouse('Release');
+    await tick(t, 30);
+    const events = () => f.messages('input').map(m => m.event).filter(e => e.kind !== 'mouseMove')
+      .map(e => e.text ?? (e.code ?? e.button) + '-' + e.action);
+    const early = events();
+    if (mode === 'revoked') await f.send({ type: 'mode.changed', mode: 'view' });
+    if (mode === 'alternate') await tick(t, 145);
+    a.resolve(copyData(''));
+    b.resolve(mode === 'alternate' ? '' : copyData(''));
+    await setImmediate();
+    const letters = keys ? ['KeyA-down', 'KeyA-up', 'KeyB-down', 'KeyB-up'] : ['A', 'B'];
+    assert.deepEqual(events(), mode === 'revoked' ? [] : [...letters, 'left-down', 'left-up']);
+    assert.deepEqual(early, []);
+    assert.ok(f.frames(OFFER).every(frame => !frame.paste));
+  });
+}
+
+for (const entry of ['panel', 'keyboard', 'denied']) {
+  for (const phase of ['fast', 'slow', 'after']) {
+    test('only a gesture after the image receipt repeats the paste via ' + entry + ' (' + phase + ')', async t => {
+      clock(t);
+      for (const status of ['pasted', 'stored']) {
+        const f = await desktop(t, { change: 4 });
+        f.change = 7;
+        const second = Promise.withResolvers();
+        let reads = 0;
+        const ui = focusActions(f, async () => ++reads === 1 ? copyData('') : second.promise);
+        const repeat = entry === 'panel' ? ui.tap : ui.shortcut;
+        const finish = () => entry === 'denied' ? second.reject(Error('denied')) : second.resolve(copyData(''));
+        ui.tap();
+        await tick(t, 100);
+        const [frame] = f.frames(OFFER);
+        if (phase !== 'after') repeat();
+        await tick(t, 20);
+        await f.write(clipFrame(WANT, frame.id));
+        if (phase === 'fast') finish();
+        await tick(t, 310);
+        assert.deepEqual(f.frames(CONTENT).map(m => m.data), [png]);
+        await f.receipt(frame.id, status);
+        if (phase === 'after') repeat();
+        await tick(t, 30);
+        if (phase !== 'fast') finish();
+        await setImmediate();
+        assert.equal(reads, 2);
+        assert.equal(f.frames(OFFER).length, 1);
+        assert.deepEqual(f.messages('input').map(m => m.event), phase === 'after' ?
+          [{ kind: 'key', action: 'press', code: 'KeyV', modifiers: ['meta'] }] : [], status);
+        assert.deepEqual(f.notices, status === 'stored' ? ['stored'] : []);
+        f.viewer.close('paused');
+      }
+    });
+  }
+}
+
+for (const wait of ['board', 'alternate']) {
+  test('an image delivered before the next ' + wait + ' read finishes stays pasted', async t => {
+    clock(t);
+    const f = await desktop(t, { change: 7 });
+    const first = Promise.withResolvers(), last = Promise.withResolvers();
+    const large = largerPng();
+    const ui = focusActions(f, async () => {
+      if (f.change === 7) return first.promise;
+      if (f.change === 8) return copyData('');
+      if (f.change === 10) return copyData('last');
+      if (wait === 'board') await last.promise;
+      return { ...copyData('', wait === 'board' ? [] : [() => last.promise]), bytes: large };
+    });
+    const receive = async (index, bytes) => {
+      const frame = f.frames(OFFER)[index];
+      assert.equal(frame.paste, true);
+      await f.write(clipFrame(WANT, frame.id));
+      for (let n = 0; n < 3; n++) await tick(t, 5);
+      const parts = f.frames(CONTENT).filter(m => m.id === frame.id);
+      assert.deepEqual(Buffer.concat(parts.map(m => m.data)), Buffer.from(bytes));
+      await f.receipt(frame.id);
+    };
+    ui.tap();
+    await tick(t, 800);
+    f.change = 8;
+    ui.tap();
+    await tick(t, 600);
+    f.change = 9;
+    ui.tap();
+    await setImmediate();
+    await tick(t, 180);
+    first.resolve(copyData('first'));
+    await setImmediate();
+    assert.deepEqual(f.messages('clipboard').map(m => m.text), ['first']);
+    await receive(0, png);
+    assert.equal(f.frames(OFFER).length, 1);
+    if (wait === 'board') last.resolve();
+    await tick(t, 105);
+    await receive(1, large);
+    f.change = 10;
+    ui.tap();
+    await setImmediate();
+    const order = f.log.filter(m => m.type === 'clipboard' || m.kind === OFFER).map(m => m.text ?? m.value);
+    assert.deepEqual(order, ['first', png.length, large.length, 'last']);
+    assert.deepEqual(f.frames(CANCEL), []);
+    assert.equal(f.frames(OFFER).length, 2);
+    last.resolve('');
+  });
+}

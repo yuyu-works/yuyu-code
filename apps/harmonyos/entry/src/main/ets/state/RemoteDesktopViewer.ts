@@ -1243,7 +1243,7 @@ export class RemoteDesktopViewer {
     // An unlock during the system read must not put a login paste on the computer's clipboard.
     const share = this.canShareClipboard();
     queue.paste(platform, share, read, () => this.output.clipboardNotice('readFailed'),
-      this.images.target, this.state.imageWritable ? this.images.revision : -1);
+      this.images.nextOrder(), this.images.target, this.state.imageWritable ? this.images.revision : -1);
     if (this.pasting) return;
     this.pasting = queue;
     this.send(this.drainPaste(queue));
@@ -1260,22 +1260,21 @@ export class RemoteDesktopViewer {
           if (current()) await this.writeInput(next);
           continue;
         }
-        const data = await next.held;
+        const data = next.held instanceof Promise ? await next.held : next.held;
         if (!data || !live()) continue;
-        if (!data.text && data.image && data.shareable) {
-          if (queue.hasImage) continue;
-          if (this.supportsImages && (next.revision < 0 || !this.images.enabled)) {
-            this.output.clipboardNotice('imageFailed');
-            continue;
+        const image = !data.text && data.shareable ? data.image : undefined;
+        if (image && this.supportsImages && (next.revision < 0 || !this.images.enabled)) {
+          this.output.clipboardNotice('imageFailed');
+        } else if (image || data.keyboardDenied) {
+          const change = image ? data.change : this.output.clipboardChange?.();
+          const action = this.images.pasteAction(change, next.order);
+          if (action === 'merge') continue;
+          if (action === 'new' && image) this.images.paste(change, image, next.target, next.revision);
+          else if (current() && next.target === this.images.target) {
+            if (action === 'shortcut' || (change !== undefined && change === this.remoteCopy)) {
+              await this.writeInput(toolbarMacro(next.platform, 'KeyV'));
+            } else this.output.clipboardNotice('pasteButton');
           }
-          this.images.paste(data.change, data.image, next.target, next.revision,
-            () => this.send(this.writeInput(toolbarMacro(next.platform, 'KeyV'))));
-        } else if (current() && data.keyboardDenied) {
-          if (next.target !== this.images.target) continue;
-          const change = this.output.clipboardChange?.();
-          if (change !== undefined && (change === this.remoteCopy || this.images.shared(change))) {
-            await this.writeInput(toolbarMacro(next.platform, 'KeyV'));
-          } else this.output.clipboardNotice('pasteButton');
         } else if (current() && (!this.supportsImages || this.images.focused(next.target))) {
           await this.sendPaste(next.platform, data, current);
         }
@@ -1342,8 +1341,7 @@ export class RemoteDesktopViewer {
       if (!releaseOnly) this.pasting?.input(event);
       return;
     }
-    // A repeat read of an in-flight image must not hold a click behind its last fragment.
-    if (this.pasting && !this.images.sendingCurrentCopy) this.pasting.input(event);
+    if (this.pasting) this.pasting.input(event);
     else this.send(this.writeInput(event));
   }
 

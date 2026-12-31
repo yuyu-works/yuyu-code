@@ -78,6 +78,8 @@ export class DesktopClipboardImage implements DesktopClipSink {
   private link?: ClipTransfer;
   private both?: number;
   private offeredChange?: number;
+  private sequence = 0;
+  private receipt = 0;
   private generation = 0;
   private retiredBefore = 0;
   private blurredAt = 0;
@@ -107,10 +109,14 @@ export class DesktopClipboardImage implements DesktopClipSink {
   get target(): number { return this.focus; }
   get revision(): number { return this.generation; }
 
-  shared(change: number): boolean { return !!change && change === this.both; }
+  nextOrder(): number { return ++this.sequence; }
 
-  get sendingCurrentCopy(): boolean {
-    return this.offeredChange !== undefined && this.destination.change?.() === this.offeredChange;
+  // Only gestures started after the receipt can repeat the paste.
+  pasteAction(change: number | undefined, order: number): 'new' | 'merge' | 'shortcut' {
+    if (change === undefined) return 'new';
+    if (change === this.offeredChange) return 'merge';
+    if (change !== this.both) return 'new';
+    return order > this.receipt ? 'shortcut' : 'merge';
   }
 
   // Input queued behind a text paste must not invalidate that text. A blur does.
@@ -169,6 +175,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
     if (typeof message.id !== 'number' || !this.link?.receipt(message.id)) return;
     if (status === 'large') { this.large(); return; }
     this.both = change;
+    this.receipt = this.nextOrder();
     if (status === 'stored') this.destination.notice('stored');
   }
 
@@ -198,15 +205,9 @@ export class DesktopClipboardImage implements DesktopClipSink {
   }
 
   // Do not hold input behind a photo conversion or behind the remote receipt.
-  paste(change: number | undefined, read: DesktopImageRead, target: number, revision: number,
-    shortcut: () => void): void {
+  paste(change: number | undefined, read: DesktopImageRead, target: number, revision: number): void {
     const link = this.link;
     if (!link || !this.active() || revision < this.retiredBefore) return;
-    if (change !== undefined && change === this.offeredChange) return;
-    if (change && change === this.both) {
-      if (target === this.focus) shortcut();
-      return;
-    }
     this.reset('current');
     this.destination.invalidateText();
     const id = this.generation;
@@ -219,6 +220,8 @@ export class DesktopClipboardImage implements DesktopClipSink {
       this.destination.notice('imageFailed');
     };
     void this.process(async (): Promise<void> => {
+      // Let other ready gestures dequeue and supersede this copy before decoding.
+      await Promise.resolve();
       if (!current()) return;
       const image = await read(current);
       if (!current()) return;

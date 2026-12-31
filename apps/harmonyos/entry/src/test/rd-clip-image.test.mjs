@@ -311,7 +311,7 @@ test('cancel and repaste keep only the newest photo until native processing rele
       images.paste(i, current => {
         reads.push([i, f.releases.filter(r => r === 'pixels').length]);
         return f.read({ address: uri }, current);
-      }, images.target, images.revision, () => {});
+      }, images.target, images.revision);
       await setImmediate();
     }
     const started = reads.slice();
