@@ -248,6 +248,16 @@ const TEXT = [
   ['role (change)', '角色'],
   ['executor (change)', '执行者'],
   ['details (change)', '其他设置'],
+
+  // Routine waiting reasons
+  ['Waiting for limit', '等待套餐额度'],
+  ['Waiting for last run', '等待上次运行结束'],
+  ['Waiting for its Bot', '等待 Bot 名额'],
+  ['Runs once after %@.', '%@ 额度恢复后补跑一次。'],
+  ['Runs once when the plan has room again.', '额度恢复后补跑一次。'],
+  ['Runs once when the run before it ends.', '上次运行结束后补跑一次。'],
+  ['Runs once when its Bot has a free slot.', '它的 Bot 有空闲名额后补跑一次。'],
+  ["Runs once when its Bot's daily limit starts over.", '它的 Bot 每日上限重新计算后补跑一次。'],
 ]
 
 /** Each key with its English and its Chinese. */

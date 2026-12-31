@@ -260,11 +260,13 @@ internal fun Routine.toRoutineListItem(host: String, since: Long?, asks: List<Ro
     host = host,
     id = id,
     name = name,
-    state = when (state) {
-        Routine.State.Off -> RoutineListItem.State.OFF
-        Routine.State.Done -> RoutineListItem.State.DONE
-        Routine.State.Paused -> RoutineListItem.State.PAUSED
-        else -> if (enabled) RoutineListItem.State.ON else RoutineListItem.State.OFF
+    state = when {
+        owedWait != null -> RoutineListItem.State.OWED
+        state == Routine.State.Off -> RoutineListItem.State.OFF
+        state == Routine.State.Done -> RoutineListItem.State.DONE
+        state == Routine.State.Paused -> RoutineListItem.State.PAUSED
+        enabled -> RoutineListItem.State.ON
+        else -> RoutineListItem.State.OFF
     },
     active = activeRun?.status?.takeIf { it.isActive },
     last = lastRun?.status,
@@ -878,6 +880,12 @@ private fun StandardRow(
     }
 }
 
+internal fun routineOwedListLine(routine: Routine, zh: Boolean): String = when (routine.owedWait) {
+    Routine.Wait.OVERLAP -> YuyuStrings.t("Waiting for last run")
+    Routine.Wait.BOT_SLOTS, Routine.Wait.BOT_DAILY -> YuyuStrings.t("Waiting for its Bot")
+    Routine.Wait.PLAN_LIMIT, Routine.Wait.OTHER, null -> tr(zh, "Waiting for plan limits", "等待套餐额度")
+}
+
 @Composable
 private fun resultLine(entry: ListEntry, line: Line?, clock: ListClock): String {
     val zh = clock.zh
@@ -888,7 +896,7 @@ private fun resultLine(entry: ListEntry, line: Line?, clock: ListClock): String 
         Line.STARTING -> tr(zh, "Starting…", "正在启动…")
         Line.QUEUED -> tr(zh, "Queued", "排队等待中")
         Line.WAITING -> tr(zh, "Waiting for your reply", "等待你的回复")
-        Line.OWED -> tr(zh, "Waiting for plan limits", "等待套餐额度")
+        Line.OWED -> routineOwedListLine(routine, zh)
         Line.PAUSED -> {
             val used = routine.pause?.usedPercent?.roundToInt()
             if (used != null) tr(zh, "$used% used, paused", "额度用了 $used%，先停着")
