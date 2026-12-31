@@ -133,6 +133,7 @@ class RemoteDesktopVideoDecoderTest {
         val index: Int,
         val size: Int,
         val isKeyFrame: Boolean,
+        val presentationTimeUs: Long,
     )
 
     internal class FakeCodecInstance(
@@ -140,6 +141,7 @@ class RemoteDesktopVideoDecoderTest {
         slotCount: Int = 4,
         private val inputCapacity: Int = config.maxInputSize ?: 64 * 1024,
         private val onDequeueInputHook: (() -> Unit)? = null,
+        private val onReleaseOutputHook: (() -> Unit)? = null,
     ) : VideoCodecInstance {
         private val freeInputSlots = ArrayDeque<Int>().apply {
             for (i in 0 until slotCount) addLast(i)
@@ -197,11 +199,16 @@ class RemoteDesktopVideoDecoderTest {
                 freeInputSlots.addLast(index)
                 return
             }
-            queuedInputs.add(QueuedInput(index = index, size = size, isKeyFrame = isKeyFrame))
+            queuedInputs.add(QueuedInput(index, size, isKeyFrame, presentationTimeUs))
             freeInputSlots.addLast(index)
-            if (emitOutputOnQueue) {
-                pendingOutputs.addLast(VideoOutputPollResult.Buffer(VideoOutputFrame(index = 0, size = size)))
-            }
+            if (emitOutputOnQueue) outputFor(queuedInputs.lastIndex)
+        }
+
+        fun outputFor(input: Int) {
+            val queued = queuedInputs[input]
+            pendingOutputs.addLast(VideoOutputPollResult.Buffer(
+                VideoOutputFrame(queued.index, queued.size, queued.presentationTimeUs),
+            ))
         }
 
         override fun dequeueOutput(timeoutUs: Long): VideoOutputPollResult =
@@ -209,6 +216,7 @@ class RemoteDesktopVideoDecoderTest {
 
         override fun releaseOutputBuffer(index: Int, render: Boolean) {
             if (render) {
+                onReleaseOutputHook?.invoke()
                 renderedOutputCount.incrementAndGet()
             }
         }
@@ -285,9 +293,8 @@ class RemoteDesktopVideoDecoderTest {
         val renderedCount = AtomicInteger(0)
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = { renderedCount.incrementAndGet() },
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = { renderedCount.incrementAndGet() },
             onHardwareDecoderUnavailable = { unavailableCount.incrementAndGet() },
             onKeyframeNeeded = { keyframeRequests.incrementAndGet() },
             executor = InlineDecoderExecutor(),
@@ -358,9 +365,8 @@ class RemoteDesktopVideoDecoderTest {
         val keyframeRequests = AtomicInteger(0)
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             onKeyframeNeeded = { keyframeRequests.incrementAndGet() },
             executor = InlineDecoderExecutor(),
@@ -398,9 +404,8 @@ class RemoteDesktopVideoDecoderTest {
         var activeCodec: FakeCodecInstance? = null
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = { unavailableCount.incrementAndGet() },
             executor = InlineDecoderExecutor(),
             codecFactory = VideoCodecFactory { _, config ->
@@ -436,9 +441,8 @@ class RemoteDesktopVideoDecoderTest {
         val keyframeRequests = AtomicInteger(0)
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             onKeyframeNeeded = { keyframeRequests.incrementAndGet() },
             executor = InlineDecoderExecutor(),
@@ -481,9 +485,8 @@ class RemoteDesktopVideoDecoderTest {
         val keyframeRequests = AtomicInteger(0)
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             onKeyframeNeeded = { keyframeRequests.incrementAndGet() },
             executor = InlineDecoderExecutor(),
@@ -527,9 +530,8 @@ class RemoteDesktopVideoDecoderTest {
         val keyframeRequests = AtomicInteger(0)
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             onKeyframeNeeded = { keyframeRequests.incrementAndGet() },
             executor = InlineDecoderExecutor(),
@@ -561,9 +563,8 @@ class RemoteDesktopVideoDecoderTest {
         val keyframeRequests = AtomicInteger(0)
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             onKeyframeNeeded = { keyframeRequests.incrementAndGet() },
             executor = InlineDecoderExecutor(),
@@ -615,9 +616,8 @@ class RemoteDesktopVideoDecoderTest {
         val keyframeRequests = AtomicInteger(0)
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             onKeyframeNeeded = { keyframeRequests.incrementAndGet() },
             executor = InlineDecoderExecutor(),
@@ -658,9 +658,8 @@ class RemoteDesktopVideoDecoderTest {
         val keyframeRequests = AtomicInteger(0)
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             onKeyframeNeeded = { keyframeRequests.incrementAndGet() },
             executor = InlineDecoderExecutor(),
@@ -674,7 +673,7 @@ class RemoteDesktopVideoDecoderTest {
 
         // Input queue stays full (-1 on both initial and retry attempts), while one stale output buffer drains.
         fakeCodec.forceDequeueInputIndex = -1
-        fakeCodec.pendingOutputs.addLast(VideoOutputPollResult.Buffer(VideoOutputFrame(index = 0, size = 32)))
+        fakeCodec.pendingOutputs.addLast(VideoOutputPollResult.Buffer(VideoOutputFrame(index = 0, size = 32, presentationTimeUs = 1L)))
         var rendered = false
         decoder.submitFrame(
             makeFrame(RemoteDesktopFrameKind.KEY, seq = 2, data = buildAvccAccessUnit(64, nalHeader = 0x65)),
@@ -703,9 +702,8 @@ class RemoteDesktopVideoDecoderTest {
         lateinit var fakeCodec: FakeCodecInstance
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             executor = executor,
             codecFactory = VideoCodecFactory { _, config ->
@@ -767,9 +765,8 @@ class RemoteDesktopVideoDecoderTest {
         val firstDequeueTriggered = AtomicBoolean(false)
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             executor = executor,
             codecFactory = VideoCodecFactory { _, config ->
@@ -846,9 +843,8 @@ class RemoteDesktopVideoDecoderTest {
         lateinit var fakeCodec: FakeCodecInstance
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = {},
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = {},
             onHardwareDecoderUnavailable = {},
             executor = executor,
             codecFactory = VideoCodecFactory { _, config ->
@@ -909,15 +905,27 @@ class RemoteDesktopVideoDecoderTest {
 
     @Test
     fun `reset cancels queued frames and suppresses render callback for an in-flight stale frame`() {
+        resetDuringFrame(releasing = false)
+    }
+
+    @Test
+    fun `a reset during output release suppresses the old picture`() {
+        resetDuringFrame(releasing = true)
+    }
+
+    private fun resetDuringFrame(releasing: Boolean) {
         val executor = ThreadedDecoderExecutor()
         val firstFrameEntered = CountDownLatch(1)
         val allowFirstFrameToFinish = CountDownLatch(1)
         val renderedCallbacks = AtomicInteger(0)
+        val block: () -> Unit = {
+            firstFrameEntered.countDown()
+            allowFirstFrameToFinish.await(2_000L, TimeUnit.MILLISECONDS)
+        }
 
         val decoder = RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { _, _ -> },
-            onHardwareFrameRendered = { renderedCallbacks.incrementAndGet() },
-            onJpegFrameDecoded = { _, _, _ -> },
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = { renderedCallbacks.incrementAndGet() },
             onHardwareDecoderUnavailable = {},
             executor = executor,
             codecFactory = VideoCodecFactory { _, config ->
@@ -925,10 +933,8 @@ class RemoteDesktopVideoDecoderTest {
                     config = config,
                     slotCount = 4,
                     inputCapacity = 4_096,
-                    onDequeueInputHook = {
-                        firstFrameEntered.countDown()
-                        allowFirstFrameToFinish.await(2_000L, TimeUnit.MILLISECONDS)
-                    },
+                    onDequeueInputHook = if (releasing) null else block,
+                    onReleaseOutputHook = if (releasing) block else null,
                 )
             },
         )

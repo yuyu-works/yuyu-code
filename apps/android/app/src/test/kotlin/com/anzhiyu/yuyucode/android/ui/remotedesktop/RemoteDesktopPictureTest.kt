@@ -37,30 +37,6 @@ class RemoteDesktopPictureTest {
     private fun FakeBinarySession.inputs() =
         sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
 
-    private fun TestScope.packet(
-        session: FakeBinarySession,
-        kind: RemoteDesktopFrameKind,
-        seq: UInt,
-        display: Int = 0,
-        included: Boolean = false,
-    ) {
-        val payload = when (kind) {
-            RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
-            RemoteDesktopFrameKind.DELTA -> buildAvccAccessUnit(64, nalHeader = 0x41)
-            else -> buildAvccAccessUnit(64)
-        }
-        session.emit(RemoteDesktopBinaryInbound.Video(RemoteDesktopVideoPacket(
-            kind = kind, displayIndex = display, cursorIncluded = included, hardwareEncoded = true,
-            seq = seq, timestampUs = seq.toULong(), width = 1920, height = 1080, payload = payload,
-        )))
-        runCurrent()
-    }
-
-    private fun TestScope.render(session: FakeBinarySession, display: Int = 0, included: Boolean = false) {
-        packet(session, RemoteDesktopFrameKind.CONFIG, 1u, display, included)
-        packet(session, RemoteDesktopFrameKind.KEY, 2u, display, included)
-    }
-
     // ==================== Picture-Gated Control & Releases ====================
 
     @Test
@@ -104,7 +80,7 @@ class RemoteDesktopPictureTest {
 
             // First frame arrives after 2 seconds -> input unlocks immediately.
             advanceTimeBy(1L)
-            render(first)
+            renderVideo(first)
             assertTrue(h.controller.uiState.value.hasCurrentPicture)
             assertTrue(h.controller.uiState.value.canControl)
             h.controller.sendInput(RemoteDesktopInputEvent.Text("live"))
@@ -125,7 +101,7 @@ class RemoteDesktopPictureTest {
             runCurrent()
             assertEquals(emptyList<RemoteDesktopInputEvent>(), inputsOf(second))
 
-            render(second)
+            renderVideo(second)
             assertFalse(h.controller.uiState.value.reconnecting)
             assertTrue(h.controller.uiState.value.hasCurrentPicture)
             assertTrue(h.controller.uiState.value.canControl)
@@ -155,7 +131,7 @@ class RemoteDesktopPictureTest {
                 RemoteDesktopRouteKind.DIRECT,
                 ready = sampleSessionReady(session.viewerId).copy(displays = displays, activeDisplayIndex = 0),
             )
-            render(session, included = true)
+            renderVideo(session, included = true)
             assertTrue(h.controller.uiState.value.canControl)
 
             fun inputs() =
@@ -210,8 +186,10 @@ class RemoteDesktopPictureTest {
                 ),
             )
             runCurrent()
+            assertTrue(h.controller.uiState.value.cursorIncluded)
+            assertFalse(h.controller.uiState.value.canControl)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 12u, display = 1)
             assertFalse(h.controller.uiState.value.cursorIncluded)
-            render(session, display = 1)
             assertTrue(h.controller.uiState.value.canControl)
             h.controller.sendInput(RemoteDesktopInputEvent.Text("new-display"))
             assertEquals(listOf(RemoteDesktopInputEvent.Text("new-display")), inputs())
@@ -248,7 +226,7 @@ class RemoteDesktopPictureTest {
                 RemoteDesktopRouteKind.LAN_DIRECT,
                 ready = sampleSessionReady(first.viewerId).copy(displays = displays, activeDisplayIndex = 0),
             )
-            render(first)
+            renderVideo(first)
             fun inputsOf(session: FakeBinarySession) =
                 session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
 
@@ -294,7 +272,7 @@ class RemoteDesktopPictureTest {
             assertEquals(listOf(keyUp, mouseUp), inputsOf(first))
 
             // Hold again, then Asking (disconnect probe) -> releases go out immediately.
-            render(first, display = 1)
+            renderVideo(first, display = 1)
             h.controller.sendInput(keyDown)
             h.controller.sendInput(mouseDown)
             first.sentMessages.clear()
@@ -386,7 +364,7 @@ class RemoteDesktopPictureTest {
                         runCurrent()
                     }
                     fun picture(index: Int) {
-                        if (session != null) render(session, display = index)
+                        if (session != null) renderVideo(session, display = index)
                         else {
                             legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, index)
                             legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, index)
@@ -446,19 +424,19 @@ class RemoteDesktopPictureTest {
             val sessions = requireNotNull(h.transport).openedSessions
             val old = sessions.single()
             bringToLive(old, RemoteDesktopRouteKind.RD_RELAY)
-            render(old)
+            renderVideo(old)
             old.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.RD_RELAY))
             runCurrent()
             assertEquals(2, sessions.size)
             val direct = sessions.last()
             bringToLive(direct, RemoteDesktopRouteKind.LAN_DIRECT)
-            packet(direct, RemoteDesktopFrameKind.CONFIG, 1u)
+            sendVideoPacket(direct, RemoteDesktopFrameKind.CONFIG, 1u)
             assertTrue(h.controller.uiState.value.hasRenderedVideo)
             h.controller.sendInput(RemoteDesktopInputEvent.Text("stale"))
             advanceTimeBy(2_000)
             runCurrent()
             assertTrue(direct.inputs().isEmpty())
-            packet(direct, RemoteDesktopFrameKind.KEY, 2u)
+            sendVideoPacket(direct, RemoteDesktopFrameKind.KEY, 2u)
             val text = RemoteDesktopInputEvent.Text("live")
             h.controller.sendInput(text)
             assertEquals(listOf(text), direct.inputs())
@@ -536,7 +514,7 @@ class RemoteDesktopPictureTest {
             val session = sessions.single()
             bringToLive(session, RemoteDesktopRouteKind.DIRECT)
             notify(h, "no_active_display")
-            render(session)
+            renderVideo(session)
             assertNull(controller.uiState.value.noticeMessage)
             assertTrue(controller.uiState.value.canControl)
             controller.selectDisplay(1)
@@ -613,7 +591,7 @@ class RemoteDesktopPictureTest {
                 fun ready(session: FakeBinarySession) = sampleSessionReady(session.viewerId).copy(clipboard = true)
                 bringToLive(first, RemoteDesktopRouteKind.DIRECT, ready = ready(first))
                 if (stage != "first") {
-                    render(first)
+                    renderVideo(first)
                     assertTrue(controller.uiState.value.canControl)
                     if (stage == "switch") {
                         controller.selectDisplay(1)
@@ -655,7 +633,7 @@ class RemoteDesktopPictureTest {
                 runCurrent()
                 assertEquals(listOf(keyUp, mouseUp, wake), session.inputs(), stage)
                 assertTrue(session.sentMessages.none { it is RemoteDesktopViewerToHostControl.Clipboard })
-                render(session, display = state.activeDisplayIndex)
+                renderVideo(session, display = state.activeDisplayIndex)
                 assertNull(controller.uiState.value.noticeCode)
                 assertTrue(controller.uiState.value.canControl)
                 controller.sendInput(text)
@@ -668,9 +646,73 @@ class RemoteDesktopPictureTest {
         }
     }
 
+    private fun RemoteDesktopSessionUiState.drawsTrackpadPointer() = drawsPointer(
+        hasPicture = hasCurrentPicture && phase is RemoteDesktopSessionUiState.Phase.Live,
+        mode = RemoteDesktopTouchMode.TRACKPAD,
+        canControl = canControl,
+        mouseKeysShown = false,
+        hostShowsPointer = cursorVisible,
+        pointerInPicture = cursorIncluded,
+    )
+
+    @Test
+    fun `legacy packets change the pointer only on output and missing flags keep a pointer`() = runTest {
+        val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+        val h = createHarness(useBinaryTransport = false, channel = channel)
+        try {
+            h.controller.start()
+            runCurrent()
+            fun draws() = h.controller.uiState.value.drawsTrackpadPointer()
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
+            assertTrue(draws())
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 3, 0, included = true)
+            assertTrue(draws())
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, 4, 0, included = true)
+            assertFalse(draws())
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 5, 0)
+            assertFalse(draws())
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, 6, 0)
+            assertTrue(draws())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `output posted before a display reset cannot unlock the replacement on the main thread`() = runTest {
+        val posted = mutableListOf<() -> Unit>()
+        val h = createHarness(mainExecutor = { posted.add(it) })
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            fun deliver() {
+                assertTrue(posted.isNotEmpty())
+                val work = posted.toList()
+                posted.clear()
+                work.forEach { it() }
+            }
+            renderVideo(session, included = true)
+            h.controller.selectDisplay(1)
+            deliver()
+            assertFalse(h.controller.uiState.value.canControl)
+            renderVideo(session, display = 1)
+            deliver()
+            assertTrue(h.controller.uiState.value.canControl)
+            assertTrue(h.controller.uiState.value.drawsTrackpadPointer())
+        } finally {
+            h.tearDown()
+        }
+    }
+
     @Test
     fun `draws only one pointer across local cursor toggles display switches and reconnects`() = runTest {
-        val h = createHarness()
+        lateinit var codec: RemoteDesktopVideoDecoderTest.FakeCodecInstance
+        val h = createHarness(codecFactory = VideoCodecFactory { _, config ->
+            RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024).also { codec = it }
+        })
         try {
             h.controller.start()
             runCurrent()
@@ -686,94 +728,70 @@ class RemoteDesktopPictureTest {
                 RemoteDesktopRouteKind.DIRECT,
                 ready = sampleSessionReady(first.viewerId).copy(displays = displays, activeDisplayIndex = 0),
             )
-            fun overlayDrawn(): Boolean {
-                val s = h.controller.uiState.value
-                return drawsPointer(
-                    hasPicture = s.hasCurrentPicture && s.phase is RemoteDesktopSessionUiState.Phase.Live,
-                    mode = RemoteDesktopTouchMode.TRACKPAD,
-                    canControl = s.canControl,
-                    mouseKeysShown = false,
-                    hostShowsPointer = s.cursorVisible,
-                    pointerInPicture = s.cursorIncluded,
-                )
-            }
-            fun frame(session: FakeBinarySession, seq: UInt, displayIndex: Int, cursorIncluded: Boolean) {
-                session.emit(
-                    RemoteDesktopBinaryInbound.Video(
-                        RemoteDesktopVideoPacket(
-                            kind = RemoteDesktopFrameKind.CONFIG,
-                            displayIndex = displayIndex,
-                            cursorIncluded = cursorIncluded,
-                            hardwareEncoded = true,
-                            seq = seq,
-                            timestampUs = 0uL,
-                            width = 1920,
-                            height = 1080,
-                            payload = buildValidAvcC(),
-                        ),
-                    ),
-                )
+            fun overlayDrawn() = h.controller.uiState.value.drawsTrackpadPointer()
+            fun visible(value: Boolean) {
+                first.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(RemoteDesktopCursorState(0.5, 0.5, visible = value)),
+                ))
                 runCurrent()
             }
 
-            // Default local cursor on: host strips cursor from video -> overlay draws one pointer.
-            frame(first, seq = 1u, displayIndex = 0, cursorIncluded = false)
-            h.controller.pictureCame()
+            renderVideo(first)
             assertTrue(overlayDrawn())
-
-            // Toggle local cursor off and on repeatedly: overlay follows actual frame flag without doubling.
             h.controller.setLocalCursor(false)
             assertTrue(first.sentMessages.contains(RemoteDesktopViewerToHostControl.SessionSetLocalCursor(false)))
-            frame(first, seq = 2u, displayIndex = 0, cursorIncluded = true)
-            assertFalse(overlayDrawn())
-
-            // When the host hides its own cursor (e.g. while typing), trackpad mode still draws one.
-            first.emit(
-                RemoteDesktopBinaryInbound.Control(
-                    RemoteDesktopHostToViewerControl.CursorState(RemoteDesktopCursorState(0.5, 0.5, visible = false)),
-                ),
-            )
-            runCurrent()
+            sendVideoPacket(first, RemoteDesktopFrameKind.CONFIG, 3u, included = true)
             assertTrue(overlayDrawn())
+            sendVideoPacket(first, RemoteDesktopFrameKind.DELTA, 4u, included = true)
+            assertTrue(overlayDrawn())
+            assertTrue(codec.queuedInputs.isEmpty())
 
-            first.emit(
-                RemoteDesktopBinaryInbound.Control(
-                    RemoteDesktopHostToViewerControl.CursorState(RemoteDesktopCursorState(0.5, 0.5, visible = true)),
-                ),
-            )
-            runCurrent()
+            // The keyframe may emerge while decoding a different packet. Only its own flag applies.
+            codec.emitOutputOnQueue = false
+            sendVideoPacket(first, RemoteDesktopFrameKind.KEY, 5u, included = true)
+            assertTrue(overlayDrawn())
+            visible(false)
+            assertTrue(overlayDrawn())
+            visible(true)
+            assertTrue(overlayDrawn())
+            codec.outputFor(0)
+            sendVideoPacket(first, RemoteDesktopFrameKind.DELTA, 6u, included = false)
+            assertFalse(overlayDrawn())
+            visible(false)
+            assertTrue(overlayDrawn())
+            visible(true)
             assertFalse(overlayDrawn())
 
             h.controller.setLocalCursor(true)
-            frame(first, seq = 3u, displayIndex = 0, cursorIncluded = false)
+            sendVideoPacket(first, RemoteDesktopFrameKind.DELTA, 7u, included = false)
+            assertFalse(overlayDrawn())
+            codec.outputFor(1)
+            sendVideoPacket(first, RemoteDesktopFrameKind.DELTA, 8u, included = true)
             assertTrue(overlayDrawn())
-
             h.controller.setLocalCursor(false)
-            frame(first, seq = 4u, displayIndex = 0, cursorIncluded = true)
+            codec.outputFor(2)
+            codec.outputFor(3)
+            sendVideoPacket(first, RemoteDesktopFrameKind.DELTA, 9u, included = false)
             assertFalse(overlayDrawn())
 
-            // Switch display: stale frame from display 0 cannot flip cursorIncluded; display 1 frame keeps a single pointer.
             h.controller.selectDisplay(1)
             assertFalse(overlayDrawn())
-            frame(first, seq = 5u, displayIndex = 0, cursorIncluded = false)
-            frame(first, seq = 6u, displayIndex = 1, cursorIncluded = true)
-            h.controller.pictureCame()
+            renderVideo(first, display = 0)
+            assertFalse(h.controller.uiState.value.hasCurrentPicture)
+            renderVideo(first, display = 1, included = true)
+            assertTrue(h.controller.uiState.value.hasCurrentPicture)
             assertFalse(overlayDrawn())
-
-            // Hide cursor before disconnect, then reconnect with localCursorPreferred = false -> still only one pointer.
-            first.emit(
-                RemoteDesktopBinaryInbound.Control(
-                    RemoteDesktopHostToViewerControl.CursorState(RemoteDesktopCursorState(0.5, 0.5, visible = false)),
-                ),
-            )
-            runCurrent()
-            first.emit(RemoteDesktopBinaryInbound.Closed(null, transportDropped = true, RemoteDesktopRouteKind.DIRECT))
+            visible(false)
+            assertTrue(overlayDrawn())
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
             runCurrent()
             val second = sessions.last()
             assertTrue(second.openParams.localCursor == false)
-            bringToLive(second, RemoteDesktopRouteKind.DIRECT)
-            frame(second, seq = 1u, displayIndex = 1, cursorIncluded = true)
-            h.controller.pictureCame()
+            bringToLive(second, RemoteDesktopRouteKind.DIRECT,
+                ready = sampleSessionReady(second.viewerId).copy(displays = displays, activeDisplayIndex = 1),
+            )
+            renderVideo(second, display = 1, included = true)
+            assertTrue(h.controller.uiState.value.hasCurrentPicture)
             assertFalse(overlayDrawn())
         } finally {
             h.tearDown()

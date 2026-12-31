@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
-import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -241,25 +240,16 @@ internal class RemoteDesktopSessionController(
     val decoder: RemoteDesktopVideoDecoder = createDecoder(decoderExecutor, codecFactory)
 
     private fun createDecoder(decoderExecutor: DecoderExecutor?, codecFactory: VideoCodecFactory): RemoteDesktopVideoDecoder {
-        val onVideoSizeChanged: (Int, Int) -> Unit = { w, h ->
-            val resetGen = decoder.currentResetGeneration
+        val onVideoSizeChanged: (Int, Int, Long) -> Unit = { w, h, resetGen ->
             postToMain {
                 if (stopped || decoder.currentResetGeneration != resetGen) return@postToMain
                 _uiState.update { it.copy(videoWidth = w, videoHeight = h) }
             }
         }
-        val onHardwareFrameRendered: () -> Unit = {
-            val resetGen = decoder.currentResetGeneration
+        val onPicture: (DecodedPicture) -> Unit = { picture ->
             postToMain {
-                if (stopped || decoder.currentResetGeneration != resetGen) return@postToMain
-                pictureCame()
-            }
-        }
-        val onJpegFrameDecoded: (Bitmap, Int, Int) -> Unit = { bitmap, w, h ->
-            val resetGen = decoder.currentResetGeneration
-            postToMain {
-                if (stopped || decoder.currentResetGeneration != resetGen) return@postToMain
-                pictureCame(bitmap, w, h)
+                if (stopped || decoder.currentResetGeneration != picture.generation) return@postToMain
+                pictureCame(picture)
             }
         }
         val onHardwareDecoderUnavailable: () -> Unit = {
@@ -281,8 +271,7 @@ internal class RemoteDesktopSessionController(
             RemoteDesktopVideoDecoder(
                 codecFactory = codecFactory,
                 onVideoSizeChanged = onVideoSizeChanged,
-                onHardwareFrameRendered = onHardwareFrameRendered,
-                onJpegFrameDecoded = onJpegFrameDecoded,
+                onPicture = onPicture,
                 onHardwareDecoderUnavailable = onHardwareDecoderUnavailable,
                 onKeyframeNeeded = onKeyframeNeeded,
                 executor = decoderExecutor,
@@ -291,15 +280,14 @@ internal class RemoteDesktopSessionController(
             RemoteDesktopVideoDecoder(
                 codecFactory = codecFactory,
                 onVideoSizeChanged = onVideoSizeChanged,
-                onHardwareFrameRendered = onHardwareFrameRendered,
-                onJpegFrameDecoded = onJpegFrameDecoded,
+                onPicture = onPicture,
                 onHardwareDecoderUnavailable = onHardwareDecoderUnavailable,
                 onKeyframeNeeded = onKeyframeNeeded,
             )
         }
     }
 
-    internal fun pictureCame(bitmap: Bitmap? = null, width: Int? = null, height: Int? = null) {
+    private fun pictureCame(frame: DecodedPicture) {
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
         if (!_uiState.value.hasCurrentPicture) {
             nodeChange?.let { change ->
@@ -311,12 +299,12 @@ internal class RemoteDesktopSessionController(
             cancelFirstFrameWatchdog()
         }
         _uiState.update { current ->
-            val picture = current.withPicture(bitmap)
-            if (width == null && height == null && !picture.reconnecting) picture
+            val picture = current.withPicture(frame.jpeg, frame.cursorIncluded)
+            if (frame.width == null && frame.height == null && !picture.reconnecting) picture
             else picture.copy(
                 reconnecting = false,
-                videoWidth = width ?: picture.videoWidth,
-                videoHeight = height ?: picture.videoHeight,
+                videoWidth = frame.width ?: picture.videoWidth,
+                videoHeight = frame.height ?: picture.videoHeight,
             )
         }
     }
@@ -840,7 +828,7 @@ internal class RemoteDesktopSessionController(
                 privacy = if (automatic) cur.privacy else cur.privacy.end(),
                 sharesClipboard = false,
                 cursorVisible = true,
-                cursorIncluded = true,
+                cursorIncluded = keepPicture && cur.cursorIncluded,
             )
         }
 
@@ -1177,15 +1165,8 @@ internal class RemoteDesktopSessionController(
         // Track sequence gaps and rolling local FPS / bitrate / IDR/min telemetry.
         recordLocalPacketMetrics(packet.kind, packet.seq, wireBytes, nowMs)
 
-        // Update cursorIncluded & hardwareEncoded immediately from the 24-byte header flags.
-        val curState = _uiState.value
-        if (curState.cursorIncluded != packet.cursorIncluded || curState.hardwareEncoded != packet.hardwareEncoded) {
-            _uiState.update {
-                it.copy(
-                    cursorIncluded = packet.cursorIncluded,
-                    hardwareEncoded = packet.hardwareEncoded,
-                )
-            }
+        if (_uiState.value.hardwareEncoded != packet.hardwareEncoded) {
+            _uiState.update { it.copy(hardwareEncoded = packet.hardwareEncoded) }
         }
 
         val activeViewerId = _uiState.value.viewerId ?: session.viewerId
@@ -1276,11 +1257,8 @@ internal class RemoteDesktopSessionController(
                         }
                         val nowMs = elapsedRealtimeMs()
                         recordLocalPacketMetrics(frame.kind, frame.seq.toUInt(), frame.data.size, nowMs)
-                        _uiState.update {
-                            it.copy(
-                                cursorIncluded = frame.cursorIncluded,
-                                hardwareEncoded = frame.hardwareEncoded,
-                            )
+                        if (_uiState.value.hardwareEncoded != frame.hardwareEncoded) {
+                            _uiState.update { it.copy(hardwareEncoded = frame.hardwareEncoded) }
                         }
                         decoder.submitFrame(frame) { seq, decodeMs, _ ->
                             if (decodeMs != null && decodeMs.isFinite() && decodeMs >= 0.0) {

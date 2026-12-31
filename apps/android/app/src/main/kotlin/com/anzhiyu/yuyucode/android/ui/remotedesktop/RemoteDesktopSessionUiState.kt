@@ -65,7 +65,7 @@ internal data class RemoteDesktopSessionUiState(
     val noticeMessage: String? = null,
     val cursorShape: String = "arrow",
     val cursorVisible: Boolean = true,
-    val cursorIncluded: Boolean = true,
+    val cursorIncluded: Boolean = false,
     val localCursorPreferred: Boolean = true,
     val routeKind: RemoteDesktopRouteKind? = null,
     val rdNodeName: String? = null,
@@ -124,11 +124,14 @@ internal data class RemoteDesktopSessionUiState(
     }
 
     /** With a picture on screen, which ends a notice whose own end may never come. */
-    fun withPicture(jpeg: Bitmap? = null): RemoteDesktopSessionUiState {
+    fun withPicture(jpeg: Bitmap? = null, included: Boolean = cursorIncluded): RemoteDesktopSessionUiState {
         val ends = remoteDesktopNoticeEndsWithPicture(noticeCode) || noticeCode == "no_active_display"
-        if (hasRenderedVideo && fallbackBitmap === jpeg && !ends && hostWait.display == null) return this
+        if (hasRenderedVideo && fallbackBitmap === jpeg && cursorIncluded == included &&
+            !ends && hostWait.display == null
+        ) return this
         return copy(
             hasRenderedVideo = true,
+            cursorIncluded = included,
             hostWait = if (hostWait.display == null) hostWait else hostWait.copy(display = null),
             wakeRequested = false,
             fallbackBitmap = jpeg,

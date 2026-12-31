@@ -26,10 +26,12 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.HostReach
@@ -215,8 +217,11 @@ internal fun TestScope.createHarness(
     useBinaryTransport: Boolean = true,
     blockedRdRelay: Boolean = false,
     channel: FakeHostChannel = FakeHostChannel(),
-    codecFactory: VideoCodecFactory = VideoCodecFactory { _, config -> RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024) },
+    codecFactory: VideoCodecFactory = VideoCodecFactory { _, config ->
+        RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024)
+    },
     phoneClipboard: RemoteDesktopPhoneClipboard? = null,
+    mainExecutor: (() -> Unit) -> Unit = { it() },
     confirm: suspend (String) -> Boolean = { false },
 ): ControllerHarness {
     val dispatcher = StandardTestDispatcher(testScheduler)
@@ -235,7 +240,7 @@ internal fun TestScope.createHarness(
         onToast = {},
         confirmRdRelay = confirm,
         remoteTransport = transport,
-        mainExecutor = { it() },
+        mainExecutor = mainExecutor,
         elapsedRealtimeMs = { testScheduler.currentTime },
         elapsedRealtimeNanos = { testScheduler.currentTime * 1_000_000L },
         decoderExecutor = InlineDecoderExecutor(),
@@ -298,4 +303,28 @@ internal fun legacyOpen(id: String) = buildJsonObject {
     put("hardwareEncoder", true)
     put("width", 1920)
     put("height", 1080)
+}
+
+internal fun TestScope.sendVideoPacket(
+    session: FakeBinarySession,
+    kind: RemoteDesktopFrameKind,
+    seq: UInt,
+    display: Int = 0,
+    included: Boolean = false,
+) {
+    val payload = when (kind) {
+        RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
+        RemoteDesktopFrameKind.DELTA -> buildAvccAccessUnit(64, nalHeader = 0x41)
+        else -> buildAvccAccessUnit(64)
+    }
+    session.emit(RemoteDesktopBinaryInbound.Video(RemoteDesktopVideoPacket(
+        kind = kind, displayIndex = display, cursorIncluded = included, hardwareEncoded = true,
+        seq = seq, timestampUs = seq.toULong(), width = 1920, height = 1080, payload = payload,
+    )))
+    runCurrent()
+}
+
+internal fun TestScope.renderVideo(session: FakeBinarySession, display: Int = 0, included: Boolean = false) {
+    sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 1u, display, included)
+    sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 2u, display, included)
 }

@@ -71,7 +71,7 @@ class RemoteDesktopSessionControllerTest {
                 runCurrent()
                 val viewer = transport.openedSessions.single()
                 bringToLive(viewer, RemoteDesktopRouteKind.RD_RELAY)
-                h.controller.pictureCame()
+                renderVideo(viewer)
                 var saved = false
                 var switched = false
                 h.controller.requestNodeSwitch(returning = false, confirm = { current, ask ->
@@ -260,7 +260,7 @@ class RemoteDesktopSessionControllerTest {
             repeat(3) {
                 val current = sessions.last()
                 bringToLive(current, RemoteDesktopRouteKind.DIRECT)
-                h.controller.pictureCame()
+                renderVideo(current)
                 current.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
                 runCurrent()
                 advanceTimeBy(10_000)
@@ -287,7 +287,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             val sessions = requireNotNull(h.transport).openedSessions
             bringToLive(sessions.single(), RemoteDesktopRouteKind.DIRECT)
-            h.controller.pictureCame()
+            renderVideo(sessions.single())
             sessions.single().emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
             runCurrent()
             assertEquals(2, sessions.size)
@@ -315,7 +315,7 @@ class RemoteDesktopSessionControllerTest {
             val sessions = requireNotNull(h.transport).openedSessions
             val first = sessions.single()
             bringToLive(first, RemoteDesktopRouteKind.DIRECT)
-            h.controller.pictureCame()
+            renderVideo(first)
             first.emit(RemoteDesktopBinaryInbound.Control(
                 RemoteDesktopHostToViewerControl.ModeChanged(first.viewerId, RemoteDesktopMode.VIEW, null),
             ))
@@ -414,7 +414,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             val session = requireNotNull(h.transport).openedSessions.single()
             bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = session.privacyReady())
-            h.controller.pictureCame()
+            renderVideo(session)
             val off = state.value.privacy
             assertTrue(off.enabled && !off.selected)
             h.controller.togglePrivacy()
@@ -462,7 +462,7 @@ class RemoteDesktopSessionControllerTest {
             val sessions = requireNotNull(h.transport).openedSessions
             val first = sessions.single()
             bringToLive(first, RemoteDesktopRouteKind.DIRECT, ready = first.privacyReady())
-            h.controller.pictureCame()
+            renderVideo(first)
             h.controller.togglePrivacy()
             advanceTimeBy(1_000)
             assertTrue(state.value.privacy.selected && !state.value.privacy.enabled)
@@ -485,7 +485,7 @@ class RemoteDesktopSessionControllerTest {
                 RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, RemoteDesktopRouteKind.P2P),
             )
             runCurrent()
-            h.controller.pictureCame()
+            renderVideo(second)
             assertEquals(RemoteDesktopRouteKind.P2P, state.value.routeKind)
             assertFalse(state.value.reconnecting)
             assertTrue(state.value.privacy.warns)
@@ -618,7 +618,7 @@ class RemoteDesktopSessionControllerTest {
             fun inputs() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
 
             bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready(RemoteDesktopMode.VIEW))
-            h.controller.pictureCame()
+            renderVideo(session)
             sendAll()
             assertEquals(emptyList<RemoteDesktopInputEvent>(), inputs())
 
@@ -994,7 +994,7 @@ class RemoteDesktopSessionControllerTest {
                 val sessions = requireNotNull(h.transport).openedSessions
                 val first = sessions.single()
                 bringToLive(first, route, ready = sampleSessionReady(first.viewerId, RemoteDesktopMode.VIEW))
-                h.controller.pictureCame()
+                renderVideo(first)
                 first.emit(RemoteDesktopBinaryInbound.Closed(null, true, route))
                 runCurrent()
                 assertEquals(2, sessions.size)
@@ -1019,7 +1019,7 @@ class RemoteDesktopSessionControllerTest {
                 }
                 bringToLive(sessions.last(), route)
                 assertTrue(h.controller.uiState.value.reconnecting)
-                h.controller.pictureCame()
+                renderVideo(sessions.last())
                 assertFalse(h.controller.uiState.value.reconnecting)
                 assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
             } finally {
@@ -1037,7 +1037,7 @@ class RemoteDesktopSessionControllerTest {
             val sessions = requireNotNull(h.transport).openedSessions
             val first = sessions.single()
             bringToLive(first, RemoteDesktopRouteKind.RD_RELAY)
-            h.controller.pictureCame()
+            renderVideo(first)
             first.emit(RemoteDesktopBinaryInbound.Asking)
             runCurrent()
             assertTrue(h.controller.uiState.value.reconnecting)
@@ -1125,7 +1125,7 @@ class RemoteDesktopSessionControllerTest {
                 val session = sessions.single()
                 if (live) {
                     bringToLive(session, RemoteDesktopRouteKind.P2P)
-                    h.controller.pictureCame()
+                    renderVideo(session)
                 }
                 session.emit(RemoteDesktopBinaryInbound.Control(
                     RemoteDesktopHostToViewerControl.SessionClosed(session.viewerId, "rd_owner_disconnected"),
@@ -1153,7 +1153,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.P2P)
 
-            h.controller.pictureCame()
+            renderVideo(h.transport.openedSessions[0])
             h.transport.openedSessions[0].emit(
                 RemoteDesktopBinaryInbound.Closed(
                     reason = null,
@@ -1209,7 +1209,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             assertEquals(2, transport.openedSessions.size)
             bringToLive(transport.openedSessions.last(), RemoteDesktopRouteKind.DIRECT)
-            h.controller.pictureCame()
+            renderVideo(transport.openedSessions.last())
             advanceTimeBy(5_000)
             assertEquals(2, transport.openedSessions.size)
             assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
