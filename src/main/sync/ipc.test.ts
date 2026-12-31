@@ -536,7 +536,7 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
             changed,
             command('/home/private', 'local_change'),
             command('publish', 'read failed at /home/private'),
-            ...['a', 'b', 'c', 'd'].map((name) => command(name, 'existing_folder')),
+            ...['a', 'b', 'c'].map((name) => command(name, 'local_change')),
           ]),
         )
         .mockRejectedValueOnce(partial([changed]))
@@ -546,8 +546,7 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       ).rejects.toThrow(/sync_rollback_partial/)
       const first = (await state()).snapshotRetries?.[0]
       expect(first?.kept).toEqual([
-        { reason: 'existing_folder', names: ['a', 'b', 'c'], total: 4 },
-        { reason: 'local_change', names: ['ship'], total: 1 },
+        { reason: 'local_change', names: ['ship', 'a', 'b'], total: 4 },
         { reason: 'unknown', names: ['publish'], total: 1 },
       ])
       const saved = await readFile(join(dir, 'snapshot-retries.json'), 'utf8')

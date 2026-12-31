@@ -1,7 +1,7 @@
 // Applies synced command/role markdown files and workflow YAML files with whole-batch collision
 // guards and per-item error isolation.
 
-import { mkdir, readdir, rm } from 'node:fs/promises'
+import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { decodeSyncItemId } from '@shared/config-sync'
 import { syncErrorKind } from './cloud-backend'
@@ -119,7 +119,7 @@ interface ApplyDirParams<T> {
   upsertOutcomes: SyncApplyItemOutcome[]
   deleteOutcomes: SyncApplyItemOutcome[]
   onDeleted?: (sanitized: string) => void
-  onWritten?: (stem: string, item: T, createdDir: boolean) => void | Promise<void>
+  onWritten?: (sanitized: string) => void
   log?: { warn(message: string): void }
 }
 
@@ -265,12 +265,11 @@ async function applyDirFileOps<T>(params: ApplyDirParams<T>): Promise<void> {
   }
 
   // 4. Write approved upserts with per-item I/O error isolation.
-  let createdDir = false
   for (const upsert of approvedUpserts) {
     try {
-      if (await mkdir(params.dir, { recursive: true })) createdDir = true
+      await mkdir(params.dir, { recursive: true })
       await params.writeFiles(upsert.sanitized, upsert.payload)
-      await params.onWritten?.(upsert.sanitized, upsert.payload, createdDir)
+      params.onWritten?.(upsert.sanitized)
     } catch (error: unknown) {
       const reason = errorMessage(error)
       params.log?.warn(`Failed to write synced ${params.label} "${upsert.rawNfc}": ${reason}`)
@@ -349,15 +348,19 @@ export async function applySyncFileOps(ops: PendingSyncFileOps): Promise<boolean
     stripExtension: stripMarkdownExt,
     deletes: commandDeletes,
     upserts: commandUpserts,
-    onWritten: (stem, item, createdDir) =>
-      ops.commandWrites &&
-      recordCommand(ops.commandWrites, ops.commandsDir, stem, item.content, createdDir),
     removeFiles: async (stem) => {
       if (ops.undoCommands) return moveCommand(ops.commandsDir, stem, ops.undoCommands)
       await rm(join(ops.commandsDir, `${stem}.md`), { force: true })
     },
-    writeFiles: (stem, item) =>
-      writeForSync(join(ops.commandsDir, `${stem}.md`), item.content, FILE_MODE),
+    writeFiles: async (stem, { content }) => {
+      const path = join(ops.commandsDir, `${stem}.md`)
+      const isNew = await lstat(path).then(
+        () => false,
+        (error: unknown) => syncErrorKind(error) === 'ENOENT',
+      )
+      await writeForSync(path, content, FILE_MODE)
+      if (ops.commandWrites) await recordCommand(ops.commandWrites, path, stem, content, isNew)
+    },
     upsertOutcomes: ops.upsertOutcomes,
     deleteOutcomes: ops.deleteOutcomes,
     log: ops.log,

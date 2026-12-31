@@ -57,7 +57,7 @@ import {
 } from '../market-keys'
 import { keepSkillChoiceOpen, refreshSkillChoice, settleSkillChange } from './skill-writes'
 import { readJsonFile, UnreadFileError } from '../json-file'
-import type { CommandAdditions, CommandUndo } from './command-rollback'
+import { additionsSince, type CommandAdditions, type CommandUndo } from './command-rollback'
 import { t } from '../i18n'
 import {
   folderScope,
@@ -2642,7 +2642,7 @@ export class ConfigSyncManager {
             ...(snapshot.reason === 'pre-sync-apply' && {
               undoCommands: {
                 dir: join(this.options.dataDir, 'backups', snapshot.id),
-                added: this.state.commandAdditions?.[snapshot.id],
+                added: additionsSince(this.state.commandAdditions, snapshot.id),
                 retry: options?.retryItems,
               },
             }),

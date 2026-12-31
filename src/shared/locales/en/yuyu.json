@@ -415,7 +415,6 @@
     "keptCount_one": "{{count}} item could not be restored. {{details}}",
     "keptCount_other": "{{count}} items could not be restored. {{details}}",
     "keptMore": " ({{total}} commands in all)",
-    "kept_existing_folder": "The commands folder already existed, so we kept {{names}}.",
     "kept_local_change": "You made changes, so we kept {{names}}.",
     "kept_unknown": "We couldn’t confirm safe removal, so we kept {{names}}.",
     "quotaFull": "Cloud storage is full: {{size}} is available to sync. On an account, shared pages use the same space. New content waits until you delete some synced content, reset it, or unpublish pages.",
