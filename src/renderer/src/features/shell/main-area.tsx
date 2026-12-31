@@ -12,6 +12,7 @@ import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { SplitView } from '@renderer/features/split/split-view'
 import { allPanes, focusedPane, type Layout } from '@renderer/features/split/layout'
+import { TeamScope } from '@renderer/features/team/team-scope'
 import { shownMain } from '@renderer/features/team/team-landing'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -606,16 +607,16 @@ const MainAreaContent = memo(function MainAreaContent({
   }
   if (main.kind === 'team-members') {
     return (
-      <PageSheet>
+      <TeamSheet teamId={main.teamId}>
         <PartBoundary>
           <TeamMembersPage key={main.teamId} teamId={main.teamId} />
         </PartBoundary>
-      </PageSheet>
+      </TeamSheet>
     )
   }
   if (main.kind === 'team-project') {
     return (
-      <PageSheet>
+      <TeamSheet teamId={main.teamId}>
         <PartBoundary>
           <TeamProjectPage
             key={`${main.teamId}:${main.projectId ?? 'new'}`}
@@ -623,12 +624,12 @@ const MainAreaContent = memo(function MainAreaContent({
             projectId={main.projectId}
           />
         </PartBoundary>
-      </PageSheet>
+      </TeamSheet>
     )
   }
   if (main.kind === 'team-resources') {
     return (
-      <PageSheet>
+      <TeamSheet teamId={main.teamId}>
         <PartBoundary>
           <TeamResourcesPage
             key={`${main.teamId}:${main.projectId ?? 'team'}`}
@@ -636,32 +637,34 @@ const MainAreaContent = memo(function MainAreaContent({
             initialProjectId={main.projectId}
           />
         </PartBoundary>
-      </PageSheet>
+      </TeamSheet>
     )
   }
   if (TEAM_TASKS && main.kind === 'team-models') {
     return (
-      <PageSheet>
+      <TeamSheet teamId={main.teamId}>
         <PartBoundary>
           <TeamModelsPage key={main.teamId} teamId={main.teamId} />
         </PartBoundary>
-      </PageSheet>
+      </TeamSheet>
     )
   }
   if (main.kind === 'team-devices') {
     return (
-      <PageSheet>
+      <TeamSheet teamId={main.teamId}>
         <PartBoundary>
           <TeamDevicesPage key={main.teamId} teamId={main.teamId} />
         </PartBoundary>
-      </PageSheet>
+      </TeamSheet>
     )
   }
   if (TEAM_TASKS && main.kind === 'team-tasks') {
     // Lays out its own sheets, since a run has a pane beside it.
     return (
       <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
-        <TeamTasksPage place={main} />
+        <TeamScope teamId={main.teamId}>
+          <TeamTasksPage place={main} />
+        </TeamScope>
       </PartBoundary>
     )
   }
@@ -718,6 +721,14 @@ const MainAreaContent = memo(function MainAreaContent({
     </SidePanelArea>
   )
 })
+
+function TeamSheet({ teamId, children }: { teamId: string; children: ReactNode }) {
+  return (
+    <PageSheet>
+      <TeamScope teamId={teamId}>{children}</TeamScope>
+    </PageSheet>
+  )
+}
 
 /** A page alone on the main area's sheet; SidePanelArea lays out the sheets beside its pane. */
 function PageSheet({ children }: { children: ReactNode }) {

@@ -16,6 +16,13 @@ interface TeamsStore {
   error: string | null
   /** Increments on each active team change so sidebar and pages fade cleanly. */
   switchEpoch: number
+  opening: {
+    teamId: string
+    name: string
+    instanceId: string
+    failed: boolean
+    rateLimitMs?: number
+  } | null
 }
 
 export const useTeamsStore = create<TeamsStore>()(() => ({
@@ -24,10 +31,12 @@ export const useTeamsStore = create<TeamsStore>()(() => ({
   syncing: false,
   error: null,
   switchEpoch: 0,
+  opening: null,
 }))
 
 let unsubscribe: (() => void) | undefined
 let generation = 0
+let selection = 0
 let hostedAccount: string | undefined
 
 export function resetTeams(id?: string): void {
@@ -39,20 +48,30 @@ export function resetTeams(id?: string): void {
 }
 
 export function applyTeamsSnapshot(snapshot: TeamsSnapshot): void {
+  const { opening } = useTeamsStore.getState()
+  if (opening && opening.teamId !== snapshot.activeTeamId) return
   if (
     generation &&
     (!hostedAccount || snapshot.teams.some((team) => team.myAccountId !== hostedAccount))
   )
     return
-  useTeamsStore.setState((prev) => ({
-    snapshot,
-    loaded: true,
-    error: null,
-    switchEpoch:
-      prev.snapshot && prev.snapshot.activeTeamId !== snapshot.activeTeamId
-        ? prev.switchEpoch + 1
-        : prev.switchEpoch,
-  }))
+  useTeamsStore.setState((prev) => {
+    const changed = prev.snapshot && prev.snapshot.activeTeamId !== snapshot.activeTeamId
+    return {
+      snapshot,
+      loaded: true,
+      error: null,
+      syncing: changed ? false : prev.syncing,
+      switchEpoch: changed ? prev.switchEpoch + 1 : prev.switchEpoch,
+    }
+  })
+}
+
+// A round trip can return to the same team before an older read finishes.
+function readingCurrentTeam() {
+  const started = generation
+  const epoch = useTeamsStore.getState().switchEpoch
+  return () => started === generation && epoch === useTeamsStore.getState().switchEpoch
 }
 
 /** Loads initial team snapshot and subscribes to main/web updates. */
@@ -63,6 +82,7 @@ export async function initTeams(): Promise<void> {
     return
   }
   const started = generation
+  const current = readingCurrentTeam()
   if (!unsubscribe) {
     const off = api.onChanged((snapshot) => {
       if (started !== generation) return
@@ -83,7 +103,7 @@ export async function initTeams(): Promise<void> {
   }
   try {
     const snap = await api.snapshot()
-    if (started === generation) applyTeamsSnapshot(snap)
+    if (current()) applyTeamsSnapshot(snap)
   } catch (error) {
     if (started !== generation) return
     console.warn('Could not read teams snapshot', error)
@@ -92,25 +112,25 @@ export async function initTeams(): Promise<void> {
 }
 
 export async function syncAllTeams(): Promise<TeamsSnapshot | null> {
-  const started = generation
+  const current = readingCurrentTeam()
   const api = window.kettu?.teams
   if (!api) return null
   useTeamsStore.setState({ syncing: true, error: null })
   try {
     const snap = await api.syncAll()
-    if (started === generation) applyTeamsSnapshot(snap)
+    if (current()) applyTeamsSnapshot(snap)
     return snap
   } catch (error) {
     const msg = errorMessage(error)
-    if (started === generation) useTeamsStore.setState({ error: msg })
+    if (current()) useTeamsStore.setState({ error: msg })
     return null
   } finally {
-    if (started === generation) useTeamsStore.setState({ syncing: false })
+    if (current()) useTeamsStore.setState({ syncing: false })
   }
 }
 
 export async function syncSingleTeam(instanceId: string, teamId: string): Promise<boolean> {
-  const started = generation
+  const current = readingCurrentTeam()
   const api = window.kettu?.teams
   if (!api) return false
   useTeamsStore.setState({ syncing: true, error: null })
@@ -118,17 +138,17 @@ export async function syncSingleTeam(instanceId: string, teamId: string): Promis
     await retryInstanceAccess(instanceId)
     const res = await api.syncTeam(instanceId, teamId)
     if (!res.ok && res.code !== 'client_upgrade_required') {
-      if (started === generation) useTeamsStore.setState({ error: res.message ?? res.code })
+      if (current()) useTeamsStore.setState({ error: res.message ?? res.code })
       return false
     }
     const snap = await api.snapshot()
-    if (started === generation) applyTeamsSnapshot(snap)
+    if (current()) applyTeamsSnapshot(snap)
     return res.ok
   } catch (error) {
-    if (started === generation) useTeamsStore.setState({ error: errorMessage(error) })
+    if (current()) useTeamsStore.setState({ error: errorMessage(error) })
     return false
   } finally {
-    if (started === generation) useTeamsStore.setState({ syncing: false })
+    if (current()) useTeamsStore.setState({ syncing: false })
   }
 }
 
@@ -157,17 +177,63 @@ export function useTeamPolling(summary: TeamSummary | undefined, ms: number | nu
   }, [instanceId, teamId, ms, updateRequired])
 }
 
-export async function selectActiveTeam(teamId: string | null): Promise<TeamsSnapshot | null> {
+function needsRead(summary: TeamSummary | undefined) {
+  return !summary || summary.connection === 'partial' || summary.connection === 'offline'
+}
+
+export async function selectActiveTeam(
+  teamId: string | null,
+  showProgress = false,
+): Promise<TeamsSnapshot | null> {
   const started = generation
+  const turn = ++selection
+  const current = () => started === generation && turn === selection
   const api = window.kettu?.teams
-  if (!api) return null
+  const { snapshot, switchEpoch, opening: previous } = useTeamsStore.getState()
+  const target =
+    snapshot?.teams.find((t) => t.teamId === teamId) ??
+    (previous?.teamId === teamId ? previous : null)
+  const opening =
+    showProgress && target
+      ? { teamId: target.teamId, name: target.name, instanceId: target.instanceId, failed: false }
+      : null
+  if (opening && snapshot) {
+    useTeamsStore.setState({
+      opening,
+      syncing: false,
+      error: null,
+      snapshot: { ...snapshot, activeTeamId: teamId },
+      switchEpoch: switchEpoch + 1,
+    })
+  } else if (previous) useTeamsStore.setState({ opening: null })
+  let rateLimitMs: number | undefined
   try {
-    const snap = await api.setActiveTeam(teamId)
-    if (started === generation) applyTeamsSnapshot(snap)
+    if (!api) return null
+    let snap = await api.setActiveTeam(teamId)
+    if (!current()) return null
+    if (opening) {
+      // Selecting a team only reads the local snapshot. Ask for this team alone if incomplete.
+      const { teamId: id, instanceId } = opening
+      if (needsRead(snap.byTeamId[id]?.summary)) {
+        const read = await api.syncTeam(instanceId, id)
+        if (!read.ok && read.code === 'rate_limited') rateLimitMs = read.retryAfterMs ?? 0
+        if (!current() || !read.ok || read.data.summary.teamId !== id) return null
+        // The host cannot select a team before it has a detail for it.
+        snap = snap.activeTeamId === id ? await api.snapshot() : await api.setActiveTeam(id)
+        if (!current()) return null
+      }
+      const summary = snap.byTeamId[id]?.summary
+      if (snap.activeTeamId !== id || summary?.teamId !== id || needsRead(summary)) return null
+    }
+    applyTeamsSnapshot(snap)
+    if (opening) useTeamsStore.setState({ opening: null })
     return snap
   } catch (error) {
     console.warn('Could not switch active team', error)
     return null
+  } finally {
+    if (opening && current() && useTeamsStore.getState().opening === opening)
+      useTeamsStore.setState({ opening: { ...opening, failed: true, rateLimitMs } })
   }
 }
 

@@ -1343,6 +1343,8 @@
       "signedOutWaiting": "Your request is still there and picks up once you sign in.",
       "partlyRead": "Some of this couldn’t be read just now and is shown as it was last saved.",
       "notRead": "Couldn’t read this just now.",
+      "loadingTeam": "Loading {{team}}…",
+      "teamReadFailed": "Couldn’t load {{team}}.",
       "teamsNotRead": "Couldn’t read your teams just now",
       "emptyNoTeam": "Choose a team from the switcher at the top left, or create a new one.",
       "roleOwner": "Owner",
