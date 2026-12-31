@@ -498,6 +498,7 @@ struct DesktopStage {
   }
 
   private loadShortcuts(): void {
+    const hostId = this.hostId;
     this.shortcutOS = shortcutOS(this.platform());
     const settings = new DesktopShortcutSettings(this.store, this.hostId, this.platform(),
       (items: RemoteDesktopShortcut[]): void => {
@@ -505,14 +506,17 @@ struct DesktopStage {
         this.shortcutItems = items;
         this.shortcutsLoaded = true;
         this.arrange();
-      }, (): void => {
+      }, (kind: string): void => {
         if (this.shortcutSettings !== settings || !this.shortcutAccess()) return;
-        if (!this.shortcutsLoaded) {
+        if (kind === 'read') {
+          this.closeShortcuts();
+          this.shortcutsLoaded = false;
           this.shortcutItems = shortcutsFor(undefined, this.shortcutOS);
           this.arrange();
         }
-        showAppToast(desktopShortcutStrings(this.language).failed);
-      });
+        const words = desktopShortcutStrings(this.language);
+        showAppToast(kind === 'write' ? words.notSaved : words.failed);
+      }, (): boolean => this.hostId === hostId);
     this.shortcutSettings = settings;
     settings.start();
   }
@@ -555,7 +559,7 @@ struct DesktopStage {
 
   private editShortcuts(): void {
     if (!this.displayedPlan().shortcuts || backSteps.covered) return;
-    if (!this.shortcutsLoaded) {
+    if (!this.shortcutsLoaded || this.shortcutSettings?.ready === false) {
       this.shortcutSettings?.start();
       return;
     }

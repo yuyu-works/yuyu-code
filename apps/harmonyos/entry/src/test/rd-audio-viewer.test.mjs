@@ -196,7 +196,7 @@ async function desktop(t, {
     });
     const store = {
       hostById: () => ({ name: 'Test', platform }), hostPlugins: () => [], desktopConnection: () => binding,
-      hostPairingKey: () => hostId, onHostEvent: () => () => {},
+      hostPairingKey: () => hostId, hostOnline: () => true, onHostEvent: () => () => {},
       async requestHost(id, method, params) {
         assert.equal(id, hostId);
         if (method === 'settings.get') return settings;

@@ -4,6 +4,7 @@ import type { RemoteDesktopShortcut, ShortcutOS } from '@yuyu/kit';
 export interface DesktopShortcutStrings {
   title: string;
   failed: string;
+  notSaved: string;
   edit: string;
   done: string;
   back: string;
@@ -31,7 +32,8 @@ export interface DesktopShortcutStrings {
 
 const EN_SHORTCUTS: DesktopShortcutStrings = {
   title: 'Shortcuts',
-  failed: 'Could not sync shortcuts',
+  failed: 'Could not load shortcuts. Try again.',
+  notSaved: 'Could not save shortcuts. Try again.',
   edit: 'Edit shortcuts',
   done: 'Done',
   back: 'Back',
@@ -59,7 +61,8 @@ const EN_SHORTCUTS: DesktopShortcutStrings = {
 
 const ZH_SHORTCUTS: DesktopShortcutStrings = {
   title: '快捷键',
-  failed: '快捷键同步失败',
+  failed: '读不到，再试一次',
+  notSaved: '没存上，再试一次',
   edit: '编辑快捷键',
   done: '完成',
   back: '返回',

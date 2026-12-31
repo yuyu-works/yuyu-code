@@ -81,12 +81,12 @@ function phone(t, host, { id = 'h1', disk = new Map(), scope = 'official', pairi
     ...kit, ...prefs, currentHostStorageScope, accountSession,
   });
   device.open = async (platform = 'darwin') => {
-    const view = { failures: 0, seen: [] };
+    const view = { failures: 0, seen: [], errors: [] };
     const settings = new DesktopShortcutSettings(store, id, platform, (items, local) => {
       view.items = items;
       view.local = local;
       view.seen.push(items);
-    }, () => { view.failures++; });
+    }, kind => { view.errors.push(kind); view.failures++; }, () => !device.switched);
     t.after(() => settings.close());
     view.settings = settings;
     settings.start();
@@ -245,7 +245,7 @@ test('a malformed snapshot or failed edit does not turn into an old-computer pre
   assert.equal(device.disk.size, 0);
 });
 
-for (const reason of ['close', 'pairing', 'reconnect']) {
+for (const reason of ['account', 'pairing', 'reconnect', 'computer', 'offline']) {
   test(`${reason} blocks both a delayed send and a queued edit from the old desktop`, async t => {
     const host = computer();
     const device = phone(t, host);
@@ -256,7 +256,9 @@ for (const reason of ['close', 'pairing', 'reconnect']) {
     view.settings.update(list('undo'));
     await setImmediate();
     assert.equal(device.requests.filter(m => m === 'settings.update').length, 1);
-    if (reason === 'close') view.settings.close();
+    if (reason === 'account') device.accountSession.state = { status: 'signedIn', reading: { account: { id: 'bob' } } };
+    if (reason === 'computer') device.switched = true;
+    if (reason === 'offline') device.store.hosts[0].signal = 'offline';
     if (reason === 'pairing') device.pairing++;
     if (reason === 'reconnect') device.store.connections.get('h1').connectionGeneration++;
     delayed.resolve();
@@ -342,4 +344,63 @@ test('a phone can add to a newer broadcast during its first write', async t => {
   delayed.resolve();
   await setImmediate();
   assert.deepEqual((await phone(t, host).open()).items, list('copy', 'save', 'search', 'undo'));
+});
+
+test('leaving the desktop drains accepted edits once before a new page can edit', async t => {
+  const host = computer({ mac: list('copy') });
+  const device = phone(t, host);
+  const view = await device.open();
+  const delayed = gate(t);
+  device.beforeSend = delayed.promise;
+  view.settings.update(list('copy', 'paste'));
+  view.settings.update(list('copy', 'paste', 'search'));
+  view.settings.update(list('copy', 'search'));
+  view.settings.close();
+  view.settings.update(list('undo'));
+  const reopened = await device.open();
+  reopened.settings.update(list('newTab'));
+  delayed.resolve();
+  await setImmediate();
+  assert.deepEqual(device.writes.map(w => w.params.patch.remoteDesktop.shortcuts.mac),
+    [list('copy', 'paste'), list('copy', 'search')]);
+  assert.deepEqual(reopened.items, list('copy', 'search'));
+  assert.equal(device.disk.size, 0);
+});
+
+test('write failure drops the queue and refreshes the computer list without retrying', async t => {
+  const host = computer({ mac: list('copy') });
+  const device = phone(t, host);
+  const view = await device.open();
+  device.denyWrite = true;
+  view.settings.update(list('copy', 'save'));
+  view.settings.update(list('copy', 'save', 'undo'));
+  host.settings.remoteDesktop.shortcuts.mac = list('paste');
+  await setImmediate();
+  assert.deepEqual(view.items, list('paste'));
+  assert.deepEqual(view.errors, ['write']);
+  assert.equal(device.disk.size, 0);
+  view.settings.close();
+  device.denyWrite = false;
+  assert.deepEqual((await device.open()).items, list('paste'));
+  assert.equal(device.writes.length, 1);
+});
+
+test('edits wait for a successful read on this opening even after a previous success', async t => {
+  const host = computer({ mac: list('copy') });
+  const device = phone(t, host);
+  const view = await device.open();
+  const delayed = gate(t);
+  device.read = delayed.promise;
+  device.denyRead = true;
+  view.settings.start();
+  view.settings.update(list('search'));
+  delayed.resolve();
+  await setImmediate();
+  view.settings.update(list('save'));
+  await setImmediate();
+  assert.deepEqual(device.writes, []);
+  assert.deepEqual(view.errors, ['read']);
+  const { desktopShortcutStrings } = load('yuyu/DesktopShortcutStrings.ets', kit);
+  assert.equal(desktopShortcutStrings('zh-CN').failed, '读不到，再试一次');
+  assert.equal(desktopShortcutStrings('zh-CN').notSaved, '没存上，再试一次');
 });

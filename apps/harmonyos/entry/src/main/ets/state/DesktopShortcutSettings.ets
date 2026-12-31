@@ -86,7 +86,11 @@ export class DesktopShortcutSettings {
   private readonly connection: number;
   private readonly key: string;
   private readonly changed: (items: RemoteDesktopShortcut[], local: boolean) => void;
-  private readonly failed: () => void;
+  private readonly failed: (kind: string) => void;
+  private readonly sameHost: () => boolean;
+  private readonly writerKey: string;
+  // A returning viewer waits for writes accepted by its predecessor on this connection.
+  private static readonly writers = new Map<string, Promise<void>>();
   private unsubscribe?: () => void;
   private closed = false;
   private revision = 0;
@@ -98,25 +102,43 @@ export class DesktopShortcutSettings {
   private refresh = false;
 
   constructor(store: AppStore, hostId: string, platform: string,
-    changed: (items: RemoteDesktopShortcut[], local: boolean) => void, failed: () => void) {
+    changed: (items: RemoteDesktopShortcut[], local: boolean) => void, failed: (kind: string) => void,
+    sameHost: () => boolean = (): boolean => true) {
     this.os = shortcutOS(platform);
     this.store = store;
     this.hostId = hostId;
     this.pairing = store.hostPairingKey(hostId);
     this.connection = store.hostConnectionGeneration(hostId);
     this.key = desktopShortcutKey(currentHostStorageScope(), hostId, this.os);
+    this.writerKey = JSON.stringify([this.key, this.owner, this.pairing, this.connection]);
+    this.sameHost = sameHost;
     this.changed = changed;
     this.failed = failed;
   }
 
-  private current(): boolean {
-    return !this.closed && this.owner !== undefined && phoneOwner() === this.owner &&
+  private connected(): boolean {
+    return this.owner !== undefined && phoneOwner() === this.owner && this.sameHost() &&
+      this.store.hostOnline(this.hostId) &&
       this.store.hostConnectionGeneration(this.hostId) === this.connection &&
       this.store.hostPairingKey(this.hostId) === this.pairing;
   }
 
+  private current(): boolean {
+    return !this.closed && this.connected();
+  }
+
+  get ready(): boolean {
+    return this.local !== undefined && this.current();
+  }
+
   start(): void {
-    if (!this.current()) return;
+    if (this.closed) return;
+    if (!this.current()) { this.failed('read'); return; }
+    const previous = DesktopShortcutSettings.writers.get(this.writerKey);
+    if (previous && !this.writing) {
+      void previous.then((): void => { if (this.current()) this.start(); });
+      return;
+    }
     if (!this.unsubscribe) {
       this.unsubscribe = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
         if (id !== this.hostId || event.type !== 'settings.changed' || !this.current()) return;
@@ -132,6 +154,7 @@ export class DesktopShortcutSettings {
   }
 
   private async read(): Promise<void> {
+    this.local = undefined;
     const revision = ++this.revision;
     const current = (): boolean => this.current() && revision === this.revision;
     try {
@@ -142,7 +165,7 @@ export class DesktopShortcutSettings {
       }
       if (current()) this.receive(readSettings(reply));
     } catch {
-      if (current()) this.failed();
+      if (current()) this.failed('read');
     }
   }
 
@@ -197,12 +220,18 @@ export class DesktopShortcutSettings {
     if (!edits.length) return;
     this.pending = this.pending.concat(edits);
     this.show(replay(this.shown, edits));
-    if (!this.writing) void this.save(this.local);
+    if (this.writing) return;
+    const writes = DesktopShortcutSettings.writers;
+    const task = this.save(this.local);
+    writes.set(this.writerKey, task);
+    void task.finally((): void => {
+      if (writes.get(this.writerKey) === task) writes.delete(this.writerKey);
+    });
   }
 
   private async save(local: boolean): Promise<void> {
     this.writing = true;
-    while (this.pending.length && this.current()) {
+    while (this.pending.length && this.connected()) {
       const items = replay(this.confirmed, this.pending);
       this.pending = [];
       const revision = this.revision;
@@ -216,14 +245,15 @@ export class DesktopShortcutSettings {
           if (!await saveAppearancePref(this.key, JSON.stringify(saved))) throw new Error('Cannot save shortcuts');
         } else {
           const edit: ShortcutEdit = { patch: { remoteDesktop: { shortcuts: shortcuts } } };
-          await this.store.requestHost(this.hostId, 'settings.update', edit, undefined, () => this.current(), 'noReplay');
+          await this.store.requestHost(this.hostId, 'settings.update', edit, undefined, () => this.connected(), 'noReplay');
         }
         if (revision === this.revision) this.confirmed = items;
       } catch {
         this.pending = [];
         if (this.current()) {
           this.show(this.confirmed);
-          this.failed();
+          this.failed('write');
+          this.refresh = !local;
         }
       }
     }
@@ -236,7 +266,6 @@ export class DesktopShortcutSettings {
 
   close(): void {
     this.closed = true;
-    this.pending = [];
     this.unsubscribe?.();
     this.unsubscribe = undefined;
   }
