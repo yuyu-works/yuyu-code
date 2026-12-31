@@ -100,9 +100,28 @@ export interface DesktopPlaybackHold {
   release(): void;
 }
 
-// A page can disappear between turning sound off and opening a microphone.
-// The serialized transition still includes that page's pending system release.
-async function waitForSilence(): Promise<void> {
+async function releaseOutput(renderer: audio.AudioRenderer): Promise<void> {
+  try {
+    if (renderer.state !== audio.AudioState.STATE_RELEASED) await renderer.release();
+    unconfirmed.delete(renderer);
+  } catch {
+    // Rotate failures so that another renderer can also be retried next time.
+    unconfirmed.delete(renderer);
+    unconfirmed.add(renderer);
+  }
+}
+
+// The deadline only ends the microphone request. The actual system calls stay
+// serialized across pages even if a release takes longer than the deadline.
+async function waitForSilence(current: () => boolean): Promise<void> {
+  transition = transition.then(async (): Promise<void> => {
+    // At most one retry per renderer and three releases per microphone request.
+    const pending = Array.from(unconfirmed).slice(0, 3);
+    for (const renderer of pending) {
+      if (!current()) return;
+      await releaseOutput(renderer);
+    }
+  });
   let pending: Promise<void>;
   do {
     pending = transition;
@@ -117,8 +136,17 @@ async function waitForSilence(): Promise<void> {
 export function holdDesktopPlayback(): DesktopPlaybackHold {
   let active = true;
   if (++recordings === 1) players.forEach(player => player.focusChanged());
+  let expired = false;
+  let timer = -1;
+  const deadline = new Promise<void>((_resolve, reject) => {
+    timer = setTimeout((): void => {
+      expired = true;
+      reject(new Error('Playback did not stop'));
+    }, 3000);
+  });
+  const quiet = waitForSilence((): boolean => active && !expired);
   return {
-    ready: waitForSilence(),
+    ready: Promise.race([quiet, deadline]).finally((): void => { clearTimeout(timer); }),
     release: (): void => {
       if (!active) return;
       active = false;
@@ -373,7 +401,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
     const renderer = this.renderer;
     this.renderer = undefined;
     if (!renderer) return;
-    try { await renderer.release(); } catch { unconfirmed.add(renderer); }
+    await releaseOutput(renderer);
   }
 
   close(): void {

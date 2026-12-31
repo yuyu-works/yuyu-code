@@ -146,6 +146,49 @@ test('a microphone hold also waits for a closed player and rejects an unconfirme
   }
 });
 
+test('one transient release failure is retried on the same queue before the next microphone', async t => {
+  const f = system(t);
+  const renderer = await f.start();
+  f.rejectRelease = true;
+  f.player.close();
+  await setImmediate();
+  assert.equal(renderer.state, 2);
+  f.rejectRelease = false;
+  const hold = f.holdDesktopPlayback();
+  await hold.ready;
+  assert.equal(renderer.state, 5);
+  assert.deepEqual(f.calls.slice(-3), ['release', 'deactivate', 'release']);
+  hold.release();
+});
+
+test('a delayed initial release and a stalled retry share a single three second budget', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = system(t);
+  const renderer = await f.start();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  f.release = first.promise;
+  f.rejectRelease = true;
+  f.player.close();
+  const hold = f.holdDesktopPlayback();
+  const result = assert.rejects(hold.ready);
+  await setImmediate();
+  t.mock.timers.tick(2500);
+  f.release = second.promise;
+  first.resolve();
+  await setImmediate();
+  assert.equal(f.calls.filter(c => c === 'release').length, 2);
+  t.mock.timers.tick(500);
+  await result;
+  hold.release();
+  assert.equal(renderer.state, 2);
+  f.rejectRelease = false;
+  second.resolve();
+  await setImmediate();
+  assert.equal(renderer.state, 5);
+  assert.equal(f.calls.filter(c => c === 'release').length, 2);
+});
+
 test('wired and Bluetooth loss stop playback even while waiting for renderer creation', async t => {
   for (const device of [4, 8]) {
     const f = system(t);

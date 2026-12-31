@@ -194,7 +194,7 @@ struct DesktopStage {
   @State private ime: boolean = false;
   @State private panel: boolean = false;
   @State private voiceStep: number = 0;
-  @State private waitingForSilence: boolean = false;
+  private voiceSilence?: Promise<void>;
   @State private preview: string | null = null;
   @State private voiceError: string = '';
   @State private sendingVoice: boolean = false;
@@ -496,7 +496,7 @@ struct DesktopStage {
     const viewer = this.voiceViewer;
     backSteps.close(this.voiceStep);
     this.voiceStep = 0;
-    this.waitingForSilence = false;
+    this.voiceSilence = undefined;
     this.voiceViewer = undefined;
     this.preview = null;
     this.voiceError = '';
@@ -534,13 +534,7 @@ struct DesktopStage {
     this.voiceHost = this.hostId;
     this.voiceGeneration = this.store.hostConnectionGeneration(this.hostId);
     this.voiceStep = step;
-    const quiet = this.viewer.voiceActive(true);
-    if (quiet) {
-      this.waitingForSilence = true;
-      void quiet.then((): void => {
-        if (this.voiceStep === step) this.waitingForSilence = false;
-      });
-    }
+    this.voiceSilence = this.viewer.voiceActive(true);
     this.unwatchVoice = backSteps.watchCover((): void => this.closeVoice());
     this.unwatchGrant = voiceVault.watch((): void => this.closeVoice());
     this.unwatchVoiceAccount = voiceVault.watchAccount((): void => {
@@ -1046,6 +1040,7 @@ struct DesktopStage {
       Column({ space: 8 }) {
         if (this.preview === null && !this.voiceError) {
           VoiceRecordingBar({
+            desktopSilence: this.voiceSilence,
             palette: this.dark, language: this.language, target: step.toString(),
             original: { target: step.toString(), text: '', caret: 0 },
             draft: (): VoiceDraft => ({ target: this.voiceCurrent(step) ? step.toString() : '', text: '', caret: 0 }),
@@ -1242,7 +1237,7 @@ struct DesktopStage {
           if (this.latencyWords()) {
             this.Latency();
           }
-          if (this.voiceStep && !this.waitingForSilence && !this.security.locked && this.foreground) {
+          if (this.voiceStep && !this.security.locked && this.foreground) {
             ForEach([this.voiceStep], (step: number) => {
               this.VoiceCard(step);
             }, (step: number): string => step.toString());

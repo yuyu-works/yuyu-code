@@ -822,9 +822,11 @@ function soundTile(stage, label = 'Sound') {
 // Count starts at the OS boundary, after each real voice engine has acquired its resources.
 function recording(system, cloud) {
   const starts = [];
+  const notices = [];
   const storage = { cloud, foreground: true, inactive: false, security: { locked: false } };
   const AppStorage = { get: key => storage[key] };
-  const getUIContext = () => ({ getHostContext: () => ({}), getPromptAction: () => ({ showToast() {} }) });
+  const getUIContext = () => ({ getHostContext: () => ({}),
+    getPromptAction: () => ({ showToast({ message }) { notices.push(message); } }) });
   const voiceVault = {
     revision: 1, load: () => ({ selected: cloud, consent: true, polish: kit.defaultPolish(), auth: {} }),
     watch: () => () => {}, watchAccount: () => () => {},
@@ -871,7 +873,7 @@ function recording(system, cloud) {
     }).VolcengineVoiceInput,
   };
   Object.assign(parts, load('components/VoiceRecordingBar.ets', parts, storage));
-  return { parts, storage, starts, getUIContext };
+  return { parts, storage, starts, notices, getUIContext };
 }
 
 function newSession(t, voice) {
@@ -933,10 +935,76 @@ async function waitingForRelease(t, cloud, action) {
     if (page !== stage || stage.foreground) textOn(page);
     await setImmediate();
   };
-  return { system, voice, stage, page, finish };
+  return { f, system, voice, stage, page, finish };
 }
 
 for (const backend of ['system', 'cloud']) {
+  test(`${backend} retries one failed renderer on each microphone request across pages`, async t => {
+    const { system, voice, stage, finish } = await waitingForRelease(t, backend === 'cloud', 'mute');
+    system.rejectRelease = true;
+    await finish();
+    assert.deepEqual(voice.starts, []);
+    assert.equal(stage.voiceStep, 0);
+    assert.deepEqual(voice.notices, [voiceText('en').failed]);
+    stage.aboutToDisappear();
+    const releases = () => system.calls.filter(c => c === 'release').length;
+    const attempts = releases();
+    assert.ok(attempts <= 2);
+    newSession(t, voice);
+    await setImmediate();
+    assert.equal(releases(), attempts + 1);
+    assert.deepEqual(voice.starts, []);
+    system.rejectRelease = false;
+    const page = newSession(t, voice);
+    await setImmediate();
+    assert.equal(releases(), attempts + 2);
+    assert.deepEqual(voice.starts, [[backend, 5]]);
+    controls(page).find(c => c.label === 'Cancel').press();
+  });
+
+  test(`${backend} cancels a pending retry before recording in a replacement session`, async t => {
+    const { system, voice, stage, finish } = await waitingForRelease(t, backend === 'cloud', 'mute');
+    system.rejectRelease = true;
+    await finish();
+    stage.aboutToDisappear();
+    const retry = Promise.withResolvers();
+    system.release = retry.promise;
+    system.rejectRelease = false;
+    const old = newSession(t, voice);
+    await setImmediate();
+    assert.deepEqual(voice.starts, []);
+    controls(old).find(c => c.label === 'Cancel').press();
+    const current = newSession(t, voice);
+    await setImmediate();
+    assert.deepEqual(voice.starts, []);
+    retry.resolve();
+    await setImmediate();
+    assert.deepEqual(voice.starts, [[backend, 5]]);
+    controls(current).find(c => c.label === 'Cancel').press();
+  });
+
+  test(`${backend} bounds the entire silence wait to three seconds and returns desktop input`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const { f, system, voice, stage, finish } = await waitingForRelease(t, backend === 'cloud', 'pause');
+    assert.ok(controls(stage).some(c => c.label === 'Cancel'));
+    t.mock.timers.tick(2999);
+    await setImmediate();
+    assert.ok(stage.voiceStep);
+    assert.deepEqual(voice.starts, []);
+    t.mock.timers.tick(1);
+    await setImmediate();
+    assert.equal(stage.voiceStep, 0);
+    assert.deepEqual(voice.notices, [voiceText('en').failed]);
+    const count = f.controls.filter(c => c.type === 'input').length;
+    stage.input(move, true);
+    await setImmediate();
+    assert.equal(f.controls.filter(c => c.type === 'input').length, count + 1);
+    assert.equal(system.calls.filter(c => c === 'start').length, 1);
+    await finish();
+    assert.deepEqual(voice.starts, []);
+    assert.equal(system.calls.filter(c => c === 'start').length, 2);
+  });
+
   for (const action of ['mute', 'new session', 'pause', 'flush']) {
     test(`${backend} recording waits for desktop release after ${action}`, async t => {
       const { system, voice, page, finish } = await waitingForRelease(t, backend === 'cloud', action);
