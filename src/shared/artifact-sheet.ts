@@ -58,7 +58,7 @@ export interface Cell {
   /** A formula, with its `=`. */
   f?: string
   s?: string | CellStyle
-  /** Original CSV spelling for a number or a guarded text field, while its value matches. */
+  /** A number's text in the CSV file it is from, such as `1.10`; void once the number differs. */
   text?: string
   /** Whether `v` is an Excel error value (such as `#N/A`), rather than plain text. */
   error?: true
@@ -516,7 +516,7 @@ function checkCell(
   if (value.s !== undefined) check.styleRef(value.s, `${at}.s`, names)
   const { text } = value
   if (text !== undefined && (typeof text !== 'string' || text.length > SHEET_LIMITS.text)) {
-    check.add(`${at}.text must be a CSV field's original text.`)
+    check.add(`${at}.text must be a number's text as its CSV file has it.`)
   }
   if (value.error !== undefined && value.error !== true) {
     check.add(`${at}.error must be true, or left out.`)
@@ -879,7 +879,7 @@ export interface ResolvedCell {
   value: CellValue
   formula: string | null
   style: CellStyle
-  /** The original CSV text, while it still matches the cell. */
+  /** The number's text in its CSV file, while it still is that number. */
   text?: string
   /** Whether `value` is an Excel error value (such as `#N/A`), rather than plain text. */
   error?: true
@@ -900,21 +900,11 @@ export function normalFormula(formula: string): string {
   return `=${formula.replace(/^=/, '')}`
 }
 
-const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
-
-// Keep the source spelling on imported formula-like text, as on numbers. The grid moves
-// it with the cell. A formula and its literal text never share this identity.
-export function guardedCsvText(value: string): boolean {
-  return /^[=+\-@\t\r]/.test(value) && !NUMBER.test(value)
-}
-
-/** Whether this original CSV field still represents the current cell. */
+/** Whether `text` is how a CSV file writes the number a cell holds now. */
 export function isTextOf(text: string, cell: { v?: unknown; f?: unknown }): boolean {
-  if (cell.f) return false
-  if (typeof cell.v === 'string') {
-    return text === cell.v && !text.startsWith('=') && guardedCsvText(text)
-  }
-  return typeof cell.v === 'number' && text.trim() !== '' && Number(text.trim()) === cell.v
+  return (
+    typeof cell.v === 'number' && !cell.f && text.trim() !== '' && Number(text.trim()) === cell.v
+  )
 }
 
 /** Named styles resolved before the grid rebuilds the workbook's style table. */
@@ -1144,11 +1134,10 @@ function storedCell(_key: string, value: unknown): unknown {
 /** A workbook as `workbook.json` holds it. */
 export function workbookText(book: Workbook): string {
   const text = `${JSON.stringify(book, storedCell, 2)}\n`
-  // CSV spellings, errors and long literals all use the text field. Thousands of
-  // formerly scalar cells can put the indented file over the viewer write limit.
+  // Thousands of formerly scalar cells can put the indented file over the viewer write limit.
   if (
     text.length > INLINE_FILE_BYTES / 3 &&
-    text.includes('"text":') &&
+    (text.includes(ERROR_PREFIX) || text.includes(LITERAL_PREFIX)) &&
     new TextEncoder().encode(text).length > INLINE_FILE_BYTES
   ) {
     return JSON.stringify(book, storedCell)
@@ -1210,6 +1199,8 @@ export function parseCsv(text: string): string[][] {
   return rows
 }
 
+const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+
 /** A CSV field as a cell: a number where it reads as one, a formula where it starts with `=`. */
 function csvCell(field: string): CellInput | undefined {
   if (field === '') return undefined
@@ -1223,8 +1214,7 @@ function csvCell(field: string): CellInput | undefined {
       if (field.length <= SHEET_LIMITS.text) return { v: n, text: field }
     }
   }
-  if (field.length > SHEET_LIMITS.text) return field.slice(0, SHEET_LIMITS.text)
-  return !field.startsWith('=') && guardedCsvText(field) ? { v: field, text: field } : field
+  return field.length > SHEET_LIMITS.text ? field.slice(0, SHEET_LIMITS.text) : field
 }
 
 /**

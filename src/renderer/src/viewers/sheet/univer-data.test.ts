@@ -3,13 +3,11 @@ import type { ICellData, IWorkbookData } from '@univerjs/presets'
 import {
   compareWorkbooks,
   parseWorkbook,
-  readCsvWorkbook,
   resolveCells,
   SHEET_LIMITS,
   workbookText,
   type Workbook,
 } from '@shared/artifact-sheet'
-import { csvCells, csvOver, sheetCsv } from '@shared/sheet-csv'
 import { keptOfSheet, sheetId, univerData, workbookOf } from './univer-data'
 
 const FACE = 'Inter'
@@ -32,31 +30,6 @@ const styles = (book: Workbook) => resolveCells(book, book.sheets[0]!).map((cell
 function rich(dataStream: string, more: Partial<ICellData> = {}): ICellData {
   return { v: null, p: { id: 'd', documentStyle: {}, body: { dataStream } }, ...more } as ICellData
 }
-
-it('keeps imported CSV text through a grid sort, but guards edits and additional copies', () => {
-  const source = '\uFEFFid,handle\r\n2,"@alice"\r\n1,plain\r\n3,other'
-  const { book } = readCsvWorkbook(source, 'Data')
-  const data = univerData(book, FACE) as IWorkbookData
-  const rows = data.sheets[sheetId(0)]!.cellData!
-  const alice = rows[1]!
-  rows[1] = rows[2]!
-  rows[2] = alice
-  const save = (csv: string) => {
-    const snapshot = workbookOf(data, book, FACE, new Map())
-    const parsed = parseWorkbook(workbookText(snapshot))
-    if (!('book' in parsed)) throw new Error(parsed.problems.join(' '))
-    return csvOver(csv, csvCells(parsed.book, parsed.book.sheets[0]!))
-  }
-  const sorted = '\uFEFFid,handle\r\n1,plain\r\n2,"@alice"\r\n3,other'
-  expect(save(source)).toBe(sorted)
-  expect(save(sorted)).toBe(sorted)
-  expect(sheetCsv(book, book.sheets[0]!)).toContain("'@alice")
-  rows[3]![1] = { ...alice[1]! }
-  expect(save(sorted)).toBe(sorted.replace('other', "'@alice"))
-  rows[3]![1] = { v: '@alice' }
-  alice[1]!.v = '@edited'
-  expect(save(source)).toBe(sorted.replace('@alice', "'@edited").replace('other', "'@alice"))
-})
 
 it('refuses a cell over the workbook limit instead of dropping the last saved value', () => {
   const width = SHEET_LIMITS.cells / SHEET_LIMITS.rows

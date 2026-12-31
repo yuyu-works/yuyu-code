@@ -2,7 +2,6 @@
 // not change keeps the file's own bytes, such as its quotes and line ends, so only edits differ.
 
 import {
-  guardedCsvText,
   resolveCells,
   SHEET_LIMITS,
   usedRange,
@@ -16,11 +15,11 @@ export interface CsvCell {
   formula: string | null
   /** True when the exported text comes from a string value rather than a number, boolean or formula. */
   isText?: boolean
-  /** Moved by the grid with the original value. Still needs a match in the source file. */
-  importedText?: boolean
 }
 
 const EMPTY: CsvCell = { text: '', formula: null }
+const PURE_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+const FORMULA_PREFIX = /^[=+\-@\t\r]/
 
 /** Every row of a sheet as CSV has it, up to its last filled cell, hidden ones included. */
 export function csvCells(book: Workbook, sheet: WorkbookSheet): CsvCell[][] {
@@ -35,7 +34,6 @@ export function csvCells(book: Workbook, sheet: WorkbookSheet): CsvCell[][] {
       text: text ?? (typeof shown === 'boolean' ? String(shown).toUpperCase() : `${shown ?? ''}`),
       formula,
       ...(typeof value === 'string' ? { isText: true } : {}),
-      ...(typeof value === 'string' && text === value && { importedText: true }),
     }
   }
   return grid
@@ -47,7 +45,7 @@ function csvField(value: string): string {
 
 /** Prefixes exported text cells that start with a formula-trigger character unless they are numbers. */
 function exportedCsvText(cell: CsvCell): string {
-  if (cell.isText && guardedCsvText(cell.text)) {
+  if (cell.isText && FORMULA_PREFIX.test(cell.text) && !PURE_NUMBER.test(cell.text)) {
     return `'${cell.text}`
   }
   return cell.text
@@ -162,42 +160,6 @@ function rowsPast(old: readonly Row[], cells: readonly CsvCell[][]): number {
   return Math.max(0, cells.length - 1 - at)
 }
 
-// Sorting can move just a few columns. Reserve fields still in place first, then
-// match each displaced field only once in its own column. Unmatched edits inherit
-// the remaining quoting, but never permission to write formula-like text verbatim.
-function sortedColumn(rows: readonly Row[], cells: readonly CsvCell[][], col: number) {
-  const available = new Map<string, Field[]>()
-  const displaced: number[] = []
-  const unused = new Set<Field>()
-  for (let i = 0; i < Math.max(rows.length, cells.length); i++) {
-    const field = rows[i]?.fields[col]
-    if (same(field, cells[i]?.[col])) continue
-    if (i < cells.length) displaced.push(i)
-    if (!field) continue
-    unused.add(field)
-    const group = available.get(field.value)
-    if (group) group.push(field)
-    else available.set(field.value, [field])
-  }
-  const matched = new Map<number, Field>()
-  for (const i of displaced) {
-    const cell = cells[i]?.[col]
-    if (!cell || cell.formula !== null || cell.text.startsWith('=')) continue
-    if (guardedCsvText(cell.text) && !cell.importedText) continue
-    const field = available.get(cell.text)?.pop()
-    if (field) {
-      matched.set(i, field)
-      unused.delete(field)
-    }
-  }
-  const remaining = unused.values()
-  const quotes = new Set<number>()
-  for (const i of displaced) {
-    if (!matched.has(i) && remaining.next().value?.raw.startsWith('"')) quotes.add(i)
-  }
-  return { matched, quotes }
-}
-
 /** `cells` as CSV text, written as `file`, the text it replaces, writes what is still the same. */
 export function csvOver(file: string, cells: readonly CsvCell[][]): string {
   const bom = file.startsWith('\uFEFF') ? '\uFEFF' : ''
@@ -224,15 +186,6 @@ export function csvOver(file: string, cells: readonly CsvCell[][]): string {
   // A column added past the file's last widens every row, and one gone from its end narrows them.
   const wider = Math.max(0, width - fileWidth) - Math.max(0, fileFilled - width)
   const lineEnd = rows.find((row) => row.end !== '')?.end ?? '\r\n'
-  const sorted = new Map<number, ReturnType<typeof sortedColumn>>()
-  const before = old.slice(head, old.length - tail)
-  const changed = cells.slice(head, kept - tail)
-  before.forEach((row, i) => {
-    row.fields.forEach((field, col) => {
-      if (sorted.has(col) || field.value.startsWith('=') || !guardedCsvText(field.value)) return
-      if (!same(field, changed[i]?.[col])) sorted.set(col, sortedColumn(before, changed, col))
-    })
-  })
   const out = cells.map((line, i): Row => {
     const past = i >= kept
     const from = past
@@ -255,13 +208,9 @@ export function csvOver(file: string, cells: readonly CsvCell[][]): string {
       const was = from?.fields[col]
       const cell = line[col] ?? EMPTY
       if (was && same(was, cell)) return was
-      const column = past ? undefined : sorted.get(col)
-      const moved = column?.matched.get(i - head)
-      if (moved) return moved
       const value = exportedCsvText(cell)
       const raw = csvField(value)
-      const quoted = column ? column.quotes.has(i - head) : was?.raw.startsWith('"')
-      const quote = quoted && !raw.startsWith('"')
+      const quote = was?.raw.startsWith('"') && !raw.startsWith('"')
       return { raw: quote ? `"${raw}"` : raw, value }
     })
     return { fields, end: from?.end ?? lineEnd }
