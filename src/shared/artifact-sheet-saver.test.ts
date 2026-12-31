@@ -394,6 +394,44 @@ describe('sheet viewer save & unmount flush controller (#6464)', () => {
     saver.dispose()
   })
 
+  it.each([true, false])(
+    'keeps a rejected draft off the unchanged grid on retry (autoSave %s)',
+    async (autoSave) => {
+      const base = sheetJson({ A1: 1 })
+      const rejected = sheetJson({ A1: 1, U1: 2 })
+      const kept = bookKeptOf(base, rejected, 1, autoSave)!
+      const states: BookSaveState[] = []
+      const drafts: (BookKept | null | undefined)[] = []
+      const write = vi.fn(async () => ({ ok: false, code: 'invalid' }) as const)
+      const saver = createSheetSaveController({
+        readSnapshot: () => ({ text: base, unchanged: true }),
+        readVersion: async () => base,
+        write,
+        onSaveState: (state, _version, _undo, draft) => {
+          states.push(state)
+          drafts.push(draft)
+        },
+      })
+      saver.syncLoaded({ version: 1, text: base })
+      expect(
+        saver.restoreKept(kept, {
+          canEdit: true,
+          isHead: true,
+          applyWorkbook: () => false,
+        }),
+      ).toBe('conflict')
+      await Promise.all([saver.retry(), saver.retry()])
+      saver.markTyping(true)
+      saver.markTyping(false)
+      await saver.flushUrgent()
+      expect(states).not.toContain('saved')
+      expect(drafts.at(-1)).toEqual({ ...kept, autoSave: false })
+      expect(write).toHaveBeenCalledOnce()
+      expect(write).toHaveBeenCalledWith(1, rejected)
+      saver.dispose()
+    },
+  )
+
   it('converges to saved when a reopen auto-save races with an unmount flush that already landed on the host', async () => {
     const v1 = sheetJson({ A1: 'old' })
     const v2 = sheetJson({ A1: 'new' })

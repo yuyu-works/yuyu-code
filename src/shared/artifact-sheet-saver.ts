@@ -592,8 +592,10 @@ export function createSheetSaveController(
       return 'conflict'
     }
     if (!restoreOptions.applyWorkbook(resolved.text)) {
-      pendingKept = { ...kept, autoSave: false }
-      reportSave('conflict', null, false, pendingKept)
+      // The unchanged grid is not proof that this edit landed. Keep it off-grid
+      // just like a draft from another version, including through repeated Retry.
+      stranded = { ...kept, autoSave: false }
+      reportSave('conflict', null, false)
       return 'conflict'
     }
     pendingText = resolved.text
