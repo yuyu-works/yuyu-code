@@ -81,6 +81,11 @@ export interface DesktopStrings {
   limited: string;
   displayWaiting: string;
   asleep: string;
+  noActiveDisplay: string;
+  screenLocked: string;
+  screenSaverViewOnly: string;
+  screenSaverProtected: string;
+  screenSaverActive: string;
   privacyUncovered: string;
   compatibility: string;
 }
@@ -168,6 +173,11 @@ const EN_DESKTOP: DesktopStrings = {
   limited: 'An elevated window is blocking input.',
   displayWaiting: 'Waiting for a picture from this display…',
   asleep: 'Wake the display on the computer.',
+  noActiveDisplay: 'No active display is available on the host computer.',
+  screenLocked: '%s is locked. Unlock it at the computer itself.',
+  screenSaverViewOnly: 'The screen saver on %1$s is on. This phone only watches, so %2$s leaves it on. The picture appears by itself when it ends.',
+  screenSaverProtected: 'The screen saver on %1$s is on and asks for a sign-in there, so %2$s can’t close it. The picture appears by itself once someone signs in.',
+  screenSaverActive: 'The screen saver on %1$s is on and %2$s couldn’t close it. The picture appears by itself when it ends.',
   privacyUncovered: 'Couldn’t cover %s’s screen. People nearby can still see it.',
   compatibility: 'Using compatibility video mode.',
 };
@@ -255,6 +265,11 @@ const ZH_DESKTOP: DesktopStrings = {
   limited: '管理员窗口阻止了远程输入。',
   displayWaiting: '正在等待这块显示器的画面…',
   asleep: '请唤醒电脑显示器。',
+  noActiveDisplay: '电脑上没有可用的活动显示器。',
+  screenLocked: '%s 已锁屏，请到那台电脑前解锁。',
+  screenSaverViewOnly: '%1$s 正在运行屏幕保护程序。这部手机只是观看，所以%2$s 不会关掉它。它结束后，画面会自动出现。',
+  screenSaverProtected: '%1$s 正在运行屏幕保护程序，退出它需要在那边登录，所以%2$s 关不掉它。有人登录后，画面会自动出现。',
+  screenSaverActive: '%1$s 正在运行屏幕保护程序，%2$s 没能关掉它。它结束后，画面会自动出现。',
   privacyUncovered: '没能盖住 %s 的屏幕，旁边的人还看得到。',
   compatibility: '已切换到兼容视频模式。',
 };

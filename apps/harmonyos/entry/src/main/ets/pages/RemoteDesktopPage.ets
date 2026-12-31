@@ -826,13 +826,30 @@ struct DesktopStage {
     }
   }
 
+  private computerName(): string {
+    return this.store.hostById(this.hostId)?.name || this.copy().title;
+  }
+
   private notice(): string {
+    const copy = this.copy();
     if (this.info.notice === 'display_waiting') {
-      return this.reconnecting || this.info.askingHost ? '' : this.copy().displayWaiting;
+      return this.reconnecting || this.info.askingHost ? '' : copy.displayWaiting;
     }
-    if (this.info.notice === 'encoder_fallback') return this.copy().compatibility;
-    if (this.info.notice === 'uipi_blocked') return this.copy().limited;
-    if (this.info.notice === 'display_asleep' || this.info.notice === 'no_active_display') return this.copy().asleep;
+    if (this.info.notice === 'encoder_fallback') return copy.compatibility;
+    if (this.info.notice === 'uipi_blocked') return copy.limited;
+    if (this.info.notice === 'display_asleep') return copy.asleep;
+    if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
+    if (this.info.notice === 'screen_locked') return copy.screenLocked.replace('%s', () => this.computerName());
+    const brand = yuyuShownName(this.language.toLowerCase().startsWith('zh'));
+    if (this.info.notice === 'screen_saver_view_only') {
+      return copy.screenSaverViewOnly.replace('%1$s', () => this.computerName()).replace('%2$s', () => brand);
+    }
+    if (this.info.notice === 'screen_saver_protected') {
+      return copy.screenSaverProtected.replace('%1$s', () => this.computerName()).replace('%2$s', () => brand);
+    }
+    if (this.info.notice === 'screen_saver_active') {
+      return copy.screenSaverActive.replace('%1$s', () => this.computerName()).replace('%2$s', () => brand);
+    }
     return '';
   }
 

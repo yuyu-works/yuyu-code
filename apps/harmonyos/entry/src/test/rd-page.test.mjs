@@ -1134,3 +1134,49 @@ test('pointer canvas draws all six shapes in black and white with aligned hotspo
   assert.deepEqual(ctx.ops, rendered.arrow);
   canvas.aboutToDisappear();
 });
+
+test('desktop notices distinguish display sleep, no active display, screen lock and screen savers in both languages', () => {
+  const f = desktop();
+  f.stage.store = { ...f.stage.store, hostById: () => ({ name: 'Studio Mac', platform: 'darwin' }) };
+
+  for (const [language, expected] of [
+    ['en', {
+      display_asleep: 'Wake the display on the computer.',
+      no_active_display: 'No active display is available on the host computer.',
+      screen_locked: 'Studio Mac is locked. Unlock it at the computer itself.',
+      screen_saver_view_only:
+        'The screen saver on Studio Mac is on. This phone only watches, so Yuyu Code leaves it on. The picture appears by itself when it ends.',
+      screen_saver_protected:
+        'The screen saver on Studio Mac is on and asks for a sign-in there, so Yuyu Code can’t close it. The picture appears by itself once someone signs in.',
+      screen_saver_active:
+        'The screen saver on Studio Mac is on and Yuyu Code couldn’t close it. The picture appears by itself when it ends.',
+      display_waiting: 'Waiting for a picture from this display…',
+    }],
+    ['zh-CN', {
+      display_asleep: '请唤醒电脑显示器。',
+      no_active_display: '电脑上没有可用的活动显示器。',
+      screen_locked: 'Studio Mac 已锁屏，请到那台电脑前解锁。',
+      screen_saver_view_only:
+        'Studio Mac 正在运行屏幕保护程序。这部手机只是观看，所以鱼鱼 Code 不会关掉它。它结束后，画面会自动出现。',
+      screen_saver_protected:
+        'Studio Mac 正在运行屏幕保护程序，退出它需要在那边登录，所以鱼鱼 Code 关不掉它。有人登录后，画面会自动出现。',
+      screen_saver_active:
+        'Studio Mac 正在运行屏幕保护程序，鱼鱼 Code 没能关掉它。它结束后，画面会自动出现。',
+      display_waiting: '正在等待这块显示器的画面…',
+    }],
+  ]) {
+    f.stage.language = language;
+    for (const [code, text] of Object.entries(expected)) {
+      f.live({ notice: code });
+      const shown = textOn(f.stage);
+      assert.ok(shown.includes(text), `${language} ${code}: ${shown}`);
+      assert.doesNotMatch(shown, /Kettu/i);
+      if (code === 'no_active_display') {
+        assert.ok(!shown.includes(expected.display_asleep), `${language} no_active_display must not tell user to wake display`);
+      }
+    }
+    // Clearing notice removes the banner.
+    f.live({ notice: '' });
+    assert.ok(!textOn(f.stage).includes(expected.screen_locked));
+  }
+});
