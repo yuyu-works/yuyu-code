@@ -115,7 +115,10 @@ export class DesktopClipboardImage implements DesktopClipSink {
     return false;
   }
 
-  blur(): void { this.focus++; }
+  blur(): void {
+    this.focus++;
+    this.link?.disarm();
+  }
 
   note(event: RemoteDesktopInputEvent): void {
     if (event.kind === 'text' ||

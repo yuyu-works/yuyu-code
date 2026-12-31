@@ -90,7 +90,7 @@ async function desktop(t, {
     clipboardChange: () => f.change ?? 1,
     watchClipboard(fn) { f.changed = fn; return () => { f.changed = undefined; }; },
     clipboardNotice(code) { f.notices.push(code); },
-    async writeClipboard(text) { f.texts.push(text); },
+    async writeClipboard(text) { f.texts.push(text); f.textWritten?.(); },
     async writeImage(bytes, current, written) {
       if (f.onWrite) return f.onWrite(bytes, current, written);
       if (f.writing) await f.writing;
@@ -760,4 +760,76 @@ test('incoming and outgoing pixels share one slot across viewers even after a wr
   assert.equal(waiting, 0);
   assert.deepEqual(b.images, [png]);
   assert.deepEqual(b.messages('clipboard.target'), []);
+});
+
+test('remote text writes are not phone copies when keyboard paste has no grant', async t => {
+  const f = await desktop(t, { change: 7 });
+  f.textWritten = () => f.change++;
+  const send = id => f.send({ type: 'clipboard', id, part: 0, parts: 1, text: 'remote ' + id });
+  const denied = () => f.paste({ keyboardDenied: true, shareable: false, text: '' });
+  for (const id of [1, 2]) {
+    await send(id);
+    await denied();
+  }
+  assert.deepEqual(f.messages('input').map(m => m.event.code), ['KeyV', 'KeyV']);
+  assert.deepEqual(f.notices, []);
+  f.textWritten = () => { f.change += 2; }; // the user's copy followed setData
+  await send(3);
+  await denied();
+  assert.deepEqual(f.notices, ['pasteButton']);
+  assert.equal(f.messages('input').length, 2);
+});
+
+test('a system read pending at display selection can only finish as store-only, never as text or a key', async t => {
+  for (const data of [local(), { text: 'old', shareable: true }, { keyboardDenied: true }]) {
+    const f = await desktop(t);
+    const displays = [{ index: 0, id: 11 }, { index: 1, id: 12 }];
+    const report = index => f.send({ type: 'displays.changed', activeDisplayIndex: index, displays });
+    await report(0);
+    const gate = Promise.withResolvers();
+    f.viewer.paste('darwin', async current => { await gate.promise; return current() ? data : undefined; });
+    f.viewer.selectDisplay(1);
+    await report(1);
+    gate.resolve();
+    await setImmediate();
+    assert.deepEqual(f.frames(OFFER).map(x => x.paste), data.image ? [false] : []);
+    assert.deepEqual(f.messages('input'), []);
+    assert.deepEqual(f.messages('clipboard'), []);
+    f.viewer.close('paused');
+  }
+});
+
+test('a screen going to sleep while waiting for WANT revokes the armed offer and only stores its replacement', async t => {
+  clock(t);
+  const f = await desktop(t);
+  await f.paste();
+  const [first] = f.frames(OFFER);
+  await f.send({ type: 'notice', code: 'display_asleep' });
+  await f.write(clipFrame(WANT, first.id));
+  await tick(t, 350);
+  assert.deepEqual(f.frames(CONTENT), []);
+  assert.deepEqual(f.frames(CANCEL).map(x => x.id), [first.id]);
+  const next = f.frames(OFFER)[1];
+  assert.notEqual(next.id, first.id);
+  assert.equal(next.paste, false);
+  await f.write(clipFrame(WANT, next.id));
+  await tick(t, 350);
+  assert.deepEqual(f.frames(CONTENT).map(x => x.id), [next.id]);
+  await f.receipt(next.id, 'stored');
+  assert.deepEqual(f.notices, ['stored']);
+});
+
+test('switch control precedes the replacement of an armed offer even with a held key', async t => {
+  const f = await desktop(t);
+  const displays = [{ index: 0, id: 11 }, { index: 1, id: 12 }];
+  await f.send({ type: 'displays.changed', activeDisplayIndex: 0, displays });
+  f.viewer.input({ kind: 'key', code: 'KeyA', action: 'down' });
+  await f.paste();
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  const [first, replacement] = f.frames(OFFER);
+  assert.equal(replacement.paste, false);
+  assert.deepEqual(f.frames(CANCEL).map(x => x.id), [first.id]);
+  const [selection] = f.messages('session.selectDisplay');
+  assert.ok(selection && f.log.indexOf(selection) < f.log.indexOf(replacement));
 });

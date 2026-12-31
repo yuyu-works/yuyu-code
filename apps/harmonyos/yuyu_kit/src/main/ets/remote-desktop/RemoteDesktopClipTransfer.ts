@@ -37,6 +37,7 @@ interface Outgoing {
   id: number;
   bytes?: Uint8Array;
   announced: boolean;
+  armed: boolean;
   requested: boolean;
 }
 
@@ -70,7 +71,7 @@ export class ClipTransfer {
     }
     this.cancel();
     this.next = this.options.nextId?.() ?? ((this.next + 1) >>> 0);
-    const item: Outgoing = { id: this.next, bytes, announced: false, requested: false };
+    const item: Outgoing = { id: this.next, bytes, announced: false, armed: false, requested: false };
     this.outgoing = item;
     this.options.progress?.(0);
     void this.announce(item, image, paste, targeted).catch(() => {
@@ -97,6 +98,7 @@ export class ClipTransfer {
     const meta = utf8Encode(JSON.stringify(image));
     const live = (): boolean => this.outgoing === item && this.active();
     if (paste && (!targeted || targeted())) {
+      item.armed = true;
       let disarmed = false;
       await this.options.write(clipFrame(OFFER, item.id, length, meta, true), (): boolean => {
         if (!live()) return false;
@@ -104,8 +106,22 @@ export class ClipTransfer {
         return !disarmed;
       });
       if (!disarmed || !this.current(item)) return;
+      item.armed = false;
     }
     await this.options.write(clipFrame(OFFER, item.id, length, meta), live);
+  }
+
+  // An already announced paste cannot be edited. Retire its ID while
+  // preserving the copy and progress for a new, store-only offer.
+  disarm(): void {
+    const item = this.outgoing;
+    if (!item?.armed) return;
+    if (!item.bytes || !this.active()) { this.cancel(); return; }
+    const bytes = item.bytes;
+    item.bytes = undefined;
+    this.outgoing = undefined;
+    this.send(CANCEL, item.id);
+    this.offer(bytes);
   }
 
   read(chunk: Uint8Array): void {

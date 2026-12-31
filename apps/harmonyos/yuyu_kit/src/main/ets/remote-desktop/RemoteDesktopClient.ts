@@ -561,11 +561,15 @@ export class RemoteDesktopBinarySession {
     }
   }
 
-  async selectDisplay(index: number): Promise<void> {
-    if (!displayIndex(index)) throw new RangeError('Invalid display');
-    await this.releaseAll();
-    this.gate.lost(false);
-    await this.send({ type: 'session.selectDisplay', displayIndex: index });
+  selectDisplay(index: number): Promise<void> {
+    if (!displayIndex(index)) return Promise.reject(new RangeError('Invalid display'));
+    const sent = this.releaseAll().then(() => {
+      this.gate.lost(false);
+      return this.send({ type: 'session.selectDisplay', displayIndex: index });
+    });
+    // The host retires older offers on selection, including store-only ones.
+    this.images?.input(sent);
+    return sent;
   }
 
   async setMode(mode: RemoteDesktopMode): Promise<void> {

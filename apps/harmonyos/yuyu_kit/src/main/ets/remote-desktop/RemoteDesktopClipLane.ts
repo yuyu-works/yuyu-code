@@ -1,4 +1,4 @@
-import { CLIP_CHANNEL, CLIP_WINDOW, ClipPace, HEADER } from './RemoteDesktopClip';
+import { CLIP_CHANNEL, CLIP_WINDOW, ClipPace, HEADER, OFFER } from './RemoteDesktopClip';
 import { ClipTransfer } from './RemoteDesktopClipTransfer';
 import type { IncomingClip } from './RemoteDesktopClipTransfer';
 import type { ClientDataLane } from './ClientDataLane';
@@ -83,14 +83,15 @@ export class RemoteDesktopClipLane {
   }
 
   private async write(stream: MuxStream, bytes: Uint8Array, current?: () => boolean, last = false): Promise<void> {
+    const ordered = last || bytes[1] === OFFER;
     let yieldToInput = false;
     do {
-      while (last && this.pendingInput) await this.pendingInput;
+      while (ordered && this.pendingInput) await this.pendingInput;
       yieldToInput = false;
       await stream.write(bytes, {
         current: (): boolean => {
           if (this.closed || this.stream !== stream || (current && !current())) return false;
-          yieldToInput = last && !!this.pendingInput;
+          yieldToInput = ordered && !!this.pendingInput;
           return !yieldToInput;
         },
         partial: (): void => this.reopen(stream),
