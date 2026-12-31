@@ -6,6 +6,7 @@
 
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getTaskStepDraft } from '@shared/task-workbench'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import * as notices from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -1167,6 +1168,48 @@ describe('OverviewPage render smoke', () => {
       expect(useOverviewUiStore.getState().pickedKeys).toEqual([`task:${view.id}`])
     }
   })
+
+  it.each(['new round', 'cancelled'])(
+    'keeps an overview draft after a change during upload (%s)',
+    async (change) => {
+      const view = composerView(false)
+      await showWorkflow(view)
+      const tasks = useTasksStore.getState()
+      const image = { kind: 'image', name: 'screen.png', mimeType: 'image/png' } as const
+      const file = new File(['image'], image.name, { type: image.mimeType })
+      const upload = Promise.withResolvers<never>()
+      const toast = vi.spyOn(notices, 'toast').mockImplementation(() => {})
+      const request = vi.spyOn(rpc, 'hostAt').mockReturnValueOnce(upload.promise)
+      try {
+        act(() => {
+          tasks.setStepDraftText(view.id, 'web', 'Check this')
+          tasks.setStepDraftAttachments(view.id, 'web', [{ id: 'first', attachment: image, file }])
+        })
+        fireEvent.click(stepSend())
+        await settle()
+        expect(request).toHaveBeenCalledExactlyOnceWith(null, 'attachments.add', expect.anything())
+        const next = change === 'new round' ? composerView(true) : structuredClone(view)
+        if (change === 'new round') next.steps[2]!.rounds++
+        else next.status = 'cancelled'
+        next.updatedAt++
+        act(() => tasks.receive(next, null))
+        upload.resolve({ id: change, mimeType: image.mimeType } as never)
+        await settle()
+        expect(request.mock.calls.map((call) => call[1])).not.toContain('tasks.retriggerStep')
+        expect(getTaskStepDraft(useTasksStore.getState().stepDrafts, view.id, 'web')).toMatchObject(
+          {
+            text: 'Check this',
+            attachments: [{ id: 'first', attachment: image }],
+          },
+        )
+        expect(toast).toHaveBeenCalledWith(expect.stringMatching(/review/i), undefined, {
+          tone: 'warning',
+        })
+      } finally {
+        act(() => tasks.clearStepDraft(view.id, 'web'))
+      }
+    },
+  )
 
   it.each(['', 'Check the image'])('sends a step attachment with text "%s"', async (text) => {
     const view = composerView(false)

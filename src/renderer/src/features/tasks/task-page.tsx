@@ -882,17 +882,6 @@ function StepActionComposer({
     const liveTask = liveState.summaries[targetTaskId] ?? task
     const liveView = liveState.views[targetTaskId] ?? view
     const liveRound = liveView ? latestRound(liveView, targetStepId) : round
-    const retryStillCurrent = () => {
-      const state = useTasksStore.getState()
-      return (
-        mountedRef.current &&
-        state.summaries[targetTaskId] === task &&
-        state.views[targetTaskId]?.status === 'cancelled' &&
-        state.hosts[targetTaskId] === targetHostId &&
-        taskHost(targetTaskId) === targetHostId
-      )
-    }
-    if (retryStopped && !retryStillCurrent()) return
     const targetSendMode = retryStopped
       ? 'retrigger'
       : resolveTaskStepSendMode({
@@ -944,11 +933,12 @@ function StepActionComposer({
       } else {
         const sent = await retriggerStepWithDraft(
           targetHostId,
-          targetTaskId,
+          task,
+          view,
           targetStepId,
           liveDraft,
           sentTextVersion,
-          retryStopped ? retryStillCurrent : undefined,
+          retryStopped ? () => mountedRef.current : undefined,
         )
         if (!sent) return
         toast(t('workbench.retriggerSuccess', { step: targetStepLabel }), undefined, {

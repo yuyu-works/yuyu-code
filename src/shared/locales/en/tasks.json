@@ -732,6 +732,7 @@
     "collabNotePlaceholder": "Optional handoff note for the next step…",
     "retriggerPlaceholder": "Enter new instructions or materials to retrigger “{{step}}”…",
     "retriggerButton": "Retrigger with input",
+    "retriggerChanged": "The workflow changed. Review the step before running it again.",
     "retriggerSuccess": "Retriggered “{{step}}”",
     "retriggerHint": "Reruns “{{step}}” with this input and refreshes downstream steps",
     "sendToStepPlaceholder": "Add something for “{{step}}”, now at work…",
