@@ -1,32 +1,16 @@
 package com.anzhiyu.yuyucode.android.ui.projects
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,22 +21,10 @@ import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
-import com.anzhiyu.yuyucode.android.theme.AgentMark
-import com.anzhiyu.yuyucode.android.theme.Palette
-import com.anzhiyu.yuyucode.android.theme.YuyuIcon
-import com.anzhiyu.yuyucode.android.theme.YuyuIconView
-import com.anzhiyu.yuyucode.android.theme.YuyuType
-import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
-import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
-import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
-import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
-import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
-import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
+import com.anzhiyu.yuyucode.android.theme.*
+import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.android.ui.home.formatRelativeClock
-import com.anzhiyu.yuyucode.kit.client.CopyStatus
-import com.anzhiyu.yuyucode.kit.client.ImportCandidate
-import com.anzhiyu.yuyucode.kit.client.discoverSessionImports
-import com.anzhiyu.yuyucode.kit.client.reconcile
+import com.anzhiyu.yuyucode.kit.client.*
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -84,8 +56,8 @@ internal fun HostImportSessionsSheet(host: HostModel, onDismiss: () -> Unit) {
     var loading by remember(state, state.refresh, epoch) { mutableStateOf(true) }
     var failed by remember(state, state.refresh, epoch) { mutableStateOf(false) }
     var filter by remember(state) { mutableStateOf<ImportFilter>(ImportFilter.All) }
-    LaunchedEffect(state, epoch, state.refresh, copies != null) {
-        if (epoch == null || copies == null || !state.ready) return@LaunchedEffect
+    LaunchedEffect(state, epoch, state.refresh) {
+        if (epoch == null) return@LaunchedEffect
         val previous = rows + missing
         val selection = state.selected
         val listing = runCatchingActive { withContext(Dispatchers.Default) { host.client.discoverSessionImports() } }
@@ -98,7 +70,8 @@ internal fun HostImportSessionsSheet(host: HostModel, onDismiss: () -> Unit) {
                 onDismiss()
                 return@LaunchedEffect
             }
-            val reconciled = withContext(Dispatchers.Default) { fresh.reconcile(previous, selection, copies) }
+            val history = state.copies
+            val reconciled = withContext(Dispatchers.Default) { fresh.reconcile(previous, selection, history) }
             rows = reconciled.rows
             missing = reconciled.unavailable
             state.selected = reconciled.selected
@@ -110,14 +83,7 @@ internal fun HostImportSessionsSheet(host: HostModel, onDismiss: () -> Unit) {
     val ready = state.ready && !loading && !failed && epoch != null
     val visible = remember(rows, missing, state.completed) { (rows + missing).filterNot { it.dedupeKey in state.completed } }
     val unavailable = remember(missing) { missing.mapTo(mutableSetOf()) { it.dedupeKey } }
-    val eligible = remember(visible, unavailable) { visible.filter { it.tooLarge != true && it.dedupeKey !in unavailable } }
-    val chosen = remember(eligible, state.selected) { eligible.filter { it.dedupeKey in state.selected } }
-    val copyStates = remember(visible, copies) {
-        visible.mapNotNull { row -> copies?.get(row)?.let { row.dedupeKey to it } }.toMap()
-    }
-    val retry = remember(eligible, state.errors, copyStates) {
-        eligible.filter { it.dedupeKey in state.errors && it.dedupeKey !in copyStates }
-    }
+    val chosen = remember(rows, state.selected) { rows.filter { it.dedupeKey in state.selected } }
     val harnesses = remember(visible) { visible.groupingBy { it.harnessId }.eachCount().entries.sortedByDescending { it.value } }
     val current = filter
     LaunchedEffect(harnesses, current) {
@@ -154,11 +120,8 @@ internal fun HostImportSessionsSheet(host: HostModel, onDismiss: () -> Unit) {
                     Text(hostState.name, color = colors.ink3, style = YuyuType.facts, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 YuyuButton(
-                    text = YuyuStrings.t("Refresh"),
-                    onClick = state::reload,
-                    enabled = epoch != null && !state.running && (!loading || state.storageFailed),
-                    compact = true,
-                    style = YuyuButtonStyle.Ghost,
+                    YuyuStrings.t("Refresh"), state::reload, enabled = epoch != null && !state.running && !loading,
+                    compact = true, style = YuyuButtonStyle.Ghost,
                 )
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -187,11 +150,9 @@ internal fun HostImportSessionsSheet(host: HostModel, onDismiss: () -> Unit) {
                     }
                 }
                 item("status") {
-                    ImportStatus(
-                        state, epoch != null, failed, incomplete, if (ready) retry else emptyList(), showRefresh = false,
-                    )
+                    ImportStatus(state, epoch != null, failed, incomplete, showRefresh = false)
                 }
-                if (loading && epoch != null && !state.storageFailed) {
+                if (loading && epoch != null) {
                     item("loading") { DotMatrix(size = 16.dp, color = colors.ink3) }
                 } else if (ready && visible.isEmpty() && !incomplete && !state.interrupted) {
                     item("empty") {
@@ -202,8 +163,8 @@ internal fun HostImportSessionsSheet(host: HostModel, onDismiss: () -> Unit) {
                 }
                 groups.forEach { (path, sessions) ->
                     item("group:$path") {
-                        val keys = remember(sessions, copyStates, unavailable) {
-                            sessions.filter { it.tooLarge != true && it.dedupeKey !in copyStates && it.dedupeKey !in unavailable }
+                        val keys = remember(sessions, copies, state.errors, unavailable) {
+                            sessions.filter { it.dedupeKey !in unavailable && it.canSelectAll(copies, state.errors) }
                                 .mapTo(mutableSetOf()) { it.dedupeKey }
                         }
                         val all = keys.isNotEmpty() && state.selected.containsAll(keys)
@@ -229,7 +190,8 @@ internal fun HostImportSessionsSheet(host: HostModel, onDismiss: () -> Unit) {
                         val key = row.dedupeKey
                         val selected = key in state.selected
                         ImportRow(
-                            row, selected, key in unavailable, copyStates[key], state.errors[key], hostState.clockOffsetMs, ready,
+                            row, selected, key in unavailable, copies?.get(row), state.errors[key], hostState.clockOffsetMs,
+                            ready && (row.held != true || copies != null),
                         ) { state.selected = if (selected) state.selected - key else state.selected + key }
                     }
                 }
@@ -237,21 +199,13 @@ internal fun HostImportSessionsSheet(host: HostModel, onDismiss: () -> Unit) {
             if (state.running || state.selected.isNotEmpty()) {
                 HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (state.running) {
-                        StopImport(state)
-                    } else {
-                        Text(
-                            YuyuStrings.tf("%lld selected", state.selected.size),
-                            color = colors.ink3,
-                            style = YuyuType.facts,
-                            modifier = Modifier.weight(1f),
-                        )
-                        YuyuButton(
-                            text = YuyuStrings.tf("Import %lld", chosen.size),
-                            enabled = ready && chosen.isNotEmpty(),
-                            onClick = { state.submit(chosen) },
-                        )
-                    }
+                    if (state.running) StopImport(state)
+                    else YuyuButton(
+                        text = YuyuStrings.tf("Import %lld", chosen.size),
+                        enabled = ready && chosen.isNotEmpty(),
+                        onClick = { state.submit(chosen) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -278,7 +232,7 @@ private fun ImportRow(
     checked: Boolean,
     missing: Boolean,
     copy: CopyStatus?,
-    failure: String?,
+    failure: ImportFailure?,
     clockOffset: Long,
     ready: Boolean,
     onClick: () -> Unit,

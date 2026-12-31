@@ -44,8 +44,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -111,35 +109,22 @@ fun ImportSessionsSheet(
         if (itemKey(agentId, it.acpSessionId) in state.completed) it.copy(imported = true) else it
     }
 
-    LaunchedEffect(state, state.refresh, epoch, agentIds) {
-        if (epoch == null) return@LaunchedEffect
-        coroutineScope {
-            agents.map { agent ->
-                async {
-                    runCatchingActive { host.client.importableSessions(agent.id, project.path) }
-                        .onSuccess { page ->
-                            if (host.state.value.onlineEpoch != epoch) return@onSuccess
-                            val sessions = resolved(agent.id, LazyListKeyUtils.deduplicateImportableSessions(page.sessions))
-                            // A session that became held would now make a copy. Require a new selection.
-                            state.selected = state.selected - sessions.filter { it.imported || it.held == true }
-                                .map { itemKey(agent.id, it.acpSessionId) }.toSet()
-                            lists[agent.id] = ImportAgentListState(
-                                sessions = sessions,
-                                nextCursor = page.nextCursor,
-                                loading = false,
-                            )
-                        }
-                        .onFailure { err ->
-                            lists[agent.id] = ImportAgentListState(
-                                loading = false,
-                                error = err.message ?: YuyuStrings.t("Could not read sessions"),
-                            )
-                        }
-                }
-            }.forEach { it.await() }
+    suspend fun load(id: String, cursor: String? = null) {
+        lists[id] = lists[id]?.copy(loading = true) ?: ImportAgentListState()
+        val page = runCatchingActive { host.client.importableSessions(id, project.path, cursor) }.getOrNull()
+        if (host.state.value.onlineEpoch != epoch) return
+        val latest = lists.getValue(id)
+        lists[id] = if (page == null) {
+            latest.copy(loading = false, error = if (cursor == null) YuyuStrings.t("Couldn’t read the session list.") else null)
+        } else {
+            val rows = LazyListKeyUtils.deduplicateImportableSessions(latest.sessions, page.sessions)
+            ImportAgentListState(resolved(id, rows), page.nextCursor, loading = false)
         }
-        val current = lists.flatMap { (id, list) -> list.sessions.map { itemKey(id, it.acpSessionId) } }
-        state.selected = state.selected.intersect(current.toSet())
+    }
+
+    LaunchedEffect(state, state.refresh, epoch, agentIds) {
+        state.selected = emptySet()
+        if (epoch != null) for (agent in agents) launch { load(agent.id) }
     }
 
     val shownAgentId = chosenAgentId?.takeIf { id -> agents.any { it.id == id } }
@@ -148,10 +133,10 @@ fun ImportSessionsSheet(
     val shownAgent: AgentStatus? = shownAgentId?.let { id -> agents.firstOrNull { it.id == id } }
     val shownList = shownAgentId?.let { lists[it] }
 
-    val selectableInShown = remember(shownAgentId, shownList?.sessions, copies) {
+    val selectableInShown = remember(shownAgentId, shownList?.sessions, copies, state.errors) {
         if (shownAgentId == null) emptyList()
         else shownList?.sessions.orEmpty()
-            .filter { !it.imported && copies != null && copies[it.candidate(shownAgentId, project.path)] == null }
+            .filter { it.candidate(shownAgentId, project.path).canSelectAll(copies, state.errors) }
             .map { itemKey(shownAgentId, it.acpSessionId) }
     }
 
@@ -407,7 +392,7 @@ fun ImportSessionsSheet(
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .clickable(enabled = !session.imported && state.ready) {
+                                        .clickable(enabled = !session.imported && state.ready && (session.held != true || copies != null)) {
                                             state.selected = if (checked) state.selected - key else state.selected + key
                                         },
                                     shape = RoundedCornerShape(14.dp),
@@ -498,30 +483,7 @@ fun ImportSessionsSheet(
                                                 style = YuyuButtonStyle.Ghost,
                                                 compact = true,
                                                 enabled = !running,
-                                                onClick = {
-                                                    val cursor = st.nextCursor
-                                                    lists[shownAgentId] = st.copy(loading = true)
-                                                    scope.launch {
-                                                        runCatchingActive {
-                                                            host.client.importableSessions(
-                                                                agentId = shownAgentId,
-                                                                projectPath = project.path,
-                                                                cursor = cursor,
-                                                            )
-                                                        }.onSuccess { more ->
-                                                            lists[shownAgentId] = st.copy(
-                                                                sessions = LazyListKeyUtils.deduplicateImportableSessions(
-                                                                    existing = st.sessions,
-                                                                    incoming = resolved(shownAgentId, more.sessions),
-                                                                ),
-                                                                nextCursor = more.nextCursor,
-                                                                loading = false,
-                                                            )
-                                                        }.onFailure {
-                                                            lists[shownAgentId] = st.copy(loading = false)
-                                                        }
-                                                    }
-                                                },
+                                                onClick = { scope.launch { load(shownAgentId, st.nextCursor) } },
                                             )
                                         }
                                     }
@@ -548,7 +510,7 @@ fun ImportSessionsSheet(
                         } else {
                             YuyuStrings.tf("Import %d sessions", allSelectedItems.size)
                         },
-                        enabled = allSelectedItems.isNotEmpty() && state.ready && lists.values.none { it.loading },
+                        enabled = allSelectedItems.isNotEmpty() && state.ready,
                         onClick = {
                             state.submit(allSelectedItems) { count, complete ->
                                 for ((id, list) in lists.toMap()) {

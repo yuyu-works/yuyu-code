@@ -72,6 +72,7 @@ class HostRpcException(
     val marketCode: String? = null,
     /** Local transport evidence only. A host can itself return an offline error. */
     internal val notSent: Boolean = false,
+    val importCode: String? = null,
 ) : Exception(message) {
     /** What the host wrote, for code that looks for something in it. */
     val hostMessage: String = message
@@ -146,6 +147,7 @@ class HostRpcException(
                 retryAfterMs = retryAfterMs,
                 params = data.obj("params"),
                 marketCode = data.str("code"),
+                importCode = data.str("importCode"),
             )
         }
     }

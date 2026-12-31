@@ -1,9 +1,11 @@
 package com.anzhiyu.yuyucode.kit.client
 
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
+import com.anzhiyu.yuyucode.kit.model.DraftStore
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -35,8 +37,9 @@ private fun ImportCandidate.copyKeys() = buildSet {
 }
 
 /** A fork leaves its original importable. Record each attempt before dispatch, even across sheet dismissal. */
-class SessionCopyHistory(cacheFolder: File, hostId: String) {
-    private val file = File(File(cacheFolder, DeviceCache.hashId(hostId)), "import-copies.json")
+class SessionCopyHistory(drafts: DraftStore, hostId: String, accountId: String?) {
+    private val owner = File(drafts.folder, DeviceCache.hashId(hostId))
+    private val file = File(owner, "imports/${DeviceCache.hashId(accountId.orEmpty())}/import-copies.json")
 
     suspend fun read(): CopySnapshot = update()
 
@@ -55,10 +58,10 @@ class SessionCopyHistory(cacheFolder: File, hostId: String) {
         return started
     }
 
-    internal suspend fun settle(rows: List<ImportCandidate>, attempt: String, errors: Map<String, String>?) {
+    internal suspend fun settle(rows: List<ImportCandidate>, attempt: String, errors: Map<String, ImportFailure>?) {
         update { records ->
             for (row in rows) {
-                val code = errors?.get(row.dedupeKey)
+                val code = errors?.get(row.dedupeKey)?.code
                 if (code != null && code !in PREFLIGHT) continue
                 for (key in row.copyKeys()) {
                     val record = records[key] ?: continue
@@ -78,7 +81,13 @@ class SessionCopyHistory(cacheFolder: File, hostId: String) {
                 val records = if (Files.notExists(file.toPath())) {
                     mutableMapOf<String, CopyAttempts>()
                 } else {
-                    Json.decodeFromString<MutableMap<String, CopyAttempts>>(file.readText())
+                    val text = file.readText()
+                    try {
+                        Json.decodeFromString<MutableMap<String, CopyAttempts>>(text)
+                    } catch (_: IllegalArgumentException) {
+                        Files.move(file.toPath(), file.toPath().resolveSibling("${file.name}.bad-${UUID.randomUUID()}"))
+                        mutableMapOf()
+                    }
                 }
                 if (change != null) {
                     val previous = records.toMap()

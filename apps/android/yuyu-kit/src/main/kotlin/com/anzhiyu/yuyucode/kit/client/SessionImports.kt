@@ -6,6 +6,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -33,6 +34,9 @@ data class ImportCandidate(
     val earlierVersion: Boolean? = null,
 ) {
     val projectPath get() = attributedProjectPath ?: cwd
+
+    fun canSelectAll(copies: CopySnapshot?, errors: Map<String, ImportFailure>) =
+        !imported && tooLarge != true && dedupeKey !in errors && (held != true || copies != null) && copies?.get(this) == null
 }
 
 fun ImportableSession.candidate(agentId: String, projectPath: String) = ImportCandidate(
@@ -65,22 +69,25 @@ data class ReconciledImports(
     val selected: Set<String>,
 )
 
-fun ImportListing.reconcile(previous: List<ImportCandidate>, selected: Set<String>, copies: CopySnapshot): ReconciledImports {
+fun ImportListing.reconcile(previous: List<ImportCandidate>, selected: Set<String>, copies: CopySnapshot?): ReconciledImports {
     val prior = previous.associateBy { it.dedupeKey }
     val found = rows.mapTo(mutableSetOf()) { it.dedupeKey }
     val missing = if (incomplete) previous.filterNot { it.dedupeKey in found } else emptyList()
     val retained = rows.filter { row ->
         val old = prior[row.dedupeKey]
-        row.dedupeKey in selected && row.tooLarge != true && copies[row] == null &&
+        row.dedupeKey in selected && row.tooLarge != true && copies?.get(row) == null &&
             old != null && old.projectPath == row.projectPath && old.agentId == row.agentId &&
-            (row.held != true || old.held == true)
+            (row.held != true || (old.held == true && copies != null))
     }
     return ReconciledImports(rows, missing, retained.mapTo(mutableSetOf()) { it.dedupeKey })
 }
 
+internal suspend fun <T : Any> importRequest(block: suspend () -> T): T =
+    withTimeoutOrNull(120_000) { block() } ?: throw HostRpcException("timeout", "Import request timed out")
+
 /** Null means a legacy host. A failed read never means an empty list. */
 suspend fun HostClient.discoverSessionImports(): ImportListing? {
-    if (hostDetails().sessionImportV2 != true) return null
+    if (importRequest { hostDetails() }.sessionImportV2 != true) return null
     val found = linkedMapOf<String, ImportCandidate>()
     val cursors = mutableSetOf<String>()
     val totals = mutableSetOf<Int>()
@@ -88,12 +95,13 @@ suspend fun HostClient.discoverSessionImports(): ImportListing? {
     var cursor: String? = null
     do {
         currentCoroutineContext().ensureActive()
-        val page = call<ImportPage>("sessions.discoverImportable", buildJsonObject {
+        val params = buildJsonObject {
             put("hideEmpty", true)
             put("hideImported", true)
             put("limit", 200)
             cursor?.let { put("cursor", it) }
-        })
+        }
+        val page = importRequest { call<ImportPage>("sessions.discoverImportable", params) }
         totals.add(page.total)
         if (!page.warnings.isNullOrEmpty() || !page.unreadable.isNullOrEmpty()) incomplete = true
         for (row in page.sessions) {
@@ -108,13 +116,15 @@ suspend fun HostClient.discoverSessionImports(): ImportListing? {
 @Serializable
 private data class ImportReply(val results: List<Receipt>) {
     @Serializable
-    data class Receipt(val clientKey: String, val ok: Boolean, val error: Failure? = null)
-
-    @Serializable
-    data class Failure(val code: String)
+    data class Receipt(val clientKey: String, val ok: Boolean, val error: ImportFailure? = null)
 }
 
-private suspend fun HostClient.importBatch(rows: List<ImportCandidate>): Map<String, String> {
+@Serializable
+data class ImportFailure(val code: String, private val message: String? = null) {
+    val detail get() = message?.trim()?.take(160)?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() }
+}
+
+private suspend fun HostClient.importBatch(rows: List<ImportCandidate>): Map<String, ImportFailure> {
     val pending = rows.indices.associateBy { it.toString() }.toMutableMap()
     val reply = call<ImportReply>("sessions.importBatch", buildJsonObject {
         put("autoAddProject", true)
@@ -132,10 +142,10 @@ private suspend fun HostClient.importBatch(rows: List<ImportCandidate>): Map<Str
             }
         }
     })
-    val errors = mutableMapOf<String, String>()
+    val errors = mutableMapOf<String, ImportFailure>()
     for (item in reply.results) {
         val row = rows[requireNotNull(pending.remove(item.clientKey))]
-        if (!item.ok) errors[row.dedupeKey] = item.error?.code ?: "internal"
+        if (!item.ok) errors[row.dedupeKey] = item.error ?: ImportFailure("internal")
     }
     require(pending.isEmpty())
     return errors
@@ -143,26 +153,25 @@ private suspend fun HostClient.importBatch(rows: List<ImportCandidate>): Map<Str
 
 data class ImportResult(
     val imported: Set<String>,
-    val errors: Map<String, String>,
+    val errors: Map<String, ImportFailure>,
     val interrupted: Boolean,
 )
 
 /** Only an entire batch refused before execution may be split into individual requests. */
 suspend fun HostClient.runSessionImports(
     chosen: List<ImportCandidate>,
-    history: SessionCopyHistory,
+    history: SessionCopyHistory?,
     projectOnly: Boolean = false,
     expectedCopies: CopySnapshot? = null,
-    stop: () -> Boolean = { false },
     current: () -> Boolean = { true },
-    progress: (Int) -> Unit = {},
+    progress: (Set<String>, Map<String, ImportFailure>) -> Unit = { _, _ -> },
 ): ImportResult {
     val imported = mutableSetOf<String>()
-    val errors = mutableMapOf<String, String>()
+    val errors = mutableMapOf<String, ImportFailure>()
     val rows = chosen.distinctBy { it.dedupeKey }.filterNot { it.imported || it.tooLarge == true }
     var offset = 0
     var splitUntil = 0
-    while (offset < rows.size && !stop()) {
+    while (offset < rows.size) {
         currentCoroutineContext().ensureActive()
         if (!current()) return ImportResult(imported, errors, true)
         val size = if (projectOnly || offset < splitUntil) 1 else 20
@@ -170,52 +179,48 @@ suspend fun HostClient.runSessionImports(
         val batch = rows.subList(offset, end)
         val copies = batch.filter { it.held == true }
         val attempt = UUID.randomUUID().toString()
-        if (copies.isNotEmpty() && !history.begin(copies, attempt, expectedCopies)) {
+        if (copies.isNotEmpty() && history?.begin(copies, attempt, expectedCopies) != true) {
             return ImportResult(imported, errors, true)
         }
         currentCoroutineContext().ensureActive()
-        if (!current() || stop()) {
-            if (copies.isNotEmpty()) history.settle(copies, attempt, null)
-            return ImportResult(imported, errors, !current())
+        if (!current()) {
+            if (copies.isNotEmpty()) history?.settle(copies, attempt, null)
+            return ImportResult(imported, errors, true)
         }
         val failures = try {
-            if (projectOnly) {
-                val row = batch.single()
-                importSession(requireNotNull(row.agentId), requireNotNull(row.projectPath), row.acpSessionId, row.held == true)
-                emptyMap()
-            } else {
-                importBatch(batch)
+            importRequest {
+                if (projectOnly) {
+                    val row = batch.single()
+                    importSession(requireNotNull(row.agentId), requireNotNull(row.projectPath), row.acpSessionId, row.held == true)
+                    emptyMap()
+                } else importBatch(batch)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val rpc = e as? HostRpcException
-            if (!projectOnly && rpc?.code == "invalid_params") {
-                if (copies.isNotEmpty()) history.settle(copies, attempt, null)
+            val rpc = e as? HostRpcException ?: return ImportResult(imported, errors, true)
+            if (rpc.notSent || (!projectOnly && rpc.code == "invalid_params")) {
+                if (copies.isNotEmpty()) history?.settle(copies, attempt, null)
+                if (rpc.notSent) return ImportResult(imported, errors, true)
                 if (batch.size > 1) {
                     splitUntil = end
                     continue
                 }
-                errors[batch.single().dedupeKey] = "invalid_params"
-                offset = end
-                progress(imported.size)
-                continue
-            } else if (projectOnly && rpc != null && rpc.code in PROJECT_REFUSALS) {
-                mapOf(batch.single().dedupeKey to rpc.code)
-            } else {
-                if (rpc?.notSent == true && copies.isNotEmpty()) history.settle(copies, attempt, null)
+            } else if (!projectOnly || rpc.reason == HostRpcException.REASON_MALFORMED_RESPONSE ||
+                (rpc.importCode == null && rpc.code in LOST_REPLY)
+            ) {
                 return ImportResult(imported, errors, true)
             }
+            val code = if (projectOnly) rpc.importCode ?: rpc.code else rpc.code
+            mapOf(batch.single().dedupeKey to ImportFailure(code, rpc.hostMessage))
         }
-        if (copies.isNotEmpty()) history.settle(copies, attempt, failures)
         errors.putAll(failures)
         for (row in batch) if (row.dedupeKey !in failures) imported.add(row.dedupeKey)
-        progress(imported.size)
+        progress(imported, errors)
+        if (copies.isNotEmpty()) history?.settle(copies, attempt, failures)
         offset = end
     }
     return ImportResult(imported, errors, false)
 }
 
-private val PROJECT_REFUSALS = setOf(
-    "cwd_missing", "held_outside", "unregistered_config_dir", "not_found", "busy", "agent_unavailable", "invalid_params",
-)
+private val LOST_REPLY = setOf("timeout", "offline", "host_restarted", "connection_dropped")

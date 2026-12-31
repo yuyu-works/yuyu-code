@@ -1,10 +1,13 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.DeviceCache
+import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.ImportableSession
 import java.io.File
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.*
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -16,8 +19,10 @@ import org.junit.jupiter.api.io.TempDir
 class SessionImportsTest {
     @TempDir lateinit var folder: File
     private val row = ImportCandidate("key", "codex", "session", agentId = "slot", held = true, imported = false)
+    private val summary = """{"id":"done","agentId":"slot","projectPath":"/","status":"ready"}"""
     private val ok = """{"results":[{"ok":true,"clientKey":"0"}]}"""
-    private fun history(id: String = "host") = SessionCopyHistory(folder, id)
+    private val drafts by lazy { DraftStore(folder) }
+    private fun history(id: String = "host") = SessionCopyHistory(drafts, id, null)
 
     @Test
     fun `legacy hosts do not discover sessions and new hosts page by cursor without losing warnings`() = runTest {
@@ -65,7 +70,7 @@ class SessionImportsTest {
         assertEquals(true, item.bool("fork"))
         assertFalse("fork" in items[1].jsonObject)
         assertEquals(setOf("key"), result.imported)
-        assertEquals(mapOf("other" to "busy"), result.errors)
+        assertEquals("busy", result.errors["other"]?.code)
         assertEquals(CopyStatus.CONFIRMED, history().read()[first])
         assertNull(history("another").read()[first])
         assertFalse(folder.walk().filter { it.isFile }.any { it.readText().contains("/private") })
@@ -99,23 +104,20 @@ class SessionImportsTest {
     }
 
     @Test
-    fun `stop takes effect after the current receipt and cancellation leaves a durable warning`() = runTest {
-        val channel = FixtureChannel().handle("sessions.importBatch") { args ->
-            val receipts = args.getValue("items").jsonArray.indices.joinToString(",") { """{"ok":true,"clientKey":"$it"}""" }
-            Json.parseToJsonElement("""{"results":[$receipts]}""")
+    fun `stop cancels a pending batch immediately and leaves its copy warning`() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val channel = FixtureChannel().handle("sessions.importBatch") {
+            started.complete(Unit)
+            awaitCancellation()
         }
         val rows = (0..20).map { row.copy(dedupeKey = "item$it", acpSessionId = "id$it") }
-        var stop = false
-        val result = HostClient(channel).runSessionImports(rows, history(), stop = { stop }, progress = { stop = true })
-        assertEquals(20, result.imported.size)
+        val job = launch { HostClient(channel).runSessionImports(rows, history()) }
+        started.await()
+        job.cancelAndJoin()
+        assertEquals(0L, testScheduler.currentTime)
         assertEquals(1, channel.recorded.size)
-        channel.handle("sessions.importBatch") { throw CancellationException() }
-        try {
-            HostClient(channel).runSessionImports(listOf(row), history())
-            fail<Unit>("Cancellation must propagate")
-        } catch (_: CancellationException) {
-            assertEquals(CopyStatus.POSSIBLE, history().read()[row])
-        }
+        assertEquals(CopyStatus.POSSIBLE, history().read()[rows.first()])
+        assertNull(history().read()[rows.last()])
     }
 
     @Test
@@ -136,7 +138,7 @@ class SessionImportsTest {
     fun `a rejected batch splits but never resubmits successful rows`() = runTest {
         val channel = FixtureChannel().handle("sessions.importBatch") { args ->
             if (args.getValue("items").jsonArray.size > 1) {
-                throw com.anzhiyu.yuyucode.kit.core.HostRpcException("invalid_params", "invalid")
+                throw HostRpcException("invalid_params", "invalid")
             }
             Json.parseToJsonElement(ok)
         }
@@ -155,6 +157,15 @@ class SessionImportsTest {
         assertEquals(listOf(row), reconciled.rows)
         assertEquals(listOf("missing"), reconciled.unavailable.map { it.dedupeKey })
         assertEquals(emptySet<String>(), reconciled.selected)
+    }
+
+    @Test
+    fun `a failed session becoming held requires an individual choice even with clean history`() = runTest {
+        val failures = mapOf(row.dedupeKey to ImportFailure("held_outside"))
+        assertFalse(row.canSelectAll(history().read(), failures))
+        assertFalse(row.canSelectAll(null, emptyMap()))
+        assertTrue(ImportListing(listOf(row), false).reconcile(listOf(row), setOf("key"), null).selected.isEmpty())
+        assertTrue(row.copy(held = false).canSelectAll(null, emptyMap()))
     }
 
     @Test
@@ -182,15 +193,81 @@ class SessionImportsTest {
     }
 
     @Test
-    fun `unreadable copy records are never replaced or treated as an empty history`() = runTest {
-        val channel = FixtureChannel().respondJson("sessions.importBatch", ok)
+    fun `project refusals prefer importCode and unknown reasons keep a short host message`() = runTest {
+        val item = row.copy(cwd = "/repo")
+        for ((outer, code) in listOf("busy" to "held_outside", "not_found" to "cwd_missing", "busy" to "new_code")) {
+            val error = """{"code":"$outer","message":"Moved.\nDetails","data":{"importCode":"$code"}}"""
+            val channel = FixtureChannel().handle("sessions.import") {
+                throw HostRpcException.fromHostError(Json.parseToJsonElement(error), "fallback")
+            }
+            val result = HostClient(channel).runSessionImports(listOf(item), history(), projectOnly = true)
+            val failure = result.errors.getValue("key")
+            assertEquals(code, failure.code)
+            if (code == "new_code") assertEquals("Moved.", failure.detail) else assertNull(history().read()[item])
+        }
+    }
+
+    @Test
+    fun `a slow agent does not block another and each list request expires in two minutes`() = runTest {
+        val channel = FixtureChannel { _, _ -> withTimeout(121_000) { awaitCancellation() } }
         val client = HostClient(channel)
-        client.runSessionImports(listOf(row), history())
+        channel.respondJson("host.info", """{"name":"pc","version":"1","system":"mac","sessionImportV2":true}""")
+        val slow = launch(start = CoroutineStart.UNDISPATCHED) {
+            assertTrue(runCatching { client.importableSessions("slow", "/", "more") }.isFailure)
+        }
+        channel.respondJson("sessions.import", summary)
+        val ready = row.copy(held = false, cwd = "/")
+        assertEquals(setOf("key"), client.runSessionImports(listOf(ready), null, projectOnly = true).imported)
+        assertTrue(slow.isActive)
+        assertTrue(runCatching { client.discoverSessionImports() }.isFailure)
+        slow.join()
+        assertEquals(120_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `a missing reply keeps earlier receipts and the pending copy on both paths`() = runTest {
+        for (project in listOf(true, false)) {
+            val channel = FixtureChannel { _, _ -> withTimeout(121_000) { awaitCancellation() } }
+            if (project) channel.handle("sessions.import") {
+                if (it.str("acpSessionId") == "first") Json.parseToJsonElement(summary) else awaitCancellation()
+            }
+            val first = row.copy(dedupeKey = "first", acpSessionId = "first", held = false, cwd = "/")
+            val items = listOfNotNull(first.takeIf { project }, row.copy(cwd = "/"))
+            val before = testScheduler.currentTime
+            val result = HostClient(channel).runSessionImports(items, history(), projectOnly = project)
+            assertEquals(120_000L, testScheduler.currentTime - before)
+            assertTrue(result.interrupted)
+            if (project) assertEquals(setOf("first"), result.imported)
+            assertEquals(CopyStatus.POSSIBLE, history().read()[row])
+        }
+    }
+}
+
+class SessionCopyHistoryTest {
+    @TempDir lateinit var folder: File
+    private val row = ImportCandidate("key", "codex", "id", imported = false, held = true)
+    private val drafts by lazy { DraftStore(folder.resolve("files/drafts")) }
+    private fun history(account: String? = null) = SessionCopyHistory(drafts, "pc", account)
+
+    @Test
+    fun `clearing cache preserves attempts until the owning computer is forgotten`() = runTest {
+        history().begin(listOf(row), "one", null)
+        DeviceCache(folder.resolve("cache")).removeAll()
+        assertEquals(CopyStatus.POSSIBLE, history().read()[row])
+        assertNull(history("other").read()[row])
+        assertNotNull(drafts.referencedFilePaths())
+        drafts.remove("pc")
+        assertNull(history().read()[row])
+    }
+
+    @Test
+    fun `corrupt records are preserved separately and new attempts start fresh`() = runTest {
+        history().begin(listOf(row), "old", null)
         val file = folder.walk().single { it.isFile }
         file.writeText("{")
-        val result = runCatching { client.runSessionImports(listOf(row), history()) }
-        assertTrue(result.isFailure)
-        assertEquals("{", file.readText())
-        assertEquals(1, channel.recorded.size)
+        assertNull(history().read()[row])
+        history().begin(listOf(row), "new", null)
+        assertEquals(CopyStatus.POSSIBLE, history().read()[row])
+        assertEquals("{", folder.walk().single { it.isFile && it != file }.readText())
     }
 }

@@ -161,11 +161,13 @@ suspend fun HostClient.importableSessions(
     agentId: String,
     projectPath: String,
     cursor: String? = null,
-): ImportableSessions = call("agents.listSessions", buildJsonObject {
-    put("agentId", agentId)
-    put("projectPath", projectPath)
-    if (cursor != null) put("cursor", cursor)
-})
+): ImportableSessions = importRequest {
+    call("agents.listSessions", buildJsonObject {
+        put("agentId", agentId)
+        put("projectPath", projectPath)
+        if (cursor != null) put("cursor", cursor)
+    })
+}
 
 suspend fun HostClient.importSession(
     agentId: String,
