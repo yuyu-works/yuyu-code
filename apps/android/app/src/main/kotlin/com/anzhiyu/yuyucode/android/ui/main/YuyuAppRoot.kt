@@ -1277,7 +1277,9 @@ internal fun OverviewTabBadge(app: AppModel, modifier: Modifier) {
     val threads = remember(inbox, states, filter) { inbox.visibleInboxThreads(states, filter) }
     val blocking = countOverviewBlockingEntries(scopeWaitingEntries(entries, filter))
     val now = rememberNow()
-    val waiting = blocking + app.devicesToApprove(now).size + threads.count { it.waitingMessage(now) != null }
+    val waiting = blocking + app.devicesToApprove(now).size + threads.count {
+        it.waitingMessage(now, states[it.hostId]) != null
+    }
     val badge = computeOverviewBadgeState(waiting, threads.count { it.hasUnread })
     if (!badge.visible) return
     val colors = Palette.colors

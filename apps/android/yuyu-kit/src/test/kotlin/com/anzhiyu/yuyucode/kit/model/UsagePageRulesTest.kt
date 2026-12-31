@@ -20,6 +20,49 @@ class UsagePageRulesTest {
     private fun JsonObject.accounts() = read<List<PageAccount>>("accounts")
 
     @Test
+    fun copilotRequestsAreNotACodexBudget() {
+        val requests = PlanLimit("monthly", "Requests", 100.0, state = PlanLimit.State.REACHED,
+            amount = PlanAmount(100.0, 100.0, "requests"))
+        val budget = requests.copy(amount = PlanAmount(100.0, 100.0, "USD"))
+        assertEquals(false, requests.isEnterpriseBudget("copilot", "Enterprise"))
+        assertEquals(false, budget.isEnterpriseBudget("codex", "Pro"))
+        assertEquals(true, budget.isEnterpriseBudget("codex", "Enterprise"))
+        assertEquals(true, budget.copy(window = "budget").isEnterpriseBudget("codex", "Enterprise (Automation)"))
+        val window = PageWindow("Requests", null, 100, true, false, true, null, null,
+            enterpriseBudget = requests.isEnterpriseBudget("copilot", "Enterprise"))
+        assertNull(accountWith(window).blockedBudget)
+    }
+
+    @Test
+    fun budgetLeadsButRecoveryWaitsForEveryBlockingWindow() {
+        val week = PageWindow("7d", 10080, 100, true, false, false, now + 3 * 86_400_000, null)
+        val budget = PageWindow("Monthly budget", null, 100, true, false, true, now + 3_600_000, null,
+            enterpriseBudget = true)
+        val account = accountWith(week, budget)
+        assertEquals(budget, account.statusWindow)
+        assertEquals(week.resetsAt, account.backAt)
+        assertEquals(week.resetsAt, account.line.at)
+        assertNull(accountWith(week.copy(resetsAt = null), budget).backAt)
+        assertNull(accountWith(week, budget.copy(resetsAt = null)).backAt)
+        assertEquals(budget.resetsAt, accountWith(week.copy(covered = true), budget).backAt)
+    }
+
+    @Test
+    fun blockedBudgetOverridesHealthyWeeklyQuota() {
+        val week = PageWindow("7d", 10080, 10, false, false, false, now + 1000, null)
+        val budget = PageWindow("Monthly budget", null, 100, true, false, true, now + 5000, null,
+            enterpriseBudget = true)
+        val account = accountWith(week, budget)
+        assertEquals(budget, account.statusWindow)
+        assertEquals("allUsed", pageTitle(listOf(account)).big.kind)
+        assertEquals(budget.resetsAt, account.backAt)
+        assertEquals(week, accountWith(week, budget.copy(covered = true)).statusWindow)
+        assertEquals(week, accountWith(week, budget.copy(reached = false)).statusWindow)
+        assertEquals(week, account.copy(groups = listOf(PageGroup("main", null, listOf(week)),
+            PageGroup("extra", null, listOf(budget)))).statusWindow)
+    }
+
+    @Test
     fun accountStatesAndWindows() {
         for (c in cases("accounts")) {
             val a = c.read<PageAccount>("account")

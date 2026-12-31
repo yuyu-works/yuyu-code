@@ -69,6 +69,18 @@ class HostModelConnectionTest {
     }
 
     @Test
+    fun manualRetryStartsANewBoardRound() {
+        val host = model()
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Failed()))
+        host.handleChannelMessage(ChannelMessage.Waiting(2, 0L))
+        host.retryConnection()
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+        assertEquals(true, host.state.value.boardRoundPending)
+        host.handleChannelMessage(ChannelMessage.Waiting(3, 0L))
+        assertEquals(false, host.state.value.boardRoundPending)
+    }
+
+    @Test
     fun failedDiffRetriesAfterResumeEvenWhenTheOfflineFrameWasMissed() = runBlocking {
         val host = model()
         host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))

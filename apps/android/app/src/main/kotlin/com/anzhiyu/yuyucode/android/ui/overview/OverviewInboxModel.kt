@@ -19,6 +19,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.waitingEntrySummaryLine
 import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
+import com.anzhiyu.yuyucode.kit.model.isAgentInboxDeferred
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
@@ -371,8 +372,7 @@ internal fun buildOverviewReviewGroups(
     )
     for (hosted in openInbox) {
         val (host, state) = hostsById[hosted.hostId] ?: continue
-        val laterAt = hosted.item.laterAt
-        val deferred = laterAt != null && laterAt > nowMs.toDouble()
+        val deferred = isAgentInboxDeferred(hosted.item, nowMs, state.clockOffsetMs)
         allItems.add(
             OverviewReviewItem.InboxMessage(
                 key = "inbox:${hosted.compositeKey}",

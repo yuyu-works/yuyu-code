@@ -1572,7 +1572,7 @@ fun SessionScreen(
                         text = stripMessage,
                         iconTint = colors.warning,
                         actionLabel = if (showRetry) YuyuStrings.t("Retry") else null,
-                        onAction = if (showRetry) ({ host.remote?.retry() }) else null,
+                        onAction = if (showRetry) host::retryConnection else null,
                     )
                     if (hasMultipleHosts) {
                         SessionGlassHeaderPill(

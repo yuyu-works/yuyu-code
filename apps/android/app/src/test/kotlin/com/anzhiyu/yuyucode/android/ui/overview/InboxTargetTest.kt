@@ -140,6 +140,10 @@ class InboxTargetTest {
         assertEquals(question, thread.waitingMessage(10L))
         assertNull(thread.copy(isMuted = true).waitingMessage(10L))
         val deferred = thread.copy(earlier = listOf(question.copy(laterAt = 100.0)))
+        val fastPhone = HostUiState("home", "Home", clockOffsetMs = 60_000)
+        assertNull(deferred.waitingMessage(60_090L, fastPhone))
+        assertEquals(question.id, deferred.waitingMessage(60_100L, fastPhone)?.id)
+        assertEquals(question.id, deferred.waitingMessage(90L, fastPhone.copy(clockOffsetMs = -60_000))?.id)
         assertNull(deferred.waitingMessage(90L))
         assertEquals(question.id, deferred.waitingMessage(100L)?.id)
     }
