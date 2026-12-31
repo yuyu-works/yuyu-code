@@ -279,8 +279,22 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     return events
   }
 
+  /// A mouse takes over the current lift. Reprojecting its position after a pan must not
+  /// feed that position back into keyboard avoidance on the next layout pass.
+  public func keyboardLift(in context: Context, cursor: RemoteDesktopCursorState, keyboardChanged: Bool = false) -> Double {
+    guard let top = context.keyboardTop else { return 0 }
+    if location != nil && !keyboardChanged { return context.lift }
+    let picture = context.picture
+    let safeTop = context.viewport.covers.top
+    let pointer = location?.y ?? (picture.y + cursor.y * picture.height)
+    let whole = max(0, picture.y + picture.height + (location == nil ? 8 : 0) - top)
+    let room = max(0, picture.y - safeTop - 4)
+    let near = min(56, max(16, (top - safeTop) / 3))
+    return min(whole, max(room, pointer + near - top))
+  }
+
   /// Returns nil once the pointer or the picture can go no farther. The mouse can stay still.
-  public func pan(in context: Context, seconds: Double) -> RemoteDesktopViewport? {
+  public func pan(in context: Context, seconds: Double) -> Context? {
     guard let point = location, context.viewport.scale > 1, let region = context.region,
       context.target(at: point) != nil
     else { return nil }
@@ -290,10 +304,21 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       let speed = 600 * (1 - distance / 24)
       return (offset < length / 2 ? speed : -speed) * min(seconds, 0.05)
     }
-    var next = context.viewport
-    next.pan(
-      dx: step(point.x - region.x, region.width), dy: step(point.y - region.y, region.height),
-      videoSize: context.video, containerSize: context.container)
-    return next == context.viewport ? nil : next
+    var next = context
+    let dx = step(point.x - region.x, region.width)
+    var dy = step(point.y - region.y, region.height)
+    if context.keyboardTop != nil {
+      let picture = context.picture
+      let top = picture.y - context.lift
+      let bottom = top + picture.height
+      dy = min(region.y - top, max(region.y + region.height - bottom, dy))
+    }
+    next.viewport.pan(dx: dx, dy: dy, videoSize: context.video, containerSize: context.container)
+    if context.keyboardTop != nil {
+      // The viewport stops at the toolbar. Translate the stage by any remaining distance
+      // so the last desktop row can reach the keyboard without resizing the picture.
+      next.lift = max(0, context.lift + (next.viewport.panY - (context.viewport.panY + dy)))
+    }
+    return next.viewport == context.viewport && next.lift == context.lift ? nil : next
   }
 }

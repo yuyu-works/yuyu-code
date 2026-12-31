@@ -191,15 +191,6 @@ struct RemoteDesktopLayout: Equatable {
   /// The wheel's strip as wide as a finger needs.
   var wheelHit: CGRect { wheelStrip.insetBy(dx: -(Self.wheelArea - Self.wheel.width) / 2, dy: 0) }
 
-  /// How far the picture moves up while the keyboard and its keys start at `top`: all of it while it
-  /// fits above them, else just enough to keep the pointer in sight.
-  static func lift(above top: CGFloat, below safeTop: CGFloat, pointer: CGFloat, picture: CGRect) -> CGFloat {
-    let whole = max(0, picture.maxY + 8 - top)
-    let room = max(0, picture.minY - safeTop - 4)
-    let near = min(56, max(16, (top - safeTop) / 3))
-    return min(whole, max(room, pointer + near - top))
-  }
-
   private static func covers(
     of size: CGSize, around free: CGRect, shrinksVideo: Bool
   ) -> RemoteDesktopViewport.Covers {

@@ -304,10 +304,10 @@ final class RemoteDesktopCanvasUIView: UIView {
     if self.keyboardTop != keyboardTop {
       self.keyboardTop = keyboardTop
       if UIAccessibility.isReduceMotionEnabled {
-        liftForKeyboard()
+        liftForKeyboard(keyboardChanged: true)
       } else {
         UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
-          self.liftForKeyboard()
+          self.liftForKeyboard(keyboardChanged: true)
         }
       }
     }
@@ -331,18 +331,9 @@ final class RemoteDesktopCanvasUIView: UIView {
   }
 
   /// Moves the picture up while the keyboard is there, so that it does not cover the pointer.
-  private func liftForKeyboard() {
-    let picture = videoContainer.frame
-    lift =
-      keyboardTop.map {
-        RemoteDesktopLayout.lift(above: $0, below: viewport.covers.top, pointer: pointerPosition.y, picture: picture)
-      } ?? 0
+  private func liftForKeyboard(keyboardChanged: Bool = false) {
+    lift = stream.pointer.keyboardLift(in: pointerContext, cursor: cursor, keyboardChanged: keyboardChanged)
     stage.frame.origin.y = -lift
-  }
-
-  private var pointerPosition: CGPoint {
-    let point = viewport.viewPoint(forNormalized: cursor.x, y: cursor.y, videoSize: video, containerSize: container)
-    return CGPoint(x: point.x, y: point.y)
   }
 
   private var container: RemoteDesktopViewport.Size {
@@ -446,7 +437,8 @@ final class RemoteDesktopCanvasUIView: UIView {
     guard let point = stream.pointer.location,
       let next = stream.pointer.pan(in: pointerContext, seconds: link.targetTimestamp - link.timestamp)
     else { return stopEdgeClock() }
-    commitViewport(next)
+    lift = next.lift
+    commitViewport(next.viewport)
     stream.sendPointer(.hover, at: point, flags: [], in: pointerContext, panning: true)
     syncCursorOverlayFromStream()
   }

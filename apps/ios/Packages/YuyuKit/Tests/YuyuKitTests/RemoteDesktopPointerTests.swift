@@ -17,6 +17,15 @@ import Testing
 
     init(countsClicks: Bool = true) { pointer.countsClicks = countsClicks }
 
+    mutating func zoomTablet() {
+      context.container = .init(width: 1024, height: 768)
+      context.video = .init(width: 1920, height: 1080)
+      context.screenWidth = 1920
+      context.viewport = .init(scale: 2)
+      context.viewport.covers = .init(top: 24, bottom: 84, shrinksVideo: true)
+      context.visibleCovers = .init(top: 24, bottom: 20)
+    }
+
     mutating func send(
       _ action: Pointer.Action, at point: Point = RemoteDesktopPointerTests.center, keys: [RemoteDesktopModifier] = []
     ) -> [Event] {
@@ -143,6 +152,54 @@ import Testing
     #expect(queue.isEmpty)
   }
 
+  @Test func keyboardEdgePanKeepsTheRowFor21FramesAndReachesTheBottom() throws {
+    var screen = Screen()
+    screen.zoomTablet()
+    var sync = RemoteDesktopTrackpadCursorSync(cursor: .init(x: 0.25, y: 0.25))
+    let start = Point(x: 500, y: 80)
+    _ = screen.send(.hover, at: start)
+    screen.context.keyboardTop = 400
+    screen.context.lift = screen.pointer.keyboardLift(in: screen.context, cursor: sync.cursor, keyboardChanged: true)
+    #expect(screen.context.lift == 0)
+    _ = screen.send(.buttons([.left], taps: 1), at: start)
+    let edge = Point(x: 1019, y: 370)
+    func move(_ action: Pointer.Action, at point: Point) throws {
+      let events = screen.send(action, at: point)
+      let target = try #require(screen.context.target(at: point))
+      #expect(events == [.mouseMove(x: target.x, y: target.y)])
+      sync.applyDirectPosition(x: target.x, y: target.y, at: 1)
+    }
+    func tick(at point: Point) throws {
+      let next = screen.pointer.pan(in: screen.context, seconds: 1.0 / 60)
+      screen.context = try #require(next)
+      screen.context.viewport.clampPan(videoSize: screen.context.video, containerSize: screen.context.container)
+      screen.context.lift = screen.pointer.keyboardLift(in: screen.context, cursor: sync.cursor)
+      try move(.hover, at: point)
+    }
+    try move(.buttons([.left]), at: edge)
+    for frame in 1...21 {
+      if frame == 10 {
+        let wheel = screen.send(.scroll(dx: 0, dy: 8, discrete: true, began: true), at: edge)
+        #expect(wheel.count == 1)
+      }
+      let before = sync.cursor.x
+      try tick(at: edge)
+      #expect(sync.cursor.x > before && abs(sync.cursor.y * 1080 - 555) < 0.0001)
+    }
+    let bottom = Point(x: 1019, y: 396)
+    try move(.buttons([.left]), at: bottom)
+    for _ in 0..<120 {
+      if screen.pointer.pan(in: screen.context, seconds: 1.0 / 60) == nil { break }
+      try tick(at: bottom)
+    }
+    #expect(screen.pointer.pan(in: screen.context, seconds: 1.0 / 60) == nil)
+    #expect(screen.context.target(at: .init(x: 1019, y: 400))?.y == 1)
+    #expect(screen.context.target(at: bottom) != nil)
+    screen.pointer.fingerMoved()
+    let fingerLift = screen.pointer.keyboardLift(in: screen.context, cursor: sync.cursor)
+    #expect(fingerLift > screen.context.lift)
+  }
+
   @Test func stationaryEdgePansFasterAndStopsAtTheLimit() throws {
     var screen = Screen()
     screen.context.viewport = .init(scale: 2)
@@ -153,11 +210,11 @@ import Testing
     let slow = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
     _ = screen.send(.hover, at: .init(x: 359, y: 100))
     let fast = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
-    #expect(fast.panX < slow.panX && slow.panX < 0)
-    screen.context.viewport = fast
+    #expect(fast.viewport.panX < slow.viewport.panX && slow.viewport.panX < 0)
+    screen.context = fast
     for _ in 0..<120 {
       guard let next = screen.pointer.pan(in: screen.context, seconds: 0.016) else { break }
-      screen.context.viewport = next
+      screen.context = next
     }
     #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
     #expect(screen.context.target(at: .init(x: 360, y: 100))?.x == 1)
@@ -174,16 +231,16 @@ import Testing
     _ = screen.send(.buttons([.right], taps: 1), at: edge)
     screen.pointer.endHover()
     let first = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
-    screen.context.viewport = first
+    screen.context = first
     let bottom = Point(x: 398, y: 198)
     _ = screen.send(.buttons([.right]), at: bottom)
     let drag = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
-    #expect(drag.panX < first.panX && drag.panY < first.panY)
-    screen.context.viewport = drag
+    #expect(drag.viewport.panX < first.viewport.panX && drag.viewport.panY < first.viewport.panY)
+    screen.context = drag
     _ = screen.send(.buttons([]), at: bottom)
     _ = screen.send(.scroll(dx: 0, dy: 1, discrete: true, began: true), at: edge)
     let wheel = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
-    #expect(wheel.panX < drag.panX && wheel.panY == drag.panY)
+    #expect(wheel.viewport.panX < drag.viewport.panX && wheel.viewport.panY == drag.viewport.panY)
     screen.pointer.endHover()
     #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
     _ = screen.send(.hover, at: edge)
