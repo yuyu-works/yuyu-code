@@ -29,6 +29,7 @@ import type { RecallSource } from './recall-hold'
 import { addedAccess, computePackageAccessDigests } from './access'
 import { agreedAccessOf } from './agreed-access'
 import { readPackage } from './package'
+import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { pluginId, PluginsService, reviewPackageChange, type PluginSettings } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 
@@ -112,6 +113,7 @@ async function host(
     removeDir?: (dir: string) => Promise<void>
     onRemoved?: (id: string) => void | Promise<void>
     onChanged?: () => void
+    onListing?: () => void
     onLog?: (level: string, message: string) => void
     recalls?: RecallSource
   } = {},
@@ -239,12 +241,10 @@ async function host(
       if (market.attack === 'signature') result.pluginReview.signature += '!'
       return result
     },
-    listing: async (): Promise<CommunityListing> => ({
-      state: 'listed',
-      listing: listing(),
-      server: null,
-      bundle: null,
-    }),
+    listing: async (): Promise<CommunityListing> => {
+      options.onListing?.()
+      return { state: 'listed', listing: listing(), server: null, bundle: null }
+    },
     count: (id, version, reason) => counted.push(`${reason} ${id} ${version}`),
     secretsSet: () => told.secrets,
     removed: async (id, removal) => {
@@ -1868,6 +1868,55 @@ describe('updating a plugin', () => {
       local: false,
       extra: true,
     })
+  })
+
+  it('skips the queued background check after a fast enable and disable', async () => {
+    const listing = vi.fn()
+    const h = await host(undefined, { onListing: listing })
+    h.market.files = {
+      'plugin.json': JSON.stringify({ $schema: SCHEMA, name: 'quiet-off', version: '1.0.0' }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\nBody.\n',
+    }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    await h.plugins.setEnabled(id, false)
+    listing.mockClear()
+    h.plugins.start()
+    try {
+      await Promise.all([h.plugins.setEnabled(id, true), h.plugins.setEnabled(id, false)])
+      await h.plugins.flush()
+      expect(listing).not.toHaveBeenCalled()
+      await h.plugins.checkUpdates(id)
+      expect(listing).toHaveBeenCalledTimes(1)
+    } finally {
+      h.plugins.stop()
+    }
+  })
+
+  it('skips a background retry if the plugin was disabled during a program download', async () => {
+    const listing = vi.fn()
+    const h = await host(undefined, { onListing: listing })
+    h.market.files = {
+      'plugin.json': JSON.stringify({ $schema: SCHEMA, name: 'quiet-off', version: '1.0.0' }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\nBody.\n',
+    }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    listing.mockClear().mockImplementationOnce(() => {
+      throw new ProgramNeeded(
+        { platform: 'linux', arch: 'x64', path: 'helper', run: null },
+        root,
+        null,
+      )
+    })
+    const download = vi.spyOn(ProgramShelf.prototype, 'fetch').mockImplementationOnce(async () => {
+      await h.plugins.setEnabled(id, false)
+    })
+    try {
+      await h.plugins.checkUpdates()
+      expect(download).toHaveBeenCalledTimes(1)
+      expect(listing).toHaveBeenCalledTimes(1)
+    } finally {
+      download.mockRestore()
+    }
   })
 
   it('skips disabled plugins during batch checkUpdates and checks on re-enable once started', async () => {

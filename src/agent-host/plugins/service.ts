@@ -1848,7 +1848,7 @@ export class PluginsService {
       return this.installed(record)
     })
     if (reEnabled && !this.stopped && this.timers.length > 0) {
-      void this.checkUpdates(id).catch((error: unknown) => {
+      void this.runUpdateChecks(id, false).catch((error: unknown) => {
         this.deps.log('warn', `Could not check the plugin ${id} for updates: ${logText(error)}`)
       })
     }
@@ -2013,13 +2013,20 @@ export class PluginsService {
    * script, asks for more permissions or lets agents do more without asking waits for the user
    * instead, with what it adds.
    */
-  async checkUpdates(only?: string): Promise<InstalledYuyuPlugin[]> {
+  checkUpdates(only?: string): Promise<InstalledYuyuPlugin[]> {
+    return this.runUpdateChecks(only, only !== undefined)
+  }
+
+  private async runUpdateChecks(
+    only: string | undefined,
+    manual: boolean,
+  ): Promise<InstalledYuyuPlugin[]> {
     const waiting: { id: string; needed: ProgramNeeded }[] = []
     const plugins = await this.queued(async () => {
       const file = await this.load()
       const records = only === undefined ? Object.values(file.plugins) : [await this.record(only)]
       for (const record of records) {
-        if (!shouldCheckPluginUpdate(record, only)) continue
+        if (!shouldCheckPluginUpdate(record, manual)) continue
         try {
           await this.update(record, false)
           record.updateError = null
@@ -2036,7 +2043,7 @@ export class PluginsService {
         await this.shelf.fetch(needed)
         await this.withProgram(async () => {
           const record = (await this.load()).plugins[id]
-          if (!record) return
+          if (!record || !shouldCheckPluginUpdate(record, manual)) return
           await this.update(record, false)
           record.updateError = null
           this.save()
@@ -2044,7 +2051,7 @@ export class PluginsService {
       } catch (error) {
         await this.queued(async () => {
           const record = (await this.load()).plugins[id]
-          if (!record) return
+          if (!record || !shouldCheckPluginUpdate(record, manual)) return
           this.notUpdated(record, error)
           this.save()
         })

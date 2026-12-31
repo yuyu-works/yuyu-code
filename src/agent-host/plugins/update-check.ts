@@ -4,18 +4,12 @@ import type { CommunityListing } from '@shared/market-community'
 import { branchHead, githubSource } from '../marketplace/tarball'
 import type { PluginRecord } from './store'
 
-/**
- * Whether `record` should be checked in this update pass.
- * Development folders are never auto-checked, and batch passes (`only === undefined`) skip
- * disabled plugins so they neither auto-update nor trigger sidebar badges.
- */
+/** A manual single-plugin check may inspect a disabled installation. */
 export function shouldCheckPluginUpdate(
   record: Pick<PluginRecord, 'development' | 'enabled'>,
-  only: string | undefined,
+  manual: boolean,
 ): boolean {
-  if (record.development) return false
-  if (only === undefined && !record.enabled) return false
-  return true
+  return !record.development && (record.enabled || manual)
 }
 
 /** Whether a plugin's upstream source may have a version other than the one in place, asked cheaply. */
