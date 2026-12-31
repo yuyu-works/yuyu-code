@@ -5,7 +5,7 @@ import type { WorktreeHold, WorktreeInspection, WorktreeSavedCommits } from '@sh
 import type { TaskLeftWorktree, TaskSummary } from '@shared/workflow'
 import { shownState } from '@renderer/features/worktrees/remove-worktree-model'
 import { basename } from '@renderer/lib/format'
-import { errorCode, host, taskHost } from '@renderer/lib/host'
+import { errorCode, hostAt, taskHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { allowsTerminal } from '@renderer/stores/hosts'
@@ -14,6 +14,7 @@ import { killTerminal, loadTerminals, useTerminalsStore } from '@renderer/stores
 
 export interface LeftWorktree extends TaskLeftWorktree {
   task: TaskSummary
+  hostId: string | null
 }
 
 export type RemovableWorktree = LeftWorktree & { state: WorktreeInspection }
@@ -21,15 +22,23 @@ export type RemovableWorktree = LeftWorktree & { state: WorktreeInspection }
 export const isRemovable = (entry: LeftWorktree): entry is RemovableWorktree =>
   entry.state !== undefined
 
+// A disconnected computer can disappear from the routing table while a dialog is open.
+export function assertTaskHost(id: string, expected: string | null): void {
+  if (taskHost(id) !== expected) throw new Error(i18n.t('common:errors.hostOffline'))
+}
+
 /** What stays of these tasks; null from an older host, which cannot say. */
 export async function readLeftWorktrees(
   tasks: readonly TaskSummary[],
+  owners: ReadonlyMap<string, string | null>,
 ): Promise<LeftWorktree[] | null> {
   const read = await Promise.all(
     tasks.map(async (task) => {
       try {
-        const left = await host('tasks.leftWorktrees', { taskId: task.id })
-        return left.map((entry): LeftWorktree => ({ ...entry, task }))
+        const hostId = owners.get(task.id) ?? null
+        assertTaskHost(task.id, hostId)
+        const left = await hostAt(hostId, 'tasks.leftWorktrees', { taskId: task.id })
+        return left.map((entry): LeftWorktree => ({ ...entry, task, hostId }))
       } catch (error) {
         if (errorCode(error) === 'unknown_method') return null
         throw error
@@ -93,14 +102,16 @@ export async function removeLeft(
   entry: RemovableWorktree,
   saved: WorktreeSavedCommits[],
 ): Promise<void> {
-  const hostId = taskHost(entry.task.id)
+  const { hostId } = entry
+  assertTaskHost(entry.task.id, hostId)
   if (allowsTerminal(hostId)) await endTerminals(onHost(hostId, entry.path))
-  const { task, kept, ...removed } = await host('tasks.removeWorktree', {
+  assertTaskHost(entry.task.id, hostId)
+  const { task, kept, ...removed } = await hostAt(hostId, 'tasks.removeWorktree', {
     taskId: entry.task.id,
     lane: entry.lane,
     expected: shownState(entry.state),
   })
-  useTasksStore.getState().receive(task, hostId)
+  if (taskHost(task.id) === hostId) useTasksStore.getState().receive(task, hostId)
   saved.push(...(removed.saved ?? []))
   if (kept) throw new Error(partialRemoval(entry.branch, kept, removed.removedPaths))
 }

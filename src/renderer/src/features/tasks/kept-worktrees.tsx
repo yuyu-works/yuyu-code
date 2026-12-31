@@ -8,32 +8,37 @@ import { toast } from '@renderer/components/ui/toast'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoval, shownState } from '@renderer/features/worktrees/remove-worktree-model'
-import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { errorMessage, hostAt, taskHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { holdReasons, partialRemoval } from './left-worktrees'
+import { assertTaskHost, holdReasons, partialRemoval } from './left-worktrees'
 
 function askRemoveKept(view: TaskView, kept: TaskKeptWorktree): void {
   const at = { taskId: view.id, lane: kept.lane }
+  const owner = taskHost(view.id)
   void askRemoval({
     heading: i18n.t('tasks:kept.removeTitle', { branch: kept.branch }),
     description: i18n.t('tasks:kept.removeBody'),
     path: kept.path,
     branch: kept.branch,
     base: view.branch ?? '',
-    inspect: async () => ({ ...(await host('tasks.inspectWorktree', at)), others: [] }),
+    inspect: async () => {
+      assertTaskHost(view.id, owner)
+      return { ...(await hostAt(owner, 'tasks.inspectWorktree', at)), others: [] }
+    },
     remove: async (_branch, shown) => {
+      assertTaskHost(view.id, owner)
       const {
         task,
         saved,
         kept: holds,
         removedPaths,
-      } = await host('tasks.removeWorktree', {
+      } = await hostAt(owner, 'tasks.removeWorktree', {
         ...at,
         expected: shownState(shown),
       })
-      useTasksStore.getState().receive(task, taskHost(view.id))
+      if (taskHost(view.id) === owner) useTasksStore.getState().receive(task, owner)
       const left = holds ?? task.keptWorktrees?.find((entry) => entry.lane === kept.lane)?.holds
       return {
         text: left

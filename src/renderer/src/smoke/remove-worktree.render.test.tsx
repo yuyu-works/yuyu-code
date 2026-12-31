@@ -17,6 +17,7 @@ import {
   toastRemoval,
   type Inspected,
 } from '@renderer/features/worktrees/remove-worktree-model'
+import { forgetHostSessions, learnTaskHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { syncHostPlatforms } from '@renderer/stores/host-platforms'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -213,6 +214,40 @@ describe('cancelling a hidden work warning', () => {
     expect(inspectedTasks).toEqual(['first', 'second', 'third', 'second', 'third'])
     expect(close).not.toHaveBeenCalled()
     expect(page.queryAllByRole('alert')).toHaveLength(0)
+  })
+
+  it('never redirects a reviewed remote worktree to this computer after disconnect', async () => {
+    const api = window.kettu as unknown as Record<string, unknown>
+    const original = api.hosts
+    const task = { ...tasks[0]!, id: 'partial' }
+    const remote = vi.fn(async (_host: string, method: string) => {
+      if (method !== 'tasks.leftWorktrees') throw new Error('Disconnected')
+      return [{ lane: 'own', path: TREE, branch: task.id, holds: [], state: inspected({}) }]
+    })
+    try {
+      api.hosts = { request: remote }
+      learnTaskHost(task.id, 'other')
+      render(
+        <TooltipProvider>
+          <DeleteTasksDialog tasks={[task]} open onOpenChange={() => {}} />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(remote.mock.calls[0]?.slice(0, 2)).toEqual(['other', 'tasks.leftWorktrees'])
+      const page = within(overlays()[0]!)
+      const box = overlays()[0]!.querySelector<HTMLInputElement>('input[type=checkbox]')!
+      act(() => box.click())
+      await settle()
+      forgetHostSessions('other')
+      act(() => page.getByRole('button', { name: 'Delete with worktrees' }).click())
+      await settle()
+      expect(calls).toEqual([])
+      expect(inspectedTasks).toEqual([])
+      expect(page.getByRole('alert')).toBeTruthy()
+    } finally {
+      api.hosts = original
+      learnTaskHost(task.id, null)
+    }
   })
 
   it('names both removed and retained folders after partial worktree removal', async () => {
