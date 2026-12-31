@@ -328,7 +328,7 @@ internal fun InteractiveTrendChartCard(
     scope: UsageScope,
     selectedIndex: Int?,
     onSelectIndex: (Int?) -> Unit,
-    figures: com.anzhiyu.yuyucode.kit.model.UsageFigures,
+    figures: UsageFigures?,
     isZh: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -470,7 +470,7 @@ internal fun InteractiveTrendChartCard(
                         }
                     }
                 }
-            } else {
+            } else if (figures != null) {
                 val showCostMetrics = metric != UsageMetric.COST || figures.priced
                 UsageRow(
                     modifier = Modifier.fillMaxWidth(),
