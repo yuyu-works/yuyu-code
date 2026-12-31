@@ -4,9 +4,11 @@ import type {
   RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { clipFrame, imageInfo } from '@shared/remote-desktop-clip'
+import type { ClipWrite } from '@shared/remote-desktop-clip-lane'
 import { readFileSync } from 'node:fs'
 import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { parseHostStatus, type HostConnection } from '@shared/remote/hosts'
 import type { LinkState } from '@shared/remote/link'
@@ -14,6 +16,9 @@ import { HostPool } from '@renderer/web/host-pool'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { reduceWebHost, useWebHostStore } from '@renderer/stores/web-host'
+import ComputerPane from '@renderer/features/computer/computer-pane'
+import * as hostApi from '@renderer/lib/host'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { RemoteDesktopPage } from '@renderer/features/remote-desktop/remote-desktop-page'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -114,11 +119,115 @@ function renderViewerStyles() {
   render(<style>{read('../features/remote-desktop/remote-desktop-viewer.css')}</style>)
 }
 
-it.each(['panel', 'standalone'])(
+type FileSurface = 'page' | 'standalone' | 'pane'
+
+function fileSession(inspect: PageFileCall) {
+  vi.mocked(sessions.attachRemoteDesktopViewer).mockRestore()
+  vi.mocked(sessions.detachRemoteDesktopViewer).mockRestore()
+  const writeClip = vi.fn<ClipWrite>(async () => {})
+  const send = vi.fn()
+  let fresh = false
+  let emit!: (message: RemoteDesktopViewerInbound) => void
+  const api = window.kettu.remoteDesktop
+  Object.assign(window.kettu, {
+    remoteDesktop: {
+      ...api,
+      clipboard: { files: inspect, read: async () => ({ kind: 'none' }), write: async () => {} },
+    },
+  })
+  expect(window.kettu.remoteDesktop.clipboard?.files).toBe(inspect)
+  sessions.resetRemoteDesktopSessionsForTest({
+    openBinaryViewer: () => ({
+      send,
+      writeClip,
+      onMessage: (fn) => {
+        fresh = true
+        emit = fn
+        return () => {}
+      },
+      close() {},
+    }),
+    supportsWebCodecs: () => false,
+    request: vi.fn().mockResolvedValue({}),
+    subscribe: () => () => {},
+  })
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as never)
+
+  let seq = 0
+  const mount = async (surface: FileSurface) => {
+    const { container } = render(
+      <TooltipProvider>
+        {surface === 'pane' ? (
+          <ComputerPane panel="running" />
+        ) : surface === 'page' ? (
+          <RemoteDesktopPage hostId="studio" hostName="Studio" />
+        ) : (
+          <ScreenRoot
+            target={{
+              hostId: 'studio',
+              hostName: 'Studio',
+              mode: 'control',
+              quality: 'auto',
+              routeKind: 'p2p',
+            }}
+          />
+        )}
+      </TooltipProvider>,
+    )
+    await act(async () => {
+      if (fresh) {
+        fresh = false
+        emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+        emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            viewerId: 'v',
+            mode: surface === 'pane' ? 'view' : 'control',
+            codec: 'jpeg',
+            hardware: false,
+            width: 800,
+            height: 600,
+            displays: [],
+            activeDisplayIndex: 0,
+            clipboard: true,
+            capabilities: ['clipboard.image', 'clipboard.files'],
+          },
+        })
+      }
+      emit({
+        type: 'video',
+        packet: {
+          kind: 'jpeg',
+          displayIndex: 0,
+          cursorIncluded: false,
+          hardwareEncoded: false,
+          seq: ++seq,
+          timestampUs: seq,
+          width: 800,
+          height: 600,
+          payload: new Uint8Array([255, 216, 255, 217]),
+        },
+      })
+      await settle()
+    })
+    expect(store.getState().byKey[key]?.hasFirstFrame).toBe(true)
+
+    return container
+  }
+  const close = () => {
+    cleanup()
+    sessions.resetRemoteDesktopSessionsForTest()
+    Object.assign(window.kettu, { remoteDesktop: api })
+    vi.unstubAllGlobals()
+  }
+  return { writeClip, send, mount, close, emit: (event: RemoteDesktopViewerInbound) => emit(event) }
+}
+
+it.each(['page', 'standalone'] as const)(
   'accepts drops only on the negotiated file lane in the %s',
   async (surface) => {
-    vi.mocked(sessions.attachRemoteDesktopViewer).mockRestore()
-    vi.mocked(sessions.detachRemoteDesktopViewer).mockRestore()
     const finished = Promise.withResolvers<'done'>()
     let report: FileProgress | undefined
     const inspect = vi.fn<PageFileCall>(async (request, _drop, progress) => {
@@ -134,86 +243,9 @@ it.each(['panel', 'standalone'])(
         return { source: 'selection', offer: { kind: 'files', names: ['a'], count: 1, total: 1 } }
       return null
     })
-    const writeClip = vi.fn(async (_id: string, _bytes: Uint8Array) => {})
-    const send = vi.fn()
-    let emit!: (message: RemoteDesktopViewerInbound) => void
-    const api = window.kettu.remoteDesktop
-    Object.assign(window.kettu, {
-      remoteDesktop: {
-        ...api,
-        clipboard: { files: inspect, read: async () => ({ kind: 'none' }), write: async () => {} },
-      },
-    })
-    expect(window.kettu.remoteDesktop.clipboard?.files).toBe(inspect)
-    sessions.resetRemoteDesktopSessionsForTest({
-      openBinaryViewer: () => ({
-        send,
-        writeClip,
-        onMessage: (fn) => {
-          emit = fn
-          return () => {}
-        },
-        close() {},
-      }),
-      supportsWebCodecs: () => false,
-      request: vi.fn().mockResolvedValue({}),
-      subscribe: () => () => {},
-    })
-    vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as never)
+    const { mount, emit, send, writeClip, close } = fileSession(inspect)
     try {
-      const { container } = render(
-        <TooltipProvider>
-          {surface === 'panel' ? (
-            <RemoteDesktopViewer hostId="studio" name="Studio" routeKind="relay" />
-          ) : (
-            <ScreenRoot
-              target={{
-                hostId: 'studio',
-                hostName: 'Studio',
-                mode: 'control',
-                quality: 'auto',
-                routeKind: 'p2p',
-              }}
-            />
-          )}
-        </TooltipProvider>,
-      )
-      await act(async () => {
-        emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
-        emit({
-          type: 'control',
-          message: {
-            type: 'session.ready',
-            viewerId: 'v',
-            mode: 'control',
-            codec: 'jpeg',
-            hardware: false,
-            width: 800,
-            height: 600,
-            displays: [],
-            activeDisplayIndex: 0,
-            clipboard: true,
-            capabilities: ['clipboard.image', 'clipboard.files'],
-          },
-        })
-        emit({
-          type: 'video',
-          packet: {
-            kind: 'jpeg',
-            displayIndex: 0,
-            cursorIncluded: false,
-            hardwareEncoded: false,
-            seq: 1,
-            timestampUs: 1,
-            width: 800,
-            height: 600,
-            payload: new Uint8Array([255, 216, 255, 217]),
-          },
-        })
-        await settle()
-      })
-      expect(store.getState().byKey[key]?.hasFirstFrame).toBe(true)
+      const container = await mount(surface)
       const stage = container.querySelector('.k-rd-stage')!
       const dataTransfer = { files: [new File(['x'], 'a')], types: ['Files'], dropEffect: 'none' }
       const drop = () => {
@@ -263,13 +295,134 @@ it.each(['panel', 'standalone'])(
         'settle',
       ])
     } finally {
-      cleanup()
-      sessions.resetRemoteDesktopSessionsForTest()
-      Object.assign(window.kettu, { remoteDesktop: api })
-      vi.unstubAllGlobals()
+      close()
     }
   },
 )
+
+it.each([
+  ['page', 'pane'],
+  ['standalone', 'pane'],
+  ['pane', 'page'],
+  ['pane', 'standalone'],
+] as const)(
+  'takes files only on the controlling canvas after a handoff from %s to %s',
+  async (from, to) => {
+    const skip = MotionGlobalConfig.skipAnimations
+    MotionGlobalConfig.skipAnimations = true
+    const replicas = useThreadsStore.getState().replicas
+    const control = (owner: 'you' | 'agent') => {
+      const computer = {
+        app: null,
+        ask: null,
+        control: owner,
+        remoteHost: { hostId: 'studio', hostName: 'Studio' },
+      }
+      useThreadsStore.setState({
+        replicas: {
+          running: { state: { session: { computer, turnStartedAt: 1 }, order: [], byId: {} } },
+        } as never,
+      })
+    }
+    control('agent')
+    vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
+    const { mount, emit, writeClip, close } = fileSession(async () => null)
+    const offer = (id: number) => {
+      const data = new TextEncoder().encode(
+        JSON.stringify({ kind: 'files', count: 1, names: ['a'], total: 1 }),
+      )
+      act(() => emit({ type: 'clip', viewerId: 'v', data: clipFrame(1, id, 1, data) }))
+    }
+    const wants = () =>
+      writeClip.mock.calls.flatMap(([, data]) =>
+        data[1] === 2 ? [new DataView(data.buffer, data.byteOffset).getUint32(4)] : [],
+      )
+    const take = (container: HTMLElement) =>
+      within(container).queryByRole('button', { name: 'Get files' })
+    const attach = async (surface: FileSurface) => {
+      const container = await mount(surface)
+      if (surface === from || surface === 'standalone')
+        act(() => emit({ type: 'clip', viewerId: 'v', open: true, files: true }))
+      if (surface === 'pane') {
+        await act(async () =>
+          fireEvent.click(within(container).getAllByRole('button', { name: 'Take over' })[0]!),
+        )
+        offer(8)
+        expect(take(container)).toBeNull()
+        act(() => control('you'))
+        if (store.getState().byKey[key]?.mode !== 'control')
+          act(() =>
+            emit({
+              type: 'control',
+              message: {
+                type: 'mode.changed',
+                viewerId: 'v',
+                mode: 'control',
+                activeController: null,
+              },
+            }),
+          )
+        expect(container.querySelector('.kp-cwin--interactive')).toBeTruthy()
+      }
+      return container
+    }
+    try {
+      const previous = await attach(from)
+      offer(10)
+      const old = take(previous)
+      expect(old).toBeTruthy()
+      const notice = store.getState().byKey[key]?.clipboardNotice
+      // Leave the old view mounted while the second canvas acquires the same computer.
+      const current = await attach(to)
+      expect(take(previous)).toBeNull()
+      fireEvent.click(old!)
+      act(() => {
+        if (notice?.kind === 'files') notice.accept()
+      })
+      expect(wants()).toEqual([])
+      // A still-live lane can keep its offer. Opening a new lane retires it.
+      const retained = from === 'pane' && to === 'page'
+      if (retained) {
+        const moved = take(current)
+        expect(moved).toBeTruthy()
+        act(() => {
+          fireEvent.click(moved!)
+          fireEvent.click(moved!)
+        })
+        expect(wants()).toEqual([10])
+      } else expect(take(current)).toBeNull()
+      offer(12)
+      expect(take(previous)).toBeNull()
+      const fresh = take(current)
+      expect(fresh).toBeTruthy()
+      act(() => {
+        fireEvent.click(fresh!)
+        fireEvent.click(fresh!)
+      })
+      expect(wants()).toEqual(retained ? [10, 12] : [12])
+      act(() =>
+        emit({ type: 'control', message: { type: 'notice', code: 'screen_locked', message: '' } }),
+      )
+      offer(14)
+      expect(take(current)).toBeNull()
+      act(() => {
+        emit({ type: 'control', message: { type: 'notice', code: 'screen_unlocked', message: '' } })
+        emit({
+          type: 'control',
+          message: { type: 'mode.changed', viewerId: 'v', mode: 'view', activeController: null },
+        })
+      })
+      offer(16)
+      expect(take(current)).toBeNull()
+      expect(wants()).toEqual(retained ? [10, 12] : [12])
+    } finally {
+      close()
+      useThreadsStore.setState({ replicas })
+      MotionGlobalConfig.skipAnimations = skip
+    }
+  },
+)
+
 it('routes captured paste events and protects the local copy made after window blur', async () => {
   vi.mocked(sessions.attachRemoteDesktopViewer).mockRestore()
   vi.mocked(sessions.detachRemoteDesktopViewer).mockRestore()
@@ -1247,6 +1400,7 @@ it('keeps the agent warning and requires the takeover banner when another device
 })
 
 it('copies blocked text on demand and shows only the watched cursor in read-only mode', () => {
+  vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
   const copy = vi.spyOn(sessions, 'copyRemoteDesktopText')
   const { container } = mount({
     clipboardNotice: { kind: 'blocked', text: 'shared word' },

@@ -102,6 +102,11 @@ export class ViewerFiles {
       })
     } else open()
   }
+  /** Keep the same wire offer but retire the previous canvas's callbacks. */
+  rebindOffer(): void {
+    const batch = this.batch
+    if (batch && !batch.accepted) this.offered(batch.offer, batch.id)
+  }
   offered(offer: FileOffer, id: number): void {
     this.turn++
     const batch = (this.batch = { id, offer, accepted: false, focus: this.focus() } as Pending)

@@ -108,7 +108,6 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 import { ViewerSound } from './viewer-sound'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
-import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {
   hostId: string | null
@@ -383,7 +382,6 @@ export function RemoteDesktopViewer({
         : t('viewer.privacyScreenRestricted')
       : t('viewer.privacyScreenHint', { host: displayName })
   const hostStats = session?.hostStats ?? null
-  const clipboardNotice = phase === 'live' ? (session?.clipboardNotice ?? null) : null
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
   const { handlers, onPointerDown, blur } = useRemotePointer(
     hostId,
@@ -1601,9 +1599,7 @@ export function RemoteDesktopViewer({
             </div>
           )}
 
-          {clipboardNotice && (
-            <ClipboardBanner hostId={hostId} host={displayName} notice={clipboardNotice} />
-          )}
+          <ClipboardBanner canvas={canvasRef} hostId={hostId} host={displayName} />
         </div>
 
         <div

@@ -8,7 +8,7 @@ import { streamFrameBytes } from '@shared/remote/channel'
 import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import { CLIP_WINDOW, ClipTransfer, clipFrame } from '@shared/remote-desktop-clip'
 import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
-import type { FileOffer, PageFileCall } from '@shared/remote-desktop-files'
+import type { FileOffer, FileResult, PageFileCall } from '@shared/remote-desktop-files'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { HostViewer } from './rd-viewer-lane'
 import type { MediaConnection, BackReason } from './rd-media/line'
@@ -1370,6 +1370,85 @@ describe('moving a picture from a relay to a better way', () => {
             ],
       )
       expect(t.viewer.filesConnected).toBe(true)
+    },
+  )
+
+  it.each([
+    ['file', 'file', 'early', 'move'],
+    ['file', 'file', 'late', 'move'],
+    ['file', 'image', 'early', 'move'],
+    ['file', 'image', 'late', 'move'],
+    ['image', 'file', 'early', 'move'],
+    ['image', 'file', 'late', 'late open'],
+    ['file', 'file', 'late', 'rollback'],
+  ] as const)(
+    'keeps queued %s then %s pastes on their original clipboard (%s second lookup, %s)',
+    async (first, second, order, route) => {
+      const t = await movingImages(1, await limitedClip())
+      const write = vi.spyOn(t.session, 'writeClip')
+      const offers = () => write.mock.calls.flatMap(([id, data]) => (data[1] === 1 ? [id] : []))
+      const targets = () =>
+        [t.old, t.next].flatMap((v) =>
+          v.read.flatMap((m) => (m.type === 'clipboard.target' ? [v.id] : [])),
+        )
+      const lane = t.viewer.lane.bind(t.viewer)
+      let open = () => {}
+      if (route === 'late open')
+        vi.spyOn(t.viewer, 'lane').mockImplementation((event, send) => {
+          if (event.open) open = () => lane(event, send)
+          else lane(event, send)
+        })
+
+      const a = Promise.withResolvers<FileResult>()
+      const b = Promise.withResolvers<FileResult>()
+      t.files.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise)
+      const image = new File([t.png], 'pic.png', { type: 'image/png' })
+      const file = new File(['note'], 'note.txt')
+      const paste = (kind: string) =>
+        kind === 'image'
+          ? t.viewer.paste('', true, [image], image)
+          : t.viewer.paste('', true, [file])
+      const selection = second === 'image' ? null : { offer: note, source: 'local' }
+      await passed(850)
+      const one = paste(first)
+      await passed(140)
+      const two = paste(second)
+      expect(t.files.mock.calls.map(([request]) => request.op)).toEqual(['inspect', 'inspect'])
+      if (order === 'early') b.resolve(selection)
+      await passed(70)
+      if (route === 'rollback') t.line('p2p')!.drop()
+      await passed(500)
+      const stayed = route === 'rollback'
+      const owner = stayed ? t.old : t.next
+      expect(t.host.controller).toBe(owner.id)
+      expect(t.viewer.filesConnected).toBe(route !== 'late open')
+      a.resolve('cancelled')
+      await one
+      if (order === 'late') b.resolve(selection)
+      await two
+      await passed(4 * RTT)
+      if (!stayed) {
+        const notice = t.panel.say.mock.calls.at(-1)?.[0]
+        if (notice?.kind === 'fileProgress') notice.cancel?.()
+        await passed(32_000)
+        expect(t.panel.say).toHaveBeenLastCalledWith(null)
+        expect(offers()).toEqual([])
+        expect(targets()).toEqual([])
+        expect(t.pasted).toEqual([])
+        expect(t.files).toHaveBeenCalledTimes(2)
+        open()
+        expect(t.viewer.filesConnected).toBe(true)
+        t.files.mockResolvedValueOnce(selection)
+        await paste(second)
+        await passed(4 * RTT)
+      }
+      expect(offers()).toEqual([owner.id])
+      expect(targets()).toEqual([owner.id])
+      expect(t.pasted).toEqual(second === 'image' ? [owner.id] : [])
+      expect(t.files.mock.calls.filter(([r]) => r.op === 'transfer')).toHaveLength(
+        second === 'file' ? 1 : 0,
+      )
+      expect(t.panel.say).toHaveBeenLastCalledWith(null)
     },
   )
 

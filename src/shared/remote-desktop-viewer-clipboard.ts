@@ -52,6 +52,9 @@ export class ViewerClipboard {
   fileStatus(message: FileStatus): void {
     this.files?.status(message)
   }
+  rebindOffer(): void {
+    this.files?.rebindOffer()
+  }
   private link?: ClipTransfer
   private laneId?: string
   private pace = new ClipPace()
@@ -309,7 +312,7 @@ export class ViewerClipboard {
     let sending: Promise<void> | undefined
     const pasting = (async () => {
       await before
-      if (generation !== this.generation) return
+      if (generation !== this.generation || (files && files !== this.files)) return
       if (files && (await files.paste(undefined, focus, inspected))) return
       if (generation !== this.generation) return
       if (text) await this.pasteNow(text, shares, generation)

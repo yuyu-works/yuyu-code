@@ -7,6 +7,8 @@ import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import { clipFrame } from '@shared/remote-desktop-clip'
+import type { ClipWrite } from '@shared/remote-desktop-clip-lane'
+import { ASK_FILE_BYTES, type FileSelection, type PageFileCall } from '@shared/remote-desktop-files'
 import type { Platform } from '@shared/platform'
 import type { HostConnection } from '@shared/remote/hosts'
 import { audioMeta, audioTarget, ViewerAudioLane } from '@shared/remote/rd-audio-lane'
@@ -2663,6 +2665,194 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     clipboard: true,
     capabilities: ['clipboard.image'],
   }
+
+  async function fileSession() {
+    const selection: FileSelection = {
+      source: 'local',
+      offer: { kind: 'files', names: ['note.txt'], total: 4, count: 1 },
+    }
+    const files = vi.fn<PageFileCall>(async (r) => (r.op === 'inspect' ? selection : 'done'))
+    const clipboard = { read: async () => ({ kind: 'none' }), write: vi.fn(), files }
+    vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
+    const t = await paintedSession()
+    const sent: Uint8Array[] = []
+    t.fake.handle.writeClip = async (_, frame) => {
+      sent.push(frame)
+    }
+    t.control({ ...imageSharing, capabilities: ['clipboard.image', 'clipboard.files'] })
+    t.fake.emit({ type: 'clip', viewerId: 'v', open: true, files: true })
+    const lock = (on: boolean) =>
+      t.control({ type: 'notice', code: on ? 'screen_locked' : 'screen_unlocked', message: '' })
+    const paste = (drop = false, file = new File(['note'], 'note.txt')) =>
+      pasteIntoRemoteDesktop('pointer', '', [file], drop)
+    const offer = (id: number, image = false) => {
+      const info = image
+        ? { kind: 'image', width: 1, height: 1, mime: 'image/png' }
+        : selection.offer
+      const data = clipFrame(1, id, 4, new TextEncoder().encode(JSON.stringify(info)))
+      t.fake.emit({ type: 'clip', viewerId: 'v', data })
+    }
+    const accept = (kind: 'files' | 'confirmFiles') => {
+      const prompt = t.snapshot().clipboardNotice
+      if (prompt?.kind !== kind || !('accept' in prompt)) throw new Error('Missing ' + kind)
+      return prompt.accept
+    }
+    const transfers = async (id: number) => {
+      t.control({ type: 'clipboard.files', status: 'ready', token: 'a'.repeat(32), id })
+      await vi.advanceTimersByTimeAsync(0)
+      return files.mock.calls.filter(([r]) => r.op === 'transfer').length
+    }
+    return { ...t, selection, files, sent, lock, paste, offer, accept, transfers }
+  }
+
+  it.each(['paste', 'drop'])('forgets an unconfirmed %s across a screen lock', async (way) => {
+    const t = await fileSession()
+    t.selection.offer.total = ASK_FILE_BYTES + 1
+    t.paste(way === 'drop')
+    await vi.advanceTimersByTimeAsync(0)
+    const stale = t.accept('confirmFiles')
+    t.lock(true)
+    stale()
+    expect(t.snapshot().clipboardNotice).toBeNull()
+    t.lock(false)
+    stale()
+    expect(t.sent).toEqual([])
+    expect(await t.transfers(1)).toBe(0)
+    t.paste(way === 'drop')
+    await vi.advanceTimersByTimeAsync(0)
+    t.accept('confirmFiles')()
+    expect(t.sent.map((frame) => frame[1])).toEqual([1])
+    expect(await t.transfers(1)).toBe(1)
+  })
+
+  it.each(['paste', 'drop', 'image'])(
+    'ignores %s input started while the lock screen is visible',
+    async (way) => {
+      const t = await fileSession()
+      t.lock(true)
+      fakeNow += 5000
+      t.frame(2)
+      await flushMicrotasks()
+      expect(t.snapshot().locked).toBe('pictured')
+      const image = new File(['x'], 'image.png', { type: 'image/png' })
+      const read = vi.spyOn(image, 'arrayBuffer')
+      if (way === 'image') t.files.mockResolvedValueOnce(null)
+      t.paste(way === 'drop', way === 'image' ? image : undefined)
+      t.lock(false)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.files).not.toHaveBeenCalled()
+      expect(read).not.toHaveBeenCalled()
+      expect(t.sent).toEqual([])
+      expect(t.snapshot().clipboardNotice).toBeNull()
+    },
+  )
+
+  it.each(['paste', 'drop', 'image'])(
+    'invalidates a pending %s read even if it finishes after unlock',
+    async (way) => {
+      const t = await fileSession()
+      const inspect = Promise.withResolvers<FileSelection>()
+      const buffer = Promise.withResolvers<ArrayBuffer>()
+      const png = Uint8Array.from(
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          'base64',
+        ),
+      )
+      const image = new File([png], 'image.png', { type: 'image/png' })
+      const read = vi.spyOn(image, 'arrayBuffer').mockReturnValueOnce(buffer.promise)
+      if (way === 'image') t.files.mockResolvedValueOnce(null)
+      else t.files.mockReturnValueOnce(inspect.promise)
+      t.paste(way === 'drop', way === 'image' ? image : undefined)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.files).toHaveBeenCalledOnce()
+      if (way === 'image') expect(read).toHaveBeenCalledOnce()
+      t.lock(true)
+      t.lock(false)
+      inspect.resolve(t.selection)
+      buffer.resolve(png.buffer)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.fake.sent.some((m) => m.type === 'clipboard.target')).toBe(false)
+      expect(t.sent).toEqual([])
+      if (way === 'image') t.files.mockResolvedValueOnce(null)
+      t.paste(way === 'drop', way === 'image' ? image : undefined)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent.map((frame) => frame[1])).toEqual([1])
+    },
+  )
+
+  it('keeps keystrokes behind two pastes when the clipboard lane changes', async () => {
+    const t = await fileSession()
+    const check = Promise.withResolvers<'cancelled'>()
+    t.files.mockReturnValueOnce(check.promise)
+    t.paste()
+    await flushMicrotasks()
+    t.paste()
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([])
+    t.fake.emit({ type: 'clip', viewerId: 'v', open: false })
+    t.fake.emit({ type: 'clip', viewerId: 'other', open: true, files: true })
+    check.resolve('cancelled')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()).toEqual([enter])
+    expect(t.sent).toEqual([])
+    expect(t.snapshot().clipboardNotice).toBeNull()
+  })
+
+  it('rejects incoming files and images while locked without closing the lane', async () => {
+    const t = await fileSession()
+    t.lock(true)
+    t.offer(2)
+    t.offer(4, true)
+    expect(t.sent).toEqual([clipFrame(4, 2), clipFrame(4, 4)])
+    expect(t.snapshot().clipboardNotice).toBeNull()
+    t.lock(false)
+    t.offer(6)
+    t.accept('files')()
+    expect(t.sent.at(-1)).toEqual(clipFrame(2, 6))
+  })
+
+  it('moves a pending offer to the new canvas and retires both old buttons', async () => {
+    const t = await fileSession()
+    t.offer(2)
+    const old = t.snapshot().clipboardNotice
+    if (old?.kind !== 'files') throw new Error('Missing file offer')
+    attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink })
+    await paint(t.fake)
+    old.accept()
+    old.cancel()
+    expect(t.sent).toEqual([])
+    const current = t.accept('files')
+    current()
+    current()
+    expect(t.sent).toEqual([clipFrame(2, 2)])
+    expect(await t.transfers(2)).toBe(1)
+  })
+
+  it.each(['lock', 'view'])(
+    'retires a pending file offer on %s and accepts a new offer once',
+    async (way) => {
+      const t = await fileSession()
+      t.offer(2)
+      const stale = t.accept('files')
+      if (way === 'lock') t.lock(true)
+      if (way === 'view')
+        t.control({ type: 'mode.changed', viewerId: 'v', mode: 'view', activeController: null })
+      expect(t.snapshot().clipboardNotice).toBeNull()
+      if (way === 'lock') t.lock(false)
+      if (way === 'view')
+        t.control({ type: 'mode.changed', viewerId: 'v', mode: 'control', activeController: null })
+      stale()
+      expect(await t.transfers(2)).toBe(0)
+      t.offer(4)
+      const current = t.accept('files')
+      current()
+      current()
+      expect(t.sent.filter((frame) => frame[1] === 2)).toEqual([clipFrame(2, 4)])
+      expect(await t.transfers(4)).toBe(1)
+    },
+  )
+
   for (const modifier of ['MetaLeft', 'ControlLeft'])
     it.each(['missing', 'late', 'click first', 'missed modifier'])(
       `finishes captured V before a click with ${modifier} (%s)`,
@@ -7313,7 +7503,9 @@ describe('remote audio playout', () => {
   it('plays and trims on the worklet clock while page timers stay frozen', async () => {
     vi.useFakeTimers()
     class Processor {
-      port = { onmessage: (_message: { data: { channels: ReturnType<typeof block> } }) => {} }
+      port: { onmessage(message: { data: { channels: ReturnType<typeof block> } }): void } = {
+        onmessage() {},
+      }
     }
     type Output = Processor & { process(inputs: never[], outputs: Float32Array[][]): boolean }
     let output!: Output
@@ -7658,7 +7850,7 @@ describe('clipboard files on the viewing device', () => {
     onTestFinished(() => {
       vi.unstubAllGlobals()
     })
-    const write = vi.fn(async (_id: string, _frame: Uint8Array) => {})
+    const write = vi.fn<ClipWrite>(async () => {})
     client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, write)
     const request = async () => {
       await pasteOnDevice(client, true, '', [])

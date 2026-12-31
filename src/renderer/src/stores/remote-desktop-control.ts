@@ -1,6 +1,6 @@
 import { randomId } from '@shared/random-id'
 import type { ScreenChoice } from '@shared/screen-window'
-import type { RemoteDesktopMode } from '@shared/remote-desktop'
+import type { RemoteDesktopInputEvent, RemoteDesktopMode } from '@shared/remote-desktop'
 import type { SessionView } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import {
@@ -252,6 +252,19 @@ export function createViewerControl(
   commitSnapshot: (entry: ManagedSession, patch: Partial<RemoteDesktopSessionSnapshot>) => void,
   releaseEntryInputs: (entry: ManagedSession) => void,
 ) {
+  function controlled(
+    hostId: string | null,
+    input?: RemoteDesktopInputEvent | 'down' | 'up' | 'bind',
+  ): ManagedSession | null {
+    const entry = managed.get(remoteDesktopSessionKey(hostId))
+    if (!entry || entry.documentHidden || entry.target.selecting) return null
+    const { phase, mode, hasFirstFrame, notice, attached } = entry.snapshot
+    if (phase !== 'live' || mode !== 'control' || !attached) return null
+    if (notice?.code === 'permission_lost' || notice?.code === 'no_active_display') return null
+    if (notice?.code === 'display_asleep') return entry.sleep.allows(input) ? entry : null
+    return hasFirstFrame ? entry : null
+  }
+
   // Only the newest status read for this attachment may authorize an upgrade.
   async function probe(entry: ManagedSession, opening = false) {
     const read = { modeChanged: false, answered: false }
@@ -633,6 +646,7 @@ export function createViewerControl(
   return {
     applyHandoff,
     probe,
+    controlled,
     prepareCardWindow,
     mergeWindowChoice(hostId: string, selection: ScreenChoice) {
       const entry = managed.get(hostId)

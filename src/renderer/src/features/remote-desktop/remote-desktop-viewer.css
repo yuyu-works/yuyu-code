@@ -299,7 +299,7 @@
 }
 
 /* Action buttons inside viewer bar & overlays */
-.k-rd-page .k-rd-btn {
+:is(.k-rd-page, .k-rd-banner) .k-rd-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -320,17 +320,17 @@
   transition: background-color 140ms ease;
 }
 
-.k-rd-page .k-rd-btn:hover:not(:disabled) {
+:is(.k-rd-page, .k-rd-banner) .k-rd-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-surface));
 }
 
-.k-rd-page .k-rd-btn[data-v='primary'] {
+:is(.k-rd-page, .k-rd-banner) .k-rd-btn[data-v='primary'] {
   background: var(--primary-from);
   box-shadow: none;
   color: var(--primary-foreground);
 }
 
-.k-rd-page .k-rd-btn[data-v='primary']:hover:not(:disabled) {
+:is(.k-rd-page, .k-rd-banner) .k-rd-btn[data-v='primary']:hover:not(:disabled) {
   background: var(--primary-hover-from);
 }
 
@@ -353,7 +353,7 @@
   margin-left: 6px;
 }
 
-.k-rd-page button:focus-visible {
+:is(.k-rd-page, .k-rd-banner) button:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--focus) 50%, transparent);
   outline-offset: 1px;
 }

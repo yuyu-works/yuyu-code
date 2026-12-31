@@ -1,28 +1,36 @@
-import { useEffect } from 'react'
+import { useEffect, type RefObject } from 'react'
 import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import { storageBytes } from '@renderer/lib/format'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   copyRemoteDesktopText,
   dismissRemoteDesktopClipboardNotice,
+  ownsClipboard,
+  remoteDesktopSessionKey,
+  useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
+import './remote-desktop-viewer.css'
 
 const LONG_SHOWN_MS = 8_000
 
-/** What became of a text that was copied on one side and could not go to the other by itself. */
+/** Only the canvas controlling this computer can act on its clipboard. */
 export function ClipboardBanner({
+  canvas,
   hostId,
   host,
-  notice,
 }: {
+  canvas: RefObject<HTMLCanvasElement | null>
   hostId: string | null
   host: string
-  notice: ClipboardNotice
 }) {
   const { t } = useTranslation(['remoteDesktop', 'common', 'yuyu'])
+  const current = () => ownsClipboard(hostId, canvas.current)
+  const notice = useRemoteDesktopSessionsStore((state) =>
+    current() ? state.byKey[remoteDesktopSessionKey(hostId)]?.clipboardNotice : null,
+  )
   useEffect(() => {
+    if (!notice) return
     if (
       ![
         'long',
@@ -43,9 +51,17 @@ export function ClipboardBanner({
     return () => clearTimeout(timer)
   }, [hostId, notice])
 
+  if (!notice) return null
   // Keep the stage focused. Blurring it cancels the paste before the button click.
   return (
-    <div className="k-rd-banner" role="status" onMouseDown={(event) => event.preventDefault()}>
+    <div
+      className="k-rd-banner"
+      role="status"
+      onMouseDown={(event) => event.preventDefault()}
+      onClickCapture={(event) => {
+        if (!current()) event.stopPropagation()
+      }}
+    >
       <span className="k-rd-banner__lead">
         <Icon icon={InformationCircleIcon} size={15} />
         <span>

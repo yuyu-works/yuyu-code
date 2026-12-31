@@ -152,7 +152,7 @@ export const useRemoteDesktopSessionsStore = create<RemoteDesktopSessionsState>(
   recentActivity: [],
 }))
 
-const { applyHandoff, probe, ...viewerControl } = createViewerControl(
+const { applyHandoff, probe, controlled, ...viewerControl } = createViewerControl(
   managed,
   getOrCreateEntry,
   (...args) => transport.request(...args),
@@ -463,7 +463,10 @@ function clipboardOf(entry: () => ManagedSession, hostId: string | null): Deskto
     own: deviceClipboard(),
     hostId,
     fileAction: (m) => entry().binary?.send(m),
-    active: () => entry().snapshot.mode === 'control' && entry().snapshot.sharesClipboard,
+    active: () => {
+      const { mode, sharesClipboard, locked } = entry().snapshot
+      return mode === 'control' && sharesClipboard && !locked
+    },
     aim: (id) => entry().binary?.send({ type: 'clipboard.target', id }),
     send: (part) => entry().binary?.send(part),
     type: (event) => sendInputNow(entry(), event),
@@ -550,7 +553,10 @@ function recordDrop(entry: ManagedSession): void {
 function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, message: string): void {
   // Apart from the other notices: a display can fall asleep, and wake, while the computer is locked.
   if (code === 'screen_locked' || code === 'screen_unlocked') {
-    if (code === 'screen_locked') entry.lockedAt = transport.monotonicMs()
+    if (code === 'screen_locked') {
+      entry.lockedAt = transport.monotonicMs()
+      entry.clipboard.cancelInput(true)
+    }
     commitSnapshot(entry, { locked: code === 'screen_locked' ? 'dark' : null })
     return
   }
@@ -1425,6 +1431,7 @@ export function attachRemoteDesktopViewer(
     entry.decodeStartByTs.clear()
   }
   entry.sink = sink
+  if (changed && entry.snapshot.clipboardNotice?.kind === 'files') entry.clipboard.rebindOffer()
   sink.audio?.attach(entry.binary)
   entry.pendingIntent = false
   clearIdleTimer(entry)
@@ -1801,23 +1808,9 @@ export function sendRemoteDesktopInput(
   sendInputToEntry(entry, event)
 }
 
-function controlled(
-  hostId: string | null,
-  input?: RemoteDesktopInputEvent | 'down' | 'up' | 'bind',
-): ManagedSession | null {
-  const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry || entry.documentHidden || entry.target.selecting) return null
-  const { phase, mode, hasFirstFrame, notice, attached } = entry.snapshot
-  if (
-    phase !== 'live' ||
-    mode !== 'control' ||
-    !attached ||
-    notice?.code === 'permission_lost' ||
-    notice?.code === 'no_active_display'
-  )
-    return null
-  if (notice?.code === 'display_asleep') return entry.sleep.allows(input) ? entry : null
-  return hasFirstFrame ? entry : null
+export function ownsClipboard(hostId: string | null, canvas: HTMLCanvasElement | null): boolean {
+  const entry = controlled(hostId)
+  return !!entry && !entry.snapshot.locked && !!canvas && entry.sink?.canvas === canvas
 }
 
 export function canDropRemoteDesktopFiles(hostId: string | null): boolean {
@@ -1834,6 +1827,7 @@ export function pasteIntoRemoteDesktop(
 ): void {
   const entry = controlled(hostId)
   if (!entry) return
+  if (entry.snapshot.locked && (files.length || drop)) return entry.clipboard.cancelInput()
   entry.wheel?.finish()
   const shares = !!entry.binary && entry.snapshot.sharesClipboard
   const events = entry.clipboard.fromEvent(entry.keyTracker, shares, text, files, drop)

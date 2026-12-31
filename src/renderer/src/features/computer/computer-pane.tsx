@@ -43,6 +43,7 @@ import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize
 import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { useRemotePointer } from '@renderer/features/remote-desktop/remote-pointer'
+import { ClipboardBanner } from '@renderer/features/remote-desktop/clipboard-banner'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -571,6 +572,7 @@ function RemoteScreenWatch({
       onKeyUp={handleKeyUp}
       onBlur={handleStageBlur}
     >
+      {interactive && <ClipboardBanner canvas={canvasRef} hostId={hostId} host={hostName} />}
       <textarea
         ref={imeRef}
         className="kp-cwin-ime"
