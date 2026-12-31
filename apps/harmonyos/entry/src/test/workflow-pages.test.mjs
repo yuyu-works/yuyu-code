@@ -1,12 +1,39 @@
+import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, mountedComponent, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import * as copy from '../main/ets/yuyu/YuyuWorkflowText.ts';
+import { all, controls, load, mountedComponents, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { ComposerDrafts } from '../main/ets/state/ComposerDrafts.ts';
+import { WorkflowNote, WorkflowStepOver } from '../main/ets/state/WorkflowNote.ts';
+import * as motion from '../main/ets/theme/PopMotion.ts';
+import * as place from '../main/ets/theme/PopPlace.ts';
+import { workflowParts } from './workflow-parts.mjs';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import {
+  parseMcpDiscoveryResult,
+  parseMcpLibraryServersFromSettings,
+} from '../main/ets/state/McpProtocol.ts';
+import { openApp } from './app-store.mjs';
 
-const parts = { ...kit, ...copy, ...load('theme/WorkflowStrings.ets', kit) };
+const parts = workflowParts();
 const { TaskScreen } = load('pages/TaskScreen.ets', parts);
+/** What is typed to a workflow, on a disk that holds nothing yet. */
+const newNote = (check = async () => false, changed = () => {}) => {
+  const drafts = new ComposerDrafts({ read: () => '', write: async () => {}, removePrefix: async () => {} }, () => {});
+  let sends = 0;
+  return new WorkflowNote('note', drafts, check, () => `r${++sends}`, changed);
+};
+const untouched = newNote();
+/** What the pages ask of the store about a computer in reach. */
+const reachable = {
+  isHostConnected: () => true, isHostCutOff: () => false, hostById: () => ({ id: 'mac', name: 'Mac' }),
+  hostSignal: () => 'connected', findSession: () => undefined, agentDisplayName: (_, id) => id,
+  gitStatusByKey: {}, textSizeIndex: 2, activeThread: { entries: [] }, workflowNoteRevision: 0,
+  workflowNote: () => untouched,
+};
 
 function deliveryFiles(write = async () => {}) {
   const reads = [];
@@ -19,32 +46,34 @@ function deliveryFiles(write = async () => {}) {
       setData(path) { copies.push(path); return write(); },
     }),
   };
-  const { LocalFilePreviewSheet } = load('components/MediaViewerSheet.ets', { ...parts, ...load('theme/Typography.ets') });
+  const { LocalFilePreviewSheet } = load('components/MediaViewerSheet.ets', parts);
   const cards = load('components/TaskDeliverables.ets', {
-    ...parts, LocalFilePreviewSheet, ...load('theme/ArtifactStrings.ets'),
-    pasteboard, ...load('components/ArtifactExportHelper.ets', { pasteboard }),
+    ...parts, LocalFilePreviewSheet, pasteboard, ...load('components/ArtifactExportHelper.ets', { pasteboard }),
   });
-  const { TaskTimeline } = load('components/TaskTimeline.ets', { ...parts, ...cards });
-  const { TaskScreen } = load('pages/TaskScreen.ets', { ...parts, ...cards, TaskTimeline });
-  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, ...cards });
+  const { TaskScreen } = load('pages/TaskScreen.ets', { ...parts, ...cards });
+  const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', { ...parts, ...cards });
+  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, WorkflowReturnCard });
   const file = { kind: 'file', title: 'Report', path: 'out/report.md' };
   const summary = { id: 'release', hostId: 'mac', title: 'Ship', status: 'done', steps: [],
     workflowName: 'Daily', projectPath: '/repo', worktreePath: '/work/release' };
   const view = { summary, rounds: [], needs: [], deliverables: [file] };
+  const taskDelivery = { taskId: 'release', title: 'Ship', status: 'done', steps: 1, durationMs: 0, deliverables: [file] };
+  const entry = { kind: 'task_delivery', taskDelivery };
   const store = {
+    ...reachable, activeThread: { entries: [entry] },
     tasks: [{ ...summary, hostId: 'other', worktreePath: '/wrong' }],
     taskViewFor: (host, id) => host === 'mac' && id === 'release' ? view : undefined,
-    isHostConnected: () => true, showToast(message) { notices.push(message); }, textSizeIndex: 2,
+    showToast(message) { notices.push(message); },
     readProjectFile: async (...args) => { reads.push(args); return { kind: 'text', text: 'ok' }; },
   };
-  const props = { hostId: 'mac', store, palette: {}, taskId: 'release' };
+  const props = { hostId: 'mac', store, palette: { desk: '#F6F6F7' }, taskId: 'release' };
   const task = showDocsSheet => Object.assign(new TaskScreen.struct(), {
     ...props, activeTab: showDocsSheet ? 'flowchart' : 'timeline', showDocsSheet,
   });
-  const taskDelivery = { taskId: 'release', title: 'Ship', status: 'done', steps: 1, durationMs: 0, deliverables: [file] };
   const chat = Object.assign(new StoreThreadEntryView.struct(), { ...props, folder: '/unrelated', strings: { language: 'en' },
-    row: { entries: [{ kind: 'task_delivery', taskDelivery }] } });
-  const list = page => mountedComponent(page, cards.TaskDeliverablesList);
+    row: { entries: [entry] } });
+  // The documents open over the page, which has a list of its own.
+  const list = page => mountedComponents(page, cards.TaskDeliverablesList).at(-1);
   function tap(page) {
     const rows = list(page);
     controls(rows).find(c => c.label.includes('Report')).press();
@@ -53,7 +82,7 @@ function deliveryFiles(write = async () => {}) {
   return { reads, copies, notices, file, store, summary, task, chat, tap };
 }
 
-test('the task timeline, delivery menu and chat open files from the task computer and worktree', () => {
+test('the workflow page, its documents and the chat open files from the task computer and worktree', () => {
   const f = deliveryFiles();
   f.tap(f.task(false));
   f.file.path = '/work/release/out/report.md';
@@ -98,18 +127,73 @@ test('Copy path reports the result of the clipboard write for a delivery outside
 
 test('a task with no view distinguishes offline from a failed read and retries the same task', async () => {
   const reads = [];
-  const store = { isHostConnected: () => false, tasks: [], taskViewFor: () => undefined,
+  const store = { ...reachable, isHostConnected: () => false, tasks: [], taskViewFor: () => undefined,
     loadTaskView: async (...args) => reads.push(args) };
-  const page = Object.assign(new TaskScreen.struct(), { hostId: 'mac', taskId: 'release', palette: {}, store });
+  const page = Object.assign(new TaskScreen.struct(), { hostId: 'mac', taskId: 'release', palette: { desk: '#F6F6F7' }, store });
   assert.match(textOn(page), /Offline/);
   assert.ok(!controls(page).some(c => c.label === 'Retry'));
+  // Back in reach, it is read again by itself.
   store.isHostConnected = () => true;
+  assert.doesNotMatch(textOn(page), /Offline|Couldn't open/);
+  assert.deepEqual(reads, [['mac', 'release']]);
+  await settle();
   assert.match(textOn(page), /Couldn't open this task/);
   controls(page).find(c => c.label === 'Retry').press();
-  assert.deepEqual(reads, [['mac', 'release']]);
+  assert.deepEqual(reads, [['mac', 'release'], ['mac', 'release']]);
   assert.ok(!controls(page).some(c => c.label === 'Retry'));
   await settle();
   assert.match(textOn(page), /Couldn't open this task/);
+});
+
+test('the page of a conversation that is gone has a ground of its own, and a closed menu shows nothing', async () => {
+  const more = { ...parts, ...motion, ...place, backSteps: new BackSteps(), withAlpha: color => color };
+  for (const file of ['PopMenu', 'WorkflowTabs', 'WorkflowSourceNotice']) Object.assign(more, load(`components/${file}.ets`, more));
+  const { TaskScreen } = load('pages/TaskScreen.ets', more);
+  const summary = { id: 'release', hostId: 'mac', hostName: 'Mac', title: 'Ship', status: 'cancelled', steps: [], agents: [],
+    workflowName: 'Daily', projectPath: '/repo', from: { sessionId: 'source' }, createdAt: 1, updatedAt: 2, endedAt: 2 };
+  const store = { ...reachable, tasks: [summary], taskViewFor: () => ({ summary, needs: [], deliverables: [] }),
+    loadTaskView: async () => {}, resolveWorkflowSource: async () => null, reduceMotion: true };
+  const told = [];
+  const page = open(TaskScreen, { hostId: 'mac', taskId: 'release', store, palette: { app: 'app', desk: 'desk', ink2: 'ink2' },
+    onLost: shown => told.push(shown), getUIContext: () => ({ animateTo: (_, change) => change() }) });
+  await settle();
+  const ground = () => all(page, 'Stack').find(({ id }) => id?.[0] === 'workflow-page').backgroundColor[0];
+  const copy = parts.returnCopy('en');
+  const half = name => controls(page).filter(c => c.label.includes(name)).at(0);
+  assert.equal(ground(), 'desk');
+  assert.ok(page.menuEntries().length > 0);
+  for (const { label } of page.menuEntries()) assert.ok(!label || !textOn(page).includes(label), label);
+
+  half(copy.source).press();
+  assert.equal(ground(), 'app');
+  const { text } = textNodes(page).find(node => node.text.startsWith(copy.deletedEmpty.split('.')[0]));
+  assert.equal(text.replaceAll('\n', ' '), copy.deletedEmpty);
+  half(copy.tabStopped).press();
+  assert.equal(ground(), 'desk');
+  half(copy.source).press();
+  page.aboutToDisappear();
+  assert.deepEqual(told, [true, false, true, false]);
+});
+
+test('on a narrow screen the switch drops its count before the name of the conversation is gone', () => {
+  const { WorkflowTabs } = load('components/WorkflowTabs.ets', parts);
+  const ui = { px2vp: n => n, getMeasureUtils: () => ({ measureTextSize: ({ textContent }) => ({ width: textContent.length * 10 }) }) };
+  const tabs = open(WorkflowTabs, { name: 'Slow order export', agentId: 'codex', label: 'Workflow 2/4', states: 'done,running',
+    palette: {}, getUIContext: () => ui });
+  const words = width => {
+    all(tabs, 'Flex')[0].onSizeChange[0]({}, { width });
+    return textOn(tabs);
+  };
+  assert.match(words(344), /Workflow 2\/4/);
+  assert.match(words(212), /Slow order export.*Workflow(?! 2)/);
+  // A short name leaves room for both.
+  tabs.name = 'Plan';
+  assert.match(words(250), /Workflow 2\/4/);
+});
+
+test('each sentence about a conversation that is gone starts a line, in both languages', () => {
+  assert.deepEqual(parts.sentencesOf('它不在了。结果还在这里。'), ['它不在了。', '结果还在这里。']);
+  assert.deepEqual(parts.sentencesOf('It is gone. Version 1.2 is still here.'), ['It is gone.', 'Version 1.2 is still here.']);
 });
 
 const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
@@ -121,6 +205,48 @@ function library(rows = []) {
   };
   return Object.assign(new WorkflowLibraryPage.struct(), { hostId: 'A', palette: {}, store });
 }
+
+test('the way back to a Bot\'s conversation opens its chat, and its cards open the workflow', () => {
+  const chats = [{ id: 'main', sessionId: 'chat' }];
+  const session = { id: 'mac/chat', hostId: 'mac', bot: { botId: 'bot', role: 'main' } };
+  const drawn = {};
+  const { Index } = load('pages/Index.ets', {
+    IOS_PARITY_UI: false, backSteps: new BackSteps(),
+    TaskScreen: props => { drawn.task = props; }, BotChatPage: props => { drawn.chat = props; },
+    OverviewPage: props => { drawn.overview = props; }, SessionDetailPage: props => { drawn.session = props; },
+    resolveThreadRefBotChat: (_, { bot, hostId }) => bot && { hostId, botId: bot.botId, chatId: chats[0].id },
+  });
+  const shell = Object.assign(Object.create(Index.struct.prototype), {
+    store: { findSession: id => id === session.id ? session : undefined, openSession() {}, closeSession() {} },
+    navStack: [], nextRouteId: () => shell.navStack.length + 1, palette: () => ({}), strings: () => ({ language: 'en' }),
+    isSplitLayout: () => false, isDark: () => false, showsSplitWorkbenchToggle: () => false, isSwarmPanelOpen: () => false,
+  });
+  const kinds = () => shell.navStack.map(route => route.kind);
+  const show = () => shell.ActiveNavRoute(shell.topRoute());
+  shell.openTask('mac', 'one');
+  show();
+  drawn.task.onReturn('mac/chat');
+  assert.deepEqual(kinds(), ['task_detail', 'bot_chat']);
+  assert.deepEqual([shell.topRoute().botId, shell.topRoute().chatId], ['bot', 'main']);
+  // The card there goes back to the page under it, and that one back to the chat.
+  show();
+  drawn.chat.onOpenTask('mac', 'one');
+  assert.deepEqual(kinds(), ['task_detail']);
+  shell.navStack = [{ id: 1, kind: 'bot_chat', hostId: 'mac', botId: 'bot', chatId: 'main' }];
+  shell.openTask('mac', 'one');
+  show();
+  drawn.task.onReturn('mac/chat');
+  assert.deepEqual(kinds(), ['bot_chat']);
+
+  shell.navStack = [{ id: 1, kind: 'overview' }];
+  show();
+  drawn.overview.onReturn('mac/chat');
+  assert.deepEqual(kinds(), ['overview', 'bot_chat']);
+  session.bot = undefined;
+  shell.navStack = [{ id: 1, kind: 'overview' }];
+  drawn.overview.onReturn('mac/chat');
+  assert.deepEqual(kinds(), ['overview', 'session']);
+});
 
 test('the library plus opens workflow discovery for the selected computer and returns to it', () => {
   const { store } = library();
@@ -135,6 +261,7 @@ test('the library plus opens workflow discovery for the selected computer and re
   let page;
   let market;
   const { Index } = load('pages/Index.ets', {
+    IOS_PARITY_UI: false, backSteps: new BackSteps(),
     WorkflowLibraryPage: props => {
       page = Object.assign(new WorkflowLibraryPage.struct(), props);
       page.aboutToAppear();
@@ -229,7 +356,7 @@ test('workflow rows keep computer order and count only that computer’s uses', 
 });
 
 test('workflow file errors replace the spinner with a retry for that file', async () => {
-  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', parts);
+  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', { ...parts, friendlyErrorWords });
   const reads = [];
   const store = { workflowFor: () => undefined, isHostConnected: () => true,
     readWorkflowFile: async (...args) => { reads.push(args); throw new Error('Unreadable'); } };
@@ -243,4 +370,583 @@ test('workflow file errors replace the spinner with a retry for that file', asyn
   store.isHostConnected = () => false;
   assert.match(textOn(page), /Offline/);
   assert.ok(!controls(page).some(c => c.label === 'Retry'));
+});
+
+/** A workflow a conversation handed over, on a page that takes what the user does. */
+function handedOver(steps, more = {}) {
+  const said = { sent: [], checks: [], toasts: [], opened: [], back: [] };
+  const note = newNote(async (...args) => { said.checks.push(args); return more.arrived === true; },
+    () => { store.workflowNoteRevision++; });
+  const summary = { id: 'one', hostId: 'a', hostName: 'Mac', title: 'Export', status: 'running', agents: [],
+    from: { sessionId: 'source' }, createdAt: 1, updatedAt: 2, steps };
+  const view = { summary, rounds: [], needs: [], deliverables: [] };
+  const store = {
+    ...reachable, tasks: [summary], reduceMotion: true, workflowNote: () => note, stepOver: false, answer: async () => {},
+    findSession: id => id === 'a/source' ? { id, title: 'Notes' } : undefined, taskViewFor: () => view,
+    showToast: text => said.toasts.push(text), loadTaskView: async () => {},
+    sendWorkflowNote: (hostId, taskId, stepId) => note.send(async () => {
+      if (store.stepOver) throw new WorkflowStepOver();
+      return stepId || taskId;
+    }, async words => {
+      said.sent.push([hostId, taskId, stepId, words]);
+      await store.answer();
+    }),
+    sendFailureWords: () => 'It may have arrived', ...more,
+  };
+  const page = open(more.TaskScreen ?? TaskScreen, { hostId: 'a', taskId: 'one', store, palette: { danger: 'red', desk: '#F6F6F7' },
+    onReturn: id => said.back.push(id), getUIContext: () => ({ animateTo: (_, change) => change() }) });
+  return { ...said, summary, view, store, page, note };
+}
+
+test('a linked task defaults to its steps and keeps what is half typed when they move on', async () => {
+  const build = { id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 };
+  const { TaskScreen } = load('pages/TaskScreen.ets',
+    { ...parts, ...load('components/WorkflowNoteBar.ets', { ...parts, withAlpha: color => color }) });
+  const { page, store, summary, sent, toasts } = handedOver([build], { TaskScreen });
+  const copy = parts.returnCopy('en');
+  const line = () => all(page, 'TextArea')[0];
+  const send = () => controls(page).find(c => c.label === 'send-up');
+  assert.equal(page.activeTab, 'timeline');
+  assert.equal(page.sourceId(), 'a/source');
+  assert.equal(send(), undefined);
+  line().onChange[0]('Check');
+  assert.equal(line().accessibilityDescription[0], copy.noteOnly.replace('{step}', 'Build'));
+
+  // It is over before the line is there: nothing is lost, and the user hears why.
+  store.stepOver = true;
+  send().press();
+  await settle();
+  assert.deepEqual([toasts, sent, page.unfolded], [[copy.stepMovedOn], [], '']);
+  // The next one takes it, also while it waits for an answer.
+  store.stepOver = false;
+  build.state = 'done';
+  summary.steps.push({ id: 'review', state: 'needs_you', sessionId: 'review', name: 'Review', rounds: 1 });
+  send().press();
+  await settle();
+  assert.deepEqual([sent, page.unfolded], [[['a', 'one', 'review', 'Check']], 'review']);
+  assert.equal(send(), undefined);
+
+  // About to begin, it has no session. The workflow keeps the line for it.
+  summary.steps[1] = { ...summary.steps[1], state: 'waiting', sessionId: undefined };
+  assert.equal(line().accessibilityDescription[0], copy.noteKept);
+  line().onChange[0]('And the report');
+  send().press();
+  await settle();
+  assert.deepEqual(sent.slice(1), [['a', 'one', '', 'And the report']]);
+  assert.equal(send(), undefined);
+});
+
+test('a line whose answer was lost says so, and its computer is asked about it for as long as the page is open', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const build = { id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 };
+  const { page, store, note, sent, checks, toasts } = handedOver([build]);
+  const later = async () => {
+    await settle();
+    t.mock.timers.tick(60000);
+    await settle();
+  };
+  store.answer = async () => { throw new Error('host_restarted'); };
+  note.write('Check');
+  const sending = page.sendNote();
+  assert.equal(note.isSending(), true);
+  await sending;
+  assert.deepEqual([sent.length, toasts, page.unfolded], [1, ['It may have arrived'], '']);
+  page.follow();
+  await later();
+  assert.deepEqual(checks, [['build', 'r1'], ['build', 'r1']]);
+  // Asked again when its computer is back, and no more once the page is closed.
+  store.isHostConnected = () => false;
+  page.follow();
+  await later();
+  assert.equal(checks.length, 2);
+  store.isHostConnected = () => true;
+  page.follow();
+  await later();
+  assert.equal(checks.length, 4);
+  page.aboutToDisappear();
+  await later();
+  assert.equal(checks.length, 4);
+});
+
+test('a page opened on a line without an answer asks for it at once', async () => {
+  const build = { id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 };
+  const { page, store, note, checks } = handedOver([build], { arrived: true });
+  store.answer = async () => { throw new Error('timeout'); };
+  note.write('Check');
+  await page.sendNote();
+  assert.deepEqual([page.draft(), checks], ['Check', []]);
+  const again = open(TaskScreen, { hostId: 'a', taskId: 'one', store, palette: { danger: 'red', desk: '#F6F6F7' } });
+  await settle();
+  assert.deepEqual([again.draft(), checks], ['', [['build', 'r1']]]);
+});
+
+test('a stuck step can go to another agent from where the user is asked', () => {
+  const given = workflowParts({ resolveProtectedPalette: () => ({}) });
+  Object.assign(given, load('components/TaskDock.ets', given));
+  const { TaskScreen } = load('pages/TaskScreen.ets', given);
+  for (const by of ['agent', 'person']) {
+    const step = { id: 'build', state: 'error', sessionId: 'build', name: 'Build', rounds: 1 };
+    const { page, view } = handedOver([step], { TaskScreen });
+    view.needs = [{ kind: 'stuck', stepId: 'build', roundId: 'r', error: 'No reply' }];
+    view.workflow = view.fullWorkflow = { name: 'Daily', steps: [{ id: 'build', name: 'Build', by }] };
+    const choose = controls(mountedComponents(page, given.TaskDock)[0])
+      .find(c => c.label === parts.returnCopy('en').chooseWho);
+    assert.equal(choose !== undefined, by === 'agent', by);
+    choose?.press();
+    assert.equal(page.pickingStep?.id, by === 'agent' ? 'build' : undefined);
+  }
+});
+
+const { WorkflowStopDialog } = load('components/WorkflowStopDialog.ets',
+  { ...parts, TransitionEffect: { OPACITY: { animation() {} } } });
+
+test('the stop question stays until the computer has answered, and only then goes back', async () => {
+  const copy = parts.returnCopy('en');
+  const ask = more => {
+    const app = handedOver([{ id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 }], more);
+    const answer = Promise.withResolvers();
+    app.store.cancelTask = () => answer.promise;
+    let closed = 0;
+    const page = open(WorkflowStopDialog, { store: app.store, hostId: 'a', taskId: 'one', palette: {},
+      onClose: () => { closed++; }, onReturn: id => app.back.push(id) });
+    const choice = label => controls(page).find(c => c.label === label);
+    return { ...app, page, answer, choice, closed: () => closed };
+  };
+  const first = ask();
+  first.choice(copy.stop).press();
+  assert.equal(first.closed(), 0);
+  // Nothing on it can be pressed twice or turned into something else meanwhile.
+  assert.deepEqual([copy.stop, copy.justGoBack].map(first.choice), [undefined, undefined]);
+  first.answer.resolve();
+  await settle();
+  assert.deepEqual([first.closed(), first.back], [1, ['a/source']]);
+
+  const failed = ask();
+  failed.choice(copy.stop).press();
+  failed.answer.reject(new Error('No answer'));
+  await settle();
+  assert.deepEqual([failed.closed(), failed.back, failed.toasts], [0, [], ['No answer']]);
+  assert.ok(failed.choice(copy.stop));
+
+  const left = ask();
+  left.choice(copy.stop).press();
+  left.page.aboutToDisappear();
+  left.answer.resolve();
+  await settle();
+  assert.deepEqual([left.closed(), left.back], [0, []]);
+});
+
+test('the stop question looks a conversation up that no list holds, and offers no way to one that is gone', async () => {
+  const copy = parts.returnCopy('en');
+  for (const there of [true, false]) {
+    const asked = [];
+    const { store, back } = handedOver([{ id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 }], {
+      findSession: () => undefined, cancelTask: async () => {},
+      resolveWorkflowSource: async (...args) => { asked.push(args); return there ? { id: 'a/source' } : null; } });
+    await settle();
+    asked.length = 0;
+    const page = open(WorkflowStopDialog, { store, hostId: 'a', taskId: 'one', palette: {}, onReturn: id => back.push(id) });
+    await settle();
+    assert.deepEqual(asked, [['a', 'source']]);
+    assert.equal(controls(page).some(c => c.label === copy.justGoBack), there);
+    assert.equal(textOn(page).includes('go back to it'), there);
+    controls(page).find(c => c.label === copy.stop).press();
+    await settle();
+    assert.deepEqual(back, there ? ['a/source'] : []);
+  }
+});
+
+test('bringing a conversation back that fails says so and can be tried again', async () => {
+  let tries = 0;
+  const { page, store, toasts, back } = handedOver([], { tasks: [], findSession: () => undefined,
+    resolveWorkflowSource: async () => ({ id: 'a/source', title: 'Notes', archivedAt: 1 }),
+    unarchiveSession: async () => { if (++tries === 1) throw new Error('Link lost'); return tries > 2; } });
+  store.findSession = id => id === 'a/source' ? { id, title: 'Notes', archivedAt: 1 } : undefined;
+  await settle();
+  for (const done of [false, false, true]) {
+    await page.restore();
+    assert.equal(page.mending, false);
+    assert.equal(back.length, done ? 1 : 0);
+  }
+  assert.equal(toasts.length, 2);
+});
+
+test('a conversation deleted while its workflow is open is asked about again', async () => {
+  const asked = [];
+  const { page, store, summary } = handedOver([], {
+    resolveWorkflowSource: async (...args) => { asked.push(args); return null; } });
+  summary.workflowName = 'Daily';
+  await settle();
+  textOn(page);
+  assert.deepEqual([asked, page.source().kind], [[], 'here']);
+  store.findSession = () => undefined;
+  textOn(page);
+  await settle();
+  textOn(page);
+  assert.deepEqual([asked, page.source().kind], [[['a', 'source']], 'deleted']);
+});
+
+test('a card that cannot reach its computer says so in the language of the app', async () => {
+  const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
+  const { store, toasts } = handedOver([]);
+  const card = Object.assign(new WorkflowReturnCard.struct(),
+    { store, hostId: 'a', taskId: 'one', sessionId: 'a/source', cardId: 'card', palette: {}, lang: 'zh-CN' });
+  await card.act(async () => { throw new Error('Host is offline'); });
+  assert.equal(toasts.length, 1);
+  assert.doesNotMatch(toasts[0], /[a-z]/i);
+});
+
+test('a workflow stopped after a while kept what it did, though it handed nothing in', () => {
+  const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
+  const copy = parts.returnCopy('en');
+  const words = more => {
+    const { store } = handedOver([{ id: 'build', name: 'Build', state: 'not_reached', rounds: 1, startedAt: 1, endedAt: 2 }]);
+    Object.assign(store.tasks[0], { status: 'cancelled', endedAt: 60_000, ...more });
+    return textOn(Object.assign(new WorkflowReturnCard.struct(),
+      { store, hostId: 'a', taskId: 'one', sessionId: 'a/source', cardId: 'card', palette: {} }));
+  };
+  assert.ok(words().includes(copy.nothingMade));
+  for (const more of [{ endedAt: 180_000 }, { endedAt: undefined }]) {
+    const text = words(more);
+    assert.ok(!text.includes(copy.nothingMade));
+    for (const part of [copy.stoppedKept, copy.openRecord, copy.again]) assert.ok(text.includes(part), part);
+  }
+});
+
+test('going on in the conversation starts a line, or leads to the words already typed', () => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', { returnCopy: parts.returnCopy });
+  const asked = [];
+  const store = { activeSessionId: 'a/source', activeThread: { sessionId: 'a/source' }, activeDraft: { text: '' },
+    setDraft(_, text) { this.activeDraft = { text }; } };
+  const page = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    store, sessionId: 'a/source', strings: { language: 'en' },
+    getUIContext: () => ({ getFocusController: () => ({ requestFocus: id => asked.push(id) }) }),
+  });
+  page.continueWorkflow();
+  assert.equal(store.activeDraft.text, parts.returnCopy('en').nextDraft);
+  store.activeDraft = { text: 'Also the totals' };
+  page.continueWorkflow();
+  assert.equal(store.activeDraft.text, 'Also the totals');
+  assert.deepEqual(asked, ['session-reply']);
+});
+
+test('a stopped proposal can return to editing without starting work', async () => {
+  const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
+  const replies = [];
+  const task = { id: 'one', hostId: 'a', title: 'Export', status: 'cancelled', at: 1, from: { sessionId: 'source' },
+    steps: [{ id: 'build', name: 'Build', state: 'cancelled', rounds: 1 }], createdAt: 1, updatedAt: 2, endedAt: 2 };
+  const store = { ...reachable, tasks: [task], taskViewFor: () => ({ summary: task, needs: [], deliverables: [] }),
+    isHostConnected: () => false, answerWorkflowSuggestion: async (...args) => { replies.push(args); return {}; } };
+  const card = Object.assign(new WorkflowReturnCard.struct(),
+    { store, hostId: 'a', taskId: 'one', sessionId: 'a/source', cardId: 'card', palette: {} });
+  const again = () => controls(card).find(c => c.label === parts.returnCopy('en').again);
+  assert.match(textOn(card), /Stopped.*Start again/);
+  assert.equal(again(), undefined);
+  store.isHostConnected = () => true;
+  again().press();
+  await settle();
+  assert.deepEqual(replies, [['a/source', 'card', 'reconsider']]);
+});
+
+test('only hide a delivery when its original, matching card is loaded on the same computer', () => {
+  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', parts);
+  const task = { id: 'one', hostId: 'a', from: { sessionId: 'source' } };
+  const store = { tasks: [task], activeThread: { entries: [] },
+    workflowSuggestionsFor: () => [{ id: 'card', answer: { kind: 'started', taskId: 'one' } }] };
+  const row = Object.assign(new StoreThreadEntryView.struct(), { hostId: 'a', sessionId: 'a/source', store });
+  assert.equal(row.shownAtSuggestion('one'), false);
+  store.activeThread.entries.push({ kind: 'tool', workflowSuggestionId: 'card' });
+  assert.equal(row.shownAtSuggestion('one'), true);
+  task.hostId = 'b';
+  assert.equal(row.shownAtSuggestion('one'), false);
+});
+
+test('a refused workflow suggestion or restart shows a failure and leaves the card available', async () => {
+  const { store, toasts } = handedOver([]);
+  const { WorkflowSuggestionCard } = load('components/WorkflowSuggestionCard.ets', {
+    ...parts, PendingActionTracker, showAppToast: text => toasts.push(text),
+  });
+  const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
+  const props = { store, hostId: 'a', sessionId: 'a/source', lang: 'en', palette: {} };
+  const offer = Object.assign(new WorkflowSuggestionCard.struct(), props, { card: { id: 'card' } });
+  const back = Object.assign(new WorkflowReturnCard.struct(), props, { taskId: 'one', cardId: 'card' });
+  const sent = [];
+  store.answerWorkflowSuggestion = async (sid, id, reply) => {
+    sent.push([sid, id, reply]);
+    return { failureCode: 'offline', failure: 'offline' };
+  };
+  await offer.submit('start');
+  assert.equal(offer.busy(), false);
+  assert.equal(toasts.length, 1);
+  back.restart();
+  await settle();
+  assert.equal(back.busy, false);
+  assert.equal(toasts.length, 2);
+  for (const toast of toasts) assert.match(toast, /connect|offline/i);
+  assert.deepEqual(sent, [['a/source', 'card', 'start'], ['a/source', 'card', 'reconsider']]);
+  store.answerWorkflowSuggestion = async () => ({});
+  await offer.submit('start');
+  back.restart();
+  await settle();
+  assert.equal(toasts.length, 2);
+});
+
+test('the workflow menu opens pin places and undoes archive at the original place', async () => {
+  const given = { ...parts, ...motion, ...place, backSteps: new BackSteps() };
+  Object.assign(given, load('components/PopMenu.ets', given), load('components/PinPlaceSheet.ets', given));
+  const { TaskScreen } = load('pages/TaskScreen.ets', given);
+  const { page, store, summary } = handedOver([], { TaskScreen });
+  Object.assign(summary, { pinnedAt: 100, pinScope: 'project' });
+  const actions = page.taskEntries().flat();
+  actions.find(item => item.name === given.pinStrings('en').pinAction).action();
+  assert.equal(page.pinTarget.kind, 'task');
+  assert.equal(page.pinTarget.taskId, 'one');
+  assert.equal(page.pinTarget.currentScope, 'project');
+  page.pinTarget = null;
+  let undo;
+  const calls = [];
+  store.archiveTaskClearingPin = async (host, task, remember) => {
+    calls.push([host, task]);
+    remember(() => true);
+    return 'project';
+  };
+  store.showToast = (_text, _label, action) => { undo = action; };
+  store.unarchiveTaskRestoringPin = async (...args) => { calls.push(args); return true; };
+  actions.find(item => item.name === given.workflowCopy('en').archiveTask).action();
+  await settle();
+  undo();
+  assert.deepEqual(calls, [['a', 'one'], ['a', 'one', 'project']]);
+});
+
+test('an arriving workflow answer waits for the user who was writing a note', () => {
+  const { TaskScreen } = load('pages/TaskScreen.ets',
+    { ...parts, ...load('components/WorkflowNoteBar.ets', { ...parts, withAlpha: color => color }) });
+  const { page, view } = handedOver([{ id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 }], { TaskScreen });
+  const input = all(page, 'TextArea')[0];
+  input.onFocus[0]();
+  view.needs = [{ stepId: 'build', roundId: 'r', kind: 'review' }];
+  page.follow();
+  assert.equal(page.dockPlace.entry, 'cameUpWriting');
+  input.onBlur[0]();
+  assert.equal(page.writing, false);
+});
+
+function brokenWorkflowRaw(overrides = {}) {
+  return {
+    id: 'draft',
+    source: 'user',
+    name: 'draft',
+    approval: 'pending',
+    hash: 'broken-hash-1',
+    file: '/repo/workflows/draft.yaml',
+    pins: {},
+    workflow: null,
+    problems: [{ at: 'line 4', message: 'Missing step name' }],
+    ...overrides,
+  };
+}
+
+function validWorkflowRaw(overrides = {}) {
+  return {
+    id: 'draft',
+    source: 'user',
+    name: 'Draft',
+    approval: 'approved',
+    hash: 'good-hash-1',
+    file: '/repo/workflows/draft.yml',
+    pins: {},
+    problems: [],
+    workflow: {
+      format: 2,
+      name: 'Draft',
+      description: 'Valid workflow',
+      locales: {},
+      sendBackLimit: 3,
+      steps: [{
+        id: 'one',
+        name: 'One',
+        prompt: 'Go',
+        by: 'agent',
+        handIn: 'note',
+        youReview: false,
+        reviewOf: [],
+        tools: { mcp: [], skills: [] },
+        outcomes: [{ name: 'OK', to: [], end: 'done' }],
+      }],
+    },
+    ...overrides,
+  };
+}
+
+function openMarketplaceBrokenWorkflow(options = {}) {
+  const { store } = openApp(new Map());
+  const version = Object.hasOwn(options, 'hostVersion') ? options.hostVersion : '0.2.17';
+  store.hosts = [{ ...store.hosts[0], version }];
+  const client = store.clients.get('h1');
+  const reads = [];
+  const removes = [];
+  const refreshes = [];
+  const toasts = [];
+  const opened = [];
+  let backed = 0;
+  let initialRaw = Object.hasOwn(options, 'initialRaw') ? options.initialRaw : brokenWorkflowRaw();
+  let nextReadRaw = initialRaw;
+  let nextReadError = null;
+  store.showToast = (message) => { toasts.push(message); };
+
+  client.call = async (req, _, current, mode) => {
+    if (req.method === 'workflows.read') {
+      reads.push({ req, current, mode });
+      if (nextReadError) throw nextReadError;
+      return client.wire.receive({ type: 'response', id: req.id, result: { entry: nextReadRaw, text: 'broken: [' } });
+    }
+    if (req.method === 'workflows.list') {
+      refreshes.push({ req, current, mode });
+      return client.wire.receive({ type: 'response', id: req.id, result: [nextReadRaw] });
+    }
+    if (req.method === 'workflows.remove') {
+      removes.push({ req, current, mode });
+      return client.wire.receive({ type: 'response', id: req.id, result: null });
+    }
+    return client.wire.receive({ type: 'response', id: req.id, result: null });
+  };
+
+  const instance = { initialized: true, policy: { allowPublicMarketplace: true } };
+  const marketStrings = load('theme/MarketplaceStrings.ets', parts);
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
+    ...kit,
+    ...marketStrings,
+    parseMcpDiscoveryResult,
+    parseMcpLibraryServersFromSettings,
+    emptyInstanceSnapshot: () => instance,
+    themeStore: { initialize() {} },
+  });
+  const market = Object.assign(new SearchMarketplace.struct(), {
+    store,
+    palette: {},
+    strings: { language: 'en' },
+    activeHostId: 'h1',
+    reloadAllSpaces() {},
+    onOpenWorkflow: (hostId, workflowId) => opened.push([hostId, workflowId]),
+  });
+  const merged = kit.mergeInstalledSources({ workflows: [initialRaw] });
+  market.applyInstalledSources(merged.sources);
+  const installedWorkflow = market.installedSummary.items.find(item => item.kind === 'workflow' && item.id === initialRaw.id);
+  assert.ok(installedWorkflow, 'expected Marketplace Installed list to include the workflow');
+  market.openInstalledItemPage(installedWorkflow);
+  assert.deepEqual(opened, [['h1', initialRaw.id]]);
+
+  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', {
+    ...parts, ...marketStrings, friendlyErrorWords, HostCallError,
+  });
+  const page = Object.assign(new WorkflowDetailPage.struct(), {
+    hostId: opened[0][0],
+    workflowId: opened[0][1],
+    store,
+    palette: {},
+    lang: 'en',
+    onBack: () => { backed++; },
+  });
+  const buttons = label => controls(page).filter(c => c.label === label);
+  return {
+    store, client, page, reads, removes, refreshes, toasts, buttons,
+    backed: () => backed,
+    setNextReadRaw: value => { nextReadRaw = value; },
+    setNextReadError: error => { nextReadError = error; },
+  };
+}
+
+test('entering a broken workflow from the Marketplace on an older computer hides removal and blocks dispatch', async () => {
+  for (const version of ['0.2.17', '0.2.18-rc.1', undefined, '']) {
+    const app = openMarketplaceBrokenWorkflow({ hostVersion: version });
+    await app.page.loadFile();
+    const shown = String(textOn(app.page));
+    assert.match(shown, /This workflow couldn’t be read\./, String(version));
+    assert.match(shown, /line 4: Missing step name/, String(version));
+    assert.equal(app.buttons('Remove').length, 0, String(version));
+
+    // Direct confirmation or removal attempts are also rejected without sending workflows.remove.
+    app.page.openRemoveConfirm();
+    assert.equal(app.page.confirmRemove, false, String(version));
+    app.page.confirmRemove = true;
+    await app.page.handleRemove();
+    assert.equal(app.page.confirmRemove, false, String(version));
+    assert.equal(app.removes.length, 0, String(version));
+    assert.equal(app.reads.length, 1, String(version));
+  }
+
+  // Normal valid workflows on 0.2.17 keep standard whole-group removal without requiring a re-read.
+  const valid = openMarketplaceBrokenWorkflow({ hostVersion: '0.2.17', initialRaw: validWorkflowRaw() });
+  await valid.page.loadFile();
+  assert.equal(valid.reads.length, 1);
+  assert.equal(valid.buttons('Remove').length, 1);
+  valid.buttons('Remove')[0].press();
+  assert.equal(valid.page.confirmRemove, true);
+  valid.buttons('Remove').at(-1).press();
+  await settle();
+  assert.equal(valid.reads.length, 1);
+  assert.equal(valid.removes.length, 1);
+  assert.equal(valid.backed(), 1);
+});
+
+test('removing a broken workflow from detail re-reads first and stops on changes, recovery, removal or read failure', async () => {
+  for (const scenario of ['repaired', 'replaced_file', 'changed_hash', 'changed_problems', 'file_gone', 'not_found', 'read_failed', 'version_downgraded', 'unchanged']) {
+    const app = openMarketplaceBrokenWorkflow({ hostVersion: '0.2.18' });
+    await app.page.loadFile();
+    assert.equal(app.reads.length, 1, scenario);
+    assert.equal(app.buttons('Remove').length, 1, scenario);
+
+    app.buttons('Remove')[0].press();
+    assert.equal(app.page.confirmRemove, true, scenario);
+    const confirmRemove = app.buttons('Remove').at(-1);
+    assert.ok(confirmRemove, scenario);
+
+    if (scenario === 'repaired') {
+      app.setNextReadRaw(validWorkflowRaw());
+    } else if (scenario === 'replaced_file') {
+      app.setNextReadRaw(brokenWorkflowRaw({ file: '/repo/workflows/draft.yml' }));
+    } else if (scenario === 'changed_hash') {
+      app.setNextReadRaw(brokenWorkflowRaw({ hash: 'broken-hash-2' }));
+    } else if (scenario === 'changed_problems') {
+      app.setNextReadRaw(brokenWorkflowRaw({ problems: [{ at: 'line 7', message: 'Another issue' }] }));
+    } else if (scenario === 'file_gone') {
+      app.setNextReadRaw(brokenWorkflowRaw({ problems: [{ at: '', code: 'workflowFile.fileGone', message: 'Gone' }] }));
+    } else if (scenario === 'not_found') {
+      app.setNextReadError(new HostCallError('not_found', 'Not found'));
+    } else if (scenario === 'read_failed') {
+      app.setNextReadError(new Error('Request timed out'));
+    } else if (scenario === 'version_downgraded') {
+      app.store.hosts = [{ ...app.store.hosts[0], version: '0.2.17' }];
+    }
+
+    confirmRemove.press();
+    await settle();
+
+    assert.equal(app.page.confirmRemove, false, scenario);
+    if (scenario === 'version_downgraded') {
+      assert.equal(app.reads.length, 1, scenario);
+      assert.equal(app.removes.length, 0, scenario);
+      assert.equal(app.backed(), 0, scenario);
+      continue;
+    }
+
+    assert.equal(app.reads.length, 2, scenario);
+    if (scenario === 'unchanged') {
+      assert.equal(app.removes.length, 1, scenario);
+      assert.equal(app.removes[0].req.method, 'workflows.remove');
+      assert.equal(app.removes[0].mode, 'noReplay');
+      assert.equal(app.backed(), 1, scenario);
+    } else {
+      assert.equal(app.removes.length, 0, scenario);
+      assert.equal(app.backed(), 0, scenario);
+      if (['repaired', 'replaced_file', 'changed_hash', 'changed_problems', 'file_gone', 'not_found'].includes(scenario)) {
+        assert.equal(app.refreshes.length, 1, scenario);
+        assert.match(String(textOn(app.page)), /This workflow file has changed\. Check it again\./, scenario);
+        assert.equal(app.toasts.length, 1, scenario);
+      } else if (scenario === 'read_failed') {
+        assert.equal(app.refreshes.length, 0, scenario);
+        assert.match(String(textOn(app.page)), /Removal not confirmed/, scenario);
+      }
+    }
+  }
 });

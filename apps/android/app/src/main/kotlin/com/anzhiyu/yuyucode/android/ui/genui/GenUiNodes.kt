@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.requests.SelectableOptionCard
 import com.anzhiyu.yuyucode.android.ui.requests.resolveOptionCardColumns
@@ -1097,6 +1098,9 @@ private fun ChartNodeView(node: GenUiNode.Chart, ctx: GenUiRenderContext) {
     }
 }
 
+internal fun chartTextLeft(center: Float, textWidth: Int, available: Float): Float =
+    (center - textWidth / 2f).coerceIn(0f, (available - textWidth).coerceAtLeast(0f))
+
 @Composable
 private fun BarChartCanvas(
     data: List<GenUiChartPoint>,
@@ -1159,7 +1163,7 @@ private fun BarChartCanvas(
 
             val valText = formatGenUiNumber(pt.value) + unit
             val valLayout = textMeasurer.measure(valText, valueStyle)
-            val valX = (x + barW / 2f - valLayout.size.width / 2f).coerceIn(0f, size.width - valLayout.size.width)
+            val valX = chartTextLeft(x + barW / 2f, valLayout.size.width, size.width)
             drawText(
                 textLayoutResult = valLayout,
                 topLeft = Offset(valX, (y - valLayout.size.height - 3.dp.toPx()).coerceAtLeast(0f)),
@@ -1171,7 +1175,7 @@ private fun BarChartCanvas(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val lblX = (x + barW / 2f - lblLayout.size.width / 2f).coerceIn(0f, size.width - lblLayout.size.width)
+            val lblX = chartTextLeft(x + barW / 2f, lblLayout.size.width, size.width)
             drawText(
                 textLayoutResult = lblLayout,
                 topLeft = Offset(lblX, baselineY + 5.dp.toPx()),
@@ -1265,7 +1269,7 @@ private fun LineChartCanvas(
 
             val valText = formatGenUiNumber(pt.value) + unit
             val valLayout = textMeasurer.measure(valText, valueStyle)
-            val valX = (p.x - valLayout.size.width / 2f).coerceIn(0f, size.width - valLayout.size.width)
+            val valX = chartTextLeft(p.x, valLayout.size.width, size.width)
             drawText(
                 textLayoutResult = valLayout,
                 topLeft = Offset(valX, (p.y - valLayout.size.height - 6.dp.toPx()).coerceAtLeast(0f)),
@@ -1277,7 +1281,7 @@ private fun LineChartCanvas(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val lblX = (p.x - lblLayout.size.width / 2f).coerceIn(0f, size.width - lblLayout.size.width)
+            val lblX = chartTextLeft(p.x, lblLayout.size.width, size.width)
             drawText(
                 textLayoutResult = lblLayout,
                 topLeft = Offset(lblX, baselineY + 5.dp.toPx()),
@@ -1623,9 +1627,11 @@ private fun SwitchNodeView(node: GenUiNode.Switch, ctx: GenUiRenderContext) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = ctx.interactive) {
-                ctx.onChange(node.bind, GenUiValue.Bool(!checked))
-            }
+            .kettuSwitchRow(
+                checked = checked,
+                enabled = ctx.interactive,
+                onCheckedChange = { ctx.onChange(node.bind, GenUiValue.Bool(it)) },
+            )
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1652,6 +1658,7 @@ private fun SwitchNodeView(node: GenUiNode.Switch, ctx: GenUiRenderContext) {
             checked = checked,
             onCheckedChange = { ctx.onChange(node.bind, GenUiValue.Bool(it)) },
             enabled = ctx.interactive,
+            decorative = true,
         )
     }
 }
@@ -1878,10 +1885,10 @@ private fun RadioGroupNodeView(node: GenUiNode.RadioGroup, ctx: GenUiRenderConte
                                         .weight(1f)
                                         .heightIn(min = 44.dp)
                                         .clip(shape)
-                                        .background(if (selected) colors.attTint else colors.card)
+                                        .background(if (selected) colors.controlTint else colors.card)
                                         .border(
                                             width = if (selected) 1.25.dp else 0.75.dp,
-                                            color = if (selected) colors.fox else colors.line,
+                                            color = if (selected) colors.control else colors.line,
                                             shape = shape,
                                         )
                                         .clickable(enabled = ctx.interactive) {

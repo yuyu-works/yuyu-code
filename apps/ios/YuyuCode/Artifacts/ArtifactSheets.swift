@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // MARK: Versions
 
@@ -168,6 +168,18 @@ private struct SheetNote: ViewModifier {
 
 // MARK: Comments
 
+/// Use the Bot's name for its main chat unless the user renamed it.
+@MainActor func commentTargetTitle(_ session: SessionSummary, on host: HostModel) -> String {
+  if session.origin == .botMain {
+    for bot in host.bots {
+      guard let chat = bot.chat(forSessionId: session.id), chat.isDefaultCandidate else { continue }
+      if bot.isDefaultChat(chat), chat.titleManuallySet != true { return bot.name }
+      return BotDisplay.chatTitle(chat, bot: bot, on: host)
+    }
+  }
+  return session.title ?? String(localized: "New session")
+}
+
 /// The comments at about half height, so their pins show on the page above: each
 /// thread under its number with who wrote what, Reply and Mark resolved; the resolved ones behind
 /// Show resolved; a new comment on the page shown at the list's end; and every open one sent to an
@@ -185,6 +197,8 @@ struct CommentsSheet: View {
   @State private var showResolved = false
   @State private var target: String?
   @State private var sending = false
+  @State private var posting: CommentSubmission?
+  @State private var replySending: CommentSubmission?
   @State private var pulledUp = false
   @FocusState private var field: Field?
 
@@ -276,6 +290,7 @@ struct CommentsSheet: View {
                 Image(icon: .reply)
               }
             }
+            .disabled(replySending != nil)
           }
           Button {
             resolve(thread, !thread.isResolved)
@@ -298,8 +313,10 @@ struct CommentsSheet: View {
         .buttonStyle(.quiet(.small))
         .padding(.top, 8)
         if replyingTo == thread.id {
-          input(text: $replyDraft, prompt: Text("Reply…"), focus: .reply) { reply(to: thread) }
-            .padding(.top, 8)
+          input(text: $replyDraft, prompt: Text("Reply…"), focus: .reply, busy: replySending != nil) {
+            reply(to: thread)
+          }
+          .padding(.top, 8)
         }
       }
       Spacer(minLength: 0)
@@ -355,7 +372,9 @@ struct CommentsSheet: View {
   }
 
   /// A field with its send arrow, for a reply or a new comment.
-  private func input(text: Binding<String>, prompt: Text, focus: Field, send: @escaping () -> Void) -> some View {
+  private func input(text: Binding<String>, prompt: Text, focus: Field, busy: Bool, send: @escaping () -> Void)
+    -> some View
+  {
     HStack(alignment: .bottom, spacing: 6) {
       TextField("Comment", text: text, prompt: prompt.foregroundStyle(Palette.faint), axis: .vertical)
         .font(Typography.scaled(15, relativeTo: .subheadline))
@@ -363,13 +382,18 @@ struct CommentsSheet: View {
         .lineLimit(1...4)
         .focused($field, equals: focus)
         .padding(.vertical, 9)
-      let ready = !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let ready = !busy && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       Button(action: send) {
-        Image(icon: .arrowUp)
-          .font(Typography.icon(15, .semibold))
-          .foregroundStyle(ready ? Palette.primaryInk : Palette.faint)
-          .frame(width: 30, height: 30)
-          .background(ready ? Palette.primaryBg : .clear, in: Circle())
+        Group {
+          if busy {
+            ProgressView().controlSize(.small)
+          } else {
+            Image(icon: .arrowUp).font(Typography.icon(15, .semibold))
+          }
+        }
+        .foregroundStyle(ready ? Palette.primaryInk : Palette.faint)
+        .frame(width: 30, height: 30)
+        .background(ready ? Palette.primaryBg : .clear, in: Circle())
       }
       .buttonStyle(.plain)
       .disabled(!ready)
@@ -383,7 +407,7 @@ struct CommentsSheet: View {
 
   /// A new comment on the page shown, at the list's end.
   private var newComment: some View {
-    input(text: $draft, prompt: Text("Add a comment on this page…"), focus: .new, send: post)
+    input(text: $draft, prompt: Text("Add a comment on this page…"), focus: .new, busy: posting != nil, send: post)
       .padding(.horizontal, 16)
       .padding(.top, 10)
   }
@@ -409,14 +433,14 @@ struct CommentsSheet: View {
         PopButton {
           targets.map { candidate in
             .row(
-              candidate.title ?? String(localized: "New session"), art: AgentMark(candidate.agentId, size: 18),
+              commentTargetTitle(candidate, on: host), art: AgentMark(candidate.agentId, size: 18),
               on: candidate.id == session.id
             ) { target = candidate.id }
           }
         } label: {
           HStack(spacing: 8) {
             AgentMark(session.agentId, size: 16)
-            Text(session.title ?? String(localized: "New session"))
+            Text(commentTargetTitle(session, on: host))
               .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
@@ -431,7 +455,7 @@ struct CommentsSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Session"))
-        .accessibilityValue(Text(session.title ?? String(localized: "New session")))
+        .accessibilityValue(Text(commentTargetTitle(session, on: host)))
         Button(action: send) {
           HStack(spacing: 6) {
             Image(icon: .send).font(Typography.icon(16))
@@ -460,7 +484,8 @@ struct CommentsSheet: View {
     guard let artifact = model.summary else { return [] }
     return Comments.sendTargets(
       Array(host.summaries.values), project: artifact.project,
-      editing: model.sessions?.filter(\.editing).map(\.sessionId) ?? [], author: artifact.sessionId)
+      editing: model.sessions?.filter(\.editing).map(\.sessionId) ?? [], author: artifact.sessionId,
+      bots: host.bots)
   }
 
   private var targetSession: SessionSummary? {
@@ -470,47 +495,64 @@ struct CommentsSheet: View {
   // MARK: Actions
 
   private func post() {
-    let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty, let version = model.head else { return }
-    draft = ""
+    guard posting == nil, let version = model.head, let submission = CommentSubmission(draft: draft) else { return }
+    posting = submission
     Task {
-      await model.comments {
-        _ = try await host.client.comment(model.id, anchor: .page(version: version, page: page, path: path), body: body)
+      defer { posting = nil }
+      let ok = await model.comments {
+        _ = try await host.client.comment(
+          model.id, anchor: .page(version: version, page: page, path: path), body: submission.body)
       }
+      if submission.shouldClear(current: draft, succeeded: ok) { draft = "" }
     }
   }
 
   private func reply(to thread: CommentThread) {
-    let body = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty else { return }
-    replyDraft = ""
-    replyingTo = nil
-    Task { await model.comments { _ = try await host.client.reply(model.id, threadId: thread.id, body: body) } }
+    guard replySending == nil, let submission = CommentSubmission(draft: replyDraft, target: thread.id) else { return }
+    replySending = submission
+    let artifactId = model.id
+    let hostId = host.id
+    let client = host.client
+    SendOnce.shared.noteCommentThreadChanged(artifactId: artifactId, on: hostId, threadId: thread.id)
+    Task {
+      defer { replySending = nil }
+      let ok = await model.comments {
+        _ = try await SendOnce.shared.replyComment(artifactId: artifactId, on: hostId, threadId: thread.id) {
+          try await client.reply(artifactId, threadId: thread.id, body: submission.body)
+        }
+      }
+      if submission.shouldClear(current: replyDraft, target: replyingTo, succeeded: ok) {
+        replyDraft = ""
+        replyingTo = nil
+      }
+    }
   }
 
   /// The open comments go to the session as one message, then count as sent.
   private func send() {
-    guard let session = targetSession, let artifact = model.summary else { return }
+    guard !sending, let session = targetSession, let artifact = model.summary else { return }
     let threads = pending
-    let text = Comments.prompt(
-      artifactId: artifact.id, title: artifact.title, version: model.head ?? artifact.version, threads: threads)
+    guard !threads.isEmpty else { return }
     let client = host.client
-    let markSent = {
-      try await client.markSent(artifact.id, threadIds: threads.map(\.id), sessionId: session.id)
-    }
+    let version = model.head ?? artifact.version
     sending = true
     Task {
       defer { sending = false }
-      await model.comments {
-        try await SendOnce.shared(
-          from: "comments:\(artifact.id)", on: host.id, to: session.id, sent: text, client: client,
-          arrived: { Task { await model.comments { try await markSent() } } },
-          send: {
-            _ = try await client.queue(session.id, content: [.text(text)], requestId: $0)
-            try await markSent()
-          })
+      var outcome: CommentSendOutcome?
+      let ok = await model.comments {
+        outcome = try await SendOnce.shared.sendComments(
+          artifactId: artifact.id,
+          title: artifact.title,
+          version: version,
+          threads: threads,
+          on: host.id,
+          to: session.id,
+          client: client,
+          onBackgroundMarked: { Task { await model.loadComments() } })
       }
-      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      if ok, outcome?.markedThreadIds.isEmpty == false {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+      }
     }
   }
 }
@@ -560,7 +602,7 @@ struct CommentPin: View {
       style: .continuous)
     Text(number, format: .number)
       .font(.system(size: size * 0.55, weight: .semibold))
-      .foregroundStyle(.white)
+      .foregroundStyle(resolved ? .white : Palette.onFill)
       .frame(width: size, height: size)
       .background(resolved ? Palette.pinResolved : Palette.control, in: shape)
       .overlay(shape.strokeBorder(.white.opacity(plain ? 0 : 0.9), lineWidth: 1.5))

@@ -38,6 +38,7 @@ import {
   parseAgentInboxListResult,
   removeAgentInboxHost,
   resolveDefaultOverviewTab,
+  homeMessageSecondary,
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
   resolveOverviewBadge,
@@ -157,6 +158,22 @@ test('agentInbox wire codecs parse valid payloads, support legacy outcome/artifa
   assert.equal(isUnsupportedAgentInboxRpcError('not_implemented'), true);
   assert.equal(isUnsupportedAgentInboxRpcError('internal', 'Unknown method agentInbox.list'), true);
   assert.equal(isUnsupportedAgentInboxRpcError('offline', 'Host disconnected'), false);
+});
+
+test('a message about something that failed offers Archive once', () => {
+  const buttons = (item, text) => {
+    const primary = resolveHomeMessagePrimary(item, { text }).action;
+    return [homeMessageSecondary(item, primary), primary].filter((action) => action !== undefined);
+  };
+  const failed = parseAgentInboxItem(makeRawItem({ kind: 'failed', renderKind: 'report' }));
+  assert.deepEqual(buttons(failed, ''), ['archive']);
+  assert.deepEqual(buttons(failed, '  '), ['archive']);
+  assert.deepEqual(buttons(failed, 'Try again'), ['archive', 'send']);
+
+  const approval = parseAgentInboxItem(makeRawItem({ kind: 'hand_off', renderKind: 'approval' }));
+  assert.deepEqual(buttons(approval, ''), ['decline', 'approve']);
+  const report = parseAgentInboxItem(makeRawItem({ kind: 'report', renderKind: 'report' }));
+  assert.deepEqual(buttons(report, ''), ['archive']);
 });
 
 test('agentInbox answering semantics, view modes, primary button resolution, and sent feedback align with desktop', () => {

@@ -67,7 +67,7 @@ button[aria-pressed='true'] {
   font-variant-numeric: tabular-nums;
 }
 .version[data-tone='earlier'] {
-  color: var(--attention);
+  color: var(--warning);
 }
 .version[data-tone='new'] {
   color: var(--control-on);

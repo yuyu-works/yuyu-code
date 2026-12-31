@@ -6,7 +6,7 @@ import Testing
 /// Verifies in-app language switching across `ShownLanguage`, shared App Group sync for
 /// extensions, custom-table and defaultValue lookups, `LocalizedStringResource.shown`,
 /// locale-aware formatters, `PushPresentation`, and `SampleChannel` re-localization.
-@Suite(.serialized) struct ShownLanguageTests {
+@Suite(.serialized, ShownLanguageScope()) struct ShownLanguageTests {
   /// Restores `ShownLanguage` to the launch localization when a test finishes.
   private func resetShownLanguage() {
     ShownLanguage.show(Bundle.main.preferredLocalizations.first ?? "en")
@@ -228,6 +228,49 @@ import Testing
     ShownLanguage.syncFromAppGroup(defaults: defaults, systemLanguages: ["zh-Hans-CN"])
     let enShown = try #require(PushPresentation(content))
     #expect(enShown.subtitle.contains("Needs approval"))
+  }
+
+  @Test func workStallKeepsItsSenderAndHidesTheAgentPromptAcrossLanguages() throws {
+    defer { resetShownLanguage() }
+    func notice(_ event: JSONValue, sessionId: String) throws -> UserEntry {
+      let entry: JSONValue = [
+        "kind": "user", "id": "notice", "kettu": true,
+        "content": [["type": "text", "text": "Check work request #42"]],
+        "from": [
+          "sessionId": .string(sessionId), "title": "Build", "hostId": "remote", "hostName": "Mac", "event": event,
+        ],
+      ]
+      return try entry.decode(as: UserEntry.self)
+    }
+    let remote = try notice(["kind": "work_stall", "minutes": 5], sessionId: "work")
+    let local = try notice(["kind": "work_stall", "minutes": 1], sessionId: "")
+    let future = try notice(["kind": "future_event"], sessionId: "work")
+    let invalid = try notice(["kind": "work_stall", "minutes": 0], sessionId: "work")
+    let sender = try #require(remote.from)
+    let own = try #require(local.from)
+    #expect(sender.hostId == "remote")
+    #expect(sender.workSessionId == "work")
+    #expect(own.workSessionId == nil)
+    #expect(sender.workTitle(current: "Test") == "Mac · Test")
+    #expect(sender.workTitle(current: "") == "Mac · Build")
+    #expect(own.workTitle(current: nil) == "Mac · Build")
+    #expect(FromSession(sessionId: "work", title: "Build").workTitle(current: nil) == "Build")
+    #expect(future.kettuEvent == .other(kind: "future_event"))
+    #expect(future.kettuEvent?.isKettuDivider == false)
+
+    ShownLanguage.show("en")
+    #expect(FromSession(sessionId: "", title: nil).workTitle(current: nil) == "Work session")
+    #expect(remote.kettuEvent?.noticeText == "is still running, with no activity for 5 minutes")
+    #expect(local.kettuEvent?.noticeText == "is still running, with no activity for 1 minute")
+    #expect(future.kettuEvent?.noticeText == "Yuyu Code sent this session a message")
+    #expect(invalid.kettuEvent?.noticeText == future.kettuEvent?.noticeText)
+
+    ShownLanguage.show("zh-Hans")
+    #expect(FromSession(sessionId: "", title: nil).workTitle(current: nil) == "工作会话")
+    #expect(remote.kettuEvent?.noticeText == "还在运行，但已 5 分钟没有动静")
+    #expect(local.kettuEvent?.noticeText == "还在运行，但已 1 分钟没有动静")
+    #expect(future.kettuEvent?.noticeText == "鱼鱼 Code 给这个会话发了一条消息")
+    #expect(invalid.kettuEvent?.noticeText == future.kettuEvent?.noticeText)
   }
 
   @Test func sampleChannelReloadsLocalizationWithoutDroppingState() async throws {

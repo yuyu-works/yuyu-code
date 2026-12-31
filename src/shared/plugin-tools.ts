@@ -8,6 +8,7 @@
 import type { McpToolGroup } from './agent-host'
 import type { FixedPermission } from './plugin-permissions'
 import { MAX_SSH_EXEC_TIMEOUT_SEC } from './ssh-vault'
+import { PRODUCT_NAME } from './yuyu/brand'
 
 /** Why a tool stays closed to plugins, as the error tells the author. */
 export const TOOL_CLOSED = {
@@ -16,7 +17,7 @@ export const TOOL_CLOSED = {
   plugins: 'a plugin does not change what plugins may do',
   stays: 'what it adds would stay after the plugin is gone',
   agent: 'it only does something for the agent of a session, in its own turn or conversation',
-  unknown: 'Kettu has not opened it to plugins',
+  unknown: `${PRODUCT_NAME} has not opened it to plugins`,
 } as const
 
 export type ToolClosedReason = keyof typeof TOOL_CLOSED
@@ -145,7 +146,7 @@ export const PLUGIN_TOOL_GROUPS = {
       'read_skill',
     ]),
   },
-  genui: { all: IN_SESSION },
+  genui: { all: IN_SESSION, except: { save_card: AGENT } },
   plan: { all: AGENT },
   reports: { all: { closed: 'name' } },
   plugins: { all: { closed: 'plugins', instead: 'plugins.call' } },

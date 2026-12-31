@@ -169,7 +169,9 @@ async function setup(
   given: readonly MarketServer[] = servers,
   tools?: ToolChanges,
   answers: Answers = new Answers(null),
-  own: Partial<Pick<RouterDeps, 'headers' | 'mask' | 'log'>> = {},
+  own: Partial<
+    Pick<RouterDeps, 'headers' | 'mask' | 'log' | 'command' | 'startFailed' | 'started' | 'listed'>
+  > = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-'))
   closers.push(() => rm(dir, { recursive: true, force: true }))
@@ -193,11 +195,13 @@ async function setup(
     ...deps,
     servers: () => servers,
     called: (call: RouterCall) => void calls.push(call),
-    command: (): ServerCommand => ({
-      command: process.execPath,
-      args: [script],
-      env: { PATH: process.env.PATH ?? '', ECHO_KEY: 'k-secret' },
-    }),
+    command:
+      own.command ??
+      ((): ServerCommand => ({
+        command: process.execPath,
+        args: [script],
+        env: { PATH: process.env.PATH ?? '', ECHO_KEY: 'k-secret' },
+      })),
     answers,
     ...(tools ? { tools } : {}),
     appVersion: '0.0.0',
@@ -1792,5 +1796,373 @@ setInterval(() => {}, 60_000)
     expect(router.instancesOf(server.id)).toEqual([])
     expect(router.running().size).toBe(0)
     expect(await waitForExit(pid)).toBe(true)
+  })
+})
+
+describe('McpRouter.tools() pagination safety (#11001)', () => {
+  async function pagedHttpServer(
+    handler: (
+      cursor: string | undefined,
+      call: number,
+    ) => {
+      tools: Array<{ name: string; inputSchema: { type: 'object' } }>
+      nextCursor?: string
+    },
+  ) {
+    let calls = 0
+    const httpServer = http.createServer((req, res) => {
+      const server = new Server(
+        { name: 'paged', version: '1.0.0' },
+        { capabilities: { tools: {} } },
+      )
+      server.setRequestHandler(ListToolsRequestSchema, (request) => {
+        calls++
+        return handler(request.params?.cursor, calls)
+      })
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+      res.on('close', () => void transport.close())
+      void server.connect(transport).then(() => transport.handleRequest(req, res))
+    })
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve))
+    closers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          httpServer.closeAllConnections()
+          httpServer.close(() => resolve())
+        }),
+    )
+    const port = (httpServer.address() as AddressInfo).port
+    return {
+      url: `http://127.0.0.1:${port}/mcp?token=top-secret-value`,
+      calls: () => calls,
+    }
+  }
+
+  function httpServerDef(url: string, name: string, toolsOff?: string[]): MarketServer {
+    return {
+      id: `manual:${name}`,
+      name,
+      title: name,
+      source: 'manual',
+      version: '1.0.0',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url,
+        headers: [],
+      },
+      agents: 'all',
+      on: true,
+      ...(toolsOff ? { toolsOff } : {}),
+    }
+  }
+
+  it('stops on empty pages with a nextCursor and logs only the server name', async () => {
+    const remote = await pagedHttpServer((_cursor, call) =>
+      // Safety valve so the test fails fast instead of hanging before the fix.
+      call < 20 ? { tools: [], nextCursor: `page-${call}` } : { tools: [] },
+    )
+    const server = httpServerDef(remote.url, 'empty-pager')
+    const { router, logs, dir } = await setup([server])
+    const caller = { key: 'c-empty', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+
+    const tools = await router.tools(server, caller)
+    expect(tools).toEqual([])
+    expect(remote.calls()).toBe(3)
+    expect(logs.some((msg) => msg.includes('empty-pager'))).toBe(true)
+    expect(
+      logs.every((msg) => !msg.includes('127.0.0.1') && !msg.includes('top-secret-value')),
+    ).toBe(true)
+  })
+
+  it('stops on repeating cursors, keeps already-read tools without duplicates, and logs the server name', async () => {
+    const remote = await pagedHttpServer((cursor, call) => {
+      if (call > 20) return { tools: [] }
+      if (cursor === undefined) {
+        return { tools: [{ name: 'alpha', inputSchema: { type: 'object' } }], nextCursor: 'a' }
+      }
+      if (cursor === 'a') {
+        return {
+          tools: [
+            { name: 'alpha', inputSchema: { type: 'object' } },
+            { name: 'beta', inputSchema: { type: 'object' } },
+          ],
+          nextCursor: 'b',
+        }
+      }
+      return { tools: [{ name: 'gamma', inputSchema: { type: 'object' } }], nextCursor: 'a' }
+    })
+    const server = httpServerDef(remote.url, 'cycle-pager')
+    const { router, logs, dir } = await setup([server])
+    const caller = { key: 'c-cycle', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+
+    const tools = await router.tools(server, caller)
+    expect(tools.map((t) => t.name)).toEqual(['alpha', 'beta', 'gamma'])
+    expect(remote.calls()).toBe(3)
+    expect(logs.some((msg) => msg.includes('cycle-pager'))).toBe(true)
+    expect(logs.every((msg) => !msg.includes('top-secret-value'))).toBe(true)
+  })
+
+  it('stops after consecutive pages of already-seen tools even with fresh cursors', async () => {
+    const remote = await pagedHttpServer((cursor, call) => {
+      if (call > 20) return { tools: [] }
+      if (cursor === undefined) {
+        return { tools: [{ name: 'alpha', inputSchema: { type: 'object' } }], nextCursor: 'p2' }
+      }
+      return {
+        tools: [{ name: 'alpha', inputSchema: { type: 'object' } }],
+        nextCursor: `p${call + 1}`,
+      }
+    })
+    const server = httpServerDef(remote.url, 'dup-pager')
+    const { router, logs, dir } = await setup([server])
+    const caller = { key: 'c-dup', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+
+    const tools = await router.tools(server, caller)
+    expect(tools.map((t) => t.name)).toEqual(['alpha'])
+    expect(remote.calls()).toBe(4)
+    expect(logs.some((msg) => msg.includes('dup-pager'))).toBe(true)
+  })
+
+  it('continues past an empty intermediate page and page 100', async () => {
+    const remote = await pagedHttpServer((_cursor, call) =>
+      call === 2
+        ? { tools: [], nextCursor: 'p2' }
+        : {
+            tools: [{ name: `tool-${call}`, inputSchema: { type: 'object' } }],
+            ...(call < 101 ? { nextCursor: `p${call}` } : {}),
+          },
+    )
+    const server = httpServerDef(remote.url, 'many-pages')
+    const { router, logs, dir } = await setup([server])
+    const caller = { key: 'c-cap', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+
+    const tools = await router.tools(server, caller)
+    expect(tools).toHaveLength(100)
+    expect(tools[0]?.name).toBe('tool-1')
+    expect(tools[99]?.name).toBe('tool-101')
+    expect(remote.calls()).toBe(101)
+    expect(logs.some((msg) => msg.includes('many-pages'))).toBe(false)
+  })
+
+  it('keeps paginating when Kettu itself filters out every tool on an earlier page via toolsOff', async () => {
+    const remote = await pagedHttpServer((cursor) =>
+      cursor === undefined
+        ? { tools: [{ name: 'hidden', inputSchema: { type: 'object' } }], nextCursor: 'p2' }
+        : { tools: [{ name: 'visible', inputSchema: { type: 'object' } }] },
+    )
+    const server = httpServerDef(remote.url, 'filtered-pager', ['hidden'])
+    const { router, logs, dir } = await setup([server])
+    const caller = {
+      key: 'c-filtered',
+      sessionId: 's1',
+      folder: dir,
+      servers: new Set([server.id]),
+    }
+
+    const tools = await router.tools(server, caller)
+    expect(tools.map((t) => t.name)).toEqual(['visible'])
+    expect(remote.calls()).toBe(2)
+    expect(logs).toEqual([])
+  })
+})
+
+describe('startFailed, started and listed router callbacks', () => {
+  it('reports startFailed, missingCommand, started and listed', async () => {
+    const startFailed: Array<{ serverId: string; sessionId: string | null }> = []
+    const started: Array<{ serverId: string; startMs: number }> = []
+    const listed: Array<{ serverId: string; tools: number }> = []
+    const commandPath = '/nonexistent/mcp-bin-secret-val'
+    const server: MarketServer = {
+      ...echo,
+      id: 'manual:rea',
+      name: 'rea',
+      spec: { type: 'stdio', command: commandPath, args: [], env: [] },
+    }
+    const { router, dir } = await setup([server], {}, [server], undefined, undefined, {
+      command: () => ({ command: commandPath, args: [], env: { PATH: '' } }),
+      mask: () => (text) => text.replaceAll('secret-val', '[redacted]'),
+      startFailed: (info) => startFailed.push(info),
+      started: (info) => started.push(info),
+      listed: (info) => listed.push(info),
+    })
+
+    const caller = { key: 'k1', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+    await expect(router.tools(server, caller)).rejects.toThrow(/Command not found/)
+    expect(startFailed).toEqual([{ serverId: server.id, sessionId: 's1' }])
+    expect(router.state(server)).toMatchObject({
+      state: 'error',
+      missingCommand: '/nonexistent/mcp-bin-[redacted]',
+    })
+
+    // Shared (mode: all) server reports sessionId: null.
+    const shared: MarketServer = {
+      ...server,
+      id: 'manual:shared-missing',
+      name: 'shared-missing',
+      run: { mode: 'all' },
+    }
+    const sharedSetup = await setup([shared], {}, [shared], undefined, undefined, {
+      command: () => ({ command: '/nonexistent/shared-bin', args: [], env: { PATH: '' } }),
+      startFailed: (info) => startFailed.push(info),
+    })
+    await expect(
+      sharedSetup.router.tools(shared, {
+        key: 'k-all',
+        sessionId: 's9',
+        folder: sharedSetup.dir,
+        servers: new Set([shared.id]),
+      }),
+    ).rejects.toThrow(/Command not found/)
+    expect(startFailed.at(-1)).toEqual({ serverId: shared.id, sessionId: null })
+
+    // Working server reports started and listed on first tools/list page.
+    const okSetup = await setup([echo], {}, [echo], undefined, undefined, {
+      started: (info) => started.push(info),
+      listed: (info) => listed.push(info),
+    })
+    const tools = await okSetup.router.tools(echo, {
+      key: 'k2',
+      sessionId: 's2',
+      folder: okSetup.dir,
+      servers: new Set([echo.id]),
+    })
+    expect(tools).toHaveLength(2)
+    expect(started).toEqual([{ serverId: echo.id, startMs: expect.any(Number) }])
+    expect(listed).toEqual([{ serverId: echo.id, tools: 2 }])
+  })
+
+  it('suppresses startFailed on stop, change, disable, close, by-agent, other instance, or exit', async () => {
+    // 1. Another running instance and post-start exit suppress startFailed.
+    const failedEvents: Array<{ serverId: string; sessionId: string | null }> = []
+    let failNext = false
+    const perSession: MarketServer = {
+      ...echo,
+      id: 'manual:multi',
+      name: 'multi',
+      run: { mode: 'session' },
+    }
+    const multi = await setup([perSession], {}, [perSession], undefined, undefined, {
+      command: (): ServerCommand =>
+        failNext
+          ? { command: '/nonexistent/second-session', args: [], env: { PATH: '' } }
+          : {
+              command: process.execPath,
+              args: [path.join(multi.dir, 'echo.cjs')],
+              env: { PATH: process.env.PATH ?? '', ECHO_KEY: 'k-secret' },
+            },
+      startFailed: (info) => failedEvents.push(info),
+    })
+    const c1 = {
+      key: 'c1',
+      sessionId: 's1',
+      folder: multi.dir,
+      servers: new Set([perSession.id]),
+    }
+    const c2 = {
+      key: 'c2',
+      sessionId: 's2',
+      folder: multi.dir,
+      servers: new Set([perSession.id]),
+    }
+    await multi.router.tools(perSession, c1)
+    expect(multi.router.state(perSession)).toEqual({ state: 'running', instances: 1 })
+
+    failNext = true
+    await expect(multi.router.call(perSession, c2, 'where', {})).rejects.toThrow(
+      /Command not found/,
+    )
+    expect(multi.router.state(perSession)).toEqual({ state: 'running', instances: 1 })
+    expect(failedEvents).toEqual([])
+
+    // Process exits on its own after starting cleanly.
+    await expect(multi.router.call(perSession, c1, 'erase', { exit: true })).rejects.toThrow()
+    expect(failedEvents).toEqual([])
+
+    // 2. by-agent server never reports startFailed.
+    const byAgent: MarketServer = {
+      ...echo,
+      id: 'manual:by-agent',
+      name: 'by-agent',
+      run: { mode: 'agent' },
+    }
+    const byAgentSetup = await setup([byAgent], {}, [byAgent], undefined, undefined, {
+      command: () => ({ command: '/nonexistent/by-agent', args: [], env: { PATH: '' } }),
+      startFailed: (info) => failedEvents.push(info),
+    })
+    await expect(
+      byAgentSetup.router.tools(byAgent, {
+        key: 'ca',
+        sessionId: 'sa',
+        folder: byAgentSetup.dir,
+        servers: new Set([byAgent.id]),
+      }),
+    ).rejects.toThrow(/Command not found/)
+    expect(failedEvents).toEqual([])
+
+    // 3. Stopping, changing settings, disabling, or closing while starting suppresses startFailed.
+    for (const action of ['stop', 'settings', 'disable', 'close'] as const) {
+      let enteredResolve!: () => void
+      const entered = new Promise<void>((resolve) => {
+        enteredResolve = resolve
+      })
+      let gateResolve!: () => void
+      const gate = new Promise<void>((resolve) => {
+        gateResolve = resolve
+      })
+      const srv: MarketServer = {
+        ...echo,
+        id: `manual:abort-${action}`,
+        name: `abort-${action}`,
+      }
+      const list = [srv]
+      const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-abort-'))
+      closers.push(() => rm(dir, { recursive: true, force: true }))
+      const aborts: Array<{ serverId: string; sessionId: string | null }> = []
+      const router = new McpRouter({
+        servers: () => list,
+        ready: () => {
+          enteredResolve()
+          return gate
+        },
+        command: () => ({ command: '/nonexistent/never', args: [], env: { PATH: '' } }),
+        headers: () => ({}),
+        signsIn: () => false,
+        token: async () => null,
+        refused: async () => null,
+        answers: new Answers(null),
+        startFailed: (info) => aborts.push(info),
+        appVersion: '0.0.0',
+        home: dir,
+        log: () => {},
+        processes: { platform: process.platform as Platform },
+      })
+      closers.push(() => router.close())
+      const caller = {
+        key: `k-${action}`,
+        sessionId: 's1',
+        folder: dir,
+        servers: new Set([srv.id]),
+      }
+      const pending = router.tools(srv, caller)
+      pending.catch(() => undefined)
+      await entered
+      let stopping: Promise<void> | undefined
+      if (action === 'stop') {
+        stopping = router.reconnect('s1', srv.id)
+      } else if (action === 'settings') {
+        list[0] = { ...srv, spec: { type: 'stdio', command: '/other', args: [], env: [] } }
+        router.serversChanged(new Set([srv.id]))
+      } else if (action === 'disable') {
+        list[0] = { ...srv, on: false }
+        router.serversChanged(new Set([srv.id]))
+      } else {
+        stopping = router.close()
+      }
+      gateResolve()
+      if (stopping) await stopping
+      await expect(pending).rejects.toThrow()
+      expect(aborts).toEqual([])
+    }
   })
 })

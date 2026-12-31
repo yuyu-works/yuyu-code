@@ -242,6 +242,7 @@ struct SshSignInFields: View {
   var offersKept = true
   @State private var shown = false
   @State private var picking = false
+  @State private var keyFailure: String?
 
   private var host: HostModel { model.host }
 
@@ -278,11 +279,29 @@ struct SshSignInFields: View {
       SetNote(note)
     }
     .fileImporter(isPresented: $picking, allowedContentTypes: [.data, .plainText]) { result in
-      guard let url = try? result.get() else { return }
-      let opened = url.startAccessingSecurityScopedResource()
-      defer { if opened { url.stopAccessingSecurityScopedResource() } }
-      if let text = try? String(contentsOf: url, encoding: .utf8) { signIn.keyText = text }
+      switch result {
+      case .failure(let error):
+        keyFailure = error.localizedDescription
+      case .success(let url):
+        Task {
+          do {
+            let text = try await Task.detached(priority: .userInitiated) {
+              let opened = url.startAccessingSecurityScopedResource()
+              defer { if opened { url.stopAccessingSecurityScopedResource() } }
+              return try PickedFileReader.readUTF8Text(at: url, maxBytes: PickedFileLimits.sshPrivateKeyBytes)
+            }.value
+            signIn.keyText = text
+          } catch PickedTextFailure.tooLarge(let limit) {
+            keyFailure = String(localized: "The file is larger than \(limit / 1024) KB.")
+          } catch PickedTextFailure.notUTF8 {
+            keyFailure = String(localized: "The file isn't text.")
+          } catch {
+            keyFailure = error.localizedDescription
+          }
+        }
+      }
     }
+    .failureAlert($keyFailure)
   }
 
   @ViewBuilder private var fields: some View {

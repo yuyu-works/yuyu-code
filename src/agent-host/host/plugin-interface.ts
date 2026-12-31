@@ -9,7 +9,12 @@ import { PluginBadgeBoard } from '../plugin-runtime/badges'
 import { PluginFrames } from '../plugin-runtime/frames'
 import { PATHS_PERMISSION } from '../plugin-runtime/session-info'
 import { PluginItemBoard } from '../plugin-runtime/slot-items'
-import { PluginSlots, slotArtifact, type PluginSlotClick } from '../plugin-runtime/slots'
+import {
+  canSeeDraftProject,
+  PluginSlots,
+  slotArtifact,
+  type PluginSlotClick,
+} from '../plugin-runtime/slots'
 import { UserActions } from '../plugin-runtime/user-actions'
 import type { PluginViews } from '../plugin-runtime/views'
 import type { Handlers } from '../rpc'
@@ -29,7 +34,7 @@ export class PluginInterface {
 
   constructor(
     private readonly parts: () => PluginHostParts,
-    views: PluginViews,
+    private readonly views: PluginViews,
   ) {
     const badges = new PluginBadgeBoard((all) =>
       parts().hub.broadcast({ type: 'plugins.badges', badges: all }),
@@ -103,8 +108,11 @@ export class PluginInterface {
     })
   }
 
-  private createSlots(views: PluginViews): PluginSlots {
+  private createSlots(views: PluginViews, draftPort?: string): PluginSlots {
     const { parts } = this
+    // A draft has no session of its own. Only a local window can supply its selected
+    // folder. Keep the evidence of this one click separate from other pending clicks.
+    let draftProject: { selected: string; folder: string; paths: boolean } | undefined
     return new PluginSlots({
       slots: (pluginId) => parts().plugins.slots(pluginId),
       views: (pluginId) => parts().plugins.views(pluginId),
@@ -128,15 +136,37 @@ export class PluginInterface {
         return summary && sessionInfos.one(summary, permissions)
       },
       project: async (path, permissions) => {
-        const { projects, projectRefs } = parts()
+        const { projects, projectRefs, hub } = parts()
+        if (
+          draftPort !== undefined &&
+          (hub.windowOf(draftPort) === null || !canSeeDraftProject(permissions))
+        ) {
+          return null
+        }
         const folder = projects.find(path)?.path
         if (folder === undefined) return null
+        const paths = permissions.includes(PATHS_PERMISSION)
         const { projectKey, projectName } = await projectRefs.one(folder)
         if (projectKey === null) return null
-        const paths = permissions.includes(PATHS_PERMISSION)
+        if (draftPort !== undefined) draftProject = { selected: path, folder, paths }
         return { projectKey, projectName, ...(paths ? { projectPath: folder } : {}) }
       },
-      ask: (...asked) => views.ask(...asked),
+      ask: async (...asked) => {
+        // Reading the project key can outlive a grant, a window or a project registration.
+        if (draftPort !== undefined && draftProject) {
+          const { hub, plugins, projects } = parts()
+          const current = plugins.permissionsOf(asked[0])
+          if (
+            hub.windowOf(draftPort) === null ||
+            projects.find(draftProject.selected)?.path !== draftProject.folder ||
+            !canSeeDraftProject(current) ||
+            (draftProject.paths && !current.includes(PATHS_PERMISSION))
+          ) {
+            return { ok: false, error: { code: 'not_found' } }
+          }
+        }
+        return views.ask(...asked)
+      },
       board: this.shown.items,
       locale: () => parts().settings.locale,
       log: (level, message) => parts().log(level, message),
@@ -165,6 +195,10 @@ export class PluginInterface {
 
   /** Runs what the user clicked of an entry. */
   run(click: PluginSlotClick, portId: string): Promise<PluginSlotRunResult> {
-    return this.clicked(click.pluginId, portId, () => this.slots.run(click))
+    const slots =
+      click.subject.kind === 'draft' && click.subject.projectPath !== undefined
+        ? this.createSlots(this.views, portId)
+        : this.slots
+    return this.clicked(click.pluginId, portId, () => slots.run(click))
   }
 }

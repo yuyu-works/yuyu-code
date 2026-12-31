@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // Domain models for Kettu Bots: persistent cross-computer coordinators, origami/monogram/image
@@ -366,6 +367,33 @@ public enum BotAvatar: Codable, Hashable, Sendable {
       let primary = pack.primaryFile
       return primary.isEmpty ? nil : primary
     }
+  }
+
+  /// Every image file this avatar is drawn from.
+  public var assetFiles: Set<String> {
+    var files: Set<String> = []
+    if let primaryAssetFile { files.insert(primaryAssetFile) }
+    if case .pack(let pack) = self { files.formUnion(pack.stateFiles?.values.filter { !$0.isEmpty } ?? []) }
+    return files
+  }
+
+  /// Whether the host named `file` after its content (`avatar.<12 hex digits>.png`), so a copy under
+  /// that name is never out of date. An avatar set on an older host keeps a name such as `avatar.png`,
+  /// whatever picture is behind it.
+  public static func isNamedByContent(_ file: String) -> Bool { digest(in: file) != nil }
+
+  /// Whether `data` can be kept as `file`. The host answers with the avatar a Bot has now, whichever
+  /// file was asked for, so a read that crosses a change brings another picture than the name's.
+  public static func isContent(_ data: Data, of file: String) -> Bool {
+    guard let digest = digest(in: file) else { return true }
+    return SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined() == digest
+  }
+
+  private static func digest(in file: String) -> Substring? {
+    let parts = file.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count >= 3 else { return nil }
+    let digest = parts[parts.count - 2]
+    return digest.count == 12 && digest.allSatisfy { $0.isASCII && $0.isHexDigit } ? digest : nil
   }
 
   enum CodingKeys: String, CodingKey {
@@ -1223,8 +1251,9 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var mainSessionId: String?
   /// 当前默认对话 ID（接收 `@handle` 与后台任务回报；镜像同步到 `mainSessionId`）。
   public var defaultChatId: String?
-  /// Bot 下的全部持久对话（平权动态默认，当前默认对话排在首位）。
+  /// The loaded chats, with the default one first.
   public var chats: [BotChat]?
+  public var chatPage: BotChatPage?
   /// 新建对话的默认权限级别。
   public var chatLevel: BotGrantLevel?
   /// 通知开关配置。
@@ -1375,6 +1404,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     mainSessionId = try c.decodeIfPresent(String.self, forKey: .mainSessionId)
     defaultChatId = try c.decodeIfPresent(String.self, forKey: .defaultChatId)
     chats = try? c.decodeIfPresent([BotChat].self, forKey: .chats)
+    chatPage = try? c.decodeIfPresent(BotChatPage.self, forKey: .chatPage)
     chatLevel = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .chatLevel)
     notify = try? c.decodeIfPresent(BotNotify.self, forKey: .notify)
     collab = try? c.decodeIfPresent(BotCollab.self, forKey: .collab)
@@ -1538,6 +1568,16 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     allChats.first { $0.id == chatId }
   }
 
+  /// What can be done with one of its chats. `sessionId` is the chat's session, which a chat whose
+  /// first message is on its way has before the computer says so. The only open chat, with nothing
+  /// said in it, is the empty place every Bot has, so there is nothing to do with it.
+  public func choices(for chat: BotChat, sessionId: String?) -> BotChatChoices {
+    let open = allChats.count { !$0.archived }
+    if sessionId?.isEmpty ?? true, open <= 1 { return BotChatChoices() }
+    return BotChatChoices(
+      rename: true, makeMain: chat.isDefaultCandidate && !isDefaultChat(chat), archive: !chat.archived, delete: true)
+  }
+
   /// 按 `sessionId` 查找所属对话。
   public func chat(forSessionId sessionId: String?) -> BotChat? {
     guard let sessionId, !sessionId.isEmpty else { return nil }
@@ -1578,6 +1618,19 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     }
     guard let ref = lastWork ?? (createdAt > 0 ? createdAt : nil) else { return false }
     return now - ref >= Self.idleThresholdMs
+  }
+
+  /// The Bots of one computer that may be offered for cleanup. None while its routines have not been
+  /// read (`routines` is nil), as a routine of any of them might be what still uses it.
+  public static func idle(
+    _ bots: [BotView], routines: [Routine]?, channels: [BotChannelView], now: Double
+  ) -> [BotView] {
+    guard let routines else { return [] }
+    let routined = Set(routines.compactMap(\.botId))
+    return bots.filter { bot in
+      let serves = channels.contains { $0.config.defaultBotId == bot.id || $0.connection(for: bot.id) != nil }
+      return bot.isIdleEligible(now: now, hasRoutine: routined.contains(bot.id), isChannelDefault: serves)
+    }
   }
 
   /// 是否存在待主人处理的事项（含工单、待审群回帖、就地放行卡）。
@@ -1690,6 +1743,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var roleMarkdown: String?
   public var paused: Bool?
   public var chatLevel: BotGrantLevel?
+  /// When true, explicitly encodes `"chatLevel": null` to follow each agent's default permission mode.
+  public var clearChatLevel: Bool
   public var notify: BotNotify?
   public var collab: BotCollab?
   public var routing: BotRoutingProfile?
@@ -1710,7 +1765,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
     targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil, ownerPermissionMode: String? = nil,
     limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil,
-    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, notify: BotNotify? = nil, collab: BotCollab? = nil,
+    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, clearChatLevel: Bool = false, notify: BotNotify? = nil,
+    collab: BotCollab? = nil,
     routing: BotRoutingProfile? = nil, clearRouting: Bool = false, showWorkInProjects: Bool? = nil
   ) {
     self.name = name
@@ -1734,6 +1790,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     self.roleMarkdown = roleMarkdown
     self.paused = paused
     self.chatLevel = chatLevel
+    self.clearChatLevel = clearChatLevel
     self.notify = notify
     self.collab = collab
     self.routing = routing
@@ -1764,6 +1821,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     roleMarkdown = try c.decodeIfPresent(String.self, forKey: .roleMarkdown)
     paused = try c.decodeIfPresent(Bool.self, forKey: .paused)
     chatLevel = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .chatLevel)
+    clearChatLevel = (try? c.decodeNil(forKey: .chatLevel)) == true && chatLevel == nil
     notify = try? c.decodeIfPresent(BotNotify.self, forKey: .notify)
     collab = try? c.decodeIfPresent(BotCollab.self, forKey: .collab)
     routing = try? c.decodeIfPresent(BotRoutingProfile.self, forKey: .routing)
@@ -1799,7 +1857,11 @@ public struct BotChanges: Codable, Hashable, Sendable {
     try c.encodeIfPresent(channels, forKey: .channels)
     try c.encodeIfPresent(roleMarkdown, forKey: .roleMarkdown)
     try c.encodeIfPresent(paused, forKey: .paused)
-    try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
+    if clearChatLevel {
+      try c.encodeNil(forKey: .chatLevel)
+    } else {
+      try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
+    }
     try c.encodeIfPresent(notify, forKey: .notify)
     try c.encodeIfPresent(collab, forKey: .collab)
     if clearRouting {
@@ -2596,7 +2658,15 @@ public struct BotList: Codable, Hashable, Sendable {
 
   public var effectiveRoutingMode: BotRoutingMode { routingMode ?? .auto }
 
-  public static let empty = BotList(bots: [], requests: [], channels: [])
+  /// A missing method or omitted list cannot prove a Bot was deleted.
+  public private(set) var hasSnapshot = true
+  private enum CodingKeys: String, CodingKey { case bots, requests, channels, personalBotId, routingMode, order }
+
+  public static let empty: BotList = {
+    var unavailable = BotList(bots: [], requests: [], channels: [])
+    unavailable.hasSnapshot = false
+    return unavailable
+  }()
 
   public init(
     bots: [BotView], requests: [BotRequest], channels: [BotChannelView] = [],
@@ -2612,12 +2682,43 @@ public struct BotList: Codable, Hashable, Sendable {
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    bots = try c.decodeIfPresent([BotView].self, forKey: .bots) ?? []
+    let snapshot = try c.decodeIfPresent([BotView].self, forKey: .bots)
+    hasSnapshot = snapshot != nil
+    bots = snapshot ?? []
     requests = try c.decodeIfPresent([BotRequest].self, forKey: .requests) ?? []
     channels = try c.decodeIfPresent([BotChannelView].self, forKey: .channels) ?? []
     personalBotId = try c.decodeIfPresent(String.self, forKey: .personalBotId)
     routingMode = try? c.decodeIfPresent(BotRoutingMode.self, forKey: .routingMode)
     order = try? c.decodeIfPresent([String].self, forKey: .order)
+  }
+}
+
+extension PendingShare {
+  public enum BotSendTarget: Equatable, Sendable {
+    case chat(String)
+    case main
+
+    public var chatId: String? {
+      if case .chat(let id) = self { return id }
+      return nil
+    }
+
+    // An earlier queued share can open the first chat. An existing chat stays pinned.
+    public func accepts(_ current: Self) -> Bool { self == .main || current == self }
+  }
+
+  public func botSendTarget(hostId: String, accountId: String?, liveBot: BotView?) -> BotSendTarget? {
+    guard effectiveAction == .sendNow, belongs(to: accountId), let liveBot,
+      case .bot(hostId, liveBot.id, _) = destination
+    else { return nil }
+    if let chat = liveBot.defaultChat {
+      return chat.channel == nil ? .chat(chat.id) : nil
+    }
+    // With only channels open, sendMain creates a personal chat. Never borrow a channel's ID.
+    guard liveBot.mainSessionId?.isEmpty != false,
+      liveBot.chats?.contains(where: { !$0.archived && $0.kind == .channel }) == true
+    else { return nil }
+    return .main
   }
 }
 

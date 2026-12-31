@@ -3,10 +3,20 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // 分页历史、停止、归档与重命名调用经 HostSessions 路由到已配对远端主机，并对旧版目标机自动降级。
 
 import { randomUUID } from 'node:crypto'
-import type { AgentStatus, YuyuRole, Project, SessionSummary } from '@shared/agent-host'
-import { countHostWorkingSessions } from '@shared/bots'
+import type {
+  AgentStatus,
+  ArchivedSessionsPage,
+  YuyuRole,
+  SessionSummary,
+} from '@shared/agent-host'
 import {
-  resolveRemoteHostTargetProjects,
+  findBotTool,
+  isPlainToolSet,
+  normalizeBotTools,
+  type BotToolLibrary,
+  type BotToolSet,
+} from '@shared/bot-tools'
+import {
   resolveToolAgentStatus,
   type HostBridgeAnswer,
   type HostBridgeCall,
@@ -24,13 +34,28 @@ import {
 } from '@shared/host-dispatch'
 import { reachesOwnServer } from '@shared/own-server'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
-import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
+import type { HostSettingsPart } from '@shared/remote/host-admin'
+import {
+  canWaitForHostPort,
+  hostDisplayName,
+  isHostOnDemandStandby,
+  type HostStatus,
+} from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
-import { remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
+import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
+import {
+  probeTarget,
+  remoteHostSupportsArchivedSessionsLazy,
+  REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
+  settleWithinTimeout,
+  type TargetSnapshot,
+} from './remote-targets'
+import { appName, locale } from './i18n'
 import { botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
 import {
   hasOutsideOrigin,
   isRemoteOfflineError,
+  isUnpairedHost,
   isUnsupportedMethodError,
   unsupportedField,
 } from './remote-compatibility'
@@ -40,66 +65,19 @@ function bridgeAgentStatus(status: AgentStatus): HostTargetAgent['status'] | nul
   return resolveToolAgentStatus(status)
 }
 
-/**
- * Per-host probe timeout for remote target discovery (well under the 10s bridge timeout) so one
- * hung or reconnecting peer degrades only itself without dropping healthy paired hosts.
- */
-export const REMOTE_HOST_DISCOVERY_TIMEOUT_MS = 3_500
+export { REMOTE_HOST_DISCOVERY_TIMEOUT_MS }
 
-function settleWithinTimeout<T extends readonly unknown[]>(
-  tasks: { [K in keyof T]: () => Promise<T[K]> },
-  timeoutMs: number,
-): Promise<{ [K in keyof T]: PromiseSettledResult<T[K]> }> {
-  const count = tasks.length
-  if (count === 0) {
-    return Promise.resolve([] as unknown as { [K in keyof T]: PromiseSettledResult<T[K]> })
-  }
-  const effectiveTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : REMOTE_HOST_DISCOVERY_TIMEOUT_MS
-  return new Promise((resolve) => {
-    const timeoutError = new Error(`Remote host discovery timed out after ${effectiveTimeoutMs} ms`)
-    const results: PromiseSettledResult<unknown>[] = Array.from({ length: count }, () => ({
-      status: 'rejected' as const,
-      reason: timeoutError,
-    }))
-    let remaining = count
-    let finished = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const finish = (): void => {
-      if (finished) return
-      finished = true
-      if (timer !== null) {
-        clearTimeout(timer)
-        timer = null
-      }
-      resolve(results as { [K in keyof T]: PromiseSettledResult<T[K]> })
-    }
-    timer = setTimeout(finish, effectiveTimeoutMs)
-    timer.unref?.()
-
-    for (let i = 0; i < count; i++) {
-      let promise: Promise<unknown>
-      try {
-        promise = Promise.resolve(tasks[i]!())
-      } catch (error) {
-        promise = Promise.reject(error)
-      }
-      promise.then(
-        (value) => {
-          if (finished) return
-          results[i] = { status: 'fulfilled', value }
-          remaining -= 1
-          if (remaining === 0) finish()
-        },
-        (reason: unknown) => {
-          if (finished) return
-          results[i] = { status: 'rejected', reason }
-          remaining -= 1
-          if (remaining === 0) finish()
-        },
-      )
-    }
+/** Older peers ignore byName and look up a tool by ID or by its source and name. */
+function legacyStepTools(tools: BotToolSet, library: BotToolLibrary): BotToolSet {
+  const items = tools.items.map((item) => {
+    if (!item.byName) return item
+    const kept =
+      item.kind === 'skill' ? findBotTool(item, library.skills) : findBotTool(item, library.mcp)
+    if (!kept?.on) return item
+    const { id, name, source } = kept
+    return normalizeBotTools([{ ...item, id, name, source }])[0] ?? item
   })
+  return { ...tools, items }
 }
 
 function pairedHosts(hosts: readonly HostStatus[]): HostStatus[] {
@@ -120,6 +98,7 @@ function bareTarget(host: HostStatus, online: boolean): HostBridgeTarget {
     name: hostDisplayName(host),
     platform: host.platform,
     online,
+    ...(!online && isHostOnDemandStandby(host) ? { onDemand: true as const } : {}),
     self: false,
     projects: [],
     agents: [],
@@ -129,6 +108,8 @@ function bareTarget(host: HostStatus, online: boolean): HostBridgeTarget {
 
 /** 构造所有已配对远程主机的统一目标快照（已配对主机默认透明列出项目与 Agent）。 */
 export async function listBridgeTargets(params: {
+  detail?: 'workflow' | 'recheck' | 'projects'
+  targetSnapshot?: TargetSnapshot
   hosts: readonly HostStatus[]
   openHostIds: ReadonlySet<string>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -145,69 +126,39 @@ export async function listBridgeTargets(params: {
     pairedHosts(hosts).map(async (host): Promise<HostBridgeTarget> => {
       const online = openHostIds.has(host.id)
       if (!online) return bareTarget(host, false)
-      const startedAt = Date.now()
-      const [projRes, agentRes, sessRes] = await settleWithinTimeout(
-        [
-          () => callHost(host.id, 'projects.list', undefined) as Promise<Project[]>,
-          () => callHost(host.id, 'agents.list', undefined) as Promise<AgentStatus[]>,
-          () =>
-            callHost(
-              host.id,
-              'sessions.list',
-              // Only the running ones are counted, and the archived ones are most of a long list.
-              remoteHostSupportsArchivedSessionsLazy(host) ? { excludeArchived: true } : {},
-            ) as Promise<SessionSummary[]>,
-        ] as const,
-        perHostTimeoutMs,
-      )
-      const anyProbeSucceeded =
-        projRes.status === 'fulfilled' ||
-        agentRes.status === 'fulfilled' ||
-        sessRes.status === 'fulfilled'
-      if (!anyProbeSucceeded) return bareTarget(host, false)
-      const rawProjects =
-        projRes.status === 'fulfilled' && Array.isArray(projRes.value)
-          ? projRes.value.filter((project) => !project.missing && !project.archivedAt)
-          : []
-      const remainingTimeoutMs = Math.max(0, perHostTimeoutMs - (Date.now() - startedAt))
-      const projects = await resolveRemoteHostTargetProjects({
-        hostId: host.id,
-        platform: host.platform,
-        projects: rawProjects,
+      const target = await probeTarget(
+        host,
         callHost,
-        timeoutMs: remainingTimeoutMs,
+        perHostTimeoutMs,
+        false,
+        params.detail,
+        params.targetSnapshot,
+      )
+      if (!target) return bareTarget(host, false)
+      const agents: HostTargetAgent[] = target.agents.flatMap((agent) => {
+        const status = bridgeAgentStatus(agent)
+        if (!status) return []
+        return [
+          {
+            id: agent.id,
+            name: agent.name,
+            harnessId: agent.harnessId,
+            harnessName: agent.harnessName,
+            ready: status === 'ready',
+            status,
+            mcp: reachesOwnServer(agent),
+          },
+        ]
       })
-      const agents: HostTargetAgent[] =
-        agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
-          ? agentRes.value.flatMap((agent) => {
-              const status = bridgeAgentStatus(agent)
-              if (!status) return []
-              return [
-                {
-                  id: agent.id,
-                  name: agent.name,
-                  harnessId: agent.harnessId,
-                  harnessName: agent.harnessName,
-                  ready: status === 'ready',
-                  status,
-                  mcp: reachesOwnServer(agent),
-                },
-              ]
-            })
-          : []
-      const workingSessions =
-        sessRes.status === 'fulfilled' && Array.isArray(sessRes.value)
-          ? countHostWorkingSessions(sessRes.value)
-          : 0
       return {
         hostId: host.id,
         name: hostDisplayName(host),
         platform: host.platform,
         online: true,
         self: false,
-        projects,
+        projects: target.projects,
         agents,
-        load: { cpuPct: null, memPct: null, workingSessions },
+        load: target.load,
       }
     }),
   )
@@ -303,8 +254,10 @@ function historyFromSnapshot(snap: SessionSnapshot): RemoteHistoryTurn[] {
 
 /** 处理来自 AgentHost 的通用跨机桥调用。 */
 export async function handleHostBridgeCall(params: {
+  targetSnapshot?: TargetSnapshot
   call: HostBridgeCall
   hosts: readonly HostStatus[]
+  knownHosts?: readonly HostStatus[] | null
   openHostIds: ReadonlySet<string>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
   /** Optional desktop-only hook routing `computer_screen_*` to local `RemoteDesktopHostService`. */
@@ -315,8 +268,10 @@ export async function handleHostBridgeCall(params: {
   remoteDesktopAgentControl?: (
     call: Extract<HostBridgeCall, { kind: 'remote_desktop_agent_control' }>,
   ) => Promise<unknown> | unknown
-  /** Optional per-host discovery timeout override (ms) forwarded to `listBridgeTargets`. */
+  /** Optional per-host timeout (ms) for discovery and legacy step tool lookups. */
   perHostTimeoutMs?: number
+  /** Transparently wakes a standby `on_demand` host and waits until its session port is open. */
+  ensureHostOnline?: (hostId: string) => Promise<boolean>
 }): Promise<HostBridgeAnswer> {
   const {
     call,
@@ -326,14 +281,42 @@ export async function handleHostBridgeCall(params: {
     remoteDesktopAgentCall,
     remoteDesktopAgentControl,
     perHostTimeoutMs,
+    ensureHostOnline,
   } = params
   if (call.kind === 'list_targets') {
     if (call.hostsOnly) {
       const named = pairedHosts(hosts).map((host) => bareTarget(host, openHostIds.has(host.id)))
       return { ok: true, data: named }
     }
-    const targets = await listBridgeTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
+    const targets = await listBridgeTargets({
+      hosts,
+      openHostIds,
+      callHost,
+      perHostTimeoutMs,
+      detail: call.detail,
+      targetSnapshot: params.targetSnapshot,
+    })
     return { ok: true, data: targets }
+  }
+  if (call.kind === 'wake_host') {
+    const known = pairedHosts(hosts).find((host) => host.id === call.hostId)
+    if (!known) {
+      return { ok: false, code: 'not_found', message: `Unknown host "${call.hostId}".` }
+    }
+    let online = openHostIds.has(known.id)
+    if (!online && ensureHostOnline && canWaitForHostPort(known)) {
+      online = await ensureHostOnline(known.id)
+    }
+    if (!online) {
+      return { ok: false, code: 'offline', message: `Host "${hostDisplayName(known)}" is offline.` }
+    }
+    const [refreshed] = await listBridgeTargets({
+      hosts: [known],
+      openHostIds: new Set([known.id]),
+      callHost,
+      perHostTimeoutMs,
+    })
+    return { ok: true, data: refreshed ?? bareTarget(known, true) }
   }
   if (call.kind === 'remote_desktop_agent_call') {
     if (!remoteDesktopAgentCall) {
@@ -371,8 +354,25 @@ export async function handleHostBridgeCall(params: {
   }
   if (!openHostIds.has(call.hostId)) {
     const known = hosts.find((host) => host.id === call.hostId)
-    const label = known ? hostDisplayName(known) : call.hostId
-    return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
+    let woke = false
+    if (
+      known &&
+      !known.removed &&
+      !(call.kind === 'inspect_session' && call.silent) &&
+      ensureHostOnline &&
+      canWaitForHostPort(known)
+    ) {
+      woke = await ensureHostOnline(call.hostId)
+    }
+    if (!woke) {
+      const label = known ? hostDisplayName(known) : call.hostId
+      return {
+        ok: false,
+        code: 'offline',
+        message: `Host "${label}" is offline.`,
+        ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
+      }
+    }
   }
   try {
     switch (call.kind) {
@@ -420,12 +420,50 @@ export async function handleHostBridgeCall(params: {
         }
       }
       case 'list_sessions': {
-        const list = (await callHost(
-          call.hostId,
-          'sessions.list',
-          call.projectPath ? { projectPath: call.projectPath } : {},
-        )) as SessionSummary[]
-        return { ok: true, data: Array.isArray(list) ? list : [] }
+        const { hostId, page } = call
+        const project = call.projectPath ? { projectPath: call.projectPath } : {}
+        const host = hosts.find((item) => item.id === hostId)
+        if (!page || !remoteHostSupportsArchivedSessionsLazy(host)) {
+          const list = await callHost(hostId, 'sessions.list', project)
+          return { ok: true, data: Array.isArray(list) ? list : [] }
+        }
+        const active = page.cursor
+          ? []
+          : await callHost(hostId, 'sessions.list', { ...project, excludeArchived: true })
+        if (!Array.isArray(active)) throw new Error('Invalid active session list.')
+        if (!page.includeArchived) {
+          return {
+            ok: true,
+            data: { sessions: active, nextCursor: null, archiveTailUpdatedAt: null },
+          }
+        }
+
+        // Descendant pages use updatedAt, like sessions.list. Project ownership and search
+        // on the archive screen differ from the tool's filters, so let the caller apply them.
+        const archived = (await callHost(hostId, 'sessions.listArchived', {
+          includeDescendants: true,
+          limit: page.limit,
+          ...(page.cursor ? { cursor: page.cursor } : {}),
+        })) as ArchivedSessionsPage
+        if (
+          !Array.isArray(archived?.items) ||
+          (archived.nextCursor !== null &&
+            (typeof archived.nextCursor !== 'string' ||
+              !archived.nextCursor ||
+              !archived.items.length ||
+              archived.nextCursor === page.cursor))
+        ) {
+          throw new Error('Invalid archived session page.')
+        }
+        const rows = archived.items.map(({ summary }) => summary)
+        return {
+          ok: true,
+          data: {
+            sessions: [...active, ...rows],
+            nextCursor: archived.nextCursor,
+            archiveTailUpdatedAt: rows.at(-1)?.updatedAt ?? null,
+          },
+        }
       }
       case 'inspect_session': {
         try {
@@ -476,14 +514,79 @@ export async function handleHostBridgeCall(params: {
       }
       case 'create_session': {
         const params = { ...call.params, requestId: call.requestId ?? randomUUID() }
+        const host = hosts.find((item) => item.id === call.hostId)
+        const starter = params.remoteStartedBy
+        const stepTools = starter?.tools
+        if (
+          starter &&
+          stepTools &&
+          !stepTools.installed &&
+          stepTools.items.some((item) => item.byName) &&
+          !hostKnownSince(host?.version, SINCE_KETTU_0_1_109)
+        ) {
+          // A failed lookup leaves the original closed list intact. Create the session only once.
+          const [result] = await settleWithinTimeout(
+            [
+              async () => {
+                const settings = await callHost(call.hostId, 'settings.get', undefined)
+                return legacyStepTools(stepTools, (settings as HostSettingsPart).marketplace)
+              },
+            ] as const,
+            perHostTimeoutMs ?? REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
+          )
+          if (result.status === 'fulfilled') {
+            params.remoteStartedBy = { ...starter, tools: result.value }
+          }
+        }
         try {
           const created = (await callHost(call.hostId, 'sessions.create', params)) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
+          const tools = params.remoteStartedBy?.tools
+          const rejectsTools =
+            tools !== undefined &&
+            ['remoteStartedBy.tools', 'tools'].includes(unsupportedField(error) ?? '')
+          // Both retries below drop the tool set. Omitting it can re-enable installed tools.
+          if (tools !== undefined && !isPlainToolSet(tools)) {
+            const rejected = unsupportedField(error)
+            if (
+              !rejectsTools &&
+              rejected !== 'remoteStartedBy' &&
+              !(rejected === 'from' && params.from)
+            )
+              throw error
+            const name = host ? hostDisplayName(host) : call.hostId
+            return {
+              ok: false,
+              code: 'invalid',
+              remoteCode: 'invalid_params',
+              ...(isPortError(error) && error.data !== undefined ? { data: error.data } : {}),
+              message:
+                locale() === 'zh-CN'
+                  ? `${name} 无法保留指定的工具设置，未创建会话。请更新该电脑上的${appName()}后重试。`
+                  : `${name} cannot apply the requested tool settings. No session was created. Update ${appName()} on that computer and try again.`,
+            }
+          }
+          let cause: unknown = error
+          if (rejectsTools && params.remoteStartedBy) {
+            const starterWithoutTools = { ...params.remoteStartedBy }
+            delete starterWithoutTools.tools
+            const withoutToolsParams = { ...params, remoteStartedBy: starterWithoutTools }
+            try {
+              const created = (await callHost(
+                call.hostId,
+                'sessions.create',
+                withoutToolsParams,
+              )) as SessionSummary
+              return { ok: true, data: created }
+            } catch (retryError) {
+              cause = retryError
+            }
+          }
           // Retry without compatibility fields only when an older peer rejects them as unknown,
           // and never strip `allowedPaths`, `authorizedRoots`, or `permissionMode`, nor `from`
           // where it says whose text it is or how far it may go.
-          const field = unsupportedField(error)
+          const field = unsupportedField(cause)
           if (
             (field === 'from' || field === 'remoteStartedBy') &&
             call.params[field] !== undefined &&
@@ -501,7 +604,7 @@ export async function handleHostBridgeCall(params: {
             )) as SessionSummary
             return { ok: true, data: created }
           }
-          throw error
+          throw cause
         }
       }
       case 'send_session': {

@@ -210,6 +210,7 @@ export function resolveComputerUsePlatformDisplay(
 /** A session's use of a computer, the host's `ComputerUseView`. */
 export interface SessionComputerUseState {
   app?: string;
+  /** `read` when its latest call only read the window, `act` when it did something there. */
   action?: string;
   heldByYou: boolean;
   windowTitle?: string;
@@ -224,9 +225,10 @@ export function parseSessionComputerUseState(raw: unknown): SessionComputerUseSt
   const rec = raw as Record<string, unknown>;
   const app = typeof rec['app'] === 'string' && rec['app'].trim().length > 0 ? rec['app'].trim() : undefined;
   const action = typeof rec['action'] === 'string' && rec['action'].trim().length > 0 ? rec['action'].trim() : undefined;
-  const window = (rec['window'] ?? {}) as Record<string, unknown>;
-  const windowTitle = typeof window['title'] === 'string' && window['title'].trim().length > 0
-    ? window['title'].trim() : undefined;
+  const rawWindow = rec['window'];
+  const window = rawWindow !== null && typeof rawWindow === 'object' ? rawWindow as Record<string, unknown> : undefined;
+  const rawTitle = window === undefined ? undefined : window['title'];
+  const windowTitle = typeof rawTitle === 'string' && rawTitle.trim().length > 0 ? rawTitle.trim() : undefined;
   const heldByYou = rec['control'] === 'you';
   const elsewhere = rec['remoteHost'] !== undefined && rec['remoteHost'] !== null;
   return { app, action, heldByYou, windowTitle, elsewhere };

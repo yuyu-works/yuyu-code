@@ -135,6 +135,12 @@ export interface BotWorkActivitySnapshot {
   waitingBackground: boolean
   /** Titles or commands of running non-daemon background tasks currently tracked on the session. */
   lingeringBackgroundTasks: string[]
+  /**
+   * Whether the turn has already finished (`ready`) while Bot work remains pending solely due to
+   * non-daemon background commands (no subagents, child sessions, owed reports, queued messages,
+   * or waiting cards).
+   */
+  idleBackgroundOnly?: boolean
 }
 
 /**
@@ -161,7 +167,12 @@ export function inspectThreadWorkActivity(
   const lingeringBackgroundTasks: string[] = []
   for (const task of thread.session.background ?? []) {
     if (task.entryId) backgroundToolEntryIds.add(task.entryId)
-    if (task.status === 'running' && task.daemon !== true) {
+    if (
+      task.status === 'running' &&
+      task.daemon !== true &&
+      task.schedule?.mode !== 'timer' &&
+      task.schedule?.mode !== 'cron'
+    ) {
       const label = task.title?.trim() || task.command?.trim() || task.id
       if (label) lingeringBackgroundTasks.push(label)
     }
@@ -239,8 +250,22 @@ export function hasTurnStreamActivity(
   thread: Pick<ThreadState, 'byId'>,
   patches: readonly Patch[],
   effects: readonly MapperEffect[],
+  turnEntryId?: string | null,
 ): boolean {
-  for (const patch of patches) {
+  let start = 0
+  if (turnEntryId) {
+    // When history is prepended ahead of the active turn's user entry in the same batch,
+    // only patches after that re-added user entry belong to this turn.
+    for (let i = patches.length - 1; i >= 0; i--) {
+      const patch = patches[i]!
+      if (patch.op === 'entry.add' && patch.entry.id === turnEntryId) {
+        start = i + 1
+        break
+      }
+    }
+  }
+  for (let i = start; i < patches.length; i++) {
+    const patch = patches[i]!
     if (patch.op === 'entry.add') {
       if (TURN_STREAM_ACTIVITY_ENTRY_KINDS.has(patch.entry.kind)) return true
     } else if (patch.op === 'entry.appendText' && patch.text !== '') {
@@ -324,10 +349,12 @@ export function isTurnOutputPatch(thread: ThreadState, patch: Patch): boolean {
 export function agentAddedNothing(
   thread: Pick<ThreadState, 'order' | 'byId'>,
   entryId: string | null,
+  before?: string,
 ): boolean {
   const at = entryId ? thread.order.indexOf(entryId) : -1
-  if (at < 0) return false
-  return thread.order.slice(at + 1).every((id) => {
+  const end = before ? thread.order.indexOf(before) : thread.order.length
+  if (at < 0 || end <= at) return false
+  return thread.order.slice(at + 1, end).every((id) => {
     const kind = thread.byId[id]?.kind
     return kind !== 'agent' && kind !== 'thought' && kind !== 'tool' && kind !== 'plan'
   })

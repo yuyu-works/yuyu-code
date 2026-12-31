@@ -11,7 +11,7 @@ struct NeedDrawer: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The request shown, by id; the one at `place` once it has gone.
   @State private var shownId: String?
-  /// The request the user last turned to.
+  /// The request the user last turned to, by its `answersId`.
   @State private var chosenId: String?
   /// Where the request shown was, so the one after it takes its place once it is answered.
   @State private var place = 0
@@ -23,6 +23,7 @@ struct NeedDrawer: View {
     let items = store.items(in: app)
     let index = items.firstIndex { $0.id == shownId } ?? min(place, max(items.count - 1, 0))
     let item = items.indices.contains(index) ? items[index] : nil
+    let answersId = item.map { $0.answersId(store.view($0)) }
     VStack(spacing: 0) {
       DrawerBar(title: items.count > 1 ? Text("\(index + 1) of \(items.count)") : Text("Needs you")) {
         if items.count > 1 {
@@ -50,8 +51,8 @@ struct NeedDrawer: View {
       .padding(.horizontal, 20)
       .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: item?.id)
       .holdsAnswers(
-        item?.id, chosen: chosenId,
-        answeredHere: { store.asks.answeredHere(itemId: $0, now: item.map { [$0.id] } ?? []) }
+        answersId, chosen: chosenId,
+        answeredHere: { store.asks.answeredHere(itemId: $0, now: answersId.map { [$0] } ?? []) }
       ) {
         item.map { InboxCopy.blockingTitle(for: $0, asks: store.asks, view: store.view($0)) }
       }
@@ -101,7 +102,7 @@ struct NeedDrawer: View {
   /// What agents posted to look at and what runs now, on the page that lists them.
   @ViewBuilder private var foot: some View {
     let posted = app.agentInbox.openMessages().count
-    let running = RunningNowItem.items(in: app).count { $0.group == .running }
+    let running = RunningNowItem.items(in: app).count { $0.group == .running && !$0.host.isCutOff }
     let teamWaiting = app.teams.waiting.count
     if posted > 0 || running > 0 || teamWaiting > 0 {
       Button {
@@ -137,7 +138,7 @@ struct NeedDrawer: View {
     let next = (index + delta + items.count) % items.count
     forward = delta > 0
     shownId = items[next].id
-    chosenId = shownId
+    chosenId = items[next].answersId(app.requests.view(items[next]))
     place = next
   }
 

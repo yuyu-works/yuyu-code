@@ -16,8 +16,13 @@ import {
   type ModelChoiceProvider,
 } from '@shared/model-choice-label'
 import {
+  FULL_ACCESS_RANK,
+  isRankedHarness,
   isWorkflowPermissionMode,
+  resolveWorkflowStepPermission,
   WORKFLOW_PERMISSION_MODES,
+  workflowPermissionRank,
+  type ModeRank,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import {
@@ -65,7 +70,7 @@ import type { Caller } from '../artifacts/tools'
 import type { RoutineCreateTurn } from '../sessions/work-origins'
 import { pickedValues, type StartPick } from '../started-options'
 import { modelOption } from '../workflow/host-agents'
-import { routineName } from './manager'
+import { routineName, type RoutinesManager } from './manager'
 
 export const LIST_ROUTINES = 'list_routines'
 export const CREATE_ROUTINE = 'create_routine'
@@ -361,10 +366,21 @@ export interface RoutineToolsDeps {
     by: RoutineHold | null,
     assertAllowed?: () => void,
   ): Promise<RoutineView>
-  update(routineId: string, changes: RoutineChanges, by: RoutineHold | null): Promise<RoutineView>
-  delete(routineId: string): Promise<void>
+  update(
+    routineId: string,
+    changes: RoutineChanges,
+    by: RoutineHold | null,
+    expected: RoutineView,
+  ): Promise<RoutineView>
+  sessionsForDelete?(routineId: string): Promise<string[]>
+  delete(routineId: string, expected: RoutineView, sessions: string[]): Promise<void>
   /** `sessionId` is the session whose agent asks for the run. */
-  runNow(routineId: string, by: RoutineHold | null, sessionId: string): Promise<RoutineRun>
+  runNow(
+    routineId: string,
+    by: RoutineHold | null,
+    sessionId: string,
+    expected: RoutineView,
+  ): Promise<RoutineRun>
   /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
   holdOf?(sessionId: string): RoutineHold | null
   /** The agents of this host. */
@@ -412,11 +428,16 @@ export interface RoutineToolsDeps {
   settle(sessionId: string, entryId: string, outcome: RoutineChangeOutcome): void
   /**
    * Whether `sessionId` may create, update, or run a Routine directly without a confirmation card
-   * (interactive / owner-direct session when Strict permissions is off). Never applies to delete.
+   * (interactive / owner-direct session when Strict permissions is off) when the operation stays
+   * within the session's own privilege boundary. Never applies to delete.
    */
   directApply?(sessionId: string): boolean
   /** The same live owner turn must still hold Full access after preparing a one-time Bot run. */
   routineCreateTurn?(sessionId: string): RoutineCreateTurn | undefined
+  /**
+   * Effective rank of the calling session. Missing ranks are treated as read only.
+   */
+  sessionRank?(sessionId: string): ModeRank | null
   /**
    * Kettu's shared gate for the session (`gateFor`): `allow` applies create, update and run
    * directly; `default` keeps `directApply`. Deleting asks whatever it says.
@@ -425,6 +446,28 @@ export interface RoutineToolsDeps {
   /** Records an inline receipt entry for a Routine action applied directly without a card. */
   recordApplied?(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null
   now?(): number
+}
+
+/** Keep the original view on the host, including when a paired device answers the card. */
+export function routineActions(
+  manager: () => RoutinesManager,
+  started: (runId: string, sessionId: string) => void,
+): Pick<
+  RoutineToolsDeps,
+  'list' | 'create' | 'update' | 'sessionsForDelete' | 'delete' | 'runNow'
+> {
+  return {
+    list: () => manager().list(),
+    create: (...args) => manager().create(...args),
+    update: (id, changes, by, expected) => manager().update(id, changes, by, undefined, expected),
+    sessionsForDelete: (id) => manager().sessionsForDelete(id),
+    delete: (...args) => manager().delete(...args),
+    runNow: async (id, by, sessionId, expected) => {
+      const run = await manager().runNow(id, by, expected)
+      started(run.id, sessionId)
+      return run
+    },
+  }
 }
 
 /** A card a call opened, which the agent's next call with the same arguments picks up. */
@@ -443,12 +486,70 @@ class Refusal extends Error {
   }
 }
 
+/** Effective permission snapshot checked against a caller's boundary before direct apply. */
+interface RoutinePrivilegeTarget {
+  scope: PermissionScope
+  botFullAccess: boolean
+  permissionMode: WorkflowPermissionMode | null
+  readRoots: readonly string[]
+  allowSubsessions: boolean
+  projectPath: string | null
+  botId: string | null
+}
+
 /** What applying an approved card does, and the words of its result. */
 interface Plan {
   ask: RoutineAsk
+  targets?: readonly RoutinePrivilegeTarget[]
   apply(
     assertAllowed?: () => void,
   ): Promise<{ routineId: string; text: string; data: Record<string, unknown> }>
+}
+
+function scopeRank(level: PermissionScope['level']): ModeRank {
+  if (level === 'commands') return 3
+  if (level === 'edit') return 2
+  return 1
+}
+
+// As in configureScopedOrTieredPermission, only an unresolved ranked preset falls back to scope.
+function replacesRunScope(agentId: AgentId, level: WorkflowPermissionMode | null): boolean {
+  if (!level) return false
+  if (!isRankedHarness(harnessOf(agentId))) return true
+  const resolved = resolveWorkflowStepPermission({
+    policy: { source: 'explicit', level },
+    targetAgentId: agentId,
+  })
+  return resolved.mode !== null
+}
+
+function sameProjectPath(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return a === b
+  const normalize = (value: string) => {
+    const trimmed = value.replace(process.platform === 'win32' ? /[\\/]+$/ : /\/+$/, '') || value
+    return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
+  }
+  return normalize(a) === normalize(b)
+}
+
+function privilegeTargetOf(routine: {
+  scope: PermissionScope
+  botFullAccess?: boolean
+  permissionMode?: WorkflowPermissionMode | null
+  readRoots?: readonly string[]
+  allowSubsessions?: boolean
+  projectPath: string | null
+  botId?: string | null
+}): RoutinePrivilegeTarget {
+  return {
+    scope: routine.scope,
+    botFullAccess: routine.botFullAccess === true,
+    permissionMode: routine.botId ? null : (routine.permissionMode ?? null),
+    readRoots: routine.readRoots ?? [],
+    allowSubsessions: routine.allowSubsessions === true,
+    projectPath: routine.projectPath,
+    botId: routine.botId ?? null,
+  }
 }
 
 const ACTION_WORDS: Record<
@@ -734,6 +835,7 @@ export class RoutineTools {
       const key = `${name}:${stable(input ?? {})}`
       const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
       if (waiting) return await this.follow(caller.sessionId, waiting, deadline)
+      const initialRank = this.deps.sessionRank?.(caller.sessionId) ?? 1
       const direct = heldSinceCall(() => this.appliesDirectly(caller.sessionId))
       const ownerTurn =
         name === CREATE_ROUTINE && !caller.external
@@ -775,7 +877,11 @@ export class RoutineTools {
               throw new Refusal('Routine creation is no longer authorized. Nothing was saved.')
           })
         }
-      } else if (action !== 'delete' && direct()) {
+      } else if (
+        action !== 'delete' &&
+        direct() &&
+        !this.requiresConfirmation(caller, plan, initialRank)
+      ) {
         return await this.applyDirectly(caller.sessionId, plan)
       }
       return await this.open(caller.sessionId, key, plan)
@@ -789,6 +895,50 @@ export class RoutineTools {
   private appliesDirectly(sessionId: string): boolean {
     const gate = this.deps.gate?.(sessionId, 'routine.change') ?? 'default'
     return gate === 'allow' || (gate === 'default' && this.deps.directApply?.(sessionId) === true)
+  }
+
+  /**
+   * Whether `plan` exceeds the calling session's own privilege boundary and must open a
+   * confirmation card instead of applying directly. Full-access callers (rank 4) pass; callers
+   * below Full access (or unranked/unknown callers, failing closed to rank 1) require confirmation
+   * whenever a Routine's permissionMode or scope exceeds their rank, uses readRoots or
+   * allowSubsessions, or targets another project or Bot.
+   */
+  private requiresConfirmation(caller: Caller, plan: Plan, initialRank: ModeRank): boolean {
+    const targets = plan.targets
+    if (!targets || targets.length === 0) return false
+    const callerRank = Math.min(initialRank, this.deps.sessionRank?.(caller.sessionId) ?? 1)
+    if (callerRank >= FULL_ACCESS_RANK) return false
+    const callerProject = caller.external
+      ? caller.project || null
+      : this.deps.sessionProject(caller.sessionId)
+    const callerBotId = this.deps.sessionBot?.(caller.sessionId) ?? null
+    for (const target of targets) {
+      if (target.botId && target.botFullAccess) return true
+      if (
+        target.permissionMode !== null &&
+        workflowPermissionRank(target.permissionMode) > callerRank
+      ) {
+        return true
+      }
+      const ownRun =
+        plan.ask.action === 'run' &&
+        !caller.external &&
+        !caller.subagent &&
+        target.botId === callerBotId
+      if (
+        scopeRank(target.scope.level) > callerRank &&
+        !(ownRun && replacesRunScope(plan.ask.routine.agentId, target.permissionMode))
+      ) {
+        return true
+      }
+      // A Bot run always drops extra folders from an earlier standalone assignment.
+      if (target.readRoots.length > 0 && !(ownRun && target.botId)) return true
+      if (target.allowSubsessions) return true
+      if (!sameProjectPath(target.projectPath, callerProject)) return true
+      if (target.botId !== null && target.botId !== callerBotId) return true
+    }
+    return false
   }
 
   private async botsById(): Promise<Map<string, RoutineBotInfo>> {
@@ -1325,6 +1475,7 @@ export class RoutineTools {
         sessions: null,
         ...(by ? { hold: by } : {}),
       },
+      targets: [privilegeTargetOf(draft)],
       apply: async (assertAllowed) => {
         const view = await this.deps.create(draft, by, assertAllowed)
         const next =
@@ -1533,20 +1684,30 @@ export class RoutineTools {
           : unassigningBot
             ? undefined
             : view.permissionMode
-    const after = this.cardOf(
-      {
-        ...view,
-        ...changes,
-        permissionMode: afterPermissionMode,
-        name:
-          changes.name !== undefined
-            ? routineName(changes.name, changes.prompt ?? view.prompt)
-            : view.name,
-        trigger: changes.trigger ?? view.trigger,
-        enabled,
-      },
-      bots,
-    )
+    const afterRoutine = {
+      ...view,
+      ...changes,
+      permissionMode: afterPermissionMode,
+      name:
+        changes.name !== undefined
+          ? routineName(changes.name, changes.prompt ?? view.prompt)
+          : view.name,
+      trigger: changes.trigger ?? view.trigger,
+      enabled,
+    }
+    const after = this.cardOf(afterRoutine, bots)
+    // A display name never enters the run prompt, and disabling grants no new access.
+    const callerBotId = this.deps.sessionBot?.(caller.sessionId) ?? null
+    const keys = Object.keys(changes)
+    const onlyRename = keys.length === 1 && changes.name !== undefined
+    const ownerEdit =
+      !caller.external &&
+      (view.botId ?? null) === callerBotId &&
+      ((onlyRename && callerBotId !== null && view.projectPath === null) ||
+        (!caller.subagent &&
+          by === null &&
+          keys.every((key) => key === 'name' || (key === 'enabled' && enabled === false)) &&
+          sameProjectPath(view.projectPath, this.deps.sessionProject(caller.sessionId))))
     return {
       ask: {
         action: 'update',
@@ -1556,9 +1717,10 @@ export class RoutineTools {
         sessions: null,
         ...heldAsk(view, by),
       },
+      targets: ownerEdit ? [] : [privilegeTargetOf(view), privilegeTargetOf(afterRoutine)],
       apply: async () => {
-        const next = await this.deps.update(view.id, changes, by)
-        const changed = Object.keys(changes)
+        const next = await this.deps.update(view.id, changes, by, view)
+        const changed = keys
           .filter((key) => key !== 'botFullAccess')
           .map((key) => (key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key))
         const when =
@@ -1593,6 +1755,7 @@ export class RoutineTools {
     const by = this.holdOf(caller)
     const o = fields(input, ['routine'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
+    const sessions = (await this.deps.sessionsForDelete?.(view.id)) ?? []
     return {
       ask: {
         action: 'delete',
@@ -1603,7 +1766,7 @@ export class RoutineTools {
         ...(by ? { hold: by } : {}),
       },
       apply: async () => {
-        await this.deps.delete(view.id)
+        await this.deps.delete(view.id, view, sessions)
         return {
           routineId: view.id,
           text:
@@ -1634,8 +1797,9 @@ export class RoutineTools {
         sessions: null,
         ...heldAsk(view, by),
       },
+      targets: [privilegeTargetOf(view)],
       apply: async () => {
-        const run = await this.deps.runNow(view.id, by, caller.sessionId)
+        const run = await this.deps.runNow(view.id, by, caller.sessionId, view)
         const queued =
           run.status === 'queued'
             ? ` It waits for a free slot, since at most ${WORKING_RUNS} runs work at once.`

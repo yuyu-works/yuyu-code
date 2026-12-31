@@ -106,7 +106,7 @@ struct VoiceRecordingBar: View {
               .accessibilityHidden(true)
             Text("Polishing…", tableName: "Yuyu")
               .font(Typography.scaled(12, .medium, relativeTo: .caption))
-              .foregroundStyle(Palette.control)
+              .foregroundStyle(Palette.ink3)
           } else if let note = controller.statusNote {
             Text(verbatim: "·")
               .foregroundStyle(Palette.ink3)
@@ -170,7 +170,7 @@ struct VoiceRecordingBar: View {
           if isFinalizing || isPreparing {
             ProgressView()
               .controlSize(.small)
-              .loadingInk(Palette.control)
+              .loadingInk(Palette.ink3)
           } else {
             VoiceWaveformView(levels: controller.levels, tint: nearLimit ? Palette.dangerStrong : Palette.control)
               .minimumScaleFactor(0.6)
@@ -390,9 +390,9 @@ private struct VoiceInputModifier: ViewModifier {
         set: { if !$0 { controller.dismissAppleServerConsent() } }
       ),
       presenting: controller.pendingAppleServerConsent
-    ) { locale in
+    ) { request in
       Button {
-        controller.confirmAppleServerConsentAndStart(for: locale)
+        controller.confirmAppleServerConsentAndStart(for: request)
       } label: {
         Text("Allow for this language", tableName: "Yuyu")
       }
@@ -401,15 +401,15 @@ private struct VoiceInputModifier: ViewModifier {
       } label: {
         Text("Cancel")
       }
-    } message: { locale in
-      let langName = ShownLanguage.localizedLanguageName(for: locale.identifier)
+    } message: { request in
+      let langName = ShownLanguage.localizedLanguageName(for: request.locale.identifier)
       Text(
         "On-device recognition isn’t available for \(langName) on this device. Allowing this sends audio to Apple’s servers for recognition and remembers your choice for this language.",
         tableName: "Yuyu"
       )
     }
     .onChange(of: controller.phase.isActive ? coverage : VoiceInputCoverage(), initial: true) { _, next in
-      next.cancelIfCovered(controller.cancel)
+      next.cancelIfCovered(controller.leavePage)
     }
     .onAppear {
       controller.account = app.account
@@ -523,7 +523,7 @@ struct RemoteDesktopVoicePanel: View {
         }
 
         Button(action: onStopToPreview) {
-          pill(Text("Done", tableName: "Yuyu"), icon: .check, fill: Palette.switchOn)
+          pill(Text("Done", tableName: "Yuyu"), icon: .check, prominent: true)
         }
         .buttonStyle(RemoteDesktopPressStyle())
         .disabled(controller.phase == .finalizing || controller.phase == .preparing)
@@ -573,11 +573,12 @@ struct RemoteDesktopVoicePanel: View {
           .accessibilityLabel(Text("Record again", tableName: "Yuyu"))
 
         let canSend = !previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let fill = canSend ? Palette.switchOn : .white.opacity(0.18)
         Button(action: onConfirmSend) {
           ViewThatFits(in: .horizontal) {
-            pill(Text("Send to computer", tableName: "Yuyu"), icon: .send, fill: fill)
-            pill(Text("Send"), icon: .send, fill: fill)
+            pill(
+              Text("Send to computer", tableName: "Yuyu"), icon: .send, prominent: canSend,
+              fallback: .white.opacity(0.18))
+            pill(Text("Send"), icon: .send, prominent: canSend, fallback: .white.opacity(0.18))
           }
         }
         .buttonStyle(RemoteDesktopPressStyle())
@@ -617,7 +618,7 @@ struct RemoteDesktopVoicePanel: View {
       HStack(spacing: 8) {
         if issue.canFallbackToSystem {
           Button(action: onFallbackToSystem) {
-            pill(Text("Use system recognition", tableName: "Yuyu"), fill: Palette.switchOn)
+            pill(Text("Use system recognition", tableName: "Yuyu"), prominent: true)
           }
           .buttonStyle(RemoteDesktopPressStyle())
         }
@@ -635,7 +636,9 @@ struct RemoteDesktopVoicePanel: View {
     }
   }
 
-  private func pill(_ name: Text, icon: ImageResource? = nil, fill: Color = .white.opacity(0.14)) -> some View {
+  private func pill(
+    _ name: Text, icon: ImageResource? = nil, prominent: Bool = false, fallback: Color = .white.opacity(0.14)
+  ) -> some View {
     HStack(spacing: 5) {
       if let icon {
         Image(icon: icon)
@@ -646,11 +649,11 @@ struct RemoteDesktopVoicePanel: View {
         .lineLimit(1)
         .minimumScaleFactor(0.75)
     }
-    .foregroundStyle(.white)
+    .foregroundStyle(prominent ? Palette.onFill : .white)
     .padding(.horizontal, 14)
     .frame(minWidth: 64)
     .frame(height: RemoteDesktopLayout.touch)
-    .background(fill, in: Capsule())
+    .background(prominent ? Palette.control : fallback, in: Capsule())
     .contentShape(Capsule())
   }
 

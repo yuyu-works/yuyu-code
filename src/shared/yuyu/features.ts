@@ -11,8 +11,14 @@ export function canShare(sharing: YuyuSharing | null | undefined): boolean {
   return sharing?.account != null && sharing.offered === true
 }
 
+/** Privacy screen settings, the Remote Desktop button and paired edits to both privacy fields. */
+export const PRIVACY_SCREEN: boolean = true
+
 /** Show browser pairing and the hosted web client in desktop onboarding once it is live. */
 export const HOSTED_WEB_APP: boolean = false
+
+/** Subscription dates and account actions in desktop Plan limits and agent details. */
+export const SUBSCRIPTION_ACCOUNTS: boolean = true
 
 /** Workspace sync across all backends, including private relays and plugins. */
 export const CLOUD_SYNC: boolean = true
@@ -38,6 +44,11 @@ export const LISTING_TEXT: boolean = false
 
 /** Marketplace features whose backend endpoints are not live yet; kept hidden until server support lands. */
 export const MARKETPLACE_FEATURED: boolean = false
+export const MARKETPLACE_PEOPLE: boolean = false
+/** Downloaded or locally authored HTML cards, separate from built-in reply formats. */
+export const MARKETPLACE_CARDS: boolean = false
+/** Bots backed by an account at an external service. */
+export const EXTERNAL_BOTS: boolean = false
 export const MARKETPLACE_SHARE_LINK: boolean = false
 export const MARKETPLACE_REPORT: boolean = false
 export const MARKETPLACE_GITHUB_PUBLISH: boolean = false

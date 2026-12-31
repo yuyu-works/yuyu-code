@@ -25,8 +25,10 @@ import { useFileDragStore } from '@renderer/features/files/file-drag'
 import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
+import { ThemeReplaceHost } from '@renderer/features/settings/theme-replace-dialog'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { useTimeAsk } from '@renderer/features/reminders/model'
+import { useCoverGuard } from '@renderer/lib/covered'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
@@ -63,7 +65,7 @@ import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-m
 import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
-import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
+import { useProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { approvals, useStrayApprovals } from '@renderer/stores/pair-approvals'
@@ -119,6 +121,7 @@ import { useSshSignInStore } from '@renderer/stores/ssh-sign-in'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
+import { useGitMenuSync } from '@renderer/features/git/git-menu'
 import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
 import { ZoomHint } from './zoom-hint'
@@ -236,9 +239,9 @@ const RemoveWorktreeDialog = lazyPart(() =>
     default: m.RemoveWorktreeDialog,
   })),
 )
-const WorktreeSettingsDialog = lazyPart(() =>
-  import('@renderer/features/worktrees/worktree-settings-dialog').then((m) => ({
-    default: m.WorktreeSettingsDialog,
+const ProjectSettingsDialog = lazyPart(() =>
+  import('@renderer/features/project-settings/project-settings-dialog').then((m) => ({
+    default: m.ProjectSettingsDialog,
   })),
 )
 const TopologyOverlay = lazyPart(() =>
@@ -332,6 +335,8 @@ function AddApprovalHost() {
 
 export function App() {
   const settingsOpen = useViewStore((s) => s.settings.open)
+  const workbench = useRef<HTMLDivElement>(null)
+  useCoverGuard(workbench, settingsOpen)
   const launchCoverShown = useLaunchCoverShown()
   // A browser shows another computer's host, whose own app ran its onboarding.
   const onboarding = useSettingsStore((s) => !isWeb && s.loaded && !s.settings.onboarding.done)
@@ -386,7 +391,7 @@ export function App() {
     useCloseAllTerminalsQuestion((s) => s.question !== null),
   )
   const removeWorktreeMounted = useMountedOnce(useWorktreeRemoval((s) => s.question !== null))
-  const worktreeSettingsMounted = useMountedOnce(useWorktreeSettings((s) => s.shown !== null))
+  const projectSettingsMounted = useMountedOnce(useProjectSettings((s) => s.shown !== null))
   const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
   const topologyMounted = useMountedOnce(useTopologyStore((s) => s.open))
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
@@ -462,6 +467,7 @@ export function App() {
   }, [])
   useKeyboardShortcuts()
   useAppCommands()
+  useGitMenuSync()
   useAttentionNotices()
   useMarketInboxMonitor()
   useActionLog()
@@ -481,7 +487,9 @@ export function App() {
           <div className="relative min-h-0 flex-1">
             {/* The workbench stays in view under Settings, which opens over it. */}
             <div
-              inert={settingsOpen}
+              ref={workbench}
+              data-covered={settingsOpen ? '' : undefined}
+              data-protected-suppressed={settingsOpen ? '' : undefined}
               data-arriving={arriving ? '' : undefined}
               // The main area is the last to settle.
               onAnimationEnd={(event) => {
@@ -635,9 +643,9 @@ export function App() {
             <RemoveWorktreeDialog />
           </PartBoundary>
         )}
-        {worktreeSettingsMounted && (
+        {projectSettingsMounted && (
           <PartBoundary>
-            <WorktreeSettingsDialog />
+            <ProjectSettingsDialog />
           </PartBoundary>
         )}
         {reportDialogMounted && (
@@ -702,6 +710,7 @@ export function App() {
           </PartBoundary>
         )}
         <LinkConfirmHost />
+        <ThemeReplaceHost />
         <UnsavedGuardHost />
         {boardDragMounted && (
           <PartBoundary>

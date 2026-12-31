@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -824,14 +825,23 @@ class RelayColdStartAndReconnectFixTest {
                     maxBackoffMs = 80L,
                 ),
             )
+            val subscribed = CompletableDeferred<Unit>()
+            val sawOnline = CompletableDeferred<Unit>()
             val collector = launch(Dispatchers.Default) {
-                channelA.messages.collect { if (it is ChannelMessage.State) seenStates.add(it.state) }
+                channelA.messages
+                    .onStart { subscribed.complete(Unit) }
+                    .collect {
+                        if (it is ChannelMessage.State) {
+                            seenStates.add(it.state)
+                            if (it.state is ConnectionState.Online) sawOnline.complete(Unit)
+                        }
+                    }
             }
             try {
+                withTimeout(5_000L) { subscribed.await() }
                 channelA.start()
-                withTimeout(5_000L) {
-                    while (seenStates.none { it is ConnectionState.Online }) delay(10L)
-                }
+                withTimeout(5_000L) { channelA.connectionState.first { it is ConnectionState.Online } }
+                withTimeout(5_000L) { sawOnline.await() }
                 assertTrue(seenStates.any { it is ConnectionState.Reconnecting }, "Expected Reconnecting grace state, got $seenStates")
                 assertFalse(seenStates.any { it is ConnectionState.Failed }, "Transient initial failure within grace must not flash Failed: $seenStates")
             } finally {
@@ -1030,10 +1040,14 @@ class RelayColdStartAndReconnectFixTest {
                 maxBackoffMs = 200L,
             ),
         )
+        val subscribed = CompletableDeferred<Unit>()
         val collector = launch(Dispatchers.Default) {
-            channel.messages.collect { if (it is ChannelMessage.State) seenStates.add(it.state) }
+            channel.messages
+                .onStart { subscribed.complete(Unit) }
+                .collect { if (it is ChannelMessage.State) seenStates.add(it.state) }
         }
         try {
+            withTimeout(5_000L) { subscribed.await() }
             channel.start()
             withTimeout(5_000L) { channel.connectionState.first { it is ConnectionState.Failed } }
 

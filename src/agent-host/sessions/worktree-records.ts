@@ -1,6 +1,6 @@
 // Folders and worktrees a session works in, and whether a frozen prompt still fits them.
 
-import { stat } from 'node:fs/promises'
+import path from 'node:path'
 import {
   MAX_STEP_ALLOWED_PATHS,
   STEP_ALLOWED_PATH_CHARS,
@@ -8,17 +8,76 @@ import {
 } from '@shared/workflow'
 import type { Platform } from '@shared/platform'
 import { isLegacyBotWorkRoleContext } from '../bots/delivery'
+import { fetchRepositoriesOnce } from '../bots/delivery-fetch'
 import { invalidParams } from '../errors'
-import { isInside, pathKey } from '../paths'
+import { isAbsolutePath, isDirectory, isInside, mappedDrivePath, pathKey } from '../paths'
 import type { PromptPrefixPayload, SessionRecord, WorktreeRecord } from '../storage'
+import type { SessionManagerDeps } from './deps'
 
-/** The first line of the first text, cut to 60 characters: the title until the agent sends one. */
 /**
  * The folder a session works in: its worktree's when it has one, else its project's. A worktree
  * that was removed or did not read is never swapped for the project's folder.
  */
 export function workDir(record: Pick<SessionRecord, 'projectPath' | 'worktree'>): string {
   return record.worktree ? (record.worktree.cwd ?? record.worktree.path) : record.projectPath
+}
+
+/** One batch of historical ownership queries, including removed worktrees. */
+export function worktreeProjectLookup(
+  records: Iterable<Pick<SessionRecord, 'projectPath' | 'worktree'>>,
+  platform: Platform,
+): (folder: string) => string | null {
+  type Owner = { projectPath: string; order: number }
+  // The first exact match need not be the first record that also owns the children.
+  const exact = new Map<string, Owner>()
+  const trees = new Map<string, Owner>()
+  let order = 0
+  for (const { projectPath, worktree } of records) {
+    if (!worktree || worktree.path === '') continue
+    const owner = { projectPath, order: order++ }
+    const add = (folder: string, children: boolean): void => {
+      const key = pathKey(folder, platform)
+      if (!exact.has(key)) exact.set(key, owner)
+      if (children && !trees.has(key)) trees.set(key, owner)
+    }
+    add(worktree.path, Boolean(worktree.repositories?.length))
+    if (worktree.cwd) add(worktree.cwd, false)
+    for (const repo of worktree.repositories ?? []) add(repo.path, true)
+  }
+
+  const paths = platform === 'win32' ? path.win32 : path.posix
+  return (folder) => {
+    let first = exact.get(pathKey(folder, platform))
+    // Like isInside, only consider strict ancestors of an absolute, resolved folder.
+    if (trees.size > 0 && isAbsolutePath(folder, platform)) {
+      let key = pathKey(paths.resolve(folder), platform)
+      while (first?.order !== 0) {
+        const parent = paths.dirname(key)
+        if (parent === key) break
+        const owner = trees.get(parent)
+        if (owner && (!first || owner.order < first.order)) first = owner
+        key = parent
+      }
+    }
+    return first?.projectPath ?? null
+  }
+}
+
+type DriveHost = Pick<SessionManagerDeps, 'platform' | 'projects'>
+
+/** Keep the spelling of this session even if the same share is later opened on another drive. */
+export function sessionDrive(
+  { platform, projects }: DriveHost,
+  projectPath: string,
+  requested: string | null | undefined,
+  parent?: SessionRecord,
+): Pick<SessionRecord, 'launchCwd'> {
+  if (platform !== 'win32' || !projectPath.startsWith('\\\\')) return {}
+  const drivePath =
+    mappedDrivePath(requested, projectPath, platform) ??
+    (parent?.projectPath === projectPath ? parent.launchCwd : undefined) ??
+    projects.findPrimary(projectPath)?.mappedPath
+  return drivePath ? { launchCwd: drivePath } : {}
 }
 
 export function validateStepAllowedPaths(
@@ -153,11 +212,7 @@ export function isFrozenPromptPrefixCompatible(
 
 export async function isFolder(value: string): Promise<boolean> {
   if (value === '') return false
-  try {
-    return (await stat(value)).isDirectory()
-  } catch {
-    return false
-  }
+  return isDirectory(value)
 }
 
 /** The repositories sessions had worktrees of, for housekeeping in them. */
@@ -170,4 +225,37 @@ export function worktreeRepositories(records: Iterable<SessionRecord>): string[]
     if (several.length === 0) repositories.add(projectPath)
   }
   return [...repositories]
+}
+
+/**
+ * Source repository roots used by a session's readable Kettu-managed worktree, or null when the
+ * session has no readable worktree record.
+ */
+export function sessionWorktreeRepositories(
+  record: Pick<SessionRecord, 'projectPath' | 'worktree' | 'externalWorktree'> | undefined,
+): string[] | null {
+  const worktree = record?.worktree
+  if (!worktree || worktree.path === '' || record.externalWorktree || worktree.externalWorktree) {
+    return null
+  }
+  const several = worktree.repositories
+  if (several && several.length > 0) return several.map((entry) => entry.repo)
+  return [record.projectPath]
+}
+
+/** Fetches each repository of a session's worktree, falling back to `record.projectPath`. */
+export async function fetchSessionWorktreeRepositories(
+  git: { fetch(projectPath: string): Promise<unknown> } | null | undefined,
+  record: Pick<SessionRecord, 'projectPath' | 'worktree' | 'externalWorktree'>,
+  platform: Platform,
+  log?: (level: 'info' | 'warn', message: string) => void,
+): Promise<void> {
+  if (!git) return
+  await fetchRepositoriesOnce({
+    projectPath: record.projectPath,
+    worktreeRepositories: sessionWorktreeRepositories(record),
+    platform,
+    fetch: (repoPath) => git.fetch(repoPath),
+    log,
+  })
 }

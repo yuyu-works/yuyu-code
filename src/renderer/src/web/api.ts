@@ -133,66 +133,9 @@ import { REFUSED_HOSTS, refused as unsupported } from './refused-hosts'
 import { webReports } from './report'
 import { pickThemeFile, webThemes, type AdminCall } from './themes'
 import { createWebUpdateController } from './update-restart'
+import { rasterBlobToPng } from './raster-png'
 
 const never = (): (() => void) => () => {}
-
-/** Renders a decoded browser image source to a PNG blob for async clipboard writes. */
-async function drawRasterToPng(
-  source: CanvasImageSource,
-  width: number,
-  height: number,
-): Promise<Blob> {
-  const w = Math.round(width)
-  const h = Math.round(height)
-  if (w < 1 || h < 1) throw new Error('Could not decode image for clipboard')
-  if (typeof OffscreenCanvas !== 'undefined') {
-    const canvas = new OffscreenCanvas(w, h)
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('Could not create canvas context for clipboard image')
-    context.drawImage(source, 0, 0, w, h)
-    return await canvas.convertToBlob({ type: 'image/png' })
-  }
-  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
-    const canvas = document.createElement('canvas')
-    canvas.width = w
-    canvas.height = h
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('Could not create canvas context for clipboard image')
-    context.drawImage(source, 0, 0, w, h)
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((encoded) => {
-        if (encoded) resolve(encoded)
-        else reject(new Error('Could not encode image as PNG'))
-      }, 'image/png')
-    })
-  }
-  throw new Error('Could not convert image to PNG in this browser')
-}
-
-/** Converts a non-PNG raster image blob into `image/png` so `navigator.clipboard.write` accepts it. */
-async function rasterBlobToPng(blob: Blob): Promise<Blob> {
-  if (typeof createImageBitmap === 'function') {
-    const bitmap = await createImageBitmap(blob)
-    try {
-      return await drawRasterToPng(bitmap, bitmap.width, bitmap.height)
-    } finally {
-      bitmap.close?.()
-    }
-  }
-  if (typeof Image !== 'undefined' && typeof URL.createObjectURL === 'function') {
-    const url = URL.createObjectURL(blob)
-    try {
-      const image = new Image()
-      image.crossOrigin = 'anonymous'
-      image.src = url
-      await image.decode()
-      return await drawRasterToPng(image, image.naturalWidth, image.naturalHeight)
-    } finally {
-      URL.revokeObjectURL(url)
-    }
-  }
-  throw new Error('Could not decode image for clipboard in this browser')
-}
 
 type AttentionMessage = Extract<HostToMain, { type: 'host:attention' }>
 
@@ -544,19 +487,24 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       notifications: browserNotifications(),
       settings: () => currentSettings,
       inFront,
+      hostId,
+      clickHost: hostId === null ? (context.push?.host ?? null) : (pool?.relayIdOf(hostId) ?? null),
       open: (command) => open(hostId === null ? command : commandOn(hostId, command)),
       // The host pushes a page out of view what it pushes any device.
       pushed: () => isPushed,
     }
     if (attentionBackgroundTasks(attention) > 0 && !inFront()) {
-      void import('@renderer/lib/i18n').then(({ i18n }) =>
-        notifyAttention(attention, {
-          ...deps,
-          stillRunning: (count, body) => i18n.t('web:notifications.stillRunning', { count, body }),
-        }),
-      )
+      void import('@renderer/lib/i18n')
+        .then(({ i18n }) =>
+          notifyAttention(attention, {
+            ...deps,
+            stillRunning: (count, body) =>
+              i18n.t('web:notifications.stillRunning', { count, body }),
+          }),
+        )
+        .catch(() => {})
     } else {
-      notifyAttention(attention, deps)
+      void notifyAttention(attention, deps)
     }
     if (!isPushed && currentSettings.notifications[attentionSetting(attention)]) {
       const scenario = attentionSoundScenario(attention)
@@ -571,7 +519,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       }
     }
     // In front, a session's turn shows in the page in place of the browser's notification.
-    const notice = inFront() ? attentionNotice(attention) : null
+    const notice = inFront() ? attentionNotice(attention, attention.title, hostId) : null
     if (notice && currentSettings.notifications[attentionSetting(attention)]) {
       for (const listener of notices) listener(notice)
     }
@@ -620,6 +568,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       // A page cannot read its own pixels.
       captureRect: async () => null,
       respondQuit: async () => {},
+      restart: async () => {},
       onConfirmQuit: never,
       onConfirmQuitResolved: never,
       setUnsaved: () => {},
@@ -846,8 +795,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       pair: () => admin('remote.pair'),
       closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
-      answerPairing: (codeId, add, name) =>
-        done(admin('remote.answerPairing', { codeId, add, name })),
+      answerPairing: (codeId, add, name, attempt) =>
+        done(
+          admin('remote.answerPairing', {
+            codeId,
+            add,
+            name,
+            ...(attempt !== undefined ? { attempt } : {}),
+          }),
+        ),
       createShortCode: (link, expiresAt) =>
         HOSTED
           ? createShortPairingCode({ base: accountUrl, link, expiresAt })
@@ -1072,6 +1028,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       agentInstallLocation: () => unsupported('choose a local agent install location'),
       chooseMcpbFile: () => Promise.resolve(null),
       chooseExtensionFile: () => Promise.resolve(null),
+      droppedPath: () => null,
       choosePublishZip: () => Promise.resolve(null),
       choosePath: (kind, current = null) => askPath(kind, current),
       chooseMigrationFolder: (defaultPath = null) => askPath('folder', defaultPath ?? null),
@@ -1371,6 +1328,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       requestPermission: () => unsupported('use the computer'),
       // The app's icon lies on the host, which the page cannot read; the label shows a generic one.
       appIcon: async () => null,
+      pickApp: () => unsupported('use the computer'),
     },
     fileAccess: {
       status: async () => (await admin('computer.status')).fullDiskAccess ?? 'unknown',

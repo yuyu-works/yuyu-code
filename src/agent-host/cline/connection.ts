@@ -34,6 +34,7 @@ import {
 import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
+import { responseTimeout } from '../response-timeout'
 import { toolEntryId, type MapperContext, type MapperOutput } from '../session-updates'
 import { mcpTool, SessionMapper, tokenTotals } from './mapper'
 import { configOptions, currentModel, settingsChange, type Choices } from './options'
@@ -384,20 +385,18 @@ export class ClineConnection implements AgentConnection {
   // The agent.
 
   async initialize(): Promise<AgentInit> {
-    let proc: Proc
+    let cancelTimeout: (() => void) | undefined
     let hello: HelloResult
     try {
-      proc = this.start()
+      const proc = this.start()
       this.proc = proc
-      hello = await Promise.race([
-        proc.rpc.request<HelloResult>(METHOD.hello),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () => reject(new Error('The SDK did not load in time')),
-            HELLO_TIMEOUT_MS,
-          ).unref(),
-        ),
-      ])
+      const timeout = Promise.withResolvers<never>()
+      cancelTimeout = responseTimeout(
+        HELLO_TIMEOUT_MS,
+        () => timeout.reject(new Error('The SDK did not load in time')),
+        { unref: true },
+      )
+      hello = await Promise.race([proc.rpc.request<HelloResult>(METHOD.hello), timeout.promise])
     } catch (error) {
       const failed = this.proc
       this.proc = null
@@ -408,6 +407,8 @@ export class ClineConnection implements AgentConnection {
           ? 'its process ended before it answered'
           : ((error as Error)?.message ?? String(error)),
       )
+    } finally {
+      cancelTimeout?.()
     }
     this.providers = hello.providers
     this.reportAccount()

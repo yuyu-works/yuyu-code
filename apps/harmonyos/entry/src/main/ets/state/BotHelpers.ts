@@ -5,6 +5,7 @@ import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import {
   allBotChats,
   approvalDisplayTool,
+  approvalToolTitle,
   asksForAccess,
   botChatForSessionId,
   botDeliveryAwaitsAction,
@@ -31,6 +32,7 @@ import {
   permissionReasons,
   permissionTarget,
   permissionTargetLine,
+  wordedText,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChangeEntry,
@@ -129,7 +131,7 @@ export interface PendingBotAsk {
 
 /** What approves it beside its headline; a request for more access is approved in its session, which lists it. */
 function quickApproval(perm: PermissionRequest): PermissionOption | undefined {
-  if (asksForAccess(perm) ||
+  if (perm.commandInput !== undefined || asksForAccess(perm) ||
     isDestructivePermission(perm) ||
     permissionDiffs(perm).length > 0 ||
     permissionEditContentMissing(perm) ||
@@ -142,7 +144,7 @@ function quickApproval(perm: PermissionRequest): PermissionOption | undefined {
 }
 
 function botMcpApproval(perm: PermissionRequest): PermissionOption | undefined {
-  if (asksForAccess(perm) ||
+  if (perm.commandInput !== undefined || asksForAccess(perm) ||
     isDestructivePermission(perm) ||
     permissionDiffs(perm).length > 0 ||
     permissionEditContentMissing(perm) ||
@@ -160,7 +162,7 @@ interface AskWords {
   command?: string;
 }
 
-/** The title and what is said of it. A command has a place of its own, so a title that repeats it goes. */
+/** Raw title and detail for caching and identity checks (never localized or branded). */
 function askWords(perm: PermissionRequest): AskWords {
   const target = permissionTarget(perm);
   if (approvalDisplayTool(perm) !== undefined) return { headline: permissionTargetLine(target, false, 'raw') };
@@ -178,6 +180,50 @@ function askWords(perm: PermissionRequest): AskWords {
       ? { key: 'joined.detail', params: { title: perm.titleMessage, detail } } : undefined,
     command,
   };
+}
+
+/** Localized display title and detail computed at draw time for a pending permission request. */
+function displayAskWords(perm: PermissionRequest, language: string): AskWords {
+  const zh = language.toLowerCase().startsWith('zh');
+  const target = permissionTarget(perm);
+  if (approvalDisplayTool(perm) !== undefined) return { headline: permissionTargetLine(target, zh) };
+  const command = target.kind === 'command' && !target.missing ? target.text : undefined;
+  const toolTitle = approvalToolTitle(perm, language);
+  const title = perm.title.trim() === command ? '' : (toolTitle ?? perm.title);
+  const notes = permissionNotes(perm, target);
+  const detail = command !== undefined
+    ? (permissionReasons(perm, '')[0] ?? '')
+    : ((!target.missing ? permissionTargetLine(target, zh) : '') || notes.reason || notes.agentWords);
+  if (title.length === 0) return { headline: detail, command };
+  if (detail.length === 0 || detail === title) {
+    return { headline: title, headlineMessage: toolTitle === undefined ? perm.titleMessage : undefined, command };
+  }
+  if (toolTitle !== undefined && detail.startsWith(`${title} · `)) {
+    return { headline: detail, command };
+  }
+  return {
+    headline: `${title}: ${detail}`,
+    headlineMessage: toolTitle === undefined && perm.titleMessage !== undefined
+      ? { key: 'joined.detail', params: { title: perm.titleMessage, detail } } : undefined,
+    command,
+  };
+}
+
+/** Display-only headline for a pending Bot ask, computed on demand in `language`. */
+export function pendingBotAskDisplayHeadline(ask: PendingBotAsk, language: string): string {
+  const perm = ask.permission;
+  if (perm !== undefined) {
+    const zh = language.toLowerCase().startsWith('zh');
+    const words = displayAskWords(perm, language);
+    if (ask.kind === 'bot_work_request') {
+      const headline = words.headline || (words.command !== undefined ? '' : (ask.botWorkRequest?.workSessionTitle ?? ''));
+      return wordedText(words.headlineMessage, headline, language);
+    }
+    const useHostTitle = words.command === undefined && perm.titleMessage !== undefined;
+    const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', zh);
+    return wordedText(useHostTitle ? words.headlineMessage : undefined, headline, language);
+  }
+  return wordedText(ask.headlineMessage, ask.headline, language);
 }
 
 export function extractPendingAsk(

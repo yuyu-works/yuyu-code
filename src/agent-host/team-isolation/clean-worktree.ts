@@ -829,9 +829,12 @@ async function contentDigest(
   status: GitExecResult,
   files: ReturnType<typeof changedFiles>,
   inspection: TeamWorktreeInspection,
+  localHistory: string[],
 ): Promise<string | undefined> {
   if (status.stderr || status.stdout.includes('\uFFFD')) return
-  const digest = createHash('sha256').update(JSON.stringify([inspection, status.stdout]))
+  const digest = createHash('sha256').update(
+    JSON.stringify([inspection, status.stdout, localHistory]),
+  )
   if (files.some(({ state }) => /^[A-Z]/.test(state))) {
     const index = await runGit([
       '-c',
@@ -888,6 +891,19 @@ async function contentDigest(
   return digest.digest('hex')
 }
 
+/** A missing parent may be an offline volume. Confirm absence in the parent itself. */
+export async function missingDirectory(folder: string): Promise<boolean> {
+  const info = await lstat(folder).catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    const parent = path.dirname(folder)
+    if (!(await lstat(parent)).isDirectory()) throw error
+    if ((await readdir(parent)).includes(path.basename(folder))) throw error
+    return null
+  })
+  if (info && !info.isDirectory()) throw new Error('Expected a real worktree directory.')
+  return !info
+}
+
 /** Inspects a preserved isolated worktree for uncommitted files and unpushed commits. */
 export async function inspectIsolatedWorktree(input: {
   runId: string
@@ -896,8 +912,7 @@ export async function inspectIsolatedWorktree(input: {
   baseCommit: string
   expectedConfigSha256?: string
 }): Promise<TeamWorktreeInspection> {
-  const exists = (await stat(input.workspacePath).catch(() => null))?.isDirectory() ?? false
-  if (!exists) {
+  if (await missingDirectory(input.workspacePath)) {
     return {
       runId: input.runId,
       branch: input.branch,
@@ -933,6 +948,32 @@ export async function inspectIsolatedWorktree(input: {
     throw new Error(`Failed to inspect isolated worktree status: ${statusRes.stderr.trim()}`)
   }
   const files = changedFiles(statusRes.stdout)
+  const read = async (...args: string[]) => {
+    const result = await runGit([...safeDirArgs, '-C', canonicalWorkspace, ...args])
+    if (result.code || result.stderr)
+      throw new Error(`Could not inspect worktree with git ${args[0]}`)
+    return result.stdout
+  }
+  // Keep the full file list for the digest. Git can count an ignored folder as a unit
+  // without descending into it again, even when it contains thousands of files.
+  const ignored = files.filter(({ state }) => state === '!!')
+  let ignoredFiles = ignored.length
+  if (ignored.some(({ name }) => name.includes('/'))) {
+    const entries = await read(
+      'ls-files',
+      '-z',
+      '--others',
+      '--ignored',
+      '--exclude-standard',
+      '--directory',
+    )
+    ignoredFiles = entries.split('\0').filter(Boolean).length
+    if (!ignoredFiles) throw new Error('The ignored files changed during inspection')
+  }
+  // Each attempt has its own repository. HEAD alone misses commits left on other branches.
+  // Keep the IDs, including older stash entries, so even same-count replacements invalidate consent.
+  const other = await read('rev-list', '--branches', '--not', '--remotes', 'HEAD', input.baseCommit)
+  const stashes = await read('stash', 'list', '--format=%H')
   const aheadRes = await runGit([
     ...safeDirArgs,
     '-C',
@@ -962,14 +1003,15 @@ export async function inspectIsolatedWorktree(input: {
     baseCommit: input.baseCommit,
     exists: true,
     dirtyFiles: files.filter(({ state }) => state !== '!!').map(({ name }) => name),
+    ignoredFiles,
+    otherCommits: other.split('\n').filter(Boolean).length,
+    stashCount: stashes.split('\n').filter(Boolean).length,
     aheadCommits,
     headCommit: headRes.stdout.trim(),
   }
-  inspection.contentDigest = await contentDigest(
-    canonicalWorkspace,
-    statusRes,
-    files,
-    inspection,
-  ).catch(() => undefined)
+  inspection.contentDigest = await contentDigest(canonicalWorkspace, statusRes, files, inspection, [
+    other,
+    stashes,
+  ]).catch(() => undefined)
   return inspection
 }

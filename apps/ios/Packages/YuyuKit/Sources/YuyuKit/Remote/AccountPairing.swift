@@ -553,6 +553,8 @@ public enum AccountPairingFailure: String, Hashable, Sendable {
   case void
   case storage
   case outOfSpace
+  /// The computer added this device, but this device could not keep it.
+  case notSaved = "not_saved"
 }
 
 /// One pairing with a computer of the account: the relay joins this device to it, the discovery
@@ -595,6 +597,9 @@ public actor AccountPairing {
   /// What the exchange settled, once the code is known.
   public private(set) var transcript: DiscoveryTranscript?
   private var matched = false
+  private var confirming = false
+  private var pendingWelcome: (Welcome, String)?
+  var hasPendingWelcome: Bool { pendingWelcome != nil }
   private var done = false
 
   /// - Parameter group: the computers this one is connected with under one code, its own among them.
@@ -668,8 +673,9 @@ public actor AccountPairing {
   public func match(_ match: Bool) async {
     guard !done else { return }
     guard match else { return fail(.void) }
-    guard let code, !matched, lastClosing == nil, var channel, let transport else { return }
-    matched = true
+    guard let code, !matched, !confirming, lastClosing == nil, var channel, let transport else { return }
+    confirming = true
+    defer { confirming = false }
     do {
       let frames = try channel.seal(.json(Discovery.confirmMessage))
       self.channel = channel
@@ -682,7 +688,13 @@ public actor AccountPairing {
         try send()
       }
       guard !done else { return }
+      guard lastClosing == nil else { return fail(.void) }
+      matched = true
       continuation.yield(.compare(code: code, matched: true))
+      if let (welcome, origin) = pendingWelcome {
+        pendingWelcome = nil
+        added(welcome, via: origin)
+      }
     } catch {
       fail(.unreachable)
     }
@@ -731,7 +743,7 @@ public actor AccountPairing {
         guard case .json(let value)? = try channel.open(try await transport.receive()) else { continue }
         // A computer that ends the request says why first, then closes the connection.
         if value["type"]?.stringValue == "closing" {
-          lastClosing = value["reason"]?.stringValue
+          lastClosing = value["reason"]?.stringValue ?? ""
           continue
         }
         guard let nonce = Discovery.hostNonce(value) else { return fail(.void) }
@@ -768,19 +780,27 @@ public actor AccountPairing {
       self.channel = channel
       guard case .json(let value)? = message else { continue }
       if value["type"]?.stringValue == "closing" {
-        lastClosing = value["reason"]?.stringValue
+        lastClosing = value["reason"]?.stringValue ?? ""
         // Shutdown can race with adding the device. Even "unavailable" can come from
         // opening the agent port after the device was added but before welcome.
         if lastClosing == "rejected" { await review?.resolve(host.publicKey) }
+        if hasPendingWelcome { return fail(.void) }
         continue
       }
-      guard let welcome = Welcome(json: value) else { continue }
-      return added(welcome, via: origin)
+      guard value["type"]?.stringValue == "welcome" else { continue }
+      guard lastClosing == nil, pendingWelcome == nil, let welcome = Welcome(json: value) else {
+        return fail(.void)
+      }
+      // Earlier hosts can welcome before pair-confirm. Keep one candidate in memory and
+      // continue listening for rejection or disconnect while the user compares the code.
+      if matched { return added(welcome, via: origin) }
+      pendingWelcome = (welcome, origin)
     }
   }
 
   private func added(_ welcome: Welcome, via origin: String) {
     guard !done else { return }
+    guard matched, lastClosing == nil else { return fail(.void) }
     let fallbackRelay: HostRelay
     if let own = host.relayEndpoints.first(where: { !$0.sendsToken && $0.origin == origin })
       ?? (host.isOwnRelayOnly ? host.relayEndpoints.first : nil)
@@ -811,7 +831,7 @@ public actor AccountPairing {
       // A reviewed pairing is committed only by ComputerReview.accept.
       if review == nil { try store?.save(known) }
     } catch {
-      return fail(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .storage)
+      return fail(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .notSaved)
     }
     done = true
     transport?.close()

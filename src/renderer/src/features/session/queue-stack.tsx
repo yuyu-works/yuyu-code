@@ -48,6 +48,8 @@ import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { fullTime, sentTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { displayExplicitToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
 import { uiScale, useUiScale } from '@renderer/lib/ui-scale'
@@ -118,6 +120,20 @@ function decisionEventText(event: FromYuyuEvent | undefined, t: Translate): stri
   if (event.kind === 'work_stall') {
     return t('kettuEvent.workStall', { count: event.minutes })
   }
+  if (event.kind === 'work_asks') {
+    if (event.ask === 'plan') return t('kettuEvent.workAsks.plan')
+    const label =
+      event.ask === 'permission' && event.label
+        ? displayExplicitToolTitle(event.label, currentLocale())
+        : event.label
+    return label
+      ? t(`kettuEvent.workAsks.${event.ask}`, { label })
+      : t(`kettuEvent.workAsks.${event.ask}Bare`)
+  }
+  if (event.kind === 'file_access_allowed') {
+    return t('kettuEvent.fileAccessAllowed', { label: event.label })
+  }
+  if (event.kind === 'file_access_reopened') return t('kettuEvent.fileAccessReopened')
   if (event.kind === 'inbox_answer') {
     if (event.label) {
       return event.note
@@ -445,7 +461,19 @@ export function QueueStack({
         if (overflow > 0) onError(t('attachments.limit', { ns: 'composer' }))
       }),
     )
-  const remove = (item: QueuedPrompt) => act(removeQueuedWithUndo(sessionId, item, hostId))
+  const remove = (item: QueuedPrompt) => {
+    if (item.commentBatch) {
+      act(
+        settleQueuedRequest(
+          sessionId,
+          item.id,
+          host('sessions.unqueue', { sessionId, itemId: item.id, holdForUndo: false }),
+        ),
+      )
+      return
+    }
+    act(removeQueuedWithUndo(sessionId, item, hostId))
+  }
   const resume = () => act(host('sessions.resumeQueue', { sessionId }))
   const move = (plan: QueueMovePlan | null, keepFocus: boolean) => {
     const applied = plan && canReorder && applyQueueMove(queue, plan.itemId, plan.beforeItemId)
@@ -634,26 +662,33 @@ export function QueueStack({
           const text = report
             ? ''
             : (decisionText ??
-              (item.comments
-                ? t('queue.comments', { count: item.comments.count, text: item.comments.text })
-                : promptText(item)))
+              (item.commentBatch
+                ? t('queue.artifactComments', {
+                    count: item.commentBatch.items.length,
+                    title: item.commentBatch.title,
+                  })
+                : item.comments
+                  ? t('queue.comments', { count: item.comments.count, text: item.comments.text })
+                  : promptText(item)))
           const answeredAt =
             item.from?.event?.kind === 'inbox_answer' ? item.from.event.answeredAt : undefined
           const attachments = queuedAttachments(item).length
           const canSend = running && canInterruptOrSteer && canSendQueuedPromptNow(item)
-          const canEdit = !report && !item.kettu && !item.approval
+          const canEdit = !report && !item.kettu && !item.approval && !item.commentBatch
           const sendTip = t(steering ? 'queue.steer' : 'queue.stopAndSend')
           const sendKeys =
             canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
+          const sender = item.from && (item.from.job ?? item.from.bot)?.name
+          const fromTitle = sender || item.from?.title
           const from = [
             item.nextTurn && running && i === 0 && !queuePaused && t('queue.nextTurn'),
             item.device && t('queue.from', { device: item.device.name }),
-            item.from &&
-              !report &&
+            // Yuyu Code's notice about a session names that session alone, as the thread does.
+            !report &&
               !decisionEvent &&
-              (item.from.bot?.name || item.from.title) &&
-              t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title }),
-            item.kettu && !report && !decisionEvent && t('queue.fromKettu'),
+              (fromTitle
+                ? t('queue.fromSession', { title: fromTitle })
+                : item.kettu && t('queue.fromKettu')),
           ].filter((one): one is string => !!one)
           const source = from.join(' · ')
           const card = (

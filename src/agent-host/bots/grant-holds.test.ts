@@ -15,7 +15,14 @@ import {
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
+import { expectedMoveChecks } from './storage'
 import { signWebhookBody, type WebhookCall } from './webhooks'
+
+// Simulate a recipient with move verification. The independent history and grant gates stay real.
+vi.mock('@shared/bot-move', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/bot-move')>()),
+  hostSupportsVerifiedBotMove: () => true,
+}))
 
 const BOT_ID = 'bot-held0001'
 const CHANNEL = 'plugin:p111111111111:telegram'
@@ -355,12 +362,22 @@ describe('authorizations on hold', () => {
   async function moveOut(): Promise<BotMoveBundle> {
     let bundle: BotMoveBundle | null = null
     const inner = manager as unknown as {
-      callRemote: (call: { bundle: BotMoveBundle }) => Promise<{ ok: true }>
+      callRemote: (call: { bundle: BotMoveBundle }) => Promise<{ ok: true; data: unknown }>
       targets: { discoverAllTargets: () => Promise<unknown[]> }
     }
     inner.callRemote = async (call) => {
       bundle = JSON.parse(JSON.stringify(call.bundle)) as BotMoveBundle
-      return { ok: true }
+      return {
+        ok: true,
+        data: {
+          moveVerification: {
+            workspace: expectedMoveChecks(bundle.workspace),
+            memory: expectedMoveChecks(bundle.memory),
+            avatars: [],
+            preservesExecutable: true,
+          },
+        },
+      }
     }
     inner.targets.discoverAllTargets = async () => [
       { hostId: 'other', name: 'Other', online: true },
@@ -388,7 +405,8 @@ describe('authorizations on hold', () => {
     await write({ ...held(...heldSsh), grants: [ssh('a', 'read'), ssh('b', 'read')] })
     await open()
     await manager.confirmGrant(BOT_ID, { kind: 'ssh', serverId: 'a' })
-    const moved = await manager.moveIn(await moveOut(), 'first')
+    const bundle = await moveOut()
+    const moved = await manager.moveIn(bundle, 'first')
     expect(moved.grantHolds).toEqual([{ kind: 'ssh', serverId: 'b', was: 'read' }])
     expect(moved.grants).toHaveLength(2)
   })

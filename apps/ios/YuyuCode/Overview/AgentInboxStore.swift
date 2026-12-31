@@ -1,7 +1,7 @@
 import Foundation
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// Outcome tone for completed rows on the Done tab.
 enum InboxDoneOutcomeTone: Hashable, Sendable {
@@ -73,6 +73,16 @@ final class AgentInboxStore {
   private(set) var doneBlocking: [DoneBlockingRecord] = []
   /// Per-message inline error when an RPC (`answer`, `archive`, `later`, `reopen`) fails.
   private(set) var errors: [String: String] = [:]
+  /// yuyu: Answering can dismiss the detail page. Keep any unsent note with its original message.
+  private var drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
+
+  subscript(draft route: InboxDetailRoute) -> InboxReplyDraft {
+    get { drafts[route] ?? InboxReplyDraft() }
+    set {
+      let empty = newValue.text.isEmpty && newValue.suggestion == nil && newValue.selectedOptionId == nil
+      drafts[route] = empty ? nil : newValue
+    }
+  }
 
   /// Hosts currently syncing `agentInbox.list`, avoiding redundant duplicate calls.
   @ObservationIgnored private var loadingHosts: Set<String> = []
@@ -121,12 +131,19 @@ final class AgentInboxStore {
 
   func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
     state.applyEvent(hostId: hostId, event: event)
+    if let itemId = event.removedId {
+      drafts[.message(hostId: hostId, itemId: itemId)] = nil
+    }
   }
 
   func removeHost(_ hostId: String) {
     state.removeHost(hostId)
     doneBlocking.removeAll { $0.hostId == hostId }
     errors = errors.filter { !$0.key.hasPrefix("\(hostId)/") }
+    drafts = drafts.filter { route, _ in
+      guard case .message(let owner, _) = route else { return false }
+      return owner != hostId
+    }
   }
 
   /// Refreshes `agentInbox.list` across all connected hosts concurrently.
@@ -177,6 +194,7 @@ final class AgentInboxStore {
     Task { @MainActor in
       do {
         let updated = try await host.client.agentInboxMarkRead(id: item.id, unread: unread)
+        guard state.items[key]?.item == optimistic else { return }
         state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
       } catch let err as HostRequestError where err.isUnsupportedMethod || err.code == "not_found" {
       } catch {
@@ -188,7 +206,7 @@ final class AgentInboxStore {
   func markAllRead(hosts: [HostModel]) {
     let affected = state.markAllRead()
     guard !affected.isEmpty else { return }
-    let hostsById = Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, $0) })
+    let hostsById = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     Task { @MainActor in
       await withTaskGroup(of: Void.self) { group in
         for hostId in affected {
@@ -207,12 +225,15 @@ final class AgentInboxStore {
     host: HostModel,
     item: AgentInboxItem,
     answer: AgentInboxAnswer,
+    draft: InboxReplyDraft,
     label: String? = nil
   ) async -> Bool {
     let key = "\(host.id)/\(item.id)"
+    guard let previous = state.items[key]?.item, previous.status == .open, previous.options == item.options else {
+      return false
+    }
     errors[key] = nil
-    let previous = item
-    var optimistic = item
+    var optimistic = previous
     optimistic.status = .done
     optimistic.unread = false
     optimistic.laterAt = nil
@@ -224,12 +245,15 @@ final class AgentInboxStore {
     state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
     do {
       let updated = try await host.client.agentInboxAnswer(id: item.id, answer: answer, label: label)
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
+      guard state.settleAnswer(hostId: host.id, optimistic: optimistic, result: updated) else { return false }
+      if updated.done?.answer == answer {
+        self[draft: .message(hostId: host.id, itemId: item.id)].didSend(answer, snapshot: draft)
+      }
       return true
     } catch let err as HostRequestError where err.answeredAlready || err.code == "not_found" {
-      return true
+      return state.items[key]?.item.status == .done
     } catch {
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: previous))
+      guard state.settleAnswer(hostId: host.id, optimistic: optimistic, result: previous) else { return false }
       errors[key] = host.words(for: error)
       return false
     }

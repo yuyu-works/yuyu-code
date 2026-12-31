@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What a question about removing a worktree is about, and what its answer does.
 struct WorktreeQuestion: Identifiable {
@@ -139,13 +139,13 @@ struct WorktreeRemovalSheet: View {
     } else if let inspected = removal.inspected {
       let loose = looseEntries(for: inspected)
       if removal.changed {
-        fact(.alert, Palette.att, Text("The worktree changed since you looked."))
+        fact(.alert, Palette.warning, Text("The worktree changed since you looked."))
       }
       if !inspected.others.isEmpty { others(inspected.others.count, allowsStop: loose.isEmpty) }
       switch inspected.choice {
       case _ where inspected.isUnreachable:
         // Nothing is removed while the drive is away, so nothing is lost either.
-        fact(.alert, Palette.att, Text("Could not be checked. Its drive may not be connected."))
+        fact(.alert, Palette.warning, Text("Could not be checked. Its drive may not be connected."))
       case .atStake: atStake(inspected, loose: loose)
       case .branch, .worktree:
         if question.dropsBranch {
@@ -250,14 +250,14 @@ struct WorktreeRemovalSheet: View {
     }
     if commits.onBranch > 0 {
       fact(
-        .upload, Palette.control,
+        .upload, Palette.ink2,
         commits.onBranch == 1
           ? Text("\(strong(counted(1))) isn't pushed. It stays on the branch, which is kept.")
           : Text("\(strong(counted(commits.onBranch))) aren't pushed. They stay on the branch, which is kept."))
     }
     ForEach(commits.elsewhere, id: \.self) { kept in
       fact(
-        .upload, Palette.control,
+        .upload, Palette.ink2,
         kept.count == 1
           ? Text("\(strong(counted(1))) isn't pushed. It stays on the branch \(kept.branch).")
           : Text("\(strong(counted(kept.count))) aren't pushed. They stay on the branch \(kept.branch)."))
@@ -435,9 +435,12 @@ extension WorktreeQuestion {
         try await host.client.inspectWorktree(summary.id)
       } remove: { shown in
         let deleteBranch = shown.choice == .branch
-        await host.endTerminals(
-          in: worktree?.path, of: sessions(working: [summary.id] + shown.others, on: host))
+        let users = sessions(working: [summary.id] + shown.others, on: host)
         let next = try await host.client.removeWorktree(summary.id, deleteBranch: deleteBranch, inspected: shown)
+        let kept = next.worktree?.kept ?? []
+        if kept.isEmpty {
+          await host.endTerminals(in: worktree?.path, of: users)
+        }
         let text =
           next.worktree?.state == "gone"
           ? String(localized: "Removed the worktree and the branch \(branch)")
@@ -445,7 +448,6 @@ extension WorktreeQuestion {
             ? String(
               localized: "Removed the worktree. Kept the branch \(branch), since Git couldn't confirm it was merged.")
             : String(localized: "Removed the worktree of \(summary.shownTitle)")
-        let kept = next.worktree?.kept ?? []
         return WorktreeRemoved(
           text: kept.isEmpty ? text : String(localized: "Part of the worktree of \(branch) was kept"),
           kept: kept.map(\.reason), saved: next.worktree?.saved ?? [])
@@ -471,8 +473,7 @@ extension WorktreeQuestion {
 }
 
 extension HostModel {
-  /// Ends the terminals open in a folder and those of the sessions working in it, as the desktop
-  /// does before it removes the folder.
+  /// Ends the terminals of a removed folder and the sessions that worked in it.
   func endTerminals(in path: String?, of sessions: Set<String> = []) async {
     guard terminalAllowed, let path else { return }
     let terminals = TerminalClient(channel: terminalChannel)

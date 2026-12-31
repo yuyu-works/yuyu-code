@@ -5,11 +5,17 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetSessionApproval
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
+import com.anzhiyu.yuyucode.kit.push.AttentionParts
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import java.io.File
 
@@ -499,5 +505,179 @@ class NotificationReplySupportTest {
         assertTrue("return" in notifyBranch)
         assertFalse("startActivity(" in notifyBranch)
         assertFalse("dismissNotificationAfterAction(" in notifyBranch)
+    }
+
+    private fun pendingQuestionRequest(
+        requestId: String,
+        question: String,
+        options: List<String> = listOf("Monday", "Sunday"),
+    ): ThreadRequest.Questions {
+        val parsedOptions = options.map { PendingQuestion.Choice(it) }
+        val q = PendingQuestion(
+            header = "Choice",
+            question = question,
+            options = parsedOptions,
+            allowsText = true,
+        )
+        val perm = PendingPermission(
+            requestId = requestId,
+            questions = listOf(q),
+        )
+        val tool = ToolEntry(
+            id = "tool-$requestId",
+            title = question,
+            permission = perm,
+        )
+        return ThreadRequest.Questions(tool = tool, permission = perm, questions = listOf(q))
+    }
+
+    @Test
+    fun `a forwarded bare prompt can gain both actions when its unique question arrives`() {
+        val notice = HostAttention(HostAttention.Kind.PERMISSION, "s", "Theme", "Which color?")
+        val other = pendingQuestionRequest("old", "Which icon?")
+        val question = pendingQuestionRequest("q", notice.body, listOf("Red", "Blue"))
+        fun match(vararg requests: ThreadRequest) =
+            NotificationReplySupport.matchAttentionQuestion(notice, requests.toList())
+        assertNull(match())
+        assertNull(match(other))
+        val found = requireNotNull(match(other, question))
+        assertEquals("q", found.permission.requestId)
+        val spec = requireNotNull(NotificationReplySupport.fromPendingQuestions("q", found.questions))
+        val actions = NotificationReplySupport.resolveQuestionActions(spec, showsDetails = true)
+        assertEquals(listOf("Red", "Blue"), actions.optionActions.map { it.label })
+        assertTrue(actions.showTextReply)
+        assertFalse(NotificationReplySupport.resolveQuestionActions(spec, showsDetails = false).hasAnyAction)
+        val locked = NotificationReplySupport.resolveQuestionActions(spec, true, appLockEnabled = true)
+        assertTrue(locked.showOpenAction && locked.optionActions.isEmpty() && !locked.showTextReply)
+        val secret = question.copy(questions = listOf(question.questions.single().copy(secret = true)))
+        val hidden = requireNotNull(NotificationReplySupport.fromPendingQuestions("q", requireNotNull(match(secret)).questions))
+        assertFalse(NotificationReplySupport.resolveQuestionActions(hidden, true).hasAnyAction)
+        assertNull(match(question, pendingQuestionRequest("q2", notice.body, listOf("Yellow"))))
+        assertNull(match(pendingQuestionRequest("spaces", "Which  color?")))
+        val headerOnly = question.questions.single().copy(header = notice.body, question = "")
+        assertNull(match(question.copy(questions = listOf(headerOnly))))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice.copy(body = "Which…"), listOf(question)))
+        val literal = pendingQuestionRequest("literal", "Question: Which color?")
+        val prefixed = notice.copy(body = "Question: Which color?")
+        assertEquals(literal, NotificationReplySupport.matchAttentionQuestion(prefixed, listOf(question, literal)))
+    }
+
+    @Test
+    fun `a bare prompt can wait for a question but never borrow the survivor of a duplicate pair`() {
+        val notice = HostAttention(HostAttention.Kind.PERMISSION, "s", "Theme", "Which color?")
+        val first = pendingQuestionRequest("first", notice.body)
+        val second = pendingQuestionRequest("second", notice.body)
+        fun pending() = YuyuNotificationManager.PendingQuestionNotice(
+            notice, "Studio", "Theme", notice.body, true, null, YuyuNotificationSoundScenario.APPROVAL,
+        )
+        val late = pending()
+        assertNull(late.match(emptyList()))
+        assertEquals(first, late.match(listOf(first)))
+        val ambiguous = pending()
+        assertNull(ambiguous.match(listOf(first, second)))
+        assertNull(ambiguous.match(listOf(second)))
+        assertEquals(second, pending().match(listOf(second)))
+    }
+
+    @Test
+    fun `a forwarded question id works without a prefix and cannot fall back to another request`() {
+        val notice = HostAttention(HostAttention.Kind.PERMISSION, "s", "Theme", "Which color?", denyRequestId = "q")
+        val other = pendingQuestionRequest("old", notice.body)
+        val question = pendingQuestionRequest("q", notice.body)
+        val both = listOf(other, question)
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice, listOf(other)))
+        assertEquals(question, NotificationReplySupport.matchAttentionQuestion(notice, both))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice, both + question))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice.copy(parts = AttentionParts.Run("pwd")), both))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice.copy(risk = PermissionRisk.DESTRUCTIVE), both))
+        val allow = notice.copy(allowOnce = HostAttention.AllowOnce("q", "once"))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(allow, both))
+    }
+
+    @Test
+    fun `matches attention question only to the waiting request whose text the notification shows`() {
+        val q1 = pendingQuestionRequest(
+            requestId = "req-q1",
+            question = "Should a week start on Monday or Sunday?",
+            options = listOf("Monday", "Sunday"),
+        )
+        val q2 = pendingQuestionRequest(
+            requestId = "req-q2",
+            question = "Use tabs or spaces?",
+            options = listOf("Tabs", "Spaces"),
+        )
+        val attentionQ1 = HostAttention(
+            kind = HostAttention.Kind.PERMISSION,
+            sessionId = "s-1",
+            title = "Calendar setup",
+            body = "Asks: Should a week start on Monday or Sunday?\n1. Monday  2. Sunday",
+            parts = AttentionParts.Ask("Should a week start on Monday or Sunday?"),
+        )
+        val attentionQ2 = HostAttention(
+            kind = HostAttention.Kind.PERMISSION,
+            sessionId = "s-1",
+            title = "Calendar setup",
+            body = "Asks: Use tabs or spaces?\n1. Tabs  2. Spaces",
+            parts = AttentionParts.Ask("Use tabs or spaces?"),
+        )
+
+        assertTrue(NotificationReplySupport.isQuestionAttention(attentionQ1))
+
+        // First question arrives before sessions.requests returns: no match yet.
+        assertNull(NotificationReplySupport.matchAttentionQuestion(attentionQ1, emptyList()))
+
+        // Once sessions.requests returns q1, q1 resolves with its exact requestId and options.
+        val matchedQ1 = NotificationReplySupport.matchAttentionQuestion(attentionQ1, listOf(q1))
+        assertEquals("req-q1", matchedQ1?.permission?.requestId)
+        val specQ1 = NotificationReplySupport.fromPendingQuestions(matchedQ1!!.permission.requestId, matchedQ1.questions)!!
+        val actionsQ1 = NotificationReplySupport.resolveQuestionActions(specQ1, showsDetails = true)
+        assertEquals(listOf("Monday", "Sunday"), actionsQ1.optionActions.map { it.label })
+        assertTrue(actionsQ1.showTextReply)
+
+        // Second question arrives while only stale q1 is cached: must NOT borrow q1's requestId or options!
+        assertNull(NotificationReplySupport.matchAttentionQuestion(attentionQ2, listOf(q1)))
+
+        // Once q2 is read, attentionQ2 matches q2 even if q1 is still in the list.
+        val matchedQ2 = NotificationReplySupport.matchAttentionQuestion(attentionQ2, listOf(q1, q2))
+        assertEquals("req-q2", matchedQ2?.permission?.requestId)
+    }
+
+    @Test
+    fun `matches question without AttentionParts and refuses ambiguous duplicate questions or tool permissions`() {
+        val q1 = pendingQuestionRequest("req-1", "Which color do you prefer?", listOf("Red", "Blue"))
+        val q1Dup = pendingQuestionRequest("req-2", "Which color do you prefer?", listOf("Red", "Blue"))
+        val legacyAttention = HostAttention(
+            kind = HostAttention.Kind.PERMISSION,
+            sessionId = "s-1",
+            title = "Theme",
+            body = "Asks: Which color do you prefer?\n1. Red  2. Blue",
+            parts = null,
+        )
+        assertEquals("req-1", NotificationReplySupport.matchAttentionQuestion(legacyAttention, listOf(q1))?.permission?.requestId)
+
+        // Two waiting requests with the exact same question text and no requestId: refuse to guess.
+        assertNull(NotificationReplySupport.matchAttentionQuestion(legacyAttention, listOf(q1, q1Dup)))
+
+        // Clipped prompt with trailing ellipsis still matches its unique full question.
+        val clippedAttention = HostAttention(
+            kind = HostAttention.Kind.PERMISSION,
+            sessionId = "s-1",
+            title = "Theme",
+            body = "Asks: Which color do you…",
+            parts = AttentionParts.Ask("Which color do you…"),
+        )
+        assertEquals("req-1", NotificationReplySupport.matchAttentionQuestion(clippedAttention, listOf(q1))?.permission?.requestId)
+
+        // Normal tool permission notice is never treated as a question attention.
+        val toolPerm = HostAttention(
+            kind = HostAttention.Kind.PERMISSION,
+            sessionId = "s-1",
+            title = "Tests",
+            body = "Wants to run pnpm test",
+            allowOnce = HostAttention.AllowOnce("req-p1", "allow"),
+            parts = AttentionParts.Run("pnpm test"),
+        )
+        assertFalse(NotificationReplySupport.isQuestionAttention(toolPerm))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(toolPerm, listOf(q1)))
     }
 }

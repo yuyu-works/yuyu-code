@@ -27,7 +27,7 @@
 在手机或平板上开启[开发者模式](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/ide-developer-mode/)和 USB 调试，用数据线连接电脑并允许调试。以 Mac 为例，以下三种方式任选一种。
 
 - **用社区工具安装**。下载未签名 HAP 后，在终端输入 `shasum -a 256` 和一个空格，拖入 HAP，按回车。结果与[下载页](https://code.anzhiyu.com/download/)上的 SHA-256 一致再继续。请自行评估第三方工具的风险。如果你信任开源的 [HapSign](https://github.com/guantw/HapSign)，把 HAP 拖进去，选「签名并安装」，本人完成华为账号授权。别把密码或验证码交给别人。
-- **从源码运行**。用 DevEco Studio 和 API 23 或更高版本的 SDK 打开 `apps/harmonyos`，选中设备，用自己的华为账号开启[自动签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)，运行 `entry`。
+- **从源码运行**。用 DevEco Studio 26.0 或更高版本打开 `apps/harmonyos`，选择 HarmonyOS SDK API 26 或更高版本，选中设备，用自己的华为账号开启[自动签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)，运行 `entry`。
 - **用命令行**。按[本地签名安装指南](./docs/development.md#sideload-an-unsigned-hap)操作。
 
 保留原包名 `com.anzhiyu.yuyucode.harmonyos`，调试 Profile 要包含这台真机的 UDID。升级先备份数据，沿用原签名身份覆盖安装，不要先卸载。

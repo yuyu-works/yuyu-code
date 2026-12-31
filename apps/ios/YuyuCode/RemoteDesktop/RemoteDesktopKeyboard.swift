@@ -98,13 +98,15 @@ struct RemoteDesktopKeyboard: View {
     typing.press(code) { stream.sendKey(code: code, extraModifiers: modifiers) }
   }
 
-  private func face(_ content: some View, fill: Color = .white.opacity(0.12), edge: Color = .white.opacity(0.14))
+  private func face(
+    _ content: some View, ink: Color = .white, fill: Color = .white.opacity(0.12), edge: Color = .white.opacity(0.14)
+  )
     -> some View
   {
     let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
     return
       content
-      .foregroundStyle(.white)
+      .foregroundStyle(ink)
       .padding(.horizontal, 4)
       .containerRelativeFrame(.horizontal) { room, _ in Self.keyWidth(in: room) }
       .frame(height: 44)
@@ -155,12 +157,13 @@ struct RemoteDesktopKeyboard: View {
     } label: {
       face(
         cap(of: modifier),
-        fill: state == .off ? .white.opacity(0.12) : Palette.switchOn.opacity(state == .locked ? 1 : 0.7),
+        ink: state == .locked ? Palette.onFill : .white,
+        fill: state == .off ? .white.opacity(0.12) : Palette.control.opacity(state == .locked ? 1 : 0.7),
         edge: .white.opacity(state == .off ? 0.14 : 0.5)
       )
       .overlay(alignment: .topTrailing) {
         if state == .locked {
-          Circle().fill(.white).frame(width: 6, height: 6).padding(.top, 11).padding(.trailing, 5)
+          Circle().fill(Palette.onFill).frame(width: 6, height: 6).padding(.top, 11).padding(.trailing, 5)
         }
       }
     }
@@ -309,6 +312,8 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate, Remot
       super.deleteBackward()
     }
   }
+
+  var markedLetters: String? { markedTextRange.flatMap { text(in: $0) } }
 
   func keepLetters() {
     unmarkText()

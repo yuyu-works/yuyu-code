@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  isTurnUsageDisplay,
   TOKEN_UNITS,
+  TURN_USAGE_DISPLAYS,
   USAGE_INDICATORS,
   type SettingsFile,
   type UsageIndicator,
@@ -30,6 +32,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { clearUsageRecord, reimportUsage, syncUsage } from '@renderer/stores/usage'
 import {
   ControlError,
   DangerButton,
@@ -62,7 +65,7 @@ export function FromComputer() {
 
 /** Sync now at the end of the Logs label, with the running scan's progress before it. */
 export function SyncLogs() {
-  const { useUsageStore, request } = useHostScope()
+  const { hostId, useUsageStore } = useHostScope()
   const { t } = useTranslation('usage')
   const scanning = useUsageStore((s) => s.status?.scanning ?? null)
   const refresh = useRefresh({ busy: scanning !== null })
@@ -81,9 +84,7 @@ export function SyncLogs() {
         icon={<Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={14} />}
         onClick={() => {
           setError(null)
-          void refresh
-            .run(() => request('usage.sync', undefined))
-            .catch((e: unknown) => setError(errorMessage(e)))
+          void refresh.run(() => syncUsage(hostId)).catch((e: unknown) => setError(errorMessage(e)))
         }}
       >
         {t('page.sync')}
@@ -103,7 +104,7 @@ const NO_DISABLED_AGENTS: AgentId[] = []
 const NO_CUSTOM_PATH_MAP: Partial<Record<AgentId, string[]>> = {}
 
 export function LogRow({ agentId }: { agentId: AgentId }) {
-  const { hostId, useAgentsStore, useSettingsStore, useUsageStore, request } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore, useUsageStore } = useHostScope()
   const { t } = useTranslation(['usage', 'common', 'settings'])
   const now = useNow()
   const [apply, applyError] = useApply()
@@ -199,7 +200,7 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
   const reimport = async () => {
     setError(null)
     try {
-      await request('usage.reimport', { agentId })
+      await reimportUsage(agentId, hostId)
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -374,6 +375,30 @@ export function TokenUnitChoice() {
   )
 }
 
+export function TurnUsageDisplayChoice() {
+  const { useSettingsStore } = useHostScope()
+  const { t } = useTranslation('usage')
+  const value = useSettingsStore((s) => {
+    const raw = s.settings.usage.turnDisplay
+    return isTurnUsageDisplay(raw) ? raw : 'cost'
+  })
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented
+        label={t('settings.turnDisplay.name')}
+        value={value}
+        options={TURN_USAGE_DISPLAYS.map((mode) => ({
+          value: mode,
+          label: t(`settings.turnDisplay.${mode}`),
+        }))}
+        onChange={(turnDisplay) => apply({ usage: { turnDisplay } })}
+      />
+    </>
+  )
+}
+
 /** The tray shows a plan's reset time only once it is used up, so `reset` is no longer a choice. */
 const TRAY_INDICATORS = USAGE_INDICATORS.filter((item) => item !== 'reset')
 
@@ -415,7 +440,7 @@ export function UsageIndicatorsChoice() {
 }
 
 export function ClearRecord() {
-  const { useUsageStore, request } = useHostScope()
+  const { hostId, useUsageStore } = useHostScope()
   const { t } = useTranslation(['usage', 'common', 'settings'])
   const empty = useUsageStore((s) => s.status?.recordSince == null)
   const [open, setOpen] = useState(false)
@@ -425,7 +450,7 @@ export function ClearRecord() {
     setBusy(true)
     setError(null)
     try {
-      await request('usage.clearRecord', undefined)
+      await clearUsageRecord(hostId)
       toast(t('settings:usage.cleared'))
     } catch (e) {
       setError(errorMessage(e))

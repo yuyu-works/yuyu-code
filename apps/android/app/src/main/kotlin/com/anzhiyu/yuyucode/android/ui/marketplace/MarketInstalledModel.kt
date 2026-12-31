@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.BrokenThemeNotice
+import com.anzhiyu.yuyucode.kit.client.SkillSaveFailed
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
@@ -24,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.WorkflowApproval
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
+import kotlinx.coroutines.TimeoutCancellationException
 
 // ============================================================================
 // Pure domain model & grouping helpers for Installed space (PR 2)
@@ -54,6 +56,8 @@ internal data class InstalledAttentionRow(
     val iconUrl: String? = null,
     val siteUrl: String? = null,
     val action: InstalledAttentionAction,
+    /** A review that waits for the user, rather than a problem. */
+    val waits: Boolean = false,
 )
 
 /** Unified update candidate across plugins, community items, and GitHub skills. */
@@ -209,6 +213,7 @@ internal fun buildInstalledAttentionRows(
                     filterKind = InstalledKindFilter.Mcp,
                     siteUrl = srv.spec.url,
                     action = InstalledAttentionAction.ReviewMcpTools(srv),
+                    waits = true,
                 )
             }
         }
@@ -253,14 +258,15 @@ internal fun buildInstalledAttentionRows(
                     filterKind = InstalledKindFilter.Plugins,
                     iconUrl = plugin.contents.icon,
                     action = InstalledAttentionAction.OpenPlugin(plugin),
+                    waits = true,
                 )
             }
         }
     }
 
-    // 3. Workflows needing approval or changed on disk
+    // 3. Workflows needing approval, changed on disk, or holding a staged pending update
     workflows.forEach { wf ->
-        if (wf.approval == WorkflowApproval.PENDING || wf.approval == WorkflowApproval.CHANGED) {
+        if (wf.approval == WorkflowApproval.PENDING || wf.approval == WorkflowApproval.CHANGED || wf.pending != null) {
             rows += InstalledAttentionRow(
                 key = "wf-approval:${wf.id}",
                 title = wf.name,
@@ -273,6 +279,7 @@ internal fun buildInstalledAttentionRows(
                 actionLabel = YuyuStrings.t("Review"),
                 filterKind = InstalledKindFilter.Workflows,
                 action = InstalledAttentionAction.OpenWorkflow(wf),
+                waits = true,
             )
         }
     }
@@ -343,6 +350,7 @@ internal fun buildInstalledUpdates(
     }
 
     workflows.forEach { wf ->
+        if (wf.pending != null) return@forEach
         val origin = wf.origin as? WorkflowOrigin.Community ?: return@forEach
         val communityVer = communityInstalled?.standings?.get(origin.listingId)?.updateFrom(origin.version)
         if (communityVer != null) {
@@ -466,3 +474,13 @@ internal fun computeInstalledCounts(
     workflows = workflows.size,
     themes = installedThemes.size,
 )
+
+internal fun MarketSkill.installedMessage(title: String): String =
+    if (on && agents is MarketAgents.All) YuyuStrings.tf("%@ is installed · all your agents can use it", title)
+    else YuyuStrings.tf("%@ installed", title)
+
+internal fun skillInstallError(error: Throwable): String = when (error) {
+    is TimeoutCancellationException -> YuyuStrings.t("Could not install skill") + " · " + YuyuStrings.t("Try again")
+    is SkillSaveFailed -> YuyuStrings.t("Could not save settings") + " · " + YuyuStrings.t("Try again")
+    else -> error.message ?: YuyuStrings.t("Could not install skill")
+}

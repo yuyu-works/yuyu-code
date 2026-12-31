@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { Menu as MenuPrimitive } from '@base-ui/react/menu'
 import { ArrowUp02Icon, Clock01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -14,7 +14,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { TurnDots } from '../turn-dots'
+import { WaitDots } from '../turn-dots'
 import { DESCRIBED_ROW, ItemText } from './menu-parts'
 import { SendFace } from './send-face'
 import { isStopGuarded } from './stop-guard'
@@ -48,7 +48,7 @@ export function SendButton({
       onClick={onClick}
       className={className}
     >
-      {busy ? <TurnDots phase="working" /> : <ArrowUpGlyph />}
+      {busy ? <WaitDots className="text-current" /> : <ArrowUpGlyph />}
     </SendFace>
   )
 }
@@ -82,7 +82,7 @@ export function ContinueButton({
           onClick={onClick}
         >
           {busy ? (
-            <TurnDots phase="working" />
+            <WaitDots className="text-current" />
           ) : (
             <svg viewBox="0 0 16 16" aria-hidden>
               <path
@@ -180,7 +180,9 @@ export function QueueButton({
   const steers = steering && steerDefault
 
   const release = () => window.clearTimeout(timer.current)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
   const press = (event: PointerEvent) => {
+    release()
     held.current = false
     if (!steering || event.button !== 0) return
     timer.current = window.setTimeout(() => {

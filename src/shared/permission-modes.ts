@@ -4,8 +4,11 @@
 
 import {
   ANTIGRAVITY_FULL_ACCESS,
+  FULL_ACCESS_MODES,
   harnessOf,
   isAgentId,
+  isQoder,
+  QODER_MODES,
   isFullAccessMode,
   isUnrestrictedSandboxMode,
   type HarnessId,
@@ -21,6 +24,12 @@ import {
 /** Kettu-synthesized option id for session-scoped "Always allow in this session". */
 export const KETTU_ALLOW_SESSION_OPTION_ID = '__kettu_allow_session__'
 
+export const KETTU_ALLOW_READ_ONLY_OPTION_ID = '__kettu_allow_read_only__'
+
+export function isSessionGrantOption(id: string): boolean {
+  return id === KETTU_ALLOW_SESSION_OPTION_ID || id === KETTU_ALLOW_READ_ONLY_OPTION_ID
+}
+
 /** Kettu-synthesized option id for Bot-scoped persistent MCP tool authorization ("Always allow for this Bot"). */
 export const KETTU_ALLOW_BOT_MCP_OPTION_ID = '__kettu_allow_bot_mcp__'
 
@@ -29,8 +38,7 @@ export function stripReservedPermissionOptions<T extends { id: string }>(
   options: readonly T[],
 ): T[] {
   return options.filter(
-    (option) =>
-      option.id !== KETTU_ALLOW_SESSION_OPTION_ID && option.id !== KETTU_ALLOW_BOT_MCP_OPTION_ID,
+    (option) => !isSessionGrantOption(option.id) && option.id !== KETTU_ALLOW_BOT_MCP_OPTION_ID,
   )
 }
 
@@ -45,14 +53,20 @@ export type WorkflowPermissionMode = (typeof WORKFLOW_PERMISSION_MODES)[number]
 export interface TaskPermissionPolicy {
   /** Whether the policy was explicitly chosen by the user or inherited from the source session. */
   source: 'explicit' | 'inherited'
-  /** Cross-harness permission level when known; null only for unranked non-full-access modes. */
+  /** Cross-harness permission level when known; null only for unranked non-full-access modes or ceiling-only policies. */
   level: WorkflowPermissionMode | null
   /** Source agent id when captured from a specific harness (preserves exact same-harness mode). */
   agentId?: AgentId
-  /** Exact mode id captured on `agentId` (never `'plan'`). */
+  /** Exact mode id captured on `agentId` (never `'plan'` on ranked harnesses). */
   mode?: string
   /** True when narrowed to explicit read-only enforcement (e.g. step `options.permission: read-only`). */
   readOnly?: boolean
+  /**
+   * Optional upper bound from a step-declared `options.permission` ceiling when no ranked base
+   * level was known yet (null or unranked base). Acts strictly as a ceiling when resolving the
+   * target agent's default mode and never widens a narrower base or default.
+   */
+  ceiling?: WorkflowPermissionMode
 }
 
 /** Strategy used when the user chooses "Always allow in this session" on a permission card. */
@@ -62,17 +76,32 @@ export type SessionAlwaysAllowAction =
 /** What a mode lets an agent do without asking: 1 asks before any change, 4 never asks. */
 export type ModeRank = 1 | 2 | 3 | 4
 
+export function hasReadOnlySandbox(harness: HarnessId): boolean {
+  return harness === 'codex' || harness === 'deepseek'
+}
+
 /** The rank of Full access modes across all ranked harnesses. */
 export const FULL_ACCESS_RANK: ModeRank = 4
 
 /** Harnesses whose permission modes Kettu ranks on a shared 1..4 scale. */
 export type RankedHarness =
-  'claude-code' | 'codex' | 'deepseek' | 'antigravity' | 'grok' | 'pi' | 'omp'
+  | 'claude-code'
+  | 'codex'
+  | 'deepseek'
+  | 'codebuddy'
+  | 'qoder'
+  | 'qoder-cn'
+  | 'antigravity'
+  | 'grok'
+  | 'pi'
+  | 'omp'
 
 /** Collaboration option id used by Codex for plan mode alongside its permission mode. */
 export const CODEX_COLLABORATION_OPTION_ID = 'collaboration_mode'
 
 const PLAN_MODE = 'plan'
+
+const QODER_RANKS = { default: 1, dontAsk: 1, acceptEdits: 2, auto: 3, yolo: 4 } as const
 
 const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
   'claude-code': {
@@ -95,6 +124,17 @@ const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
     'read-only': 1,
     'workspace-write': 2,
     'danger-full-access': 4,
+  },
+  qoder: QODER_RANKS,
+  'qoder-cn': QODER_RANKS,
+  codebuddy: {
+    plan: 1,
+    default: 1,
+    dontAsk: 1,
+    acceptEdits: 2,
+    auto: 3,
+    bypassPermissions: 4,
+    fullAccess: 4,
   },
   antigravity: {
     default: 1,
@@ -129,6 +169,9 @@ const RANKED_MODES: Record<RankedHarness, readonly string[]> = {
   'claude-code': ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'],
   codex: ['read-only', 'workspace-write', 'agent', 'agent-full-access'],
   deepseek: ['plan', 'read-only', 'workspace-write', 'danger-full-access'],
+  qoder: QODER_MODES,
+  'qoder-cn': QODER_MODES,
+  codebuddy: ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'],
   antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
   grok: ['default', 'auto', 'plan', 'bypassPermissions'],
   pi: ['default', 'accept-edits', 'auto', 'plan', 'full-access'],
@@ -152,6 +195,11 @@ export function fullAccessModeId(harness: RankedHarness): string {
       return 'agent-full-access'
     case 'deepseek':
       return 'danger-full-access'
+    case 'qoder':
+    case 'qoder-cn':
+      return 'yolo'
+    case 'codebuddy':
+      return 'bypassPermissions'
     case 'antigravity':
       return ANTIGRAVITY_FULL_ACCESS
     case 'grok':
@@ -182,6 +230,8 @@ const MODE_TIER_ALIASES: Readonly<Record<string, WorkflowPermissionMode>> = {
   'full access': 'full-access',
   fullaccess: 'full-access',
   bypasspermissions: 'full-access',
+  'bypass-permissions': 'full-access',
+  bypass_permissions: 'full-access',
   'always-approve': 'full-access',
   always_approve: 'full-access',
   'agent-full-access': 'full-access',
@@ -207,6 +257,77 @@ export function permissionModeRank(harness: RankedHarness, mode: string): ModeRa
   return Object.hasOwn(MODE_RANKS[harness], mode) ? MODE_RANKS[harness][mode]! : null
 }
 
+// yuyu: The menu, a new child and a restored parent must use the same ceiling.
+export function starterRank(
+  harness: HarnessId,
+  mode: string | undefined,
+  planning: boolean,
+): ModeRank | null {
+  if (planning) return 1
+  if (harness === 'kimi' && isFullAccessMode(mode, harness)) return FULL_ACCESS_RANK
+  if (!isRankedHarness(harness)) return null
+  return mode === undefined ? 1 : (permissionModeRank(harness, mode) ?? 1)
+}
+
+// Unranked asking/read-only mode ids considered safe below Full access, ordered by clamping priority
+// (preferring non-plan asking modes over plan when both are offered).
+const SAFE_UNRANKED_ASKING_MODES: readonly string[] = [
+  'default',
+  'ask',
+  'read-only',
+  'read_only',
+  'readonly',
+]
+const SAFE_UNRANKED_MODES: readonly string[] = [...SAFE_UNRANKED_ASKING_MODES, PLAN_MODE]
+
+const UNRANKED_FULL_ACCESS_ALIASES: ReadonlySet<string> = new Set([
+  ...FULL_ACCESS_MODES.map((mode) => mode.toLowerCase()),
+  'full_access',
+  'fullaccess',
+  'full access',
+  'always-approve',
+  'always_approve',
+  'bypass',
+])
+
+/** Whether a raw mode value names a Full access / never-ask mode on an unranked harness. */
+export function isUnrankedFullAccessMode(mode: string, agent?: AgentId): boolean {
+  const trimmed = mode.trim()
+  const lower = trimmed.toLowerCase()
+  return isFullAccessMode(lower, agent) || UNRANKED_FULL_ACCESS_ALIASES.has(lower)
+}
+
+/** Whether an unranked harness mode id is an explicit read-only or asking mode. */
+export function isSafeUnrankedMode(mode: string): boolean {
+  return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
+}
+
+/**
+ * Whether an unranked harness mode id is allowed under `ceiling`:
+ * - At `FULL_ACCESS_RANK` (same-scope Full access or unranked owner starter), every advertised
+ *   mode is allowed.
+ * - Below `FULL_ACCESS_RANK` (restricted rank 1..3 callers or any `cross-scope` caller), only
+ *   explicit asking/read-only modes (`default`, `ask`, `read-only`, `plan`) are allowed so
+ *   callers cannot escalate unranked harnesses into `yolo`, `act`, `build`, or write modes.
+ */
+export function unrankedModeAllowed(mode: string, ceiling: ModeRank, agent?: AgentId): boolean {
+  if (ceiling >= FULL_ACCESS_RANK) return true
+  if (isUnrankedFullAccessMode(mode, agent)) return false
+  return isSafeUnrankedMode(mode)
+}
+
+/**
+ * Picks the safest offered mode from an unranked harness's choices when clamping a restricted
+ * sub-session (preferring non-plan asking modes such as `default`/`ask`/`read-only` over `plan`).
+ */
+export function safeUnrankedModeFrom(choices: readonly string[]): string | null {
+  for (const preferred of SAFE_UNRANKED_MODES) {
+    const matched = choices.find((choice) => choice.trim().toLowerCase() === preferred)
+    if (matched !== undefined) return matched
+  }
+  return null
+}
+
 /** Whether a raw permission mode value represents an explicit read-only mode. */
 export function isReadOnlyModeValue(value: string | null | undefined): boolean {
   if (typeof value !== 'string') return false
@@ -221,7 +342,8 @@ export function botModeAllowedByCeiling(
   ceiling: 'read' | 'write' | 'commands' | 'full',
 ): boolean {
   if (ceiling === 'full') return true
-  if (isFullAccessMode(mode) || isUnrestrictedSandboxMode(mode)) return false
+  if (harnessOf(agentId) === 'kimi') return unrankedModeAllowed(mode, 3, agentId)
+  if (isFullAccessMode(mode, agentId) || isUnrestrictedSandboxMode(mode)) return false
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
     const rank = permissionModeRank(harness, mode)
@@ -240,7 +362,11 @@ export function rankedModesOf(harness: RankedHarness): readonly string[] {
 }
 
 /** The canonical permission mode option id of a ranked agent, or null for unranked harnesses. */
-export function modeOptionIdFor(agentId: AgentId): string | null {
+export function modeOptionIdFor(agentId: AgentId, config?: readonly ConfigOption[]): string | null {
+  // ACP exposes legacy modes under __mode unless a real mode select supersedes them.
+  if (isQoder(harnessOf(agentId))) {
+    return config?.find((o) => o.category === 'mode' && o.type === 'select')?.id ?? '__mode'
+  }
   return isRankedHarness(harnessOf(agentId)) ? 'mode' : null
 }
 
@@ -257,7 +383,7 @@ export function effectiveModeOf(
   config: readonly ConfigOption[],
 ): EffectiveMode | null {
   const harness = harnessOf(agentId)
-  const knownId = modeOptionIdFor(agentId)
+  const knownId = modeOptionIdFor(agentId, config)
   const option = config.find((candidate) =>
     knownId === null
       ? candidate.category === 'mode' && candidate.type === 'select'
@@ -269,7 +395,7 @@ export function effectiveModeOf(
   const effectiveValue =
     option.pending &&
     typeof option.pending.value === 'string' &&
-    isFullAccessMode(option.pending.value)
+    isFullAccessMode(option.pending.value, agentId)
       ? option.pending.value
       : option.value
   const planning =
@@ -289,12 +415,14 @@ function targetModeOptionOf(
   preferredId?: string,
 ): ConfigOption | null {
   if (!targetConfig) return null
-  const knownId = modeOptionIdFor(targetAgentId)
+  const knownId = modeOptionIdFor(targetAgentId, targetConfig)
   if (knownId !== null) {
     return targetConfig.find((o) => o.id === knownId && o.type === 'select') ?? null
   }
   if (preferredId !== undefined) {
-    const exact = targetConfig.find((o) => o.id === preferredId && o.type === 'select')
+    const exact = targetConfig.find(
+      (o) => o.id === preferredId && o.type === 'select' && o.category === 'mode',
+    )
     if (exact) return exact
   }
   const modes = targetConfig.filter((o) => o.category === 'mode' && o.type === 'select')
@@ -355,7 +483,8 @@ export function resolveInheritedParentMode(input: {
       const rank = permissionModeRank(targetHarness, parentMode.value)
       if (rank !== null) {
         const requiresFullAccess =
-          isFullAccessMode(parentMode.value) || isUnrestrictedSandboxMode(parentMode.value)
+          isFullAccessMode(parentMode.value, targetAgentId) ||
+          isUnrestrictedSandboxMode(parentMode.value)
         const allowedFull = !requiresFullAccess || allowFullAccess
         if (allowedFull && (!targetOption || isConfigValue(targetOption, parentMode.value))) {
           return { optionId, value: parentMode.value }
@@ -378,6 +507,12 @@ export function resolveInheritedParentMode(input: {
 
   // Unranked target harness: only carry over when sharing the same harness.
   if (parentHarness !== targetHarness) return null
+  if (
+    !allowFullAccess &&
+    targetHarness === 'kimi' &&
+    isFullAccessMode(parentMode.value, targetAgentId)
+  )
+    return null
   if (!targetConfig) {
     return { optionId: parentMode.optionId, value: parentMode.value }
   }
@@ -433,17 +568,39 @@ export function resolveStepPermissionPolicy(
 /**
  * Narrows a task permission policy by a step-declared ceiling without ever widening beyond the
  * task policy. When `cap` asks for a broader tier than `base`, `base` is returned unchanged.
+ * For null or unranked bases (`level === null`), records the ceiling without turning it into a
+ * granted `level` and preserves any unranked `agentId`/`mode`.
  */
 export function narrowTaskPermissionPolicy(
   base: TaskPermissionPolicy | null,
   cap: { level: WorkflowPermissionMode; readOnly?: boolean } | null,
 ): TaskPermissionPolicy | null {
   if (!cap) return base
-  if (!base || base.level === null) {
+  if (!base) {
+    if (cap.readOnly) {
+      return {
+        source: 'explicit',
+        level: 'ask',
+        readOnly: true,
+      }
+    }
     return {
       source: 'explicit',
-      level: cap.level,
-      ...(cap.readOnly ? { readOnly: true } : {}),
+      level: null,
+      ceiling: cap.level,
+    }
+  }
+  if (base.level === null) {
+    const ceiling =
+      base.ceiling !== undefined &&
+      workflowPermissionRank(base.ceiling) < workflowPermissionRank(cap.level)
+        ? base.ceiling
+        : cap.level
+    const readOnly = base.readOnly === true || cap.readOnly === true
+    return {
+      ...base,
+      ceiling,
+      ...(readOnly ? { readOnly: true } : {}),
     }
   }
   const baseRank = workflowPermissionRank(base.level)
@@ -461,9 +618,84 @@ export function narrowTaskPermissionPolicy(
   return base
 }
 
+/** Recover a native choice saved before its harness was ranked, without changing the task. */
+export function normalizeStepPermissionPolicy(
+  policy: TaskPermissionPolicy | null,
+): TaskPermissionPolicy | null {
+  if (!policy?.agentId || !policy.mode) return policy
+  const source = harnessOf(policy.agentId)
+  if (!isRankedHarness(source)) return policy
+  const native = permissionModeRank(source, policy.mode)
+  if (native === null) return policy
+  const rank = Math.min(
+    native,
+    policy.level ? workflowPermissionRank(policy.level) : FULL_ACCESS_RANK,
+    policy.ceiling ? workflowPermissionRank(policy.ceiling) : FULL_ACCESS_RANK,
+    policy.readOnly ? 1 : FULL_ACCESS_RANK,
+  ) as ModeRank
+  const level = workflowPermissionForRank(rank)
+  if (native > rank) {
+    const limited = { ...policy, level }
+    delete limited.mode
+    return limited
+  }
+  return level === policy.level ? policy : { ...policy, level }
+}
+
+/**
+ * Whether `policy` has no ranked level applicable to `targetAgentId` and should fall back to
+ * `targetAgentId`'s configured default mode before applying any step ceiling.
+ */
+export function needsStepDefaultPermissionFallback(
+  saved: TaskPermissionPolicy | null,
+  targetAgentId: AgentId,
+): boolean {
+  const policy = normalizeStepPermissionPolicy(saved)
+  return (
+    policy === null ||
+    (policy.level === null &&
+      (policy.agentId === undefined || harnessOf(policy.agentId) !== harnessOf(targetAgentId)))
+  )
+}
+
+/**
+ * Combines a resolved agent default `fallback` with any `ceiling` / `readOnly` cap carried on
+ * `policy`, narrowing without ever widening beyond the agent default.
+ */
+export function applyStepDefaultPermissionFallback(
+  saved: TaskPermissionPolicy | null,
+  fallback: TaskPermissionPolicy | null,
+): TaskPermissionPolicy | null {
+  const policy = normalizeStepPermissionPolicy(saved)
+  if (fallback === null || policy?.level != null) return policy
+  const cap =
+    policy?.ceiling !== undefined
+      ? { level: policy.ceiling, ...(policy.readOnly ? { readOnly: true } : {}) }
+      : policy?.readOnly === true
+        ? { level: 'ask' as const, readOnly: true }
+        : null
+  return cap !== null ? narrowTaskPermissionPolicy(fallback, cap) : fallback
+}
+
+/**
+ * Resolves a workflow step's effective permission policy from an explicit pin override, the task
+ * policy, an optional agent-default fallback, and any step-declared ceiling cap.
+ */
+export function resolveStepEffectivePermission(
+  taskPolicy: TaskPermissionPolicy | null,
+  override: WorkflowPermissionMode | null,
+  fallback: TaskPermissionPolicy | null,
+  cap: { level: WorkflowPermissionMode; readOnly?: boolean } | null,
+): TaskPermissionPolicy | null {
+  if (override !== null) return resolveStepPermissionPolicy(taskPolicy, override)
+  const base = applyStepDefaultPermissionFallback(taskPolicy, fallback)
+  return cap ? narrowTaskPermissionPolicy(base, cap) : resolveStepPermissionPolicy(base, null)
+}
+
 /**
  * Computes the effective cross-harness permission level governing a workflow step session from its
- * live config and persisted task policy. Plan mode always clamps to `'ask'`.
+ * live config and persisted task policy. Plan mode and read-only policies always clamp to `'ask'`,
+ * and any unranked ceiling narrows without widening.
  */
 export function effectiveTaskPermissionLevel(input: {
   agentId: AgentId
@@ -473,11 +705,26 @@ export function effectiveTaskPermissionLevel(input: {
   const harness = harnessOf(input.agentId)
   const effective = input.config ? effectiveModeOf(input.agentId, input.config) : null
   if (effective?.planning) return 'ask'
-  if (input.policy?.level) return input.policy.level
-  if (effective && isRankedHarness(harness)) {
-    const rank = permissionModeRank(harness, effective.value)
-    if (rank !== null) return workflowPermissionForRank(rank)
+  if (input.policy?.readOnly) return 'ask'
+  const baseLevel =
+    input.policy?.level ??
+    (effective && isRankedHarness(harness)
+      ? (() => {
+          const rank = permissionModeRank(harness, effective.value)
+          return rank !== null ? workflowPermissionForRank(rank) : null
+        })()
+      : null)
+  const ceiling = input.policy?.ceiling
+  if (baseLevel !== null) {
+    if (
+      ceiling !== undefined &&
+      workflowPermissionRank(ceiling) < workflowPermissionRank(baseLevel)
+    ) {
+      return ceiling
+    }
+    return baseLevel
   }
+  if (ceiling === 'ask' || ceiling === 'accept-edits') return ceiling
   return null
 }
 
@@ -495,6 +742,7 @@ export function isTaskPermissionPolicy(value: unknown): value is TaskPermissionP
     return false
   }
   if (o.readOnly !== undefined && typeof o.readOnly !== 'boolean') return false
+  if (o.ceiling !== undefined && !isWorkflowPermissionMode(o.ceiling)) return false
   return true
 }
 
@@ -571,6 +819,11 @@ export function explicitTaskPermission(input: {
   }
 }
 
+/** Unranked agents have no native equivalent for the Auto or Accept edits tiers. */
+export function unrankedStepCap(policy: TaskPermissionPolicy): ModeRank | null {
+  return policy.readOnly || policy.ceiling === 'ask' ? 1 : null
+}
+
 /**
  * Resolves a task-level permission policy into the concrete mode option (or Pi full-access gate
  * flag) for a workflow step running on `targetAgentId`. Never returns `'plan'` and never widens
@@ -582,7 +835,8 @@ export function resolveWorkflowStepPermission(input: {
   targetConfig?: readonly ConfigOption[]
   allowFullAccess?: boolean
 }): { mode: { optionId: string; value: string } | null; fullAccess: boolean } {
-  const { policy, targetAgentId, targetConfig, allowFullAccess = true } = input
+  const { targetAgentId, targetConfig, allowFullAccess = true } = input
+  const policy = normalizeStepPermissionPolicy(input.policy)
   if (!policy) return { mode: null, fullAccess: false }
 
   const targetHarness = harnessOf(targetAgentId)
@@ -602,18 +856,18 @@ export function resolveWorkflowStepPermission(input: {
       const rank = permissionModeRank(targetHarness, policy.mode)
       if (rank !== null) {
         const requiresFullAccess =
-          isFullAccessMode(policy.mode) || isUnrestrictedSandboxMode(policy.mode)
+          isFullAccessMode(policy.mode, targetAgentId) || isUnrestrictedSandboxMode(policy.mode)
         const allowedFull = !requiresFullAccess || allowFullAccess
         if (allowedFull && (!targetOption || isConfigValue(targetOption, policy.mode))) {
           return {
             mode: { optionId, value: policy.mode },
-            fullAccess: isFullAccessMode(policy.mode),
+            fullAccess: isFullAccessMode(policy.mode, targetAgentId),
           }
         }
         const clamped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
         return {
           mode: clamped ? { optionId, value: clamped } : null,
-          fullAccess: clamped !== null && isFullAccessMode(clamped),
+          fullAccess: clamped !== null && isFullAccessMode(clamped, targetAgentId),
         }
       }
       const fallback = widestAllowedRankedMode(targetHarness, 1, allowFullAccess, targetOption)
@@ -625,12 +879,25 @@ export function resolveWorkflowStepPermission(input: {
     const mapped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
     return {
       mode: mapped ? { optionId, value: mapped } : null,
-      fullAccess: mapped !== null && isFullAccessMode(mapped),
+      fullAccess: mapped !== null && isFullAccessMode(mapped, targetAgentId),
     }
   }
 
   // Other unranked target harnesses: only carry over an exact mode on the same harness.
   if (sourceHarness !== targetHarness || policy.mode === undefined) {
+    return { mode: null, fullAccess: false }
+  }
+  // Use the same cap when resolving a native Kimi pick and when starting the step.
+  const disallowsFull =
+    targetHarness === 'kimi'
+      ? !allowFullAccess || unrankedStepCap(policy) !== null
+      : policy.readOnly === true ||
+        (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
+        (policy.level !== null && policy.level !== 'full-access')
+  if (
+    disallowsFull &&
+    (isFullAccessMode(policy.mode, targetAgentId) || isUnrestrictedSandboxMode(policy.mode))
+  ) {
     return { mode: null, fullAccess: false }
   }
   if (!targetConfig) {
@@ -696,7 +963,7 @@ export function resolveSessionAlwaysAllowAction(input: {
 
   if (!isRankedHarness(harness)) return null
 
-  const modeId = modeOptionIdFor(agentId)
+  const modeId = modeOptionIdFor(agentId, config)
   const option = config.find((o) => o.id === modeId && o.type === 'select')
   if (!option) {
     // Kettu-gated Pi sessions without a live mode config option (workflow steps, or delegated

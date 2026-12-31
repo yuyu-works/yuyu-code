@@ -3,7 +3,9 @@
 // stays in its localStorage, as a window's would stay with that window.
 
 import { readAgentIconImages, readAgentIcons } from '@shared/agent-icon'
+import { isInAppToastDuration } from '@shared/attention-toast'
 import { sanitizeHostWorkspaces } from '@shared/host-workspaces'
+import type { SettingsUpdate } from '@shared/ipc'
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import { readProjectSortMode } from '@shared/project-sort'
 import {
@@ -22,6 +24,7 @@ import {
   isPetChoice,
   isTerminalFontSize,
   isTokenUnit,
+  isTurnUsageDisplay,
   migrateCodeSize,
   normalizeAppIcon,
   normalizeTextSize,
@@ -156,7 +159,7 @@ export class WebSettings {
    * Writes the host's part of `patch` on the host first, and only once it took it, this
    * browser's part, so a refused change leaves nothing half done.
    */
-  async update(patch: SettingsPatch): Promise<SettingsFile> {
+  async update({ disabledAgentIds, ...patch }: SettingsUpdate): Promise<SettingsFile> {
     const webRemoteAdmin = this.host?.remote?.webRemoteAdmin === true
     const readOnly = readOnlyHostKeys(patch as Record<string, unknown>, { webRemoteAdmin })
     if (readOnly.length > 0) {
@@ -165,7 +168,10 @@ export class WebSettings {
     const { host, client } = splitSettingsPatch(patch, { webRemoteAdmin })
     if (host) {
       if (!this.link) throw new Error('This page is not connected to the host')
-      this.host = (await this.link.request('settings.update', { patch: host })) as HostSettingsPart
+      this.host = (await this.link.request('settings.update', {
+        patch: host,
+        ...(disabledAgentIds && { disabledAgentIds }),
+      })) as HostSettingsPart
       this.settle()
     }
     if (client) {
@@ -346,6 +352,9 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     tokenUnit: isTokenUnit(next.usage.tokenUnit)
       ? next.usage.tokenUnit
       : DEFAULT_SETTINGS.usage.tokenUnit,
+    turnDisplay: isTurnUsageDisplay(next.usage.turnDisplay)
+      ? next.usage.turnDisplay
+      : DEFAULT_SETTINGS.usage.turnDisplay,
     indicators: readUsageIndicators(next.usage.indicators),
   }
   const givenSounds =
@@ -359,6 +368,9 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     soundTiming: isNotificationSoundTiming(next.notifications.soundTiming)
       ? next.notifications.soundTiming
       : DEFAULT_SETTINGS.notifications.soundTiming,
+    toastDuration: isInAppToastDuration(next.notifications.toastDuration)
+      ? next.notifications.toastDuration
+      : DEFAULT_SETTINGS.notifications.toastDuration,
     pluginKinds: readPluginNoticeChoices(next.notifications.pluginKinds),
     sounds: normalizeNotificationSounds(
       givenSounds

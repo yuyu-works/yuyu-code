@@ -12,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
-import { isPending } from '@shared/artifact-comments'
+import { isPending, snapshotSentComments } from '@shared/artifact-comments'
 import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
 import type { OutputSpeed } from '@shared/output-speed'
@@ -168,6 +168,48 @@ describe('the thread database', () => {
     expect(db.tail('nope', 0)).toBeNull()
     expect(db.load('nope')).toBeNull()
     db.close()
+  })
+
+  it('still reads a whole page when a stored notice has an unreadable mcpServer', () => {
+    const file = tempFile()
+    const db = open(file)
+    const notice: ThreadEntry = {
+      kind: 'notice',
+      id: 'n0',
+      severity: 'warning',
+      title: 'context7 did not connect',
+      description: 'Check its page in the Marketplace.',
+    }
+    db.write('s1', {
+      head,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: notice },
+        { pos: 2, entry: agent('a0') },
+      ],
+    })
+    db.close()
+
+    const raw = new DatabaseSync(file)
+    raw
+      .prepare('UPDATE entries SET json = ? WHERE session_id = ? AND entry_id = ?')
+      .run(JSON.stringify({ ...notice, mcpServer: {} }), 's1', 'n0')
+    raw.close()
+
+    const again = open(file)
+    const page = again.page('s1', null)
+    expect(page).not.toBeNull()
+    expect(ids(page!.entries)).toEqual(['u0', 'n0', 'a0'])
+    expect(page!.entries[1]).toMatchObject({
+      kind: 'notice',
+      id: 'n0',
+      title: 'context7 did not connect',
+      description: 'Check its page in the Marketplace.',
+    })
+    const loaded = again.load('s1')
+    expect(loaded).not.toBeNull()
+    expect(ids(loaded!.entries.map((item) => item.entry))).toEqual(['u0', 'n0', 'a0'])
+    again.close()
   })
 
   it('reads the latest page back to the start of its turn, then the pages before it', () => {
@@ -715,7 +757,7 @@ describe('the thread database', () => {
     db.setOutlineTitles('s1', [{ pos: 3, title: 'Restart browser' }])
     const expected = [
       { pos: 0, entryId: 'u0', text: 'u0', title: null },
-      { pos: 4, entryId: 'steer', text: 'steer', title: null },
+      { pos: 4, entryId: 'steer', text: 'steer', title: null, steered: true },
       { pos: 5, entryId: 'remote', text: 'Check the result', title: null },
     ]
     expect(db.outline('s1')!.entries).toEqual(expected)
@@ -2736,6 +2778,56 @@ describe("the thread database's comments", () => {
     ])
     db.close()
   })
+
+  it.each(['markSent', 'startCommentBatch'])(
+    '%s leaves an in-place edit pending while marking unchanged replies sent',
+    (method) => {
+      const db = withArtifact()
+      add(db)
+      const thread = { id: ID, project: null, threadId: T1 }
+      const original = db.replyThread({ ...thread, author: owner, body: 'Also bold', at: 6 })
+      const params = {
+        id: ID,
+        threadIds: [T1],
+        sessionId: 's2',
+        at: 8,
+        sentComments: snapshotSentComments([original]),
+      }
+      db.commentBatchCall({
+        name: 'editComment',
+        params: { ...thread, commentN: 0, body: 'Make it blue' },
+      })
+      if (method === 'markSent') db.markThreadsSent(params)
+      else {
+        db.commentBatchCall({
+          name: method,
+          params: { ...params, batchId: 'b1', sentBy: 'owner', queued: false },
+        })
+      }
+      const [after] = db.artifactThreads({ id: ID, project: null })
+      expect(after).toMatchObject({
+        sentAt: null,
+        sentTo: null,
+        comments: [
+          { n: 0, createdAt: 5, body: 'Make it blue', sentAt: null },
+          { n: 1, createdAt: 6, body: 'Also bold', sentAt: 8 },
+        ],
+      })
+      if (method === 'startCommentBatch') {
+        db.commentBatchCall({
+          name: 'markThreadChanged',
+          params: { ...thread, sessionId: 's2', at: 9 },
+        })
+        db.commentBatchCall({
+          name: 'settleCommentBatch',
+          params: { id: ID, batchId: 'b1', status: 'completed', at: 10 },
+        })
+        const [updated] = db.artifactThreads({ id: ID, project: null })
+        expect(isPending(updated!)).toBe(true)
+      }
+      db.close()
+    },
+  )
 
   it('guards scoped markSent against delete-and-reinsert at the same n and reopened concurrent replies', () => {
     const db = withArtifact()
@@ -5067,5 +5159,146 @@ describe('messagesIn', () => {
     expect(warnings.some((w) => w.includes('Set-aside entry at pos 4'))).toBe(true)
 
     db.close()
+  })
+})
+
+describe('migration v17 to v18 (artifact comment batches)', () => {
+  it('migrates cleanly while keeping legacy resolved threads resolved and legacy open threads open', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const raw = new DatabaseSync(file)
+    raw.exec(`BEGIN; ${schemaAt(17)} PRAGMA user_version = 17; COMMIT;`)
+    raw
+      .prepare(
+        `INSERT INTO artifacts (id, project, title, head, session_id, created_at, updated_at)
+         VALUES ('art_v17', '/p', 'Legacy', 1, 's1', 10, 10)`,
+      )
+      .run()
+    raw
+      .prepare(
+        `INSERT INTO artifact_versions (artifact_id, n, created_at, author, note, pages, size)
+         VALUES ('art_v17', 1, 10, 's1', 'v1', 1, 5)`,
+      )
+      .run()
+    const anchor = JSON.stringify({
+      version: 1,
+      path: 'index.html',
+      page: null,
+      offset: 0,
+      tag: 'p',
+      text: 'Hi',
+      missing: false,
+    })
+    raw
+      .prepare(
+        `INSERT INTO artifact_threads (artifact_id, id, anchor, created_at, resolved_at, sent_at, sent_to)
+         VALUES
+           ('art_v17', 'thr_legacy_resolved', ?, 11, 20, 15, 's1'),
+           ('art_v17', 'thr_legacy_open', ?, 12, NULL, NULL, NULL)`,
+      )
+      .run(anchor, anchor)
+    raw
+      .prepare(
+        `INSERT INTO artifact_comments (artifact_id, thread_id, n, person, session_id, body, created_at, sent_at, sent_to)
+         VALUES
+           ('art_v17', 'thr_legacy_resolved', 0, 'owner', NULL, 'Old fixed', 11, 15, 's1'),
+           ('art_v17', 'thr_legacy_open', 0, 'owner', NULL, 'Still draft', 12, NULL, NULL)`,
+      )
+      .run()
+    raw.close()
+
+    const db = open(file)
+    expect(db.status).toBe('ok')
+    const threads = db.artifactThreads({ id: 'art_v17', project: null })
+    const legacyResolved = threads.find((t) => t.id === 'thr_legacy_resolved')
+    const legacyOpen = threads.find((t) => t.id === 'thr_legacy_open')
+    expect(legacyResolved?.resolvedAt).toBe(20)
+    expect(legacyResolved?.changedAt ?? null).toBeNull()
+    expect(legacyResolved?.batchId ?? null).toBeNull()
+    expect(legacyOpen).toMatchObject({ resolvedAt: null, sentAt: null })
+    expect(legacyOpen?.changedAt ?? null).toBeNull()
+    expect(legacyOpen?.batchId ?? null).toBeNull()
+    expect(db.commentBatchCall({ name: 'commentBatches', params: { id: 'art_v17' } })).toEqual([])
+    db.close()
+
+    const check = new DatabaseSync(file)
+    expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
+    check.close()
+  })
+})
+
+describe('migration v18 to v19 (per-batch comment ownership, #11456)', () => {
+  it('migrates cleanly and settles legacy v18 batches without clearing later batches on the same thread', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const raw = new DatabaseSync(file)
+    raw.exec(`BEGIN; ${schemaAt(18)} PRAGMA user_version = 18; COMMIT;`)
+    raw
+      .prepare(
+        `INSERT INTO artifacts (id, project, title, head, session_id, created_at, updated_at)
+         VALUES ('art_v18', '/p', 'Legacy v18', 1, 's1', 5, 5)`,
+      )
+      .run()
+    raw
+      .prepare(
+        `INSERT INTO artifact_versions (artifact_id, n, created_at, author, note, pages, size)
+         VALUES ('art_v18', 1, 5, 's1', 'v1', 1, 5)`,
+      )
+      .run()
+    const anchor = JSON.stringify({
+      version: 1,
+      path: 'index.html',
+      page: null,
+      offset: 0,
+      tag: 'p',
+      text: 'Hi',
+      missing: false,
+    })
+    raw
+      .prepare(
+        `INSERT INTO artifact_threads (artifact_id, id, anchor, created_at, resolved_at, sent_at, sent_to, batch_id)
+         VALUES ('art_v18', 'thr_v18', ?, 5, NULL, 20, 's1', 'bat_v18_2')`,
+      )
+      .run(anchor)
+    raw
+      .prepare(
+        `INSERT INTO artifact_comments (artifact_id, thread_id, n, person, session_id, body, created_at, sent_at, sent_to)
+         VALUES
+           ('art_v18', 'thr_v18', 0, 'owner', NULL, 'First', 8, 10, 's1'),
+           ('art_v18', 'thr_v18', 1, 'owner', NULL, 'Second', 15, 20, 's1')`,
+      )
+      .run()
+    raw
+      .prepare(
+        `INSERT INTO artifact_comment_batches (artifact_id, id, sent_by, session_id, note, before_version, after_version, status, created_at)
+         VALUES
+           ('art_v18', 'bat_v18_1', 'owner', 's1', NULL, 1, NULL, 'queued', 10),
+           ('art_v18', 'bat_v18_2', 'owner', 's1', NULL, 1, NULL, 'queued', 20)`,
+      )
+      .run()
+    raw
+      .prepare(
+        `INSERT INTO artifact_comment_batch_items (artifact_id, batch_id, seq, thread_id, outcome, changed_version, updated_at)
+         VALUES
+           ('art_v18', 'bat_v18_1', 0, 'thr_v18', 'queued', NULL, 10),
+           ('art_v18', 'bat_v18_2', 0, 'thr_v18', 'queued', NULL, 20)`,
+      )
+      .run()
+    raw.close()
+
+    const db = open(file)
+    expect(db.status).toBe('ok')
+    db.commentBatchCall({
+      name: 'settleCommentBatch',
+      params: { id: 'art_v18', batchId: 'bat_v18_1', status: 'stopped', at: 25 },
+    })
+    const [thread] = db.artifactThreads({ id: 'art_v18', project: null })
+    expect(thread?.batchId).toBe('bat_v18_2')
+    expect(thread?.comments.map((c) => c.sentAt)).toEqual([null, 20])
+    db.close()
+
+    const check = new DatabaseSync(file)
+    expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
+    check.close()
   })
 })

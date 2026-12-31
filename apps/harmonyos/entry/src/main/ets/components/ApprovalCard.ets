@@ -5,13 +5,16 @@ import { backSteps } from '../state/BackSteps';
 import {
   ASKED_ACCESS_FOLD_LIMIT,
   askedAccess,
+  AnswerPause,
   boxAllowStep,
   foldedAllowStep,
+  hostMessage,
   isDestructivePermission,
   listHasHidden,
   permissionDiffHasHidden,
   permissionDiffs,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  KETTU_ALLOW_READ_ONLY_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   parseMarkdown,
   mayAllowPermission,
@@ -19,7 +22,9 @@ import {
   SIGHT_STEPS,
   TargetSight,
   permissionOpenKey,
+  permissionToVerify,
   permissionRiskOf,
+  rejectOnceFirst,
   permissionTarget,
   permissionTargetLine,
   permissionTitle,
@@ -28,6 +33,8 @@ import {
 } from '@yuyu/kit';
 import type { AllowStep, DiffFile, PermissionOption, PermissionRequest, PermissionRisk } from '@yuyu/kit';
 import { resolveProtectedPalette } from '../theme/Palette';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { ownAnswers } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
@@ -35,6 +42,7 @@ import { sessionStrings } from '../theme/SessionStrings';
 import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { scaledFont } from '../theme/Typography';
 import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
+import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
 import { DiffBlock } from './DiffBlock';
 import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
@@ -45,6 +53,7 @@ import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { confirmAllowUnseen, PermissionTargetBox } from './PermissionTargetBox';
 import {
   permissionOptionLabel,
+  ReadOnlyStepScope,
   RequestAgentHeading,
   RequestDoneLine,
   RequestWaitingFooter,
@@ -69,6 +78,7 @@ export struct ApprovalCard {
   @Prop online: boolean = true;
   @Prop isDark: boolean = false;
   @Prop answersInDock: boolean = false;
+  @Prop fieldAnchorPrefix: string = '';
   @State note: string = '';
   @State fullDiffOpen: boolean = false;
   @State expandedSettled: boolean = false;
@@ -80,6 +90,11 @@ export struct ApprovalCard {
   @State accessOpenedKey: string = '';
   @State @Watch('syncSight') diffOpenedKey: string = '';
   private sight: TargetSight = new TargetSight();
+  @State answersWait: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+  });
   onRespond: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
 
@@ -89,6 +104,7 @@ export struct ApprovalCard {
 
   aboutToDisappear(): void {
     this.closed = true;
+    this.pause.dispose();
     this.pending.dispose();
     this.sight.forget();
   }
@@ -115,6 +131,21 @@ export struct ApprovalCard {
     const _rev = this.pendingRev;
     void _rev;
     return this.pending.isShowingSpinner(optionId);
+  }
+
+  onFieldFocus: (fieldId: string) => void = () => {};
+  onFieldBlur: (fieldId: string) => void = () => {};
+
+  private noteFieldId(): string {
+    return this.fieldAnchorPrefix.length > 0 ? `${this.fieldAnchorPrefix}:note` : '';
+  }
+
+  aboutToAppear(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
   }
 
   private kindIcon(): string {
@@ -191,7 +222,9 @@ export struct ApprovalCard {
   }
 
   private setTargetOpen(open: boolean): void {
+    const wasOpen = this.targetOpen();
     this.openedKey = open ? permissionOpenKey(this.request) : '';
+    if (open && !wasOpen && this.request.resolvedOptionId === undefined) this.pause.reveal();
     this.syncSight();
   }
 
@@ -200,6 +233,7 @@ export struct ApprovalCard {
   }
 
   private setAccessOpen(open: boolean): void {
+    if (open && this.hasHiddenAccess()) this.pause.reveal();
     this.accessOpenedKey = open ? permissionOpenKey(this.request) : '';
   }
 
@@ -208,6 +242,7 @@ export struct ApprovalCard {
   }
 
   private setDiffOpen(open: boolean): void {
+    if (open && this.hasHiddenDiff()) this.pause.reveal();
     this.diffOpenedKey = open ? permissionOpenKey(this.request) : '';
     this.syncSight();
   }
@@ -242,7 +277,7 @@ export struct ApprovalCard {
     const mayAllow = step === 'now' || step === 'warn';
     const opts = this.request.options.filter((o: PermissionOption): boolean =>
       permissionAllows(o.kind) ? mayAllow && !(destructive && o.kind === 'allow_always') : true);
-    const deny = opts.find((o: PermissionOption): boolean => !permissionAllows(o.kind));
+    const deny = rejectOnceFirst(opts).find((o: PermissionOption): boolean => !permissionAllows(o.kind));
     const always = destructive ? undefined : opts.find((o: PermissionOption): boolean => o.kind === 'allow_always');
     const once = opts.find((o: PermissionOption): boolean => o.kind === 'allow_once');
     const out: PermissionOption[] = [];
@@ -288,6 +323,9 @@ export struct ApprovalCard {
     else if (verdict === 'withdrawn') prefix = s.withdrawn;
     else if (verdict === 'denied') prefix = s.denied;
     else if (verdict === 'unknown') prefix = s.answered;
+    else if (this.request.resultKind === 'allow_always' && this.request.resolvedOptionId === KETTU_ALLOW_READ_ONLY_OPTION_ID) {
+      prefix = wordedText(hostMessage('permission.allowReadOnly'), s.allowed, this.strings.language);
+    }
     else if (this.request.resolvedOptionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) prefix = s.alwaysAllowForBot;
     else if (
       this.request.resolvedOptionId === KETTU_ALLOW_SESSION_OPTION_ID ||
@@ -315,16 +353,18 @@ export struct ApprovalCard {
   }
 
   private respond(option: PermissionOption): void {
-    if (!this.online || this.isBusy()) return;
+    if (this.closed || !this.hostForeground || this.answersWait || !this.online || this.isBusy() ||
+      this.request.resolvedOptionId !== undefined) return;
     if (permissionAllows(option.kind)) {
       const step = this.allowStep();
       if (step === 'warn') {
-        const key = permissionOpenKey(this.request);
+        const key = permissionToVerify(this.request, option.optionId);
+        if (key === undefined) return;
         const respond = this.onRespond;
         confirmAllowUnseen(this.getUIContext(), this.request, this.strings.language, (): void => {
           this.send(option);
         }, (): boolean => !this.closed && this.onRespond === respond &&
-          this.request.resolvedOptionId === undefined && permissionOpenKey(this.request) === key);
+          this.request.resolvedOptionId === undefined && permissionToVerify(this.request, option.optionId) === key);
         return;
       }
       if (step !== 'now') return;
@@ -333,7 +373,8 @@ export struct ApprovalCard {
   }
 
   private send(option: PermissionOption): void {
-    if (!this.online || this.isBusy()) return;
+    if (this.closed || !this.hostForeground || this.answersWait || !this.online || this.isBusy() ||
+      this.request.resolvedOptionId !== undefined) return;
     const noteArg = option.takesNote ? this.note : undefined;
     void this.pending.run(
       option.optionId,
@@ -560,14 +601,31 @@ export struct ApprovalCard {
           Column({ space: 8 }) {
             if (this.request.options.some((option: PermissionOption): boolean => option.takesNote === true)) {
               TextArea({ text: this.note, placeholder: sessionStrings(this.strings.language).note })
+                .id(this.noteFieldId())
                 .constraintSize({ minHeight: 40, maxHeight: 95 })
                 .fontColor(this.approvalPalette().ink)
                 .placeholderColor(this.approvalPalette().faint)
                 .backgroundColor(this.approvalPalette().subtle)
                 .borderRadius(10)
                 .enabled(this.online && !this.isBusy())
+                .onFocus((): void => {
+                  const id = this.noteFieldId();
+                  if (id.length > 0) this.onFieldFocus(id);
+                })
+                .onBlur((): void => {
+                  const id = this.noteFieldId();
+                  if (id.length > 0) this.onFieldBlur(id);
+                })
+                .onDisAppear((): void => {
+                  const id = this.noteFieldId();
+                  if (id.length > 0) this.onFieldBlur(id);
+                })
                 .onChange((text: string): void => { this.note = text; });
             }
+            ReadOnlyStepScope({
+              options: this.orderedInlineOptions(), lang: this.strings.language,
+              palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex,
+            });
             Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
               ForEach(this.orderedInlineOptions(), (option: PermissionOption) => {
                 if (this.isDestructiveAllowOnce(option)) {
@@ -594,7 +652,7 @@ export struct ApprovalCard {
                     })
                     .borderRadius(10)
                     .height(36)
-                    .enabled(this.online && !this.isBusy())
+                    .enabled(this.online && !this.isBusy() && !this.answersWait)
                     .opacity(this.online && (!this.isBusy() || this.isOptionSpinning(option.optionId)) ? 1 : 0.55)
                     .padding({ left: 13, right: 13 })
                     .margin({ right: 8, bottom: 6 })
@@ -617,7 +675,26 @@ export struct ApprovalCard {
                   .border({ width: 0.5, color: this.approvalPalette().control })
                   .borderRadius(10)
                   .height(36)
-                  .enabled(this.online && !this.isBusy())
+                  .enabled(this.online && !this.isBusy() && !this.answersWait)
+                  .opacity(this.online && (!this.isBusy() || this.isOptionSpinning(option.optionId)) ? 1 : 0.55)
+                  .padding({ left: 12, right: 12 })
+                  .margin({ right: 8, bottom: 6 })
+                  .onClick((): void => { this.respond(option); });
+                } else if (option.kind === 'reject_always') {
+                  Button() {
+                    Row({ space: 5 }) {
+                      YuyuIcon({ icon: 'minus-circle', iconSize: 14, tint: this.approvalPalette().dangerStrong });
+                      Text(requestStrings(this.strings.language).alwaysDeny)
+                        .fontSize(scaledFont(13.5, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.approvalPalette().dangerStrong);
+                    }
+                  }
+                  .backgroundColor(this.approvalPalette().card)
+                  .border({ width: 1, color: this.approvalPalette().dangerBorder })
+                  .borderRadius(10)
+                  .height(36)
+                  .enabled(this.online && !this.isBusy() && !this.answersWait)
                   .opacity(this.online && (!this.isBusy() || this.isOptionSpinning(option.optionId)) ? 1 : 0.55)
                   .padding({ left: 12, right: 12 })
                   .margin({ right: 8, bottom: 6 })
@@ -657,13 +734,13 @@ export struct ApprovalCard {
                     )
                     .borderRadius(10)
                     .height(36)
-                    .enabled(this.online && !this.isBusy())
+                    .enabled(this.online && !this.isBusy() && !this.answersWait)
                     .opacity(this.online && (!this.isBusy() || this.isOptionSpinning(option.optionId)) ? 1 : 0.55)
                     .padding({ left: 13, right: 13 })
                     .margin({ right: 8, bottom: 6 })
                     .onClick((): void => this.respond(option));
                 }
-              }, (option: PermissionOption): string => `${option.optionId}:${this.isDestructive() ? 1 : 0}`);
+              }, (option: PermissionOption): string => `${this.request.requestId}:${option.optionId}:${option.kind}:${this.isDestructive() ? 1 : 0}`);
 
               if (this.allowStep() === 'open') {
                 Button(requestStrings(this.strings.language).targetOpen)
@@ -673,12 +750,17 @@ export struct ApprovalCard {
                   .backgroundColor(this.approvalPalette().primaryBg)
                   .borderRadius(10)
                   .height(36)
+                  .enabled(!this.answersWait)
                   .padding({ left: 13, right: 13 })
                   .margin({ right: 8, bottom: 6 })
-                  .onClick((): void => this.expandAll());
+                  .onClick((): void => {
+                    if (!this.answersWait) this.expandAll();
+                  });
               }
             }
-            .width('100%');
+            .width('100%')
+            .enabled(!this.answersWait)
+            .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1);
           }
           .width('100%')
           .padding(10);

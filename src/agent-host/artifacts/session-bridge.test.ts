@@ -10,6 +10,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, expect, it, vi } from 'vitest'
+import { BRIDGE_ENV } from '../marketplace/servers'
 import { SLOW_CALL_MS } from '../mcp-router/session-line'
 import { LineTransport } from '../mcp-router/transports'
 import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
@@ -24,6 +25,18 @@ afterEach(async () => {
   vi.useRealTimers()
   for (const socket of sockets.splice(0)) socket.destroy()
   await Promise.all(services.splice(0).map((service) => service.stop()))
+})
+
+it('reserves the session bridge name and keeps the token out of its arguments', async () => {
+  const service = await start()
+  const [entry] = service.servers('s', '/repo', 'all', false, true, false, false, '/cli')
+  expect(entry?.type).toBe('stdio')
+  if (entry?.type !== 'stdio') throw new Error('Expected a stdio bridge')
+  expect(entry.args).toEqual(['mcp', 'connect', SERVICE_BRIDGE_NAME])
+  const access = service.bridgeAccess('s')
+  expect(access).not.toBeNull()
+  expect(entry.env).toContainEqual({ name: BRIDGE_ENV.token, value: access!.token })
+  expect(entry.env).toContainEqual({ name: BRIDGE_ENV.url, value: access!.origin })
 })
 
 async function start(overrides: Partial<ArtifactServiceDeps> = {}): Promise<ArtifactService> {

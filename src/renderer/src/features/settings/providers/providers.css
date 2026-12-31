@@ -1490,7 +1490,7 @@
   gap: calc(12px * var(--spacing-scale));
   margin: 0;
 }
-.kmp-mcard__price p span + span,
+.kmp-mcard__price p span:where(:not(:first-child)),
 .kmp-mcard__price small {
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--text-tertiary);
@@ -1666,7 +1666,7 @@
 .kmp-m5-import > svg {
   flex: none;
   margin-top: 1px;
-  color: var(--attention);
+  color: var(--warning);
 }
 .kmp-m5-import.is-verified > svg {
   color: var(--success);

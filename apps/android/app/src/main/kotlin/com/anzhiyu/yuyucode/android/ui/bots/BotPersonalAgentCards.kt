@@ -120,6 +120,7 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.FromHandoff
 import com.anzhiyu.yuyucode.kit.model.HandoffReply
 import com.anzhiyu.yuyucode.kit.model.isCutOff
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.startOfDayMs
 import java.io.File
@@ -150,6 +151,10 @@ internal data class DeliveryTimelineTarget(
     val lazyListIndex: Int,
     val entryId: String,
 )
+
+// Strip card source before stripping the fence markers that identify it.
+private fun botReplyPlainText(markdown: String): String =
+    stripMarkdownToPlainText(ReplyCard.plain(markdown))
 
 private val QUALIFIED_HOST_PATH_PREFIX = Regex("^kettu-host:[^:]+:")
 
@@ -623,7 +628,8 @@ internal fun deliverableArtifactKind(artifactType: String): ArtifactKind =
         "document", "doc", "markdown" -> ArtifactKind.DOCUMENT
         "slides", "deck", "presentation" -> ArtifactKind.SLIDES
         "canvas", "board" -> ArtifactKind.CANVAS
-        else -> ArtifactKind.WEB
+        "page" -> ArtifactKind.WEB
+        else -> ArtifactKind.fromWireKind(artifactType.trim().lowercase(Locale.ROOT))
     }
 
 /** Maps a deliverable's wire `artifactType` string to its localized display label. */
@@ -633,15 +639,18 @@ internal fun deliverableKindLabel(artifactType: String): String = when (delivera
     ArtifactKind.SLIDES -> YuyuStrings.t("Slides (assistant)")
     ArtifactKind.CANVAS -> YuyuStrings.t("Canvas")
     ArtifactKind.WEB -> YuyuStrings.t("Web page")
+    ArtifactKind.DIAGRAM -> YuyuStrings.t("Diagram")
+    ArtifactKind.UNKNOWN -> YuyuStrings.t("Artifact")
 }
 
 /** Maps a deliverable's wire `artifactType` string to its primary shareable export format. */
-internal fun deliverablePrimaryExportFormat(artifactType: String): ArtifactExportFormat =
+internal fun deliverablePrimaryExportFormat(artifactType: String): ArtifactExportFormat? =
     when (deliverableArtifactKind(artifactType)) {
         ArtifactKind.SHEET -> ArtifactExportFormat.EXCEL
         ArtifactKind.DOCUMENT -> ArtifactExportFormat.WORD
         ArtifactKind.SLIDES -> ArtifactExportFormat.POWERPOINT
         ArtifactKind.CANVAS, ArtifactKind.WEB -> ArtifactExportFormat.PDF
+        ArtifactKind.DIAGRAM, ArtifactKind.UNKNOWN -> null
     }
 
 /** Maps a deliverable's wire `artifactType` to a clear vector icon. */
@@ -651,6 +660,8 @@ internal fun deliverableKindIcon(artifactType: String): YuyuIcon = when (deliver
     ArtifactKind.SLIDES -> YuyuIcon.Slides
     ArtifactKind.CANVAS -> YuyuIcon.Design
     ArtifactKind.WEB -> YuyuIcon.Web
+    ArtifactKind.DIAGRAM -> YuyuIcon.Flowchart
+    ArtifactKind.UNKNOWN -> YuyuIcon.Artifacts
 }
 
 // ============================================================================
@@ -667,7 +678,7 @@ fun PersonalAgentBadgePill(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(colors.primaryBg)
+            .background(colors.subtle)
             .padding(
                 horizontal = if (compact) 5.dp else 6.dp,
                 vertical = if (compact) 1.dp else 2.dp,
@@ -676,7 +687,7 @@ fun PersonalAgentBadgePill(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         if (!compact) {
-            YuyuIconView(icon = YuyuIcon.Sparkles, size = 10.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Sparkles, size = 10.dp, tint = colors.ink2)
         }
         Text(
             text = YuyuStrings.t("Assistant"),
@@ -684,7 +695,7 @@ fun PersonalAgentBadgePill(
                 fontSize = if (compact) 9.5.sp else 10.5.sp,
                 fontWeight = FontWeight.SemiBold,
             ),
-            color = colors.primaryInk,
+            color = colors.ink2,
             maxLines = 1,
             softWrap = false,
         )
@@ -864,7 +875,7 @@ private fun PersonalAgentReceiptJobBlock(
             colors.ink3,
             colors.subtle,
         )
-        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.att, colors.attTint)
+        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.warning, colors.warningTint)
         status.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         status == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.ink2, colors.subtle)
         status == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
@@ -912,13 +923,13 @@ private fun PersonalAgentReceiptJobBlock(
                         .size(24.dp)
                         .alpha(if (isReassigned) 0.65f else 1f)
                         .clip(RoundedCornerShape(percent = 26))
-                        .background(colors.primaryBg),
+                        .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
                     YuyuIconView(
                         icon = if (isSelfRun) YuyuIcon.Sparkles else YuyuIcon.Bot,
                         size = 13.dp,
-                        tint = colors.primaryInk,
+                        tint = colors.ink2,
                     )
                 }
             }
@@ -1611,7 +1622,7 @@ fun BotReassignSheet(
                             }
                         }
                         when {
-                            rowBusy -> DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                            rowBusy -> DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                             candidate.isCurrent -> {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1665,10 +1676,10 @@ fun BotReassignSheet(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(RoundedCornerShape(percent = 26))
-                                .background(colors.primaryBg),
+                                .background(colors.subtle),
                             contentAlignment = Alignment.Center,
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Sparkles, size = 17.dp, tint = colors.primaryInk)
+                            YuyuIconView(icon = YuyuIcon.Sparkles, size = 17.dp, tint = colors.ink2)
                         }
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1688,7 +1699,7 @@ fun BotReassignSheet(
                         )
                     }
                     when {
-                        selfBusy -> DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                        selfBusy -> DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                         isCurrentlySelf -> {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1708,6 +1719,7 @@ fun BotReassignSheet(
             }
 
             // Remember preference toggle
+            val rememberLabel = YuyuStrings.t("Remember for similar tasks")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1720,7 +1732,7 @@ fun BotReassignSheet(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = YuyuStrings.t("Remember for similar tasks"),
+                        text = rememberLabel,
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                     )
@@ -1732,6 +1744,7 @@ fun BotReassignSheet(
                 }
                 YuyuSwitch(
                     checked = rememberRule,
+                    label = rememberLabel,
                     enabled = busyTargetKey == null,
                     onCheckedChange = { rememberRule = it },
                 )
@@ -1812,7 +1825,7 @@ fun PersonalAgentDeliverablesCard(
             liveDelivery.waitsForUser
         )
 
-    val replyWords = remember(reply) { stripMarkdownToPlainText(reply?.text.orEmpty()).takeIf { it.isNotBlank() } }
+    val replyWords = remember(reply) { botReplyPlainText(reply?.text.orEmpty()).takeIf { it.isNotBlank() } }
 
     var sendBackOpen by remember(entry.id) { mutableStateOf(false) }
     var busyFileKey by remember(entry.id) { mutableStateOf<String?>(null) }
@@ -2045,7 +2058,7 @@ fun PersonalAgentDeliverablesCard(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            YuyuIconView(icon = YuyuIcon.Pr, size = 15.dp, tint = colors.control)
+                                            YuyuIconView(icon = YuyuIcon.Pr, size = 15.dp, tint = colors.iconInk)
                                             Text(
                                                 text = entry.projectName.ifBlank { YuyuStrings.t("Code delivery") },
                                                 style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
@@ -2075,7 +2088,7 @@ fun PersonalAgentDeliverablesCard(
                 // Footer actions: Ask for changes + Copy summary / Send back (Phase 1 aligns with desktop #620)
                 val hasFiles = deliverables.any { it is BotDeliverable.Artifact || it is BotDeliverable.File }
                 val plainSummary = remember(summaryText) {
-                    summaryText?.let(::stripMarkdownToPlainText)?.takeIf { it.isNotBlank() }
+                    summaryText?.let(::botReplyPlainText)?.takeIf { it.isNotBlank() }
                 }
                 val hasForwardable = hasFiles || plainSummary != null
                 Row(
@@ -2238,7 +2251,7 @@ private fun DeliverableArtifactRow(
                 YuyuIconView(
                     icon = deliverableKindIcon(artifact.artifactType),
                     size = 16.dp,
-                    tint = colors.control,
+                    tint = colors.ink2,
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -2318,7 +2331,7 @@ private fun DeliverableFileRow(
             }
         }
         if (downloading) {
-            DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+            DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
         } else {
             YuyuIconView(icon = YuyuIcon.Share, size = 15.dp, tint = colors.control)
         }
@@ -2481,7 +2494,7 @@ fun BotSendBackSheet(
                 }
             }
 
-            if (totalFileCount > 0) {
+            if (totalFileCount > 0 && artifacts.all { deliverablePrimaryExportFormat(it.artifactType) != null }) {
                 SendBackOptionRow(
                     icon = YuyuIcon.Share,
                     title = YuyuStrings.t("Share files…"),
@@ -2506,7 +2519,7 @@ fun BotSendBackSheet(
                                         title = art.title.ifBlank { title },
                                         version = art.version,
                                         kind = deliverableArtifactKind(art.artifactType),
-                                        format = deliverablePrimaryExportFormat(art.artifactType),
+                                        format = requireNotNull(deliverablePrimaryExportFormat(art.artifactType)),
                                         sourceHostId = art.hostId,
                                         sourceSessionId = parentSessionId,
                                         includeNullHostId = art.hostId.isNullOrBlank() && !parentSessionId.isNullOrBlank(),
@@ -2549,7 +2562,9 @@ fun BotSendBackSheet(
                 )
             }
 
-            if (primaryArtifact != null && primaryArtifact.hostId.isNullOrBlank()) {
+            if (primaryArtifact != null && primaryArtifact.hostId.isNullOrBlank() &&
+                deliverablePrimaryExportFormat(primaryArtifact.artifactType) != null
+            ) {
                 SendBackOptionRow(
                     icon = YuyuIcon.Pdf,
                     title = YuyuStrings.t("Share PDF only"),
@@ -2584,7 +2599,7 @@ fun BotSendBackSheet(
             }
 
             val plainSummaryPayload = remember(summaryText, title) {
-                stripMarkdownToPlainText(summaryText?.takeIf { it.isNotBlank() } ?: title).takeIf { it.isNotBlank() }
+                botReplyPlainText(summaryText?.takeIf { it.isNotBlank() } ?: title).takeIf { it.isNotBlank() }
             }
             if (plainSummaryPayload != null && replyWords == null) {
                 SendBackOptionRow(
@@ -2644,9 +2659,9 @@ private fun SendBackOptionRow(
             contentAlignment = Alignment.Center,
         ) {
             if (busy) {
-                DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
             } else {
-                YuyuIconView(icon = icon, size = 17.dp, tint = colors.control)
+                YuyuIconView(icon = icon, size = 17.dp, tint = colors.iconInk)
             }
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2805,7 +2820,7 @@ fun PersonalAgentHandoffCard(
     val returnCardId = entry.handoffId
         ?.takeIf { it.isNotBlank() && hasSeparateReturnCard && effectiveStatus.isTerminal }
     val endReason = when (effectiveStatus) {
-        BotRequestStatus.Failed -> summaryText ?: linkedRequest?.error?.takeIf { it.isNotBlank() }
+        BotRequestStatus.Failed -> summaryText?.let { ReplyCard.plain(it) } ?: linkedRequest?.error?.takeIf { it.isNotBlank() }
         BotRequestStatus.Expired -> expiredJobReason(linkedRequest)
         else -> null
     }
@@ -2817,7 +2832,7 @@ fun PersonalAgentHandoffCard(
             colors.ink3,
             colors.subtle,
         )
-        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.att, colors.attTint)
+        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.warning, colors.warningTint)
         effectiveStatus.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         effectiveStatus == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.ink2, colors.subtle)
         effectiveStatus == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
@@ -2865,10 +2880,10 @@ fun PersonalAgentHandoffCard(
                             .size(24.dp)
                             .alpha(if (isReassigned) 0.65f else 1f)
                             .clip(RoundedCornerShape(percent = 26))
-                            .background(colors.primaryBg),
+                            .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Bot, size = 13.dp, tint = colors.primaryInk)
+                        YuyuIconView(icon = YuyuIcon.Bot, size = 13.dp, tint = colors.ink2)
                     }
                 }
                 Text(
@@ -3138,6 +3153,7 @@ fun PersonalAgentHandoffResultCard(
  * Strip displaying locally queued or failed shares targeting this Bot, and files that wait to join its draft.
  * [namesBot] tells whom each one is for, where the page does not.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PendingBotSharesStrip(
     items: List<PendingBotShare>,
@@ -3148,6 +3164,7 @@ fun PendingBotSharesStrip(
     namesBot: Boolean = false,
 ) {
     if (items.isEmpty()) return
+    val clipboard = LocalClipboardManager.current
     val colors = Palette.colors
 
     Column(
@@ -3180,7 +3197,7 @@ fun PendingBotSharesStrip(
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     if (sending) {
-                        DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                     } else {
                         YuyuIconView(
                             icon = if (failed) YuyuIcon.AlertCircle else YuyuIcon.WifiOff,
@@ -3218,19 +3235,23 @@ fun PendingBotSharesStrip(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (failed) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ShareAction(YuyuStrings.t("Retry"), colors.control) { onRetry(item.id) }
+                                val text = item.text.trim()
+                                if (text.isNotEmpty()) {
+                                    ShareAction(YuyuStrings.t("Copy text"), colors.ink2) {
+                                        clipboard.setText(AnnotatedString(text))
+                                    }
+                                }
+                                ShareAction(YuyuStrings.t("Remove"), colors.dangerStrong) { onCancel(item.id) }
+                            }
+                        }
                     }
-                    if (!sending && (failed || (isOnline && !forDraft))) {
-                        Text(
-                            text = if (failed) YuyuStrings.t("Try again") else YuyuStrings.t("Send now"),
-                            style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.control,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .clickable { onRetry(item.id) }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
-                    }
-                    if (!sending) {
+                    if (!sending && !failed) {
+                        if (isOnline && !forDraft) {
+                            ShareAction(YuyuStrings.t("Send now"), colors.control) { onRetry(item.id) }
+                        }
                         val removeDesc = YuyuStrings.t("Cancel")
                         Box(
                             modifier = Modifier
@@ -3250,4 +3271,17 @@ fun PendingBotSharesStrip(
             }
         }
     }
+}
+
+@Composable
+private fun ShareAction(label: String, color: Color, onClick: () -> Unit) {
+    Text(
+        text = label,
+        style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+        color = color,
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    )
 }

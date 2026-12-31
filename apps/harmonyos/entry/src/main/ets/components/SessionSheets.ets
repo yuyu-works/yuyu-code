@@ -7,6 +7,7 @@
 // - RateLimitCard (red ring, window + account + reset, auto-continue cancel, Use a reset…, Switch agent, View usage)
 
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import {
@@ -27,6 +28,7 @@ import type {
   HostSummary,
   NewWorktree,
   RemoteDelegationRecord,
+  RetryTarget,
   SessionBranchNode,
   SessionOrigin,
   SessionSummary,
@@ -467,7 +469,7 @@ export struct SessionBranchesSheet {
                           .borderRadius(999)
                           .backgroundColor(this.palette.controlTint);
                       } else if (this.switchingId === node.id) {
-                        TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12 });
+                        TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 12 });
                       }
                     }
                     .width('100%')
@@ -666,12 +668,12 @@ export struct SessionExportSheet {
         // File card preview
         Row({ space: 11 }) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'doc', iconSize: 19, tint: this.palette.control });
+            YuyuIcon({ icon: 'doc', iconSize: 19, tint: this.palette.iconInk });
           }
           .width(38)
           .height(38)
           .borderRadius(10)
-          .backgroundColor(this.palette.controlTint);
+          .backgroundColor(this.palette.subtle);
 
           Column({ space: 2 }) {
             Text(this.payload().filename)
@@ -1020,7 +1022,7 @@ export struct SessionDelegateSheet {
                     Text(proj.name)
                       .fontSize(scaledFont(12.5, this.textSizeIndex))
                       .fontWeight(this.selectedProjectPath === proj.path ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.selectedProjectPath === proj.path ? '#FFFFFF' : this.palette.ink2)
+                      .fontColor(this.selectedProjectPath === proj.path ? this.palette.onFill : this.palette.ink2)
                       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                       .margin({ right: 6, bottom: 6 })
                       .borderRadius(9)
@@ -1056,7 +1058,7 @@ export struct SessionDelegateSheet {
                     Text(ag.name)
                       .fontSize(scaledFont(12.5, this.textSizeIndex))
                       .fontWeight(this.selectedAgentId === ag.id ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.selectedAgentId === ag.id ? '#FFFFFF' : this.palette.ink2)
+                      .fontColor(this.selectedAgentId === ag.id ? this.palette.onFill : this.palette.ink2)
                       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                       .margin({ right: 6, bottom: 6 })
                       .borderRadius(9)
@@ -1231,7 +1233,7 @@ export struct ForkChoiceSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           if (this.busy) {
-            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 14 });
+            TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 14 });
           }
         }
         .width('100%')
@@ -1239,7 +1241,7 @@ export struct ForkChoiceSheet {
 
         if (this.hasGitProject) {
           Row({ space: 11 }) {
-            YuyuIcon({ icon: 'branch', iconSize: 18, tint: this.palette.control });
+            YuyuIcon({ icon: 'branch', iconSize: 18, tint: this.palette.iconInk });
             Column({ space: 2 }) {
               Text(sessionStrings(this.lang).forkInNewWorktree)
                 .fontSize(scaledFont(14.5, this.textSizeIndex))
@@ -1328,18 +1330,29 @@ export struct RateLimitCard {
   @Prop continuesAt: number = 0;
   @Prop canSwitchAgent: boolean = true;
   @Prop backup: LimitBackupAccount | null = null;
+  @Prop failure: RetryTarget | undefined = undefined;
   @Prop retrying: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onSwitchAgent: () => void = () => {};
-  onRetryWithBackup: (backup: LimitBackupAccount) => void = () => {};
+  onRetryWithBackup: (backup: LimitBackupAccount, failure?: RetryTarget) => void = () => {};
   onViewUsage: () => void = () => {};
   onContinueCancelled: () => void = () => {};
 
   @State private cancellingContinue: boolean = false;
   @State private confirmResetOpen: boolean = false;
   @State private spendingReset: boolean = false;
+  private resetRequestIds: Map<string, string> = new Map();
+
+  private resetRequestIdFor(creditId: string): string {
+    const key = `${this.hostId}\n${this.agentId}\n${creditId}`;
+    const existing = this.resetRequestIds.get(key);
+    if (existing !== undefined) return existing;
+    const id = util.generateRandomUUID().toLowerCase();
+    this.resetRequestIds.set(key, id);
+    return id;
+  }
 
   private windowName(): string {
     return rateLimitWindowNameText(this.lang, this.limit.window, this.limit.label);
@@ -1392,8 +1405,11 @@ export struct RateLimitCard {
     if (credit === undefined || this.spendingReset) return;
     this.spendingReset = true;
     try {
-      const reqId = `reset-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+      const reqId = this.resetRequestIdFor(credit.id);
       const code = await this.store.spendUsageReset(this.hostId, this.agentId, credit.id, reqId);
+      if (code === 'reset' || code === 'already_redeemed' || code === 'no_credit' || code === 'nothing_to_reset') {
+        this.resetRequestIds.delete(`${this.hostId}\n${this.agentId}\n${credit.id}`);
+      }
       this.confirmResetOpen = false;
       if (code === 'reset') {
         showAppToast(sessionStrings(this.lang).rateLimitResetApplied, '', undefined, 'check', 2.4);
@@ -1547,7 +1563,7 @@ export struct RateLimitCard {
             .backgroundColor(this.availableResetCredit() === undefined ? this.palette.primaryBg : this.palette.subtle)
             .enabled(!this.retrying)
             .opacity(this.retrying ? 0.55 : 1)
-            .onClick((): void => { if (this.backup !== null) this.onRetryWithBackup(this.backup); });
+            .onClick((): void => { if (this.backup !== null) this.onRetryWithBackup(this.backup, this.failure); });
           }
 
           Button({ type: ButtonType.Normal }) {

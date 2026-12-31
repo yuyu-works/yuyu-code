@@ -436,6 +436,136 @@ test('a failed recheck during repository refresh blocks the pending skill instal
   assert.equal(installs, 0);
 });
 
+function incoming(overrides = {}) {
+  const settings = Promise.withResolvers();
+  const opened = [];
+  const { store, messages } = listing();
+  const account = { sessionGeneration: 1 };
+  const lock = { lockCount: 0, snapshot: () => ({ locked: false }) };
+  const { SearchMarketplace: Market } = load('pages/SearchMarketplace.ets', {
+    ...parts, securityLock: lock, accountSession: account,
+    themeStore: { ...parts.themeStore, initialize() {} },
+  });
+  const settingsResult = { marketplace: {
+    mcp: [{ id: 'same', name: 'Server', on: true }, { id: 'other', name: 'Other', on: true }],
+    skills: [{ ...skill, id: 'same' }],
+  } };
+  const replies = {
+    'settings.get': settings.promise, 'mcp.status': { servers: [] }, 'market.mcpToolChanges': [{ serverId: 'same' }],
+    'market.discoverMcp': { servers: [] }, 'market.skills': { own: [] },
+    'plugins.list': [], 'market.ownPlugins': { plugins: [] }, 'workflows.list': [], 'themes.get': [],
+  };
+  const calls = [];
+  Object.assign(store, {
+    onHostEvent: () => () => {}, workflowOwner: () => 'first', hostConnectionGeneration: () => 1,
+    requestHost: async (host, method) => {
+      calls.push(method);
+      return replies[method] ?? {};
+    },
+  });
+  const page = Object.assign(new Market.struct(), {
+    hostId: 'A', initialSpace: 'installed', initialItemKind: 'mcp', initialItemId: 'same',
+    strings: { language: 'en' }, store, loadDiscover() {}, loadPublished() {},
+    onOpenMcpServer: (...args) => opened.push(args), ...overrides,
+  });
+  page.aboutToAppear();
+  const finish = async () => { settings.resolve(settingsResult); await settle(); };
+  return { page, opened, messages, account, lock, calls, finish, settings };
+}
+
+test('initialItemId waits for the current list, chooses the exact id once and never repeats on reload', async () => {
+  const { page, opened, finish } = incoming({ initialItemId: 'other' });
+  assert.deepEqual(opened, []);
+  await finish();
+  assert.deepEqual(opened, [['A', 'other']]);
+  await page.loadInstalled();
+  page.aboutToDisappear();
+  page.aboutToAppear();
+  await settle();
+  assert.deepEqual(opened, [['A', 'other']]);
+});
+
+test('initialItemKind distinguishes a skill and a server with the same id', async () => {
+  const { page, opened, finish } = incoming({ initialItemKind: 'skill' });
+  await finish();
+  assert.equal(page.selectedInstalledSkillId, 'same');
+  assert.deepEqual(opened, []);
+  const missing = incoming({ initialItemKind: 'plugin' });
+  await missing.finish();
+  assert.deepEqual(missing.opened, []);
+  assert.match(missing.messages[0], /not found/i);
+});
+
+test('initialAnswer only opens the waiting review without replying or installing', async () => {
+  const { page, opened, calls, finish } = incoming({ initialAnswer: true });
+  await finish();
+  assert.equal(page.reviewMcpOpen, true);
+  assert.equal(page.reviewServerId, 'same');
+  assert.deepEqual(opened, []);
+  assert.equal(calls.length, 13);
+  page.reviewMcpOpen = false;
+  await page.loadInstalled();
+  assert.equal(page.reviewMcpOpen, false);
+});
+
+test('an installed target cannot follow a different account, server, computer or locked visit', async () => {
+  for (const change of ['host', 'connection', 'account', 'server', 'lock', 'closed', 'away']) {
+    const { page, opened, finish, account } = incoming();
+    if (change === 'host') page.selectHost('B');
+    if (change === 'connection') page.store.hostConnectionGeneration = () => 2;
+    if (change === 'account') account.sessionGeneration++;
+    if (change === 'server') page.store.workflowOwner = () => 'next';
+    if (change === 'lock') {
+      page.locked = true;
+      page.linkContextChanged();
+      page.locked = false;
+      page.linkContextChanged();
+    }
+    if (change === 'closed') page.aboutToDisappear();
+    if (change === 'away') page.selectPrimarySpace('discover');
+    await finish();
+    await page.loadInstalled();
+    assert.deepEqual(opened, [], change);
+  }
+});
+
+test('a cached server cannot open when the fresh installed list failed, even on a later retry', async () => {
+  const { page, opened, settings, messages } = incoming();
+  page.store.marketInstalledByHost.set('A', { settings: { marketplace: { mcp: [{ id: 'same', name: 'Old' }] } } });
+  settings.resolve(null);
+  await settle();
+  assert.ok(page.installedSummary.items.some(item => item.id === 'same'));
+  assert.deepEqual(opened, []);
+  assert.equal(messages.length, 1);
+  await page.loadInstalled();
+  assert.deepEqual(opened, []);
+  assert.equal(messages.length, 1);
+});
+
+test('an open initial review cannot move to another host, survive locking or reopen on return', async () => {
+  for (const change of ['host', 'lock', 'account', 'back']) {
+    const { page, finish, account } = incoming({ initialAnswer: true });
+    await finish();
+    assert.equal(page.reviewMcpOpen, true);
+    if (change === 'host') page.selectHost('B');
+    if (change === 'lock') {
+      page.locked = true;
+      page.linkContextChanged();
+      page.locked = false;
+    }
+    if (change === 'account') {
+      account.sessionGeneration++;
+      page.hostChanged();
+    }
+    if (change === 'back') {
+      page.aboutToDisappear();
+      page.aboutToAppear();
+    }
+    await settle();
+    assert.equal(page.reviewMcpOpen, false, change);
+  }
+});
+
 function legacySettings(kind, rows) {
   const { store } = openApp(new Map(), parts);
   const writes = [];

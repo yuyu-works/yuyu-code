@@ -2,6 +2,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import type {
   AgentAccount,
+  AgentSignInCheck,
   LimitsErrorAction,
   PlanLimit,
   ResetsError,
@@ -25,6 +26,7 @@ import { readCodebuddyAccountId } from '../vendor-usage/codebuddy'
 import { KeychainRefused, parseCursorAbout, type CursorSignIn } from '../vendor-usage/cursor'
 import { readAuggieAccount } from '../vendor-usage/auggie'
 import { readCopilotStatus, sanitizeCopilotStderr } from '../vendor-usage/copilot'
+import { readDevEcoQuota } from '../vendor-usage/deveco'
 import { readKiloProfile } from '../vendor-usage/kilo'
 import { readQoderStatus } from '../vendor-usage/qoder'
 import { StdioRpcError } from '../vendor-usage/stdio-rpc'
@@ -116,6 +118,7 @@ import {
   sameLimitsErrorAction,
   sameEmail,
 } from './accounts'
+import { liveSessionCount, runInHiddenSession, withHiddenSession } from './hidden-activity'
 import {
   accountMoved,
   awaitsRun,
@@ -204,6 +207,7 @@ export interface UsageLimitsHost {
   signedIn(agentId: AgentId, options?: { verified?: boolean }): void
   binaryProgram(slot: Slot): string
   display(slot: Slot): CommandWords
+  launchBaseArgs(slot: Slot, display: CommandWords): string[]
   chosenFolder(slot: Slot): string | null
   ownHome(slot: Slot): string | null
   configFolder(agentId: AgentId): string | null
@@ -248,7 +252,7 @@ export class UsageLimits {
   async refreshLimits(
     agentId: AgentId,
     options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
-  ): Promise<void> {
+  ): Promise<AgentSignInCheck | void> {
     if (!this.host.has(agentId) || this.host.isDisabled(agentId)) return
     if (this.host.isOfficialDisabled(agentId)) return
     const slot = this.host.slot(agentId)
@@ -259,6 +263,10 @@ export class UsageLimits {
     const force = options?.force === true
     const skipCooldown = options?.skipCooldown === true
     const probePlan = options?.probePlan ?? force
+    if (slot.def.id === 'deveco' && slot.limitsUnsupported) {
+      if (slot.devEcoUnsupportedVersion === runningVersion(slot)) return
+      this.resetLimitsBackoff(slot)
+    }
     if (force) this.resetLimitsBackoff(slot)
     // A forced read is how a finished sign-in clears "required": the last failure must not stick.
     if (!slot.runtime && slot.h.detection?.state !== 'available') return
@@ -344,17 +352,21 @@ export class UsageLimits {
     slot.limitsRun = this.host
       .afterOpenings(slot)
       .then(() => {
-        const read = (): Promise<void> => this.readLimits(slot, force, probesPlan)
+        const read = () =>
+          slot.def.id === 'deveco'
+            ? this.readDevEcoLimits(slot)
+            : this.readLimits(slot, force, probesPlan)
         const ended = (): boolean => this.host.stopped() || this.host.isDisabled(agentId)
         return this.limitedRead(slot, readForCurrentAccount(slot, read, ended))
       })
       .then(
-        () => {
+        (check) => {
           if (this.host.isOfficialDisabled(slot.id)) return
           if (!slot.limitsDeferred && !slot.limitsUnsupported) {
             this.resetLimitsBackoff(slot)
             this.limitsReadEnded(slot, null)
           }
+          return check
         },
         (error: unknown) => {
           if (this.host.isOfficialDisabled(slot.id)) return
@@ -462,7 +474,9 @@ export class UsageLimits {
    * A limits read that fails once `limitsReadMs` pass, so a read the agent never answers holds
    * the refreshes that share it only that long; a later refresh starts a read of its own.
    */
-  limitedRead(slot: Slot, read: Promise<void>): Promise<void> {
+  limitedRead<T>(slot: Slot, read: Promise<T>): Promise<T> {
+    // DevEco enforces its own deadline and keeps the slot until its server has stopped.
+    if (slot.def.id === 'deveco') return read
     const ms = this.host.timings.limitsReadMs
     let timer: ReturnType<typeof setTimeout> | null = null
     const late = new Promise<never>((_, reject) => {
@@ -498,6 +512,7 @@ export class UsageLimits {
         'qoder',
         'qoder-cn',
         'kilo',
+        'deveco',
         'auggie',
         'antigravity',
       ].includes(slot.def.id) ||
@@ -515,6 +530,53 @@ export class UsageLimits {
         this.host.driver(slot).reads?.context === true ||
         slot.def.readsContext === true)
     )
+  }
+
+  async cancelDevEcoUsage(slot: Slot): Promise<void> {
+    if (!slot.devEcoQuotaAbort) return
+    slot.devEcoQuotaAbort.abort()
+    await slot.limitsRun?.catch(() => {})
+  }
+
+  private async readDevEcoLimits(slot: Slot): Promise<AgentSignInCheck | void> {
+    if (this.host.stopped()) return
+    const command = this.host.display(slot)
+    const args = this.host.launchBaseArgs(slot, command)
+    const env = { ...this.host.deps.env.agentEnv(slot.id), ...command.env }
+    const epoch = slot.accountEpoch
+    const abort = new AbortController()
+    slot.devEcoQuotaAbort = abort
+    try {
+      const usage = await readDevEcoQuota(command.command, args, env, {
+        platform: this.host.deps.platform,
+        signal: abort.signal,
+        timeoutMs: this.host.timings.limitsReadMs,
+      })
+      if (abort.signal.aborted || readForOther(slot, epoch)) return
+      if (this.host.isOfficialDisabled(slot.id)) return
+      if (usage === 'unsupported') {
+        slot.limitsUnsupported = true
+        slot.devEcoUnsupportedVersion = runningVersion(slot)
+        throw new Error(t('agent.limitsMethodUnsupported', { agent: slot.def.name }))
+      }
+      if (usage) {
+        this.applyVendorUsage(slot, usage, Date.now(), { dropLimits: !usage.limits.length })
+        return 'signed-in'
+      }
+      // A configured model can still work without a HUAWEI ID.
+      slot.limitsReadAt = Date.now()
+      if (slot.signIn === 'signed-in') slot.signIn = 'unknown'
+      slot.account = null
+      slot.limits.clear()
+      slot.balances = []
+      this.clearLimitsError(slot)
+      this.host.emit(slot)
+      return 'signed-out'
+    } catch (error) {
+      if (!abort.signal.aborted && !readForOther(slot, epoch)) throw error
+    } finally {
+      slot.devEcoQuotaAbort = null
+    }
   }
 
   /** The limits from the connection when it reads them, else from the agent's report. */
@@ -610,11 +672,11 @@ export class UsageLimits {
       const now = Date.now()
       const version = runtime.init.version ?? slot.h.binaryVersion
       if (!version || compareVersions(version, '3.1.0') < 0) return
-      let hiddenSession: string | null = null
       let reply: unknown
       try {
-        hiddenSession = (await connection.newSession(os.homedir(), { hidden: 'limits' })).sessionId
-        reply = await connection.request<unknown>('_account/read', { sessionId: hiddenSession })
+        reply = await runInHiddenSession(runtime, os.homedir(), 'limits', (sessionId) =>
+          connection.request!<unknown>('_account/read', { sessionId }),
+        )
       } catch (error) {
         if (this.isMethodNotFoundError(error)) {
           slot.limitsUnsupported = true
@@ -624,8 +686,6 @@ export class UsageLimits {
           )
         }
         throw this.limitsError(slot, error)
-      } finally {
-        if (hiddenSession) await connection.closeSession(hiddenSession).catch(() => {})
       }
       const usage = parseMistralAccount(reply, now)
       if (!usage) throw this.limitsError(slot, new Error(t('agent.unknownUsageReply')))
@@ -780,11 +840,8 @@ export class UsageLimits {
       // 强制刷新限额时顺带主动刷新 Codex 账号令牌，确保订阅套餐变更后名称立即更新。
       try {
         await connection.readAuthStatus({ force: true })
-      } catch (error) {
-        this.host.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: auth/status failed: ${(error as Error).message}`,
-        )
+      } catch {
+        this.host.deps.diagnostics.log('warn', 'Codex auth/status read failed')
       }
     }
     if (slot.def.id === 'codex' && slot.signIn === 'required') {
@@ -814,7 +871,7 @@ export class UsageLimits {
     const epoch = slot.accountEpoch
     const askedAt = Date.now()
     try {
-      limits = await connection.readLimits()
+      limits = await withHiddenSession(runtime, () => connection.readLimits!())
     } catch (error) {
       if (readForOther(slot, epoch)) return
       throw this.limitsError(slot, error)
@@ -823,9 +880,9 @@ export class UsageLimits {
     const now = Date.now()
     slot.limitsReadAt = now
     this.clearLimitsError(slot)
-    const mergedRaw = throughGateway(slot)
-      ? []
-      : mergeReadLimits([...slot.limits.values()], limits, now)
+    const known = [...slot.limits.values()]
+    const opts = slot.def.id === 'claude-code' ? { monotonic: true } : undefined
+    const mergedRaw = throughGateway(slot) ? [] : mergeReadLimits(known, limits, now, opts)
     const merged =
       slot.def.id === 'codex' && limits.length === 0
         ? pruneStaleCodexSpendLimits(mergedRaw)
@@ -899,10 +956,11 @@ export class UsageLimits {
         const status = failed instanceof UsageReadError ? failed.status : undefined
         // A failed count read is told only where credits were shown, or the sign-in ran out.
         error = status === 401 ? 'sign-in-expired' : resets ? 'failed' : null
-        const message = failed instanceof Error ? failed.message : String(failed)
         this.host.deps.diagnostics.log(
           'warn',
-          `${slot.name}: the reset credits read failed: ${message}`,
+          error === 'sign-in-expired'
+            ? 'Codex reset credits sign-in expired'
+            : 'Codex reset credits read failed',
         )
       }
     }
@@ -1481,6 +1539,7 @@ export class UsageLimits {
           this.host.emit(slot)
           return
         }
+        slot.agyLimitsReason = 'region-unavailable'
         // Save the new retry deadline without advancing the last successful reading.
         if (refusedBefore && !force) {
           this.host.emit(slot)
@@ -1998,6 +2057,7 @@ export class UsageLimits {
   async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)
+    // Only count user sessions: hidden sessions run on the old account.
     if (slot.runtime && this.host.hooks().liveSessions(slot.id) === 0) {
       await this.host.stopProcess(slot)
     }
@@ -2059,7 +2119,7 @@ export class UsageLimits {
     }
     if (slot.runtime && !slot.runtime.connection.unpromptedSessions) return false
     const wasRunning = Boolean(slot.runtime)
-    if (options?.restartIdle && slot.runtime && this.host.hooks().liveSessions(slot.id) === 0) {
+    if (options?.restartIdle && slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
       // A long-lived idle `agy acp` process keeps pre-upgrade tier metadata cached; restart it
       // only when no live sessions are attached so existing sessions are never interrupted.
       await this.host.stopProcess(slot)
@@ -2111,7 +2171,7 @@ export class UsageLimits {
       if (
         !wasRunning &&
         slot.runtime &&
-        this.host.hooks().liveSessions(slot.id) === 0 &&
+        liveSessionCount(slot, this.host.hooks()) === 0 &&
         !slot.idleTimer
       ) {
         this.host.sessionsChanged(slot.id)

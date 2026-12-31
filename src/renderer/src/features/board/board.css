@@ -286,7 +286,7 @@
 }
 
 .kb-proj__diff-mod {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .kb-project-detail {
@@ -515,9 +515,8 @@
   transition: color var(--duration-fast) ease;
 }
 
-.kb-rollup--warn {
+.kb-rollup--strong {
   font-weight: var(--weight-medium);
-  color: var(--attention);
 }
 
 .kb-sec[data-open='true'] .kb-rollup {
@@ -535,9 +534,9 @@
   background: var(--warning-tint);
   color: var(--warning);
 }
-.kb-rollup-text[data-tone='green'] {
-  background: var(--success-tint);
-  color: var(--success);
+.kb-rollup-text[data-tone='live'] {
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+  color: var(--attention);
 }
 .kb-rollup-text[data-tone='danger'] {
   background: var(--danger-tint);
@@ -1051,7 +1050,7 @@
 }
 
 .kb-git-repo-sync--behind {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .kb-git-repo-row__chev {
@@ -1165,13 +1164,14 @@
 }
 
 .kb-mark--reject {
-  background: color-mix(in srgb, var(--attention-dot) 6.5%, transparent);
-  color: var(--attention);
+  background: color-mix(in srgb, var(--warning) 6.5%, transparent);
+  color: var(--warning);
 }
 
-.kb-mark--verify {
-  background: color-mix(in srgb, var(--kind-web-tint) 50%, transparent);
-  color: var(--kind-web);
+.kb-mark--live,
+.kb-mark--wait {
+  background: color-mix(in srgb, var(--attention-dot) 6.5%, transparent);
+  color: var(--attention);
 }
 
 .kb-mark--draft {
@@ -1392,13 +1392,14 @@
 }
 
 .kb-st-label--reject {
-  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
-  color: var(--attention);
+  background: color-mix(in srgb, var(--warning) 13%, transparent);
+  color: var(--warning);
 }
 
-.kb-st-label--verify {
-  background: var(--kind-web-tint);
-  color: var(--kind-web);
+.kb-st-label--live,
+.kb-st-label--wait {
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+  color: var(--attention);
 }
 
 .kb-st-label--merged {
@@ -1646,6 +1647,7 @@
   color: var(--text-secondary);
 }
 
+/* color-role: it asks the agent to stop, as red as the other stop buttons */
 .kb-stop-btn--ask:hover:not(:disabled) {
   border-color: var(--danger-border);
   background: var(--danger-tint);
@@ -1657,6 +1659,16 @@
   background: transparent;
   color: var(--text-disabled);
   cursor: not-allowed;
+}
+
+.kb-stop-hint {
+  flex: none;
+  max-width: calc(168px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-tertiary);
 }
 
 /* 停止中状态复用原生 3x3 九点阵 TurnDots，按按钮当前文本色与紧凑尺寸渲染。 */
@@ -1678,7 +1690,7 @@
 
 .kb-trail-btn--autofix.is-fixing {
   color: var(--send);
-  background: color-mix(in srgb, var(--send) 14%, transparent);
+  background: color-mix(in srgb, var(--send) 14%, transparent); /* color-role: an agent is at it */
   animation: kb-af-pulse calc(1.4s * var(--motion-scale)) var(--ease-standard) infinite;
 }
 
@@ -2267,83 +2279,6 @@
 /* ============================================================================
    Floating Multi-Card Rail (#3094): transparent outer track + outer-right thread scrollbar
    ============================================================================ */
-/* 挂在 .ks-session-stage 及卡片外壳上的布局/过渡变量统一注册为非继承属性，
-   仅沿最小直接子代链显式透传给实际读取的外壳节点，避免改动时触发整棵对话树全量样式重算。 */
-@property --kb-rail-width {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-scrollbar-gutter {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-gutter {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-composer-h {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-sec-max-h {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-rail-from-x {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-rail-to-x {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-rail-from-opacity {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-content-from-x {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-clip-from {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-scroller-from-x {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-find-from-x {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-card-from-x {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-card-from-opacity {
-  syntax: '*';
-  inherits: false;
-}
-
-@property --kb-card-delay {
-  syntax: '*';
-  inherits: false;
-}
-
 .ks-session-stage {
   container: ks-stage / inline-size;
 }
@@ -3797,9 +3732,9 @@
   font-weight: var(--weight-medium);
 }
 
-.kl-status-pill--info {
-  background: var(--kind-document-tint);
-  color: var(--kind-document);
+.kl-status-pill--live {
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+  color: var(--attention);
 }
 
 .kl-status-pill--success {

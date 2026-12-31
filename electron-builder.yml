@@ -60,6 +60,8 @@ asarUnpack:
 # The postinstall step (tools/install/app-deps.mjs) already readied node-pty for Electron: its
 # prebuilt binaries on Windows, a build from source on macOS and Linux.
 npmRebuild: false
+# Gives the programs beside the app on Windows a name, a publisher, a version and an icon.
+afterPack: ./tools/workflow/win-program-info.mjs
 # Without this, --inspect and SIGUSR1 would open a Node.js inspector in main that nothing shows;
 # debug mode (--debug) opens its inspectors from code instead, which the fuse leaves working.
 electronFuses:
@@ -74,20 +76,28 @@ mac:
   category: public.app-category.developer-tools
   # Compiled by Xcode 26's actool into Assets.car and an .icns for older macOS.
   icon: build/icon.icon
-  # The text macOS shows when a command an agent or the terminal runs asks for Apple Events, the
-  # camera, the microphone, or protected folders/volumes, since it counts those requests as Kettu's.
+  # The text macOS shows when Yuyu Code or a command an agent or the terminal runs asks for Apple
+  # Events, the camera, the microphone, protected folders/volumes, or local network access, since
+  # macOS counts those requests as Yuyu Code's.
   extendInfo:
+    CFBundleDevelopmentRegion: en
+    CFBundleLocalizations:
+      - en
+      - zh-Hans
+      - zh_CN
+      - zh_TW
     NSAppleEventsUsageDescription: A command that an agent or the terminal runs wants to use AppleScript.
-    NSCameraUsageDescription: A command that an agent or the terminal runs wants to use the camera.
-    NSMicrophoneUsageDescription: A command that an agent or the terminal runs wants to use the microphone.
+    NSCameraUsageDescription: Yuyu Code uses the camera to show a connected iPhone or iPad screen, or for commands run by an agent or the terminal.
+    NSMicrophoneUsageDescription: Yuyu Code uses the microphone to show a connected iPhone or iPad screen, or for commands run by an agent or the terminal.
     NSDesktopFolderUsageDescription: A command that an agent or the terminal runs wants to access files in your Desktop folder.
     NSDocumentsFolderUsageDescription: A command that an agent or the terminal runs wants to access files in your Documents folder.
     NSDownloadsFolderUsageDescription: A command that an agent or the terminal runs wants to access files in your Downloads folder.
     NSRemovableVolumesUsageDescription: A command that an agent or the terminal runs wants to access files on a removable volume.
     NSNetworkVolumesUsageDescription: A command that an agent or the terminal runs wants to access files on a network volume.
-    # Persists the selected custom Dock icon after Kettu quits without modifying the signed bundle.
+    NSLocalNetworkUsageDescription: Yuyu Code and commands that an agent or the terminal runs want to connect to devices or services on your local network.
+    # Persists the selected custom Dock icon after Yuyu Code quits without modifying the signed bundle.
     NSDockTilePlugIn: YuyuDockTile.docktileplugin
-    # yuyu: macOS shows the name in build/InfoPlist.zh.strings on a Chinese system, and Spotlight
+    # yuyu: macOS shows the localized bundle name on a Chinese system, and Spotlight
     # finds the app by it. The alternate name lets Spotlight find it in every other language too.
     LSHasLocalizedDisplayName: true
     CFBundleAlternateNames:
@@ -108,7 +118,7 @@ mac:
   # Un-ignores Contents/PlugIns/YuyuDockTile.docktileplugin so both ad-hoc and Developer ID
   # builds sign it before sealing the outer app bundle.
   sign: ./tools/workflow/mac-sign-app.mjs
-  # Placed in Contents/PlugIns before signing so com.apple.dock.extra can load it when Kettu quits.
+  # Placed in Contents/PlugIns before signing so com.apple.dock.extra can load it when Yuyu Code quits.
   extraFiles:
     - from: out/dock-tile
       to: PlugIns
@@ -123,8 +133,18 @@ mac:
         - computer-window
     - from: node_modules/electron/dist/LICENSES.chromium.html
       to: LICENSES.chromium.html
-    # yuyu: the Chinese name, in the folders Electron has for each language.
-    - from: build/InfoPlist.zh.strings
+    # Loaded by main and the agent host from the real file system (src/main/process-control.ts), and
+    # signed with the app as every binary in it is.
+    - from: out/process-control
+      to: process-control
+      filter:
+        - process-control.node
+    # Electron also has a zh_CN folder that macOS can prefer over zh-Hans.
+    - from: build/locales/en.lproj/InfoPlist.strings
+      to: en.lproj/InfoPlist.strings
+    - from: build/locales/zh-Hans.lproj/InfoPlist.strings
+      to: zh-Hans.lproj/InfoPlist.strings
+    - from: build/locales/zh-Hans.lproj/InfoPlist.strings
       to: zh_CN.lproj/InfoPlist.strings
     - from: build/InfoPlist.zh.strings
       to: zh_TW.lproj/InfoPlist.strings
@@ -149,6 +169,7 @@ mac:
     # Helpers are shipped outside app.asar via extraResources.
     - '!out/helpers{,/**/*}'
     - '!out/dock-tile{,/**/*}'
+    - '!out/process-control{,/**/*}'
     - '!node_modules/node-pty/prebuilds/win32-*{,/**/*}'
 dmg:
   # yuyu: no space in file names, though productName has one: the update code finds versions and
@@ -187,6 +208,7 @@ win:
     # Helpers are shipped outside app.asar via extraResources.
     - '!out/helpers{,/**/*}'
     - '!out/dock-tile{,/**/*}'
+    - '!out/process-control{,/**/*}'
     - '!node_modules/node-pty/prebuilds/darwin-*{,/**/*}'
 nsis:
   # yuyu: no space, as for the dmg
@@ -227,6 +249,7 @@ linux:
     # Helpers are shipped outside app.asar via extraResources.
     - '!out/helpers{,/**/*}'
     - '!out/dock-tile{,/**/*}'
+    - '!out/process-control{,/**/*}'
     - '!node_modules/node-pty/prebuilds{,/**/*}'
 appImage:
   # No version in the name: an update replaces the file a launcher already points at.

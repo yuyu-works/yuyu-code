@@ -8,9 +8,13 @@ public struct RemoteDesktopLatency: Sendable {
   static let silentMs: Int64 = 4000
   /// It does well again only after nothing was slow for this long.
   static let calmMs: Int64 = 5000
+  /// A fallback stats reading without binary heartbeats expires once no stats arrive for this long.
+  static let statsStaleMs: Int64 = 5000
 
   /// The delay smoothed over the heartbeats that came back; nil until the first one has.
   public private(set) var smoothedMs: Double?
+  /// Fallback RTT from `session.stats` on legacy RPC streams, cleared once silent past `statsStaleMs`.
+  public private(set) var statsRttMs: Double?
   public private(set) var isPoor = false
 
   /// When each heartbeat that is still out was sent.
@@ -20,6 +24,8 @@ public struct RemoteDesktopLatency: Sendable {
   private var slowInARow = 0
   /// Since when nothing is slow.
   private var calmSince: Int64?
+  /// Last monotonic timestamp when fallback stats arrived.
+  private var statsUpdatedAtMs: Int64?
 
   public init() {}
 
@@ -42,8 +48,23 @@ public struct RemoteDesktopLatency: Sendable {
     look(atMs: now)
   }
 
+  /// Records a fallback `session.stats` RTT reading for streams without binary heartbeats.
+  public mutating func noteStats(rttMs: Double, atMs now: Int64) {
+    guard rttMs.isFinite, rttMs > 0 else {
+      statsRttMs = nil
+      statsUpdatedAtMs = nil
+      return
+    }
+    statsRttMs = rttMs
+    statsUpdatedAtMs = now
+  }
+
   /// Judges anew as time goes by, which it does without an answer too.
   public mutating func look(atMs now: Int64) {
+    if let updated = statsUpdatedAtMs, now - updated >= Self.statsStaleMs {
+      statsRttMs = nil
+      statsUpdatedAtMs = nil
+    }
     // An older computer answers no heartbeat at all, which says nothing about the network.
     guard smoothedMs != nil else { return }
     waitedMs = out.values.min().map { now - $0 } ?? 0

@@ -81,7 +81,7 @@ export function UpdatePendingPill({
   const { t } = useTranslation(['settings', 'updates'])
   const waiting = phase === 'waiting'
   return (
-    <Pill tone={waiting ? 'warning' : 'neutral'} className="k-badge-pending">
+    <Pill className="k-badge-pending">
       {t(waiting ? 'agents.update.waitingForSessions' : 'agents.update.queued')}
       <PillClose
         label={t('updates:harness.dontWait')}
@@ -135,7 +135,7 @@ export function HarnessUpdateButton({
     const target = updateTarget(useAgentsStore, hostId, status)
     return (
       <>
-        <Pill tone={phase === 'waiting' ? 'warning' : 'neutral'}>
+        <Pill>
           {t(phase === 'waiting' ? 'agents.update.waitingForSessions' : 'agents.update.queued')}
         </Pill>
         <SetButton variant="ghost" onClick={() => forgetFleetHarnessUpdate(hostId, target.agentId)}>

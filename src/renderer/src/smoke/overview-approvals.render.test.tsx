@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { sessionKey } from '@shared/session-keys'
+import { onHost } from '@renderer/lib/host-paths'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { BotWorkRequestEntry, PermissionOption, ToolEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -54,6 +56,7 @@ interface RespondParams {
 const COLLAPSED_EXTRA = '.k-ov-extra-content button[aria-expanded="false"]'
 
 let answers: { requestId: string; optionId: string }[]
+let answerTargets: { hostId: string | null; sessionId: string | undefined }[]
 let skipped = 0
 const later = (ms: number) => {
   skipped += ms
@@ -177,15 +180,27 @@ beforeEach(async () => {
   skipped = 0
   const realNow = performance.now.bind(performance)
   vi.spyOn(performance, 'now').mockImplementation(() => realNow() + skipped)
-  const request = (method: string, params: RespondParams) => {
+  answerTargets = []
+  const request = (method: string, params: RespondParams, hostId: string | null = null) => {
     if (method !== 'permissions.respond') return new Promise(() => {})
+    answerTargets.push({ hostId, sessionId: params.sessionId })
     answers.push({ requestId: params.requestId, optionId: params.optionId })
     return Promise.resolve(undefined)
   }
   Object.defineProperty(window, 'kettu', {
     configurable: true,
     value: new Proxy(kettu, {
-      get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      get(known, key) {
+        if (key === 'agents') return { request }
+        if (key === 'hosts') {
+          return {
+            ...known.hosts,
+            request: (hostId: string, method: string, params: RespondParams) =>
+              request(method, params, hostId),
+          }
+        }
+        return Reflect.get(known, key)
+      },
     }),
   })
   seedStores()
@@ -1632,7 +1647,10 @@ describe('Bot work request omitted edit changes notice', () => {
     { id: 'deny', name: 'Deny', kind: 'reject_once' },
   ]
 
-  function seedWorkRequest(overrides: Partial<BotWorkRequestEntry> = {}): InboxEntryItem {
+  function seedWorkRequest(
+    overrides: Partial<BotWorkRequestEntry> = {},
+    source: string | null = null,
+  ): InboxEntryItem {
     const id = overrides.id ?? 'bwr-1'
     const entry: BotWorkRequestEntry = {
       kind: 'bot_work_request',
@@ -1658,8 +1676,8 @@ describe('Bot work request omitted edit changes notice', () => {
     const base = useSessionsStore.getState().byId[SESSION]!
     const mainSummary: SessionSummary = {
       ...base,
-      id: SESSION,
-      projectPath: PROJECT,
+      id: sessionKey(source, SESSION),
+      projectPath: onHost(source, PROJECT),
       permissionCount: entry.permission ? 1 : 0,
       status: entry.permission ? 'awaiting_permission' : 'ready',
     }
@@ -1675,7 +1693,7 @@ describe('Bot work request omitted edit changes notice', () => {
     useSessionsStore.getState().upsertMany([mainSummary, workSummary])
     useThreadsStore.setState({
       replicas: {
-        [SESSION]: {
+        [mainSummary.id]: {
           status: 'ready',
           error: null,
           older: null,
@@ -1687,9 +1705,9 @@ describe('Bot work request omitted edit changes notice', () => {
             order: [id],
             byId: { [id]: entry },
             session: {
-              id: SESSION,
+              id: mainSummary.id,
               agentId: mainSummary.agentId,
-              projectPath: PROJECT,
+              projectPath: mainSummary.projectPath,
               status: mainSummary.status,
               origin: 'bot_main',
               parentId: null,
@@ -1703,8 +1721,54 @@ describe('Bot work request omitted edit changes notice', () => {
         },
       } as never,
     })
-    return entryToInboxItem(entry, mainSummary, Date.now(), workSummary)!
+    const target = entry.workHostId === null ? workSummary : undefined
+    return entryToInboxItem(entry, mainSummary, Date.now(), target)!
   }
+
+  it('opens the subscribed work on B despite a local namesake and answers locally', async () => {
+    const hostB = 'b'.repeat(32)
+    const item = seedWorkRequest({ id: 'work-on-b', workHostId: hostB })
+    const work = {
+      ...useSessionsStore.getState().byId[WORK_SESSION]!,
+      id: sessionKey(hostB, WORK_SESSION),
+      projectPath: onHost(hostB, '/work/b'),
+    }
+    useSessionsStore.getState().upsert(work)
+    onTestFinished(() => useSessionsStore.getState().remove(work.id))
+    const inbox = entryToInboxItem(item.entry, item.summary, Date.now(), work)!
+    const { container } = renderBlocking(inbox)
+    await settle()
+    fireEvent.click(queryOne<HTMLButtonElement>(container, '[data-work-changes-omitted] button')!)
+    await settle()
+    expect(useViewStore.getState()).toMatchObject({
+      main: { kind: 'session', sessionId: work.id },
+      projectPath: work.projectPath,
+    })
+    expect(answers).toEqual([])
+    fireEvent.click(queryOne<HTMLButtonElement>(container, '[data-ov-primary]')!)
+    await settle()
+    expect(answers).toEqual([{ requestId: 'req-work-on-b', optionId: 'once' }])
+    expect(answerTargets).toEqual([{ hostId: null, sessionId: SESSION }])
+  })
+
+  it('stays on the approval forwarded by A when B has no confirmed work summary', async () => {
+    const hostA = 'a'.repeat(32)
+    const hostB = 'b'.repeat(32)
+    expect(useSessionsStore.getState().byId[sessionKey(hostB, WORK_SESSION)]).toBeUndefined()
+    const item = seedWorkRequest({ id: 'work-a-to-b', workHostId: hostB }, hostA)
+    useViewStore.setState({ main: { kind: 'overview' } })
+    const { container } = renderBlocking(item)
+    await settle()
+    expect(item.projectPath).toBe(onHost(hostA, PROJECT))
+    fireEvent.click(queryOne<HTMLButtonElement>(container, '[data-work-changes-omitted] button')!)
+    await settle()
+    expect(useViewStore.getState().main.kind).toBe('overview')
+    expect(answers).toEqual([])
+    fireEvent.click(queryOne<HTMLButtonElement>(container, '[data-ov-primary]')!)
+    await settle()
+    expect(answers).toEqual([{ requestId: 'req-work-a-to-b', optionId: 'once' }])
+    expect(answerTargets).toEqual([{ hostId: hostA, sessionId: SESSION }])
+  })
 
   it('shows the worktree directory of a forwarded command on both cards', async () => {
     const item = seedWorkRequest({
@@ -1921,4 +1985,27 @@ describe('Bot work request omitted edit changes notice', () => {
     )
     expect(relativePath('/etc/hosts', '/Users/me/code/web-shop')).toBe('/etc/hosts')
   })
+})
+
+it.each([
+  ['en', "Don't ask again for read-only actions in this step"],
+  ['zh-CN', '这一步里只看不改的不再问'],
+] as const)('labels read-only step approvals in %s', async (lang, label) => {
+  await applyLanguage(lang)
+  const options = [
+    { id: 'once', name: 'Once', kind: 'allow_once' as const },
+    {
+      id: '__kettu_allow_read_only__',
+      name: 'Host fallback',
+      kind: 'allow_always' as const,
+      nameTemplate: { key: 'permission.allowReadOnly' as const },
+    },
+    { id: 'deny', name: 'Deny', kind: 'reject_once' as const },
+  ]
+
+  const { container } = renderBlocking(
+    makeToolItem({ id: 'readonly', rawInput: 'git status', risk: 'safe', options }),
+  )
+  await settle()
+  expect(queryOne(container, '.k-ov-inline-extra button')?.textContent).toContain(label)
 })

@@ -1,6 +1,6 @@
 import AVFoundation
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A sound a conversation carries or names, and where its bytes come from.
 struct AudioSource: Hashable, Identifiable {
@@ -23,15 +23,19 @@ struct AudioSource: Hashable, Identifiable {
     let key = CarriedBytes.key(sessionId: sessionId, entryId: entryId, index: index)
     CarriedBytes.keep(key, base64: data, mimeType: mimeType)
     origin = .carried(key: key)
-    self.name =
-      name ?? String(localized: "Audio file name", defaultValue: "Sound") + "."
+    let fallback =
+      String(localized: "Audio file name", defaultValue: "Sound") + "."
       + (CarriedBytes.fileExtension(mimeType) ?? "m4a")
+    self.name = MediaFileSafety.safeFileName(name, fallback: fallback)
   }
 
   /// A sound file a reply names.
   init(path: String, projectPath: String, sessionId: String) {
     origin = .file(projectPath: projectPath, path: path, sessionId: sessionId)
-    name = MediaReferences.displayName(for: path)
+    let displayName = MediaReferences.displayName(for: path)
+    let ext = FilePath.mediaKind(displayName) == .audio ? (displayName as NSString).pathExtension : "m4a"
+    let fallback = String(localized: "Audio file name", defaultValue: "Sound") + "." + ext
+    name = MediaFileSafety.safeFileName(displayName, fallback: fallback)
   }
 }
 

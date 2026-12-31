@@ -3,7 +3,6 @@ package com.anzhiyu.yuyucode.android.ui.files
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.MediaController
-import android.widget.VideoView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -46,11 +45,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +76,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +93,7 @@ import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.system.ApkInstallFailureReason
 import com.anzhiyu.yuyucode.android.system.ApkInstaller
+import com.anzhiyu.yuyucode.android.system.FocusManagedVideoView
 import com.anzhiyu.yuyucode.android.system.ApkValidationResult
 import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -112,6 +118,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.createRemoteMediaViewerImage
+import com.anzhiyu.yuyucode.android.ui.common.findCaseInsensitiveMatchSpans
 import com.anzhiyu.yuyucode.android.ui.common.formatApkSize
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.resolveFileViewerTarget
@@ -222,7 +229,8 @@ fun FilesPanelScreen(
     var deleteTarget by remember { mutableStateOf<PendingFileTarget?>(null) }
     var permanentDeleteTarget by remember { mutableStateOf<PendingFileTarget?>(null) }
     var crudBusy by remember { mutableStateOf(false) }
-    var editingNewFile by remember { mutableStateOf<String?>(null) }
+    var editingNewFile by rememberSaveable(host.id, projectPath) { mutableStateOf<String?>(null) }
+    var newFileDraftId by rememberSaveable(host.id, projectPath) { mutableStateOf<String?>(null) }
 
     suspend fun loadFiles() {
         loading = fileList == null
@@ -254,22 +262,26 @@ fun FilesPanelScreen(
     // Open newly created file directly in the monospace editor
     val openNewFile = editingNewFile
     if (openNewFile != null) {
+        val activeNewDraftId = newFileDraftId ?: FileEditorDraftStore.newDraftId().also { newFileDraftId = it }
         FileEditorScreen(
             app = app,
             host = host,
             projectPath = projectPath,
             filePath = openNewFile,
             initialText = "",
-            initialVersion = null,
+            initialVersion = EMPTY_FILE_VERSION,
+            draftId = activeNewDraftId,
             onSaved = { _, _, closeEditor ->
                 scope.launch { loadFiles() }
                 if (closeEditor) {
                     editingNewFile = null
+                    newFileDraftId = null
                     onNavigate(AppRoute.FileViewer(host.id, projectPath, openNewFile, null))
                 }
             },
             onDismiss = {
                 editingNewFile = null
+                newFileDraftId = null
                 scope.launch { loadFiles() }
             },
         )
@@ -584,7 +596,7 @@ fun FilesPanelScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             loadError != null -> {
@@ -613,7 +625,7 @@ fun FilesPanelScreen(
                     }
                     searchingContent -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                         }
                     }
                     searchError != null -> {
@@ -964,6 +976,7 @@ fun FilesPanelScreen(
                             FilePath.foldersAbove(fullRelPath).forEach { openFolders = openFolders + it }
                             loadFiles()
                             if (!folder) {
+                                newFileDraftId = FileEditorDraftStore.newDraftId()
                                 editingNewFile = fullRelPath
                             } else {
                                 openFolders = openFolders + fullRelPath
@@ -1337,7 +1350,7 @@ private fun FileTreeRowItem(
             YuyuIconView(
                 icon = if (isOpen) YuyuIcon.FolderOpen else YuyuIcon.Folder,
                 size = 18.dp,
-                tint = if (folderHasChanges) colors.fox else colors.control,
+                tint = if (folderHasChanges) colors.warning else colors.control,
             )
         } else {
             Spacer(Modifier.width(14.dp))
@@ -1364,7 +1377,7 @@ private fun FileTreeRowItem(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(colors.fox.copy(alpha = 0.8f)),
+                    .background(colors.warning),
             )
         }
     }
@@ -1378,19 +1391,13 @@ private fun ContentMatchLineRow(
 ) {
     val colors = Palette.colors
     val highlighted = remember(match.text, query, colors.isDark) {
+        val trimmed = match.text.trim()
         buildAnnotatedString {
-            append(match.text.trim())
+            append(trimmed)
             if (query.isNotEmpty()) {
-                val plain = toString().lowercase(Locale.ROOT)
-                val q = query.lowercase(Locale.ROOT)
-                var idx = plain.indexOf(q)
-                while (idx >= 0) {
-                    addStyle(
-                        SpanStyle(background = colors.searchMark, fontWeight = FontWeight.SemiBold),
-                        idx,
-                        idx + q.length,
-                    )
-                    idx = plain.indexOf(q, idx + q.length)
+                val style = SpanStyle(background = colors.searchMark, fontWeight = FontWeight.SemiBold)
+                for (span in findCaseInsensitiveMatchSpans(trimmed, listOf(query), Locale.ROOT)) {
+                    addStyle(style, span.start, span.end)
                 }
             }
         }
@@ -1467,7 +1474,13 @@ fun FileViewerScreen(
     var apkDownloadProgress by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<Pair<Long, Long>?>(null) }
     var apkError by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
     var errorText by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
-    var editing by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(startInEditMode) }
+    var editing by rememberSaveable(host.id, effectiveProjectPath, effectiveFilePath) {
+        mutableStateOf(startInEditMode)
+    }
+    var editorDraftId by rememberSaveable(host.id, effectiveProjectPath, effectiveFilePath) {
+        mutableStateOf(if (startInEditMode) FileEditorDraftStore.newDraftId() else null)
+    }
+    val editorDraftStore = app.fileEditorDrafts
 
     fun shareExistingOrDownloadFile(preferOpen: Boolean) {
         if (viewerTarget is FileViewerTarget.Invalid) {
@@ -1734,24 +1747,42 @@ fun FileViewerScreen(
 
     var savedWhileEditing by remember(host.id, effectiveProjectPath, effectiveFilePath, editing) { mutableStateOf(false) }
     val textContent = content as? FileContent.Text
-    if (editing && textContent != null) {
+    val activeDraftId = if (editing) {
+        editorDraftId ?: FileEditorDraftStore.newDraftId().also { editorDraftId = it }
+    } else {
+        null
+    }
+    val hasOfflineRestorableDraft = editing &&
+        textContent == null &&
+        !loading &&
+        activeDraftId != null &&
+        remember(activeDraftId, host.id, effectiveProjectPath, effectiveFilePath, loading) {
+            editorDraftStore.hasMatchingDraft(activeDraftId, host.id, effectiveProjectPath, effectiveFilePath)
+        }
+    if (editing && (textContent != null || hasOfflineRestorableDraft)) {
         FileEditorScreen(
             app = app,
             host = host,
             projectPath = effectiveProjectPath,
             filePath = effectiveFilePath,
-            initialText = textContent.text,
-            initialVersion = textContent.version,
+            initialText = textContent?.text.orEmpty(),
+            initialVersion = textContent?.version,
             codeChanges = codeChanges,
+            draftId = activeDraftId,
+            hostLoaded = textContent != null,
+            reloadsOnRecreation = true,
             onSaved = { updatedText, newVersion, closeEditor ->
                 val currentText = content as? FileContent.Text ?: textContent
-                content = currentText.copy(
-                    text = updatedText,
-                    version = newVersion,
-                    size = updatedText.toByteArray(Charsets.UTF_8).size,
-                )
+                if (currentText != null) {
+                    content = currentText.copy(
+                        text = updatedText,
+                        version = newVersion,
+                        size = updatedText.toByteArray(Charsets.UTF_8).size,
+                    )
+                }
                 if (closeEditor) {
                     editing = false
+                    editorDraftId = null
                     scope.launch { loadFile(silent = true) }
                 } else {
                     savedWhileEditing = true
@@ -1760,6 +1791,7 @@ fun FileViewerScreen(
             onDismiss = {
                 val needsRefresh = savedWhileEditing
                 editing = false
+                editorDraftId = null
                 if (needsRefresh) {
                     scope.launch { loadFile(silent = true) }
                 }
@@ -1908,7 +1940,7 @@ fun FileViewerScreen(
             when {
                 loading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                     }
                 }
                 errorText != null -> {
@@ -2184,7 +2216,12 @@ fun FileViewerScreen(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(colors.primaryBg)
-                                .clickable { editing = true }
+                                .clickable {
+                                    if (editorDraftId == null) {
+                                        editorDraftId = FileEditorDraftStore.newDraftId()
+                                    }
+                                    editing = true
+                                }
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2236,6 +2273,27 @@ internal fun InlineMediaPlayer(
     onSaveOrShare: () -> Unit,
 ) {
     val colors = Palette.colors
+    var videoViewRef by remember(file, isAudio) { mutableStateOf<FocusManagedVideoView?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                videoViewRef?.onHostStopped()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(file, isAudio) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+            videoViewRef?.releaseAudioFocus()
+            videoViewRef = null
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (isAudio) {
             Column(
@@ -2249,46 +2307,54 @@ internal fun InlineMediaPlayer(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(colors.primaryBg),
+                        .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Music, size = 30.dp, tint = colors.primaryInk)
+                    YuyuIconView(icon = YuyuIcon.Music, size = 30.dp, tint = colors.ink2)
                 }
                 Text(text = title, style = YuyuType.navTitle, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(text = subtitle, style = YuyuType.facts, color = colors.ink3)
+                key(file, isAudio) {
+                    AndroidView(
+                        factory = { ctx ->
+                            FocusManagedVideoView(context = ctx, isVideo = false).apply {
+                                val controller = MediaController(ctx)
+                                controller.setAnchorView(this)
+                                setMediaController(controller)
+                                setVideoPath(file.absolutePath)
+                                setOnPreparedListener { start() }
+                                videoViewRef = this
+                            }
+                        },
+                        onRelease = { it.stopPlayback() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp),
+                    )
+                }
+            }
+        } else {
+            key(file, isAudio) {
                 AndroidView(
                     factory = { ctx ->
-                        VideoView(ctx).apply {
+                        FocusManagedVideoView(context = ctx, isVideo = true).apply {
                             val controller = MediaController(ctx)
                             controller.setAnchorView(this)
                             setMediaController(controller)
                             setVideoPath(file.absolutePath)
-                            setOnPreparedListener { start() }
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = false
+                                start()
+                            }
+                            videoViewRef = this
                         }
                     },
+                    onRelease = { it.stopPlayback() },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(64.dp),
+                        .fillMaxSize()
+                        .align(Alignment.Center),
                 )
             }
-        } else {
-            AndroidView(
-                factory = { ctx ->
-                    VideoView(ctx).apply {
-                        val controller = MediaController(ctx)
-                        controller.setAnchorView(this)
-                        setMediaController(controller)
-                        setVideoPath(file.absolutePath)
-                        setOnPreparedListener { mp ->
-                            mp.isLooping = false
-                            start()
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .align(Alignment.Center),
-            )
         }
         Row(
             modifier = Modifier
@@ -2632,10 +2698,10 @@ private fun ApkFileActionPane(
             modifier = Modifier
                 .size(56.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Package, size = 28.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Package, size = 28.dp, tint = colors.ink2)
         }
 
         SelectionContainer {

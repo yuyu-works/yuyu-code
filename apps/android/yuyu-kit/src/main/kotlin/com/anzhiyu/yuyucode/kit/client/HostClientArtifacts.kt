@@ -18,6 +18,7 @@ import com.anzhiyu.yuyucode.kit.model.ArtifactConsent
 import com.anzhiyu.yuyucode.kit.model.ArtifactContent
 import com.anzhiyu.yuyucode.kit.model.ArtifactExportFiles
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
+import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import com.anzhiyu.yuyucode.kit.model.CloudflareAccountChoice
 import com.anzhiyu.yuyucode.kit.model.CloudflareConnection
 import com.anzhiyu.yuyucode.kit.model.CommentAnchor
@@ -35,8 +36,14 @@ import java.util.Base64
 // （1:1 对照 HostClient+Artifacts.swift / Sharing.swift）
 // ============================================================================
 
+private fun knownArtifactTypesJson(): JsonArray =
+    JsonArray(ArtifactTypeName.knownRawValues.map(::JsonPrimitive))
+
 suspend fun HostClient.artifacts(deleted: Boolean = false): List<ArtifactSummary> {
-    val params = if (deleted) buildJsonObject { put("deleted", true) } else JsonObject(emptyMap())
+    val params = buildJsonObject {
+        if (deleted) put("deleted", true)
+        put("types", knownArtifactTypesJson())
+    }
     val list = channel.request("artifacts.list", params) as? JsonArray ?: return emptyList()
     return list.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<ArtifactSummary>(it) }.getOrNull() }
 }
@@ -58,6 +65,7 @@ suspend fun HostClient.readArtifact(
             put("hostId", JsonNull)
         }
         sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
+        put("types", knownArtifactTypesJson())
     })
 
 suspend fun HostClient.artifactFile(
@@ -182,11 +190,29 @@ suspend fun HostClient.resolve(id: String, threadId: String, resolved: Boolean):
         put("resolved", resolved)
     })
 
-suspend fun HostClient.markSent(id: String, threadIds: List<String>, sessionId: String) {
+internal suspend fun HostClient.markSent(id: String, threads: List<CommentThread>, sessionId: String) {
+    val scopes = threads.filter { thread -> thread.comments.any { it.n != null } }.map { thread ->
+        val refs = thread.comments.filter { !it.byAgent && it.sentAt == null }.map { comment ->
+            val n = comment.n
+            val time = comment.createdAt
+            if (n == null || n < 0 || time !in 0.0..9007199254740991.0 || time != time.toLong().toDouble()) {
+                throw HostRpcException("internal", "Invalid comment reference", reason = HostRpcException.REASON_MALFORMED_RESPONSE)
+            }
+            buildJsonObject {
+                put("n", n)
+                put("createdAt", time.toLong())
+            }
+        }
+        buildJsonObject {
+            put("threadId", thread.id)
+            put("comments", JsonArray(refs))
+        }
+    }
     send("artifacts.markSent", buildJsonObject {
         put("id", id)
-        put("threadIds", JsonArray(threadIds.map { JsonPrimitive(it) }))
+        put("threadIds", JsonArray(threads.map { JsonPrimitive(it.id) }))
         put("sessionId", sessionId)
+        if (scopes.isNotEmpty()) put("sentComments", JsonArray(scopes))
     })
 }
 

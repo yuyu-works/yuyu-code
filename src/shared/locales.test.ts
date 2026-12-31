@@ -337,6 +337,18 @@ describe('locale catalogs (en vs zh-CN)', () => {
   const namespaces = listNamespaces('en')
   const pairs = loadNamespacePairs(namespaces)
 
+  it.each(['en', 'zh-CN'] as const)(
+    'lists both ACP usage log sources in settings (%s)',
+    (locale) => {
+      const t = createTestI18n(locale, ['usage'])
+      for (const key of ['description', 'description_web']) {
+        const description = t(`usage:settings.fromComputer.${key}`, { host: 'Remote' })
+        expect(description).toContain('Kilo Code')
+        expect(description).toContain('DevEco Code')
+      }
+    },
+  )
+
   it('ships the same namespace files for en and zh-CN', () => {
     expect(namespaces.length).toBeGreaterThan(0)
     expect(listNamespaces('zh-CN')).toEqual(namespaces)
@@ -634,6 +646,8 @@ describe('locale catalogs (en vs zh-CN)', () => {
       'control:label.remoteDesktop.tuckedControlling',
       'remoteDesktop:hub.local.allow',
       'settings:remote.remoteDesktop.name',
+      'mac-permissions:macPanel.remote',
+      'settings:remote.remoteDesktop.privacy.description',
     ])
     const NON_APP_SETTINGS_PREFIXES = new Set([
       // macOS System Settings › Privacy & Security paths, not Yuyu Code settings.
@@ -662,7 +676,6 @@ describe('locale catalogs (en vs zh-CN)', () => {
       'sidebar:project.archive.sessions_one',
       'sidebar:project.archive.sessions_other',
       'sidebar:project.archive.noSessions',
-      'usage:quota.empty.openSettings',
     ])
     const rawByLocale = {
       en: Object.fromEntries(pairs.map(({ ns }) => [ns, readCatalog('en', ns)])),

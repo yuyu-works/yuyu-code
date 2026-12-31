@@ -9,8 +9,7 @@ import YuyuKit
 struct PhoneReportPage: View {
   struct ScreenshotItem: Identifiable {
     let id = UUID()
-    let data: Data
-    let kind: String
+    let image: SanitizedImage
     let thumb: UIImage?
   }
 
@@ -39,6 +38,12 @@ struct PhoneReportPage: View {
   @State private var pickedItems: [PhotosPickerItem] = []
   @State private var screenshots: [ScreenshotItem] = []
   @State private var packing = false
+  @State private var assistantPreview: URL?
+  @State private var assistantConsent = false
+  @State private var checkManualFeedback = false
+  private var checkFeedback: Bool {
+    draftID == nil ? checkManualFeedback : bundle?.review.needsFeedbackCheck == true
+  }
   /// What goes once packed, for the user to look over.
   @State private var bundle: PhoneBundle?
   @State private var packed: [(host: HostModel, report: DeviceReport)] = []
@@ -85,7 +90,17 @@ struct PhoneReportPage: View {
     }
     .disabled(packing)
     .formPage(Text("Report a problem"))
+    // The look-over replaces the form on this same page, so the system's back button and swipe would
+    // leave the page and drop what was written. Back goes to the form instead.
+    .navigationBarBackButtonHidden(bundle != nil)
     .toolbar {
+      if let bundle {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("Back", image: .chevronLeft) { backToForm(bundle) }
+            .labelStyle(.iconOnly)
+            .disabled(sending)
+        }
+      }
       if sent == nil && bundle == nil {
         ToolbarItem(placement: .confirmationAction) {
           if packing {
@@ -102,6 +117,14 @@ struct PhoneReportPage: View {
       if current, let local { store.closeNotice(for: local.id) }
     }
     .task(id: online.map(\.id)) { await drafting(force: false) }
+    .task(id: canSend ? bundle?.zip : nil) {
+      assistantPreview = nil
+      assistantConsent = false
+      guard canSend, let zip = bundle?.zip else { return }
+      if await app.account.supportsReportAssistant(owner: owner), !Task.isCancelled, canSend, bundle?.zip == zip {
+        assistantPreview = zip
+      }
+    }
     .task(id: pickedItems) {
       if !pickedItems.isEmpty { await loadScreenshots(pickedItems, event: draftID) }
     }
@@ -109,6 +132,8 @@ struct PhoneReportPage: View {
       if local == nil, draftID != nil, bundle == nil { select(nil) }
     }
     .onDisappear {
+      assistantPreview = nil
+      assistantConsent = false
       visible = false
       revision += 1
       #if DEBUG
@@ -293,7 +318,7 @@ struct PhoneReportPage: View {
                   if current, event == draftID { pickedItems = items }
                 }),
               maxSelectionCount: Self.maxScreenshots - screenshots.count,
-              matching: .images
+              matching: .images, preferredItemEncoding: .current
             ) {
               VStack(spacing: 4) {
                 Image(icon: .plus).font(Typography.icon(20, .medium)).foregroundStyle(Palette.primaryInk)
@@ -424,9 +449,42 @@ struct PhoneReportPage: View {
         }
       }
     }
+    if checkFeedback {
+      Section {
+        Text(
+          "We didn’t receive a report ID. Check My account › Feedback on the website before sending again. If the report is there, you can stop AI there. Unchecking the option here won’t revoke earlier permission.",
+          tableName: "Yuyu"
+        )
+        Button {
+          if draftID == nil {
+            checkManualFeedback = false
+          } else {
+            bundle.review.confirmMissing()
+          }
+        } label: {
+          Text("I checked and the report is missing", tableName: "Yuyu")
+        }
+        .disabled(sending || !canSend)
+      }
+    } else if canSend && assistantPreview == bundle.zip {
+      Section {
+        Toggle(isOn: $assistantConsent) {
+          Text("Allow AI help for this report", tableName: "Yuyu")
+        }
+        .disabled(sending)
+      } footer: {
+        FormFootnoteMark {
+          Text(
+            "Third-party AI can use this report’s text, app version and platform to find duplicates, reply and investigate. It can’t read attachments, diagnostic bundles, screenshots or past messages. Technical details may become a public issue without personal information. View replies or stop AI at any time on the website under My account › Feedback. Stopping won’t remove published details.",
+            tableName: "Yuyu"
+          )
+          .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
     Section {
       VStack(spacing: 10) {
-        if canSend && bundle.review.isCurrent() {
+        if canSend && bundle.review.isCurrent() && !checkFeedback {
           Button {
             send(bundle)
           } label: {
@@ -453,14 +511,9 @@ struct PhoneReportPage: View {
         )
         .disabled(sending || !bundle.review.isCurrent())
 
-        Button("Back") {
-          bundle.discard()
-          self.bundle = nil
-          packed = []
-          if local == nil, draftID != nil { select(nil) }
-        }
-        .buttonStyle(.ghost(.large, fill: true))
-        .disabled(sending)
+        Button("Back") { backToForm(bundle) }
+          .buttonStyle(.ghost(.large, fill: true))
+          .disabled(sending)
       }
       .padding(.vertical, 2)
       .formBareRow()
@@ -563,10 +616,31 @@ struct PhoneReportPage: View {
     guard remaining > 0 else { return }
     for item in items.prefix(remaining) {
       do {
-        let kind = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
-        if let data = try await item.loadTransferable(type: Data.self) {
-          let thumb = await Task.detached(priority: .userInitiated) {
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+        let transferred = try await item.loadTransferable(type: PhotoLibraryAttachment.ReportImageTransfer.self)
+        guard !Task.isCancelled, current, event == draftID else { return }
+        guard let transferred else {
+          failure = String(localized: "This picture can't be read.")
+          continue
+        }
+        let rawBytes: Data
+        switch transferred.outcome {
+        case .data(let bytes):
+          rawBytes = bytes
+        case .tooLarge:
+          if transferred.oversizedAnimation { throw PhotoLibraryAttachment.ReportImageFailure.animationTooLarge }
+          throw PhotoLibraryAttachment.ReportImageFailure.tooLarge
+        case .unreadable:
+          failure = String(localized: "This picture can't be read.")
+          continue
+        case .failed(let message):
+          failure = message
+          continue
+        }
+        let (sanitized, thumb) =
+          try await Task.detached(priority: .userInitiated) { () throws -> (SanitizedImage, UIImage?) in
+            let sanitized = try PhotoLibraryAttachment.stripImageMetadata(from: rawBytes)
+            let thumb: UIImage?
+            if let source = CGImageSourceCreateWithData(sanitized.data as CFData, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(
                 source, 0,
                 [
@@ -574,17 +648,37 @@ struct PhoneReportPage: View {
                   kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceThumbnailMaxPixelSize: 180,
                 ] as CFDictionary)
-            else { return UIImage(data: data) }
-            return UIImage(cgImage: cg)
+            {
+              thumb = UIImage(cgImage: cg)
+            } else {
+              thumb = UIImage(data: sanitized.data)
+            }
+            return (sanitized, thumb)
           }.value
-          guard !Task.isCancelled, current, event == draftID else { return }
-          screenshots.append(ScreenshotItem(data: data, kind: kind, thumb: thumb))
-        }
+        guard !Task.isCancelled, current, event == draftID else { return }
+        screenshots.append(ScreenshotItem(image: sanitized, thumb: thumb))
       } catch {
         guard !Task.isCancelled, current, event == draftID else { return }
-        failure = error.localizedDescription
+        switch error {
+        case PhotoLibraryAttachment.ReportImageFailure.animationTooLarge:
+          failure = String(localized: "This animated image is too large to attach.")
+        case PhotoLibraryAttachment.ReportImageFailure.tooLarge:
+          failure = RemoteChannel.tooLarge
+        case PhotoLibraryAttachment.ReportImageFailure.unreadable:
+          failure = String(localized: "This picture can't be read.")
+        default:
+          failure = error.localizedDescription
+        }
       }
     }
+  }
+
+  /// Leaves the look-over for the form as it was, throwing away what was packed.
+  private func backToForm(_ bundle: PhoneBundle) {
+    bundle.discard()
+    self.bundle = nil
+    packed = []
+    if local == nil, draftID != nil { select(nil) }
   }
 
   /// Packs this iPhone's part and each chosen computer's, for the user to look over.
@@ -602,7 +696,7 @@ struct PhoneReportPage: View {
       local == nil
       ? receipt.description : String(localized: "Computer logs for a phone report", table: "Yuyu")
     let metricFiles = withMetrics ? metrics : []
-    let shotList = screenshots.map { (data: $0.data, kind: $0.kind) }
+    let shotList = screenshots.map(\.image)
     let chosenRange = computerRange
     Task {
       defer { packing = false }
@@ -638,8 +732,10 @@ struct PhoneReportPage: View {
   }
 
   private func send(_ bundle: PhoneBundle) {
-    guard canSend, !sending, visible, self.bundle?.zip == bundle.zip, bundle.review.isCurrent() else { return }
+    guard canSend, !sending, !checkFeedback, visible, self.bundle?.zip == bundle.zip, bundle.review.isCurrent()
+    else { return }
     sending = true
+    let allowAssistant = assistantPreview == bundle.zip && assistantConsent
     let account = app.account
     Task {
       defer {
@@ -671,12 +767,17 @@ struct PhoneReportPage: View {
         let full = ([bundle.review.description] + (lines.isEmpty ? [] : [lines.joined(separator: "\n")])).joined(
           separator: "\n\n")
         let receipt = try await bundle.review.submit {
-          try await account.submitReport(bundle: data, description: full, owner: owner)
+          try await account.submitReport(
+            bundle: data, description: full, owner: owner, assistantConsent: allowAssistant,
+            submissionID: bundle.review.submissionID)
         }
         bundle.discard()
         guard visible, current else { return }
         sent = receipt
         self.bundle = nil
+      } catch is ReportUnconfirmed {
+        assistantConsent = false
+        if draftID == nil { checkManualFeedback = true }
       } catch {
         if visible, current { failure = Self.failure(error) }
       }
@@ -719,7 +820,8 @@ nonisolated struct PhoneBundle: Sendable {
 
   nonisolated static func make(
     device: [String: String], log: Bool, review: CrashReportStore.Review, metrics: [URL] = [],
-    screenshots: [(data: Data, kind: String)] = []
+    // yuyu: The picker passes only re-encoded images. Keep that type through packaging.
+    screenshots: [SanitizedImage] = []
   ) throws -> PhoneBundle {
     let manager = FileManager.default
     let folder = manager.temporaryDirectory.appending(
@@ -735,14 +837,15 @@ nonisolated struct PhoneBundle: Sendable {
         let diag = AppGroupFile.pushDiagnostics(in: container).read(),
         !diag.entries.isEmpty
       {
-        try Data(SignInSecrets.masked(diag.formattedText()).utf8)
+        try Data(DiagnosticRedaction.scrubLog(diag.formattedText()).utf8)
           .write(to: folder.appending(path: "push-diagnostics.txt"))
       }
     }
     for crash in review.files { try manager.copyItem(at: crash, to: folder.appending(path: crash.lastPathComponent)) }
     for report in metrics { try manager.copyItem(at: report, to: folder.appending(path: report.lastPathComponent)) }
     for (index, shot) in screenshots.enumerated() {
-      let fileName = screenshots.count == 1 ? "screenshot.\(shot.kind)" : "screenshot-\(index + 1).\(shot.kind)"
+      let ext = shot.fileExtension
+      let fileName = screenshots.count == 1 ? "screenshot.\(ext)" : "screenshot-\(index + 1).\(ext)"
       try shot.data.write(to: folder.appending(path: fileName))
     }
     let names = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
@@ -782,7 +885,7 @@ enum PhoneLog {
     let entries = try store.getEntries(matching: NSPredicate(format: "subsystem == %@", subsystem))
     let lines = entries.compactMap { $0 as? OSLogEntryLog }
       .map { "\($0.date.ISO8601Format()) \(level($0.level)) \($0.category): \($0.composedMessage)" }
-    return SignInSecrets.masked(lines.joined(separator: "\n"))
+    return DiagnosticRedaction.scrubLog(lines.joined(separator: "\n"))
   }
 
   private nonisolated static func level(_ level: OSLogEntryLog.Level) -> String {

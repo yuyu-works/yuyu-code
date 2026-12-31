@@ -1,5 +1,6 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
+import type { ToolDrawing } from '@shared/drawing'
 import { hookFailureSummary, parseHookFailureEntry } from '@shared/hook-failure'
 import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
 import {
@@ -15,16 +16,18 @@ import {
   type ToolEntry,
   type ToolKind,
 } from '@shared/thread'
+import { displayToolTitle, hasBlockedAmbiguousBuiltinTitle } from '@shared/yuyu/tool-labels'
 import { basename, duration, relativePath } from '@renderer/lib/format'
 import { errorCode, host } from '@renderer/lib/host'
 import { toolTitle } from '@renderer/lib/host-words'
-import { i18n } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { usePluginRefsStore } from '@renderer/stores/plugin-refs'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTerminalsStore } from '@renderer/stores/terminals'
 import { nameHints } from '../project-names'
 import { agyLabel, type AgentSessionName } from './agy-tools'
 import { mcpLabel, type CallNames } from './mcp-tools'
+import { drawingOfEntry, drawnCount } from './row-pictures'
 import { commandOutput, extractCommandContent } from './shell'
 import { stopReasonText } from './turn-end'
 
@@ -105,11 +108,21 @@ function editedPaths(entry: Pick<ToolEntry, 'locations'> & Partial<Pick<ToolEntr
  */
 export function toolLabel(
   entry: Pick<ToolEntry, 'toolKind' | 'title' | 'titleTemplate' | 'locations' | 'rawInput'> &
-    Partial<Pick<ToolEntry, 'status' | 'content'>>,
+    Partial<Pick<ToolEntry, 'status' | 'content' | 'description' | 'drawing'>>,
   projectPath: string,
   done = false,
 ): ToolLabel {
-  const mcp = mcpLabel(entry, projectPath, CALL_NAMES) ?? agyLabel(entry, AGY_SESSION_NAME)
+  const drawing = drawingOfEntry(entry)
+  if (drawing) {
+    return {
+      verb: i18n.t(drawing.state === 'drawing' ? 'session:drawing.making' : 'session:drawing.make'),
+      target: drawing.prompt ?? null,
+      kind: 'tool',
+    }
+  }
+  const mcp =
+    (hasBlockedAmbiguousBuiltinTitle(entry) ? null : mcpLabel(entry, projectPath, CALL_NAMES)) ??
+    agyLabel(entry, AGY_SESSION_NAME)
   if (mcp) return mcp
   const hookFailure = parseHookFailureEntry(entry)
   if (hookFailure) {
@@ -152,11 +165,16 @@ export function toolLabel(
     // Non-shell tools misclassified as `execute` carry JSON arguments (such as `{}`) instead of a
     // shell command; keep their tool title visible rather than rendering `Run {}`.
     if (parseJsonToolInput(entry.rawInput) !== null) {
-      const titled = entry.title.replace(/^run\s+/i, '').trim()
+      const stripped = entry.title.replace(/^run\s+/i, '').trim()
+      const titled = stripped
+        ? toolTitle({ ...entry, title: stripped })
+            .replace(/^run\s+/i, '')
+            .trim()
+        : ''
       if (titled !== '') {
-        const summary = mcpToolSummaryOf(entry.rawInput, [titled])
+        const summary = mcpToolSummaryOf(entry.rawInput, [entry.title, stripped])
         if (summary) return { verb: titled, target: summary, kind: 'tool' }
-        if (/^\S+\s*[:：]\s*\S+$/.test(titled)) {
+        if (/^\S+\s*[:：]\s*\S+$/.test(stripped)) {
           return { verb: null, target: titled, kind: 'title' }
         }
         return { verb: i18n.t(`${verbs}.run`), target: titled, kind: 'tool' }
@@ -235,6 +253,20 @@ export function codeSpans(name: string): { text: string; code: boolean }[] {
   return parts.map((text, i) => ({ text, code: i % 2 === 1 })).filter((part) => part.text !== '')
 }
 
+/**
+ * An option's name as plain words, for buttons and rows that set no code. Only explicit built-in
+ * `mcp__kettu__` tool ids are branded so user commands, scripts, and paths stay verbatim.
+ */
+export function plainOptionName(name: string): string {
+  return codeSpans(name)
+    .map((part) =>
+      part.code && part.text.startsWith('mcp__kettu__')
+        ? displayToolTitle(part.text, currentLocale())
+        : part.text,
+    )
+    .join('')
+}
+
 /** A run of completed lookups as one line: "Read a.ts, b.ts and 2 more · Searched 3 times". */
 export function groupLabel(steps: RunStep[]): string {
   return runSummary(steps)
@@ -260,13 +292,31 @@ export type RunStep =
       description?: string
       /** The agent's own name for the work this call is part of. */
       label?: string
+      /** How many pictures a call that draws made. */
+      drawn?: number
     }
 
+const DRAWING_STATUS: Partial<Record<ToolDrawing['state'], ToolEntry['status']>> = {
+  drawing: 'in_progress',
+  failed: 'failed',
+}
+
 /** A tool call as a step of a folded run. */
-export function toolStep(entry: ToolEntry): RunStep {
+export function toolStep(entry: ToolEntry): Extract<RunStep, { kind: 'tool' }> {
   const toolKind: ToolKind =
-    entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
-  const base = { kind: 'tool' as const, toolKind, status: entry.status }
+    entry.toolKind === 'execute' &&
+    !hasBlockedAmbiguousBuiltinTitle(entry) &&
+    isMcpToolDisplay(entry)
+      ? 'other'
+      : entry.toolKind
+  const drawing = drawingOfEntry(entry)
+  const base = {
+    kind: 'tool' as const,
+    toolKind,
+    // A call can end before its picture is there, or bring none.
+    status: drawing ? (DRAWING_STATUS[drawing.state] ?? entry.status) : entry.status,
+    ...(drawing ? { drawn: drawnCount(entry) } : {}),
+  }
   const description = {
     ...(entry.description !== undefined ? { description: entry.description } : {}),
     ...(entry.label !== undefined ? { label: entry.label } : {}),
@@ -291,7 +341,8 @@ export interface SummaryPart {
 
 type FilePart = 'read' | 'create' | 'edit' | 'delete' | 'move'
 
-type RunPart = FilePart | 'thought' | 'plan' | 'memory' | 'execute' | 'search' | 'fetch' | 'other'
+type RunPart =
+  FilePart | 'thought' | 'plan' | 'memory' | 'execute' | 'search' | 'fetch' | 'drawing' | 'other'
 
 /** What a step adds to a part: an edit adds one unit per file it touched. */
 interface Unit {
@@ -303,6 +354,7 @@ interface Unit {
 
 function unitsOf(step: RunStep, created: Set<string>): Unit[] {
   if (step.kind !== 'tool') return [{ part: step.kind, step }]
+  if (step.drawn !== undefined) return [{ part: 'drawing', step }]
   switch (step.toolKind) {
     case 'edit':
       if (step.paths.length === 0) return [{ part: 'edit', step, diffs: step.diffs }]
@@ -380,6 +432,17 @@ function partsOf(part: RunPart, units: Unit[]): Omit<SummaryPart, 'kind'>[] {
       return [{ text: i18n.t('session:summary.search', { count: n }) }]
     case 'fetch':
       return [{ text: i18n.t('session:summary.fetch', { count: n }) }]
+    case 'drawing': {
+      const made = units.reduce((sum, u) => sum + (u.step.kind === 'tool' ? u.step.drawn! : 0), 0)
+      return [
+        {
+          text:
+            made > 0
+              ? i18n.t('session:drawing.made', { count: made })
+              : i18n.t('session:drawing.make'),
+        },
+      ]
+    }
     case 'other':
       return [{ text: i18n.t('session:summary.tool', { count: n }) }]
     default: {
@@ -407,7 +470,9 @@ export function runSummary(steps: RunStep[]): {
   for (const step of steps) {
     if (step.kind !== 'tool') continue
     for (const diff of step.diffs ?? []) {
-      if (diff.type === 'diff' && diff.oldText === null) created.add(diff.path)
+      if (diff.type === 'diff' && diff.oldText === null && !diff.beforeUnknown) {
+        created.add(diff.path)
+      }
     }
   }
   const byPart = new Map<RunPart, Unit[]>()

@@ -6,6 +6,7 @@ import {
   agentWordsText,
   asksForAccess,
   botWorkRequestTitle,
+  displayYuyuToolTitle,
   externalApprovalTitle,
   isDestructivePermission,
   isPlanApproval,
@@ -686,8 +687,9 @@ export function extractSwarmPendingApprovals(
       if (req.kind === 'permission' && entry?.permission !== undefined) {
         const perm = entry.permission;
         const target = permissionTarget(perm);
+        const rawToolName = entry.tool?.name?.trim() ?? '';
         const title = (externalApprovalTitle(perm) ?? permissionTitle(perm, language)).trim() ||
-          (entry.tool?.name?.trim() ?? '') ||
+          (rawToolName.length > 0 ? displayYuyuToolTitle(rawToolName, zh, entry.tool?.category, entry.tool?.rawInput) : '') ||
           (entry.tool?.summary?.trim() ?? '') ||
           fallbackTitle;
         const notes = permissionNotes(perm, target);
@@ -696,16 +698,18 @@ export function extractSwarmPendingApprovals(
           .filter((part: string): boolean => part.length > 0);
         const rawDetail = [permissionTargetText(target, zh), ...noteLines].join('\n');
         const hasDiff = perm.diff !== undefined || (perm.diffs !== undefined && perm.diffs.length > 0);
+        const rawTitle = perm.title.trim().length > 0 ? perm.title : (rawToolName || (entry.tool?.summary?.trim() ?? ''));
         const approval: SwarmPendingApproval = {
           memberName: src.memberName,
           sessionId: src.sessionId,
           entryId: req.entryId,
           requestId: perm.requestId,
           title,
+          rawTitle,
           requestedAt: askedAt,
           // Without the whole request, when asked access or diffs are not shown here, on plans, or on
           // destructive commands, the button opens the session instead of approving in one tap.
-          approveOptionId: !asksForAccess(perm) && !isDestructivePermission(perm) &&
+          approveOptionId: perm.commandInput === undefined && !asksForAccess(perm) && !isDestructivePermission(perm) &&
             !isPlanApproval(perm) && perm.elicitation === undefined && !hasDiff && permissionArrivedWhole(perm)
             ? pickAllowOptionId(perm.options)
             : null,
@@ -722,18 +726,26 @@ export function extractSwarmPendingApprovals(
         out.push(approval);
         added++;
       } else {
+        const rawFallbackTool = entry?.tool?.name?.trim() ?? '';
         const title = (entry?.permission !== undefined ? permissionTitle(entry.permission, language).trim() : '') ||
           (entry?.botWorkRequest !== undefined ? botWorkRequestTitle(entry.botWorkRequest, language).trim() : '') ||
-          entry?.tool?.name?.trim() ||
+          (rawFallbackTool.length > 0 ? displayYuyuToolTitle(rawFallbackTool, zh, entry?.tool?.category, entry?.tool?.rawInput) : '') ||
           entry?.tool?.summary?.trim() ||
           entry?.text?.trim() ||
           fallbackTitle;
+        const rawTitle =
+          (entry?.permission !== undefined && entry.permission.title.trim().length > 0 ? entry.permission.title : '') ||
+          (entry?.botWorkRequest !== undefined && entry.botWorkRequest.toolTitle.trim().length > 0 ? entry.botWorkRequest.toolTitle : '') ||
+          rawFallbackTool ||
+          (entry?.tool?.summary?.trim() ?? '') ||
+          (entry?.text?.trim() ?? '');
         out.push({
           memberName: src.memberName,
           sessionId: src.sessionId,
           entryId: req.entryId,
           requestId: null,
           title,
+          rawTitle,
           requestedAt: askedAt,
           approveOptionId: null,
           rejectOptionId: null,
@@ -742,12 +754,15 @@ export function extractSwarmPendingApprovals(
       }
     }
     if (added === 0) {
+      const actDetail = src.summary.activity?.detail?.trim() ?? '';
+      const rawTitle = actDetail.length > 0 ? actDetail : (src.summary.activity?.title ?? '');
       out.push({
         memberName: src.memberName,
         sessionId: src.sessionId,
         entryId: 'pending',
         requestId: null,
         title: yuyuActivityTitle(src.summary.activity, zh).trim() || fallbackTitle,
+        rawTitle,
         requestedAt: src.summary.updatedAt,
         approveOptionId: null,
         rejectOptionId: null,

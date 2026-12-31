@@ -109,6 +109,7 @@ const HELD_ANSWERS = ['readAuthStatus', 'answerQuestion', 'readLimits', 'readLiv
 /** The members whose first argument is a session, which the connection that runs it answers. */
 const SESSION_ANSWERS = [
   'nextModeOf',
+  'modeBeforePlan',
   'copySession',
   'canRewind',
   'canForkRewind',
@@ -135,6 +136,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   // only has these once it has initialized.
   declare readAuthStatus?: Optional<'readAuthStatus'>
   declare nextModeOf?: Optional<'nextModeOf'>
+  declare modeBeforePlan?: Optional<'modeBeforePlan'>
   declare copySession?: Optional<'copySession'>
   declare canRewind?: Optional<'canRewind'>
   declare canForkRewind?: Optional<'canForkRewind'>

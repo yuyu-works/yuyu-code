@@ -28,6 +28,9 @@ struct TaskLine: Identifiable {
         return (stepId, String(localized: "\(host.agentName(agentId)) hit its limit in step \(number(stepId))"), over)
       case .stuck(let stepId, _, let reason, _):
         return (stepId, TaskWords.stuckTitle(reason, step: name(stepId)), true)
+      case .paused(let stepId, _):
+        guard let view else { continue }
+        return (stepId, TaskDockWords.title(need, view: view, host: host), false)
       case .endMerge(let stepId, _, _, _):
         return (stepId, String(localized: "Its branches didn't merge"), true)
       default: continue
@@ -57,7 +60,8 @@ struct TaskLine: Identifiable {
       return pr.state == "merged"
         ? String(localized: "\(workflow) · #\(String(pr.number)) merged") : "\(workflow) · #\(pr.number)"
     case .running, .unknown:
-      guard let at = task.at else { return workflow }
+      guard task.at != nil else { return workflow }
+      let at = task.workflowStepAt
       let what = task.needsYou ? String(localized: "your look") : current ?? ""
       return what.isEmpty
         ? String(localized: "\(workflow) · step \(at) of \(task.steps.count)")
@@ -66,9 +70,7 @@ struct TaskLine: Identifiable {
   }
 
   private var current: String? {
-    let step =
-      task.steps.first { $0.state == .running || $0.state == .needsYou } ?? task.steps.first { $0.state == .waiting }
-    return step.map { name($0.id) }
+    task.currentWorkflowStep.map { name($0.id) }
   }
 
   private func name(_ stepId: String) -> String {
@@ -174,7 +176,9 @@ struct TaskListRow: View {
         DeskChevron()
       }
     case .running:
-      TimelineView(.periodic(from: .now, by: 30)) { context in DeskChevron(value: line.ran(context.date)) }
+      TimelineView(.periodic(from: .now, by: 30)) { context in
+        DeskChevron(value: line.ran(line.host.clock.hostTime(context.date)))
+      }
     case .stopped:
       Button("Continue") { line.carryOn(app) }.buttonStyle(.secondary(.small)).fixedSize()
     case .finished:

@@ -24,6 +24,7 @@ import type { TeamSummary } from '@shared/teams'
 import { mediumAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import {
   applyInstancesSnapshot,
   cancelInstanceSignIn,
@@ -82,6 +83,10 @@ const ACCESS_PAGES: Partial<
   'sign-in-unconfirmed': { note: 'teamInstances.switcher.noteUnconfirmed', first: 'wait' },
 }
 
+/** Only requests to approve wait for the user; the other states say what is wrong. */
+const teamTone = (kind: ReturnType<typeof teamSwitcherStatusKind>) =>
+  kind === 'ready' ? 'success' : kind === 'pending-approvals' ? 'attention' : 'warning'
+
 /** The teams of a server, each with a way in. What was saved of them opens without the server too. */
 function TeamRows({ teams, saved = false }: { teams: readonly TeamSummary[]; saved?: boolean }) {
   const { t: ty } = useTeamText()
@@ -93,7 +98,7 @@ function TeamRows({ teams, saved = false }: { teams: readonly TeamSummary[]; sav
       mark={<TeamIcon icon={UserGroupIcon} size={18} />}
       name={team.name}
       badge={
-        <Pill tone={teamSwitcherStatusKind(team) === 'ready' ? 'success' : 'attention'}>
+        <Pill tone={teamTone(teamSwitcherStatusKind(team))}>
           {teamStatusText(team, t, ty, details?.[team.teamId]?.myPendingEnrollment)}
         </Pill>
       }
@@ -133,7 +138,7 @@ export default function CompanyHomePage() {
   const [certProbe, setCertProbe] = useState<ServerProbeResult | null>(null)
   const [savingCert, setSavingCert] = useState(false)
   const [certError, setCertError] = useState<string | null>(null)
-  const [copiedDetails, setCopiedDetails] = useState(false)
+  const [copiedDetails, setCopiedDetails] = useTimedValue(false, 1800)
 
   useEffect(() => {
     const onOnline = () => setOffline(false)
@@ -255,7 +260,6 @@ export default function CompanyHomePage() {
     try {
       await navigator.clipboard.writeText(markPageFingerprint(lines.join('\n')))
       setCopiedDetails(true)
-      window.setTimeout(() => setCopiedDetails(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }

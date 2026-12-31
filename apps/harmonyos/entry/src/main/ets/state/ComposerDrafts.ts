@@ -21,6 +21,10 @@ export interface DraftWorktree {
 export interface DraftOptions {
   hostId?: string;
   agentId?: string;
+  /** The host's opaque workspace hash, never a profile or email. */
+  accountId?: string;
+  /** An attempted workflow retains its login for retries without becoming a manual choice. */
+  automaticAgent?: boolean;
   projectPath?: string;
   noProject?: boolean;
   /** Option values by id, as New session sends them. */
@@ -229,6 +233,7 @@ function savedOptions(value: unknown): DraftOptions | undefined {
   const options: DraftOptions = {
     hostId: savedString(value.hostId),
     agentId: savedString(value.agentId),
+    accountId: savedString(value.accountId),
     projectPath: savedString(value.projectPath),
     model: savedString(value.model),
     effort: savedString(value.effort),
@@ -237,6 +242,7 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     workflowId: savedString(value.workflowId),
   };
   if (value.pace === 'quick' || value.pace === 'balanced' || value.pace === 'thorough') options.pace = value.pace;
+  if (value.automaticAgent === true) options.automaticAgent = true;
   if (value.noProject === true) options.noProject = true;
   if (value.summarize === true) options.summarize = true;
   if (isObject(value.picks)) {
@@ -388,6 +394,9 @@ function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
   const original = saved.attachments ?? [];
   const restoreHost = original.length > 0 && !!saved.attachmentHost && !!edits.options?.hostId &&
     saved.attachmentHost !== edits.options.hostId;
+  // Choices made before the first read succeeded cannot authorize a different login
+  // or a broader permission mode for the recovered message.
+  const restoreAccount = !boxIsEmpty(saved) && !!saved.options?.hostId && !!saved.options.agentId;
   return withSessionChanges(saved, {
     text: [edits.text, saved.text].filter(Boolean).join('\n\n'),
     attachments: files.concat(original.filter((file: AttachmentRecord): boolean =>
@@ -399,7 +408,7 @@ function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
     pending: edits.pending ?? saved.pending,
     switchTo: edits.switchTo ?? saved.switchTo,
     options: restoreHost ? withSessionChanges(saved.options ?? {}, { hostId: saved.attachmentHost }) :
-      edits.options ?? saved.options,
+      restoreAccount ? saved.options : edits.options ?? saved.options,
   });
 }
 
@@ -503,11 +512,13 @@ export class ComposerDrafts {
 
   /** Keep the old chat key for its owner. A second account can have its own draft on the same host. */
   firstDraftKey(id: string, owner: string): string {
+    if (this.unread.has(id)) this.retryRead(id);
     const draft = this.load(id);
     if (draft.firstOwner === owner) return id;
     const scoped = `${id}/${owner}`;
     if (draft.firstOwner !== undefined) return scoped;
     // The original draft may have been sent while this account was away.
+    if (this.unread.has(scoped)) this.retryRead(scoped);
     const other = this.load(scoped);
     if (this.isUnread(scoped) || draftHasContent(other) || other.pending !== undefined) return scoped;
     this.replace(id, withSessionChanges(draft, { firstOwner: owner }));
@@ -626,9 +637,47 @@ export class ComposerDrafts {
     this.replace(id, withOtherDrafts(draft, kept.concat(restored)));
   }
 
+  /** Edit the original draft even after its page closes. Return true only for a visible text change. */
+  keepVoice(id: string, before: string, text: string, host?: string, caret: number = -1): boolean {
+    const draft = this.drafts.get(id);
+    if (!draft || this.removing(id) || this.moves.has(id)) return false;
+    // New-session drafts share a key across computers. A host switch can park the original
+    // underneath the new one, or leave no entry there if the editor was empty at the time.
+    if (host && draftHost(draft) && draftHost(draft) !== host) {
+      const others = draft.otherDrafts ?? [];
+      const target: SessionDraft = others.find((item: SessionDraft): boolean => draftHost(item) === host) ??
+        { text: '', held: [], attachmentHost: host };
+      if (target.text !== before || target.pending) return false;
+      const kept = others.filter((item: SessionDraft): boolean => item !== target);
+      this.replace(id, withOtherDrafts(draft, kept.concat(withSessionChanges(target, { text }))));
+      this.autoSave(id);
+      return false;
+    }
+    if (draft.text !== before) return false;
+    if (draft.pending) {
+      const delivery = firstBotDelivery(id, draft);
+      if (!delivery || !draft.pending.unsure) return false;
+      const later = delivery.remainingText;
+      // Never insert inside the sent prefix. A cleared or replaced prefix stays gone,
+      // even when the new speech happens to match the original message.
+      const prefix = before.slice(0, before.length - later.length);
+      const at = caret < 0 ? before.length : Math.min(caret, before.length);
+      const words = text.slice(at, at + text.length - before.length);
+      const offset = Math.max(0, at - prefix.length);
+      const followUp = later.slice(0, offset) + words + later.slice(offset);
+      const pending = withSessionChanges(draft.pending, { firstFollowUp: prefix ? followUp : null });
+      this.change(id, { text: prefix ? prefix.trimEnd() + '\n\n' + followUp : followUp, pending });
+    } else {
+      this.change(id, { text });
+    }
+    this.flush(id);
+    return true;
+  }
+
   /** The session whose draft the shared composer state now shows. */
   open(id: string): SessionDraft {
     this.openId = id;
+    if (this.unread.has(id)) this.retryRead(id);
     return this.load(id);
   }
 

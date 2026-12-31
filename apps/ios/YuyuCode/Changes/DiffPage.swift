@@ -46,7 +46,9 @@ struct DiffPage: View {
           .disabled((index ?? changes.files.count) >= changes.files.count - 1)
       }
     }
-    .onChange(of: path, initial: true) { if let file { changes.open(file) } }
+    .onChange(of: DiffLoadKey(file: file, generation: changes.generation), initial: true) {
+      if let file { changes.open(file) }
+    }
     .sensoryFeedback(.selection, trigger: path)
   }
 
@@ -174,6 +176,8 @@ struct UnifiedDiffRows: View {
   /// Lines shown per batch so very long patches never lay out every row at once.
   static let batchSize = 200
   @State private var lineLimit = Self.batchSize
+  @AppStorage(TextSizeChoice.codeKey) private var codeTextSize = TextSizeChoice.followsInterface
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   private enum Row: Identifiable {
     case empty
@@ -198,10 +202,6 @@ struct UnifiedDiffRows: View {
   private var numberWidth: CGFloat {
     let digits = String(document.diff.maxLineNumber).count
     return digits <= 4 ? 26 : CGFloat(digits) * 7
-  }
-
-  private var gutterWidth: CGFloat {
-    numberWidth * 2 + 15
   }
 
   var body: some View {
@@ -253,11 +253,14 @@ struct UnifiedDiffRows: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
     case .hunk(_, let header):
+      let _ = dynamicTypeSize
+      let codeTraits = TextSizeChoice.effectiveTraits(codeTextSize)
+      let gutter = DiffLineRow.gutterWidth(numberWidth, codeTraits: codeTraits)
       Text(verbatim: header)
-        .font(.system(size: 11, design: .monospaced))
+        .font(Typography.codeMono(11, relativeTo: .caption2, traits: codeTraits))
         .foregroundStyle(.secondary)
         .lineLimit(1)
-        .padding(.leading, gutterWidth)
+        .padding(.leading, gutter)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
         .background(Palette.subtle)
     case .line(let index):
@@ -267,6 +270,8 @@ struct UnifiedDiffRows: View {
         numberWidth: numberWidth
       )
     case .gap(let index, let count):
+      let _ = dynamicTypeSize
+      let gutter = DiffLineRow.gutterWidth(numberWidth, codeTraits: TextSizeChoice.effectiveTraits(codeTextSize))
       Button {
         reveal(index)
       } label: {
@@ -276,7 +281,7 @@ struct UnifiedDiffRows: View {
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
-        .padding(.leading, gutterWidth)
+        .padding(.leading, gutter)
         .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
         .contentShape(Rectangle())
       }
@@ -304,33 +309,49 @@ private struct DiffLineRow: View {
   let text: AttributedString
   var numberWidth: CGFloat = 26
 
+  @AppStorage(TextSizeChoice.codeKey) private var codeTextSize = TextSizeChoice.followsInterface
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
   /// Where the code starts: the edge, two number columns and the sign.
-  static let gutter: CGFloat = 67
+  static func gutterWidth(_ numberWidth: CGFloat, codeTraits: UITraitCollection?) -> CGFloat {
+    let scale = numScale(codeTraits: codeTraits)
+    return (numberWidth * 2 + 15) * scale
+  }
+
+  private static func numScale(codeTraits: UITraitCollection?) -> CGFloat {
+    let pt = Typography.codeMonoUI(10.5, like: .caption2, traits: codeTraits).pointSize
+    return max(1, pt / 10.5)
+  }
 
   private var color: Color { line.kind == .added ? Palette.ghOpen : Palette.ghClosed }
 
   var body: some View {
+    let _ = dynamicTypeSize
+    let codeTraits = TextSizeChoice.effectiveTraits(codeTextSize)
+    let scale = Self.numScale(codeTraits: codeTraits)
+    let numFont = Typography.codeMono(10.5, relativeTo: .caption2, traits: codeTraits)
+    let lineFont = Typography.codeMono(12, relativeTo: .footnote, traits: codeTraits)
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .firstTextBaseline, spacing: 0) {
-        Text(verbatim: line.oldNumber.map(String.init) ?? "").frame(width: numberWidth, alignment: .trailing)
-        Text(verbatim: line.newNumber.map(String.init) ?? "").frame(width: numberWidth, alignment: .trailing)
+        Text(verbatim: line.oldNumber.map(String.init) ?? "").frame(width: numberWidth * scale, alignment: .trailing)
+        Text(verbatim: line.newNumber.map(String.init) ?? "").frame(width: numberWidth * scale, alignment: .trailing)
         Text(verbatim: line.kind == .added ? "+" : line.kind == .removed ? "\u{2212}" : " ")
           .foregroundStyle(line.kind == .context ? AnyShapeStyle(.tertiary) : AnyShapeStyle(color))
-          .frame(width: 15, alignment: .trailing)
+          .frame(width: 15 * scale, alignment: .trailing)
         Text(text.characters.isEmpty ? AttributedString(" ") : text)
-          .font(.system(size: 12, design: .monospaced))
+          .font(lineFont)
           .padding(.leading, 5)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
       if line.noNewlineAtEndOfFile {
         Text(verbatim: "\\ No newline at end of file")
-          .font(.system(size: 10.5, design: .monospaced))
+          .font(numFont)
           .foregroundStyle(.tertiary)
-          .padding(.leading, numberWidth * 2 + 20)
+          .padding(.leading, (numberWidth * 2 + 15) * scale + 5)
           .padding(.top, 1)
       }
     }
-    .font(.system(size: 10.5, design: .monospaced))
+    .font(numFont)
     .foregroundStyle(.tertiary)
     .padding(.vertical, 1.5)
     .padding(.leading, 3)

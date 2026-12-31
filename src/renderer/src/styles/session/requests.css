@@ -401,8 +401,8 @@
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   line-height: calc(16px * var(--ui-scale));
-  color: var(--attention);
-  background: color-mix(in oklab, var(--attention) 12%, transparent);
+  color: var(--warning);
+  background: color-mix(in oklab, var(--warning) 12%, transparent);
 }
 .kbh-grant-row {
   display: inline-flex;
@@ -807,7 +807,7 @@
 .ks-settings-line__open:active {
   scale: none;
 }
-.ks-settings-line:has(.ks-settings-line__open) > button:not(.ks-settings-line__open) {
+.ks-settings-line > button:not(.ks-settings-line__open) {
   position: relative;
   z-index: 1;
 }
@@ -876,6 +876,14 @@
   box-shadow:
     0 0 0 var(--hairline) var(--border-default),
     var(--elevation-card);
+}
+/* "Waiting for you" in the color of what waits for the user, in every theme. */
+.ks-thread .ui-xcc.ks-question .ui-xcc__tag[data-tone='amber'] {
+  --ui-xcc-tag: var(--attention);
+  --ui-xcc-tag-bg: color-mix(in srgb, var(--attention-dot) 12%, transparent);
+}
+.ks-thread .ui-xcc.ks-question .ui-xcc__tag[data-tone='amber'] > svg {
+  display: none;
 }
 .ks-thread .ui-xcc.ks-question[data-kind='choice'] .ui-xcc__rows {
   gap: calc(2px * var(--spacing-scale));
@@ -1074,10 +1082,10 @@
   margin-inline-start: calc(8px * var(--spacing-scale));
   padding: 0 6px;
   border-radius: calc(var(--radius) * 5 / 6);
-  background: color-mix(in srgb, var(--success) 10%, transparent);
+  background: color-mix(in srgb, var(--control-on) 10%, transparent);
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   line-height: calc(18px * var(--ui-scale));
-  color: var(--success);
+  color: var(--control-on);
   white-space: nowrap;
 }

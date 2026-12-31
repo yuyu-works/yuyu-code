@@ -340,6 +340,31 @@ import Testing
     }
   }
 
+  @Test func readOnlyPermissionKeepsTheStepScopeOnlyWhenGranted() async throws {
+    let option: PendingPermission.Option = try JSONValue.object([
+      "id": "__kettu_allow_read_only__", "kind": "allow_always",
+      "name": "Allow reads", "nameTemplate": ["key": "permission.allowReadOnly"],
+      "description": "Includes outside files", "descriptionTemplate": ["key": "permission.allowReadOnlyDescription"],
+    ]).decode()
+    let result: PermissionResult = try JSONValue.object([
+      "optionId": "__kettu_allow_read_only__", "kind": "allow_always",
+    ]).decode()
+    guard case .answered(let id, let kind, nil) = result else { throw CancellationError() }
+    try await inChinese {
+      let prompt = PermissionOptionCopy.title(for: option)
+      #expect(prompt.contains("包括工作目录外的文件"))
+      #expect(PermissionOptionCopy.settledTitle(optionId: id, kind: kind, hasDetailsName: false) == "仅这一步允许只读")
+    }
+    try await inEnglish {
+      #expect(PermissionOptionCopy.title(for: option).contains("Includes files outside the working folder"))
+      #expect(
+        PermissionOptionCopy.settledTitle(optionId: id, kind: kind, hasDetailsName: false) == "Read-only for this step")
+      #expect(PermissionOptionCopy.settledTitle(optionId: id, kind: .allowOnce, hasDetailsName: false) == nil)
+      #expect(PermissionOptionCopy.settledTitle(optionId: "allow_once", kind: .allowOnce, hasDetailsName: false) == nil)
+      #expect(PermissionOptionCopy.settledTitle(optionId: "allow_always", kind: kind, hasDetailsName: false) == nil)
+    }
+  }
+
   @Test func wordsABotThatWaitsForItsComputer() async throws {
     let request: JSONObject = [
       "id": "w:1", "botId": "b:1", "status": "waiting_host", "targetHostName": "Studio",
@@ -433,6 +458,20 @@ import Testing
     try await inEnglish {
       #expect(PermissionOptionCopy.title(for: known) == known.name)
       #expect(PermissionOptionCopy.title(for: writes) == writes.name)
+    }
+  }
+
+  @Test func wordsAGrantConflictInThePhonesLanguage() async throws {
+    let conflict = HostRequestError.from(
+      hostError: [
+        "code": "conflict", "message": "Bot permissions changed. Refresh and try again.",
+        "data": ["reason": "botGrantCard.grantsChanged"],
+      ], fallbackMessage: "")
+    try await inChinese {
+      #expect(conflict.localizedDescription == "Bot 授权已更改，请刷新后重试。")
+    }
+    try await inEnglish {
+      #expect(conflict.localizedDescription == conflict.message)
     }
   }
 

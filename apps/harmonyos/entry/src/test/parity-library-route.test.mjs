@@ -9,6 +9,7 @@ import { batchPlugin, marketBatchUpdates, skillUpdateParams } from '../main/ets/
 import { parseMarketWireEvent } from '../main/ets/state/McpProtocol.ts';
 import { parseTaskList } from '../main/ets/state/WorkflowProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
 
 const theme = { ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }), ...load('theme/Typography.ets') };
@@ -33,6 +34,7 @@ const task = (hostId, title) => ({
 });
 
 function show(t, overrides = {}, props = {}, market = false) {
+  const securityLock = { lockCount: 0, isLocked: false };
   const instance = { activeId: 'one', initialized: true, policy: { allowPublicMarketplace: market } };
   const events = new Set();
   const connections = new Set();
@@ -59,18 +61,19 @@ function show(t, overrides = {}, props = {}, market = false) {
     }, ...overrides,
   };
   const { YuyuLibraryPage } = load('yuyu/parity/YuyuLibraryPage.ets', {
-    ...parts, setInterval: fn => { timers.add(fn); return fn; }, clearInterval: fn => timers.delete(fn),
+    ...parts, cachedArtifactPreview: () => undefined, setInterval: fn => { timers.add(fn); return fn; }, clearInterval: fn => timers.delete(fn),
   }, { instance });
   const { YuyuLibraryRoute } = load('yuyu/parity/YuyuLibraryRoute.ets', {
-    ...parts, YuyuLibraryPage, ...load('yuyu/parity/YuyuCatalogHost.ets', parts),
-    ...load('yuyu/parity/YuyuLibraryActions.ets', { ...parts, marketBatchUpdates, batchPlugin, skillUpdateParams }),
+    ...parts, securityLock, emptySecuritySnapshot: () => ({ locked: false }),
+    YuyuLibraryPage, ...load('yuyu/parity/YuyuCatalogHost.ets', parts),
+    ...load('yuyu/parity/YuyuLibraryActions.ets', { ...parts, securityLock, marketBatchUpdates, batchPlugin, skillUpdateParams }),
   });
   const page = open(YuyuLibraryRoute, { store, palette: LIGHT_PALETTE, strings: stringsFor('en'), instance,
     getUIContext: () => ({ showAlertDialog: dialog => dialogs.push(dialog) }), ...props });
   const child = mountedComponent(page, YuyuLibraryPage);
   const close = () => { child.aboutToDisappear(); page.aboutToDisappear(); };
   t.after(close);
-  return { page, child, store, calls, events, connections, timers, close, messages, dialogs, reconnect(id) {
+  return { page, child, store, securityLock, calls, events, connections, timers, close, messages, dialogs, reconnect(id) {
     generation[id]++;
     for (const fn of connections) fn(id);
   } };
@@ -142,6 +145,27 @@ test('only the visible mode reads data and closing releases the listeners and di
   assert.equal(calls.length, count);
   close();
   assert.equal(events.size + connections.size + timers.size, 0);
+});
+
+test('installed MCP warnings and library notes relocalize the same check but preserve host messages', t => {
+  const { child } = show(t);
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', { ...parts, yuyuUiCopy });
+  const market = Object.create(SearchMarketplace.struct.prototype);
+  const spec = { type: 'http', url: 'https://example.org/mcp' };
+  const check = { state: 'error', reason: 'http', status: 403 };
+  const summary = kit.buildInstalledSummary({
+    settings: { marketplace: { mcp: ['failed', 'custom'].map(id => ({ id, name: id, spec })) } },
+    mcpChecks: { failed: check, custom: check },
+    connections: { custom: { state: 'error', message: 'TLS handshake failed' } },
+  });
+  for (const [language, status] of [['en', 'example.org returned HTTP 403'], ['zh-CN', 'example.org 返回 HTTP 403']]) {
+    child.strings = market.strings = stringsFor(language);
+    for (const [id, expected] of [['failed', status], ['custom', 'TLS handshake failed']]) {
+      const item = summary.items.find(i => i.id === id);
+      assert.equal(market.attentionTagText(item), expected);
+      assert.equal(child.marketNote({ item }), expected);
+    }
+  }
 });
 
 test('batch choices agree with the installed page for revisions, holds, external and built-in items and Skills', () => {
@@ -264,6 +288,41 @@ test('Continue explains a stopped step, and opens merge problems and pending lim
     blockedReason: { kind: 'limit', resetsAt: Date.now() + 60000 } }] });
   resume.press();
   assert.deepEqual(calls, [['a', 't', 'step', undefined], ['a', 't'], ['a', 't']]);
+});
+
+test('locking closes a retry and invalidates the queued note even when the same step reopens', async t => {
+  const row = task('a', 'Blocked task');
+  const pending = [];
+  const { page, securityLock } = show(t, {
+    tasks: [row], taskViewFor: () => ({ summary: row, needs: [{ kind: 'blocked', stepId: 'step', detail: 'Check files' }] }),
+    retryTaskStep: (...args) => new Promise(resolve => pending.push({ current: args[4], resolve })),
+  });
+  await tick();
+  button(page, 'Continue')();
+  const input = all(page, 'TextInput')[0].onChange[0];
+  input('Before lock');
+  const submit = button(page, 'Retry step');
+  submit();
+  assert.equal(pending[0].current(), true);
+  securityLock.lockCount++;
+  page.security = { locked: true };
+  textOn(page);
+  page.security = { locked: false };
+  assert.doesNotMatch(textOn(page), /Retry step/);
+  button(page, 'Continue')();
+  all(page, 'TextInput')[0].onChange[0]('After lock');
+  input('stale input');
+  submit();
+  assert.equal(pending[0].current(), false);
+  pending[0].resolve();
+  await tick();
+  assert.equal(page.note, 'After lock');
+  assert.equal(pending.length, 1);
+  button(page, 'Retry step')();
+  assert.equal(pending[1].current(), true);
+  securityLock.lockCount++;
+  assert.equal(pending[1].current(), false);
+  pending[1].resolve();
 });
 
 test('blocked retries trim the note, guard the send, and report one failure even on two taps', async t => {
@@ -606,8 +665,9 @@ test('catalog reads: project thirteen on a second computer is selectable by full
   });
   await tick();
   textOn(page);
-  const extra = child.filters().find(row => row.name === 'b project 13');
-  assert.ok(extra);
+  const menus = child.filters().filter(row => row.more);
+  assert.deepEqual(menus.map(row => row.more.map(item => item.name)), [['a project 13'], ['b project 13'], ['c project 13']]);
+  const extra = menus[1].more[0];
   extra.action();
   assert.deepEqual(child.page.scope, { hostId: 'b', project: '/x/12/app' });
   assert.equal(store.selectedHostId, 'c');
@@ -645,4 +705,51 @@ test('catalog reads: a deletion while the task list is in flight does not resurr
   assert.doesNotMatch(textOn(page), /Deleted/);
   assert.match(textOn(page), /Remaining/);
   assert.equal(reads, 2);
+});
+
+test('a replacement demo with identical computers reads its own artifacts without reopening the tab', async t => {
+  const { page, child, store, events, connections } = show(t);
+  await tick();
+  textOn(page);
+  assert.equal(child.page.artifacts.total, 0);
+  const read = Promise.withResolvers();
+  const asked = [];
+  const replacement = {
+    ...store, demoOnly: true, hosts: store.hosts.slice(), artifacts: [],
+    onHostEvent: () => () => {}, onHostConnectionChange: () => () => {},
+    async refreshArtifacts(id) {
+      asked.push(id);
+      if (id === 'a') this.artifacts = await read.promise;
+    },
+  };
+  page.store = replacement;
+  textOn(page);
+  await tick();
+  textOn(page);
+  assert.deepEqual(asked.sort(), ['a', 'b']);
+  assert.equal(events.size, 0);
+  assert.equal(connections.size, 0);
+  assert.equal(child.page.artifacts.state, 'loading');
+  assert.doesNotMatch(textOn(page), new RegExp(libraryWords('en').noArtifacts));
+  read.resolve(Array.from({ length: 5 }, (_, i) => ({
+    hostId: 'a', hostName: 'Mac a', id: String(i), title: 'Result ' + i, project: '/app', updatedAt: i + 1,
+  })));
+  await tick();
+  assert.match(textOn(page), /Result 4/);
+  assert.equal(child.page.artifacts.total, 5);
+  assert.equal(asked.length, 2);
+});
+
+test('a computer already reading artifacts is not marked ready before its reply', async t => {
+  const { page, child, calls, store } = show(t, {
+    hosts: [{ id: 'a', name: 'Mac a', signal: 'connected' }], artifactLoading: ['a'],
+  });
+  assert.equal(child.page.artifacts.state, 'loading');
+  assert.notEqual(page.reads[0].artifacts, 'ready');
+  store.artifacts = [{ hostId: 'a', id: 'doc', title: 'New report', project: '/app', updatedAt: 1 }];
+  store.artifactLoading = [];
+  await tick();
+  assert.match(textOn(page), /New report/);
+  assert.equal(child.page.artifacts.state, 'results');
+  assert.deepEqual(calls, []);
 });

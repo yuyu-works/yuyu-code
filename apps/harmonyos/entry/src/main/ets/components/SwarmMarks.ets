@@ -2,7 +2,7 @@
 // thread-end approval row, and indented session-list member rows.
 
 import { image } from '@kit.ImageKit';
-import { accountInitialLetter } from '@yuyu/kit';
+import { accountInitialLetter, swarmApprovalId, swarmApprovalRowKey } from '@yuyu/kit';
 import type { AccountViewState, SwarmMemberColorKey, SwarmPendingApproval } from '@yuyu/kit';
 import { ACCOUNT_AVATAR_REV_KEY, accountAvatarStore } from '../state/AccountAvatarStore';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
@@ -148,10 +148,10 @@ export struct SwarmYouMark {
           Text(this.displayInitial())
             .fontSize(Math.max(8.5, Math.round(this.markSize * 0.56)))
             .fontWeight(600)
-            .fontColor('#FFFFFF')
+            .fontColor('#FFFFFF')  // color-role: the fallback avatar keeps its white mark
             .maxLines(1);
         } else {
-          YuyuIcon({ icon: 'user', iconSize: Math.max(9, Math.round(this.markSize * 0.62)), tint: '#FFFFFF' });
+          YuyuIcon({ icon: 'user', iconSize: Math.max(9, Math.round(this.markSize * 0.62)), tint: '#FFFFFF' });  // color-role: the fallback avatar keeps its white mark
         }
       }
     }
@@ -302,12 +302,12 @@ export struct SwarmThreadApprovalRows {
               .border({ width: 0.75, color: this.palette.line })
               .onClick((): void => this.onOpenApproval(approval));
           }
-          .id(`swarm-thread-approval-${approval.memberName}`)
+          .id(`swarm-thread-approval-${swarmApprovalId(approval)}`)
           .width('100%')
           .constraintSize({ minHeight: 32 })
           .padding({ top: 4, bottom: 4 })
           .alignItems(VerticalAlign.Center);
-        }, (a: SwarmPendingApproval): string => `${a.sessionId}:${a.entryId}:${a.title}`);
+        }, (a: SwarmPendingApproval): string => swarmApprovalRowKey(a, this.language));
       }
       .width('100%')
       .padding({ top: 4, bottom: 2 });
@@ -317,7 +317,7 @@ export struct SwarmThreadApprovalRows {
 
 /**
  * Indented Swarm member rows shown underneath a Coordinator row in the session list:
- * shared 16 vp member mark, member name, and trailing working dots or amber needs-you dot.
+ * shared 16 vp member mark, member name, and trailing working dots or orange needs-you dot.
  */
 @Component
 export struct SwarmSidebarMemberRows {

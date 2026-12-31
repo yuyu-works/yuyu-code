@@ -1,5 +1,7 @@
 import test from 'node:test';
 import { openApp } from './app-store.mjs';
+import * as feedback from '../main/ets/state/BotActionFeedback.ts';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import { HostCallError, HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { parseBotHostTargets } from '../main/ets/state/BotProtocol.ts';
 import { setImmediate } from 'node:timers/promises';
@@ -60,7 +62,7 @@ function makeStore(hosts, agentsByHost) {
     async refreshAgentOptions() {},
     async refreshBotTargets() {},
     hostConnectionGeneration() { return 1; },
-    hostClockNow() { return Date.now(); },
+    onPhoneClock(_host, at) { return at; },
     hostPairingKey(id) { return id; },
     botWriteGuard(id) {
       const key = this.hostPairingKey(id);
@@ -150,7 +152,7 @@ function loadNewBotPage(extraParts = {}) {
   return load('pages/NewBotPage.ets', {
     ...kit,
     ...accessText,
-    botCreationRefused,
+    botCreationRefused, friendlyErrorWords,
     ...load('yuyu/YuyuNewBotProposal.ets', { ...kit, HostCallError }),
     finishInBackground: (work) => work(),
     securityLock: { async confirmRoutineFullAccess() { return true; } },
@@ -161,6 +163,7 @@ function loadNewBotPage(extraParts = {}) {
     grantLevelShort: (lvl) => lvl,
     MONO_FONT_FAMILY: 'monospace',
     scaledFont: (size) => size,
+    withAlpha: (color) => color,
     botActionErrorWords: () => 'failed',
     personalAgentCopy: () => ({ personalSetupSetPersonalFailed: 'failed', jobActionFailed: 'failed' }),
     BOTTOM_INSET_KEY: 'bottomInset',
@@ -204,8 +207,8 @@ test('HarmonyOS NewBotPage keeps chosen computer when another joins/leaves, rese
 
   // Go to form, pick Linux Box via HostMenu, pick Codex via AgentMenu.
   page.step = 'form';
-  controls(page).find((c) => c.label.includes('Linux Box')).press();
-  controls(page).find((c) => c.label.includes('Codex')).press();
+  page.hostMenuItems().find((c) => c.label.includes('Linux Box')).action();
+  page.agentMenuItems().find((c) => c.label.includes('Codex')).action();
   assert.equal(page.hostId, 'host-b');
   assert.equal(page.agentId, 'codex');
 
@@ -325,7 +328,7 @@ test('HarmonyOS NewBotPage re-confirms local full-access grants naming new compu
   });
 
   // Switch home computer from A (Office Mac) to B (Linux Box).
-  controls(page).find((c) => c.label.includes('Linux Box')).press();
+  page.hostMenuItems().find((c) => c.label.includes('Linux Box')).action();
 
   assert.equal(page.hostId, 'host-b');
   assert.equal(dialogs.length, 1, 'switching home computer must re-confirm local full-access grant');
@@ -363,7 +366,7 @@ test('HarmonyOS NewBotPage re-confirms local full-access grants naming new compu
   // Add local full grant back on B, then switch B -> A and confirm this time:
   page.grants = kit.mergeBotGrants(page.grants, [localFullComputer]);
   dialogs.length = 0;
-  controls(page).find((c) => c.label.includes('Office Mac')).press();
+  page.hostMenuItems().find((c) => c.label.includes('Office Mac')).action();
   assert.equal(dialogs.length, 1);
   assert.match(dialogs[0].message, /Office Mac/);
   dialogs[0].secondaryButton.action();
@@ -425,7 +428,7 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
     getUIContext: () => ({ showAlertDialog() {} }),
   });
 
-  controls(page).find((c) => c.label.includes('Linux Box')).press();
+  page.hostMenuItems().find((c) => c.label.includes('Linux Box')).action();
   assert.equal(page.hostId, 'host-b');
 
   await page.submitCreate();
@@ -542,7 +545,7 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
   });
 
   // Switch to host-b before tapping Create.
-  controls(page).find((c) => c.label.includes('Linux Box')).press();
+  page.hostMenuItems().find((c) => c.label.includes('Linux Box')).action();
   assert.equal(page.hostId, 'host-b');
 
   // Start creating on host-b; request stays in flight.
@@ -550,8 +553,8 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
   assert.equal(page.creating, true);
 
   // Attempting to switch home computer manually while creating MUST be ignored.
-  const officeBtn = controls(page).find((c) => c.label.includes('Office Mac'));
-  if (officeBtn) officeBtn.press();
+  const officeBtn = page.hostMenuItems().find((c) => c.label.includes('Office Mac'));
+  if (officeBtn) officeBtn.action();
   assert.equal(page.hostId, 'host-b', 'must not allow switching home computer while creating');
 
   await setImmediate();
@@ -685,7 +688,7 @@ test('HarmonyOS NewBot text and Home computer row sanitize embedded newlines and
   const formText = textOn(page);
   assert.ok(!formText.includes('\u202E'), 'form step home row leaked BiDi character');
   assert.ok(!formText.includes('Office\nFake'), 'form step home row leaked raw newline');
-  const hostLabels = controls(page).map((c) => c.label).join(' ');
+  const hostLabels = page.hostMenuItems().map((c) => c.label).join(' ');
   assert.ok(!hostLabels.includes('\u202E') && !hostLabels.includes('Linux\r\n'), 'HostMenu leaked newline/BiDi');
 });
 
@@ -776,7 +779,7 @@ test('HarmonyOS NewBotPage guards all 5 full-access paths: auto-switch re-confir
   // Guard 4: Cancelling the 1st of 2 queued local full-access dialogs automatically opens the 2nd.
   dialogs.length = 0;
   autoAuthResult = true;
-  controls(page).find((c) => c.label.includes('Linux Box')).press();
+  page.hostMenuItems().find((c) => c.label.includes('Linux Box')).action();
   assert.equal(page.hostId, 'host-b');
   assert.equal(dialogs.length, 1, 'first queued local full grant dialog should open');
   assert.match(dialogs[0].message, /Linux Box/);
@@ -799,6 +802,7 @@ test('HarmonyOS NewBotPage guards all 5 full-access paths: auto-switch re-confir
     { id: 'host-a', name: 'Office Mac', online: true },
     { id: 'host-c', name: 'Build Server', online: true },
   ]);
+  page.onStoreChanged();
   textOn(page);
   assert.equal(page.hostId, 'host-a');
   assert.equal(dialogs.length, 1, 'automatic switch on host removal must open re-confirmation dialog');
@@ -824,7 +828,7 @@ test('HarmonyOS NewBotPage guards all 5 full-access paths: auto-switch re-confir
   // Guard 3: Confirming a re-confirm dialog after switching to another host during biometric wait is IGNORED.
   dialogs.length = 0;
   holdAuth = true;
-  controls(page).find((c) => c.label.includes('Build Server')).press();
+  page.hostMenuItems().find((c) => c.label.includes('Build Server')).action();
   assert.equal(page.hostId, 'host-c');
   assert.equal(dialogs.length, 1);
   assert.match(dialogs[0].message, /Build Server/);
@@ -834,7 +838,7 @@ test('HarmonyOS NewBotPage guards all 5 full-access paths: auto-switch re-confir
   assert.equal(authResolvers.length, 1);
 
   // While biometrics is awaiting, switch back to Office Mac (host-a).
-  controls(page).find((c) => c.label.includes('Office Mac')).press();
+  page.hostMenuItems().find((c) => c.label.includes('Office Mac')).action();
   assert.equal(page.hostId, 'host-a');
 
   // Now the stale Build Server biometric promise resolves true -> MUST NOT add grant to host-a!
@@ -885,7 +889,7 @@ test('reviewer drafts inherit permissions by default and tell reviewers to leave
     store.waitingBotWorkItems = () => [];
     store.hostSupportsOrigamiAvatars = () => true;
     const tab = open(BotsTabView, { store, strings, onNewBot: (_, value) => { prefill = value; } });
-    tab.openNewBot(spec.id);
+    try { tab.openNewBot(spec.id); } finally { tab.aboutToDisappear(); }
     const sheet = open(BotEditorSheet, { store, lang: language, initialHostId: 'a', initialTemplateId: spec.id });
 
     const zh = language === 'zh-CN';
@@ -1172,7 +1176,7 @@ test('a proposal expires on the originating computer clock, including cached and
     page.prefill.sourceExpiresAt = expiresAt;
     page.selectHomeHost(page.store.hostById(home));
     page.handle = 'custom';
-    page.store.hostClockNow = (host) => host === 'a' ? originNow : Date.now();
+    page.store.onPhoneClock = (host, at) => host === 'a' ? at - originNow + Date.now() : at;
     page.store.getThread = () => ({ entries: [{ id: 'card', kind: 'bot_change', botChange: current }] });
     await page.submitCreate();
     await setImmediate();
@@ -1266,6 +1270,31 @@ test('only a readable list on the online project computer can rule out a grant',
 
 const sshExec = { kind: 'ssh', serverId: 'ops', name: 'untrusted', level: 'exec' };
 const server = { id: 'ops', name: 'Build Mac', alias: 'build', host: 'build.test', port: 2222, username: 'ops' };
+
+test('a conflicting SSH edit sends the original grants and asks for a refresh without retrying', async () => {
+  const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+    ...kit, ...feedback, ...accessText, HostCallError, securityLock: {},
+  });
+  const { store } = openApp(new Map(), feedback);
+  store.bots = [{ hostId: 'h1', id: 'bot', name: 'Helper', grants: [sshExec] }];
+  store.botWriteGuard = () => () => true;
+  store.hostSupportsOrigamiAvatars = () => false;
+  const requests = [];
+  const notices = [];
+  store.showToast = message => notices.push(message);
+  store.clients.get('h1').call = async req => {
+    requests.push(req.params);
+    throw new HostCallError('conflict', 'The grants changed. Refresh and try again.');
+  };
+  const page = Object.assign(new BotSettingsPage.struct(), {
+    store, hostId: 'h1', botId: 'bot', strings: { language: 'zh-CN' },
+  });
+  page.removeGrantById(kit.botGrantId(sshExec));
+  await setImmediate();
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /刷新/);
+  assert.deepEqual(requests, [{ botId: 'bot', changes: { grants: [] }, baseGrants: [sshExec] }]);
+});
 
 function accessForm(language = 'en', parts = {}) {
   const dialogs = [];

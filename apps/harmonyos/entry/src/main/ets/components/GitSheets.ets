@@ -31,6 +31,7 @@ import type { GitHubDetail } from '../state/GitFilesProtocol';
 import { instanceStore } from '../state/InstanceStore';
 import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { referenceStateLabel } from './GitHubReferenceChip';
@@ -157,7 +158,7 @@ export struct CommitSheet {
         : (andPush ? 'Committed and pushed' : 'Changes committed'));
       this.onDone(finalStatus);
     } catch (err) {
-      if (current(committed)) this.errorText = err instanceof Error ? err.message : String(err);
+      if (current(committed)) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.submitting = false;
     }
@@ -269,7 +270,7 @@ export struct CommitSheet {
               Row({ space: 10 }) {
                 Stack({ alignContent: Alignment.Center }) {
                   if (this.selectedPaths.includes(file.path)) {
-                    YuyuIcon({ icon: 'check', iconSize: 11, tint: '#FFFFFF' });
+                    YuyuIcon({ icon: 'check', iconSize: 11, tint: this.palette.onFill });
                   }
                 }
                 .width(18).height(18).borderRadius(5)
@@ -466,7 +467,7 @@ export struct CreatePullRequestSheet {
       this.store.showToast(this.language === 'zh-CN' ? `已创建 PR #${created.number}` : `Created PR #${created.number}`);
       this.onCreated(created);
     } catch (err) {
-      if (current(pushed)) this.errorText = err instanceof Error ? err.message : String(err);
+      if (current(pushed)) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.submitting = false;
     }
@@ -635,7 +636,7 @@ export struct BranchSheet {
       const list = await this.store.listGitBranches(this.hostId, this.projectPath);
       this.branches = list.branches;
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.loading = false;
     }
@@ -664,7 +665,7 @@ export struct BranchSheet {
       this.store.showToast(this.language === 'zh-CN' ? `已切换到 ${name}` : `Switched to ${name}`);
       this.onSwitched(res.status);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.switching = false;
     }
@@ -739,9 +740,9 @@ export struct BranchSheet {
                     }
                     if (branch.worktree !== undefined && branch.worktree.length > 0 && !branch.current) {
                       Text(this.copy().inWorktreeTag)
-                        .fontSize(10.5).fontColor(this.palette.warning)
+                        .fontSize(10.5).fontColor(this.palette.ink2)
                         .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                        .borderRadius(5).backgroundColor(this.palette.warningTint);
+                        .borderRadius(5).backgroundColor(this.palette.subtle);
                     }
                   }
                 }
@@ -809,7 +810,7 @@ export struct PublishRepoSheet {
       this.store.showToast(this.language === 'zh-CN' ? '已发布到 GitHub' : 'Published to GitHub');
       this.onPublished(res.status);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.submitting = false;
     }
@@ -969,7 +970,7 @@ export struct FullPullRequestSheet {
                   YuyuIcon({
                     icon: run.outcome === 'passed' ? 'check-circle' : run.outcome === 'failed' ? 'alert' : 'timer',
                     iconSize: 14,
-                    tint: run.outcome === 'passed' ? this.palette.ok : run.outcome === 'failed' ? this.palette.danger : this.palette.warning,
+                    tint: run.outcome === 'passed' ? this.palette.ok : run.outcome === 'failed' ? this.palette.danger : this.palette.ink3,
                   });
                   Text(run.name).fontSize(13).fontColor(this.palette.ink).layoutWeight(1)
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });

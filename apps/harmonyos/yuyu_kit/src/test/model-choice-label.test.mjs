@@ -7,6 +7,7 @@ import {
   formatModelAndEffortLabels,
   formatModelChoiceLabel,
   formatProviderChoicesInText,
+  providerModelEffortLevels,
   selectableEffortOption,
   selectableModelChoices,
 } from '../main/ets/index.ts';
@@ -475,5 +476,91 @@ test('selectableEffortOption matches desktop option id and levels for opencode a
       [provider],
     ),
     undefined,
+  );
+});
+
+test('Claude Code custom provider models infer xhigh by model version and ignore official caches', () => {
+  const allFive = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const four = ['low', 'medium', 'high', 'max'];
+
+  for (const id of [
+    'claude-opus-4-7',
+    'claude-opus-4-7-20260401',
+    'claude-opus-4-7[1m]',
+    'claude-opus-5-6',
+    'claude-sonnet-4-7',
+    'anthropic/claude-sonnet-5.6',
+    'claude-haiku-5-5',
+    'claude-haiku-6',
+    'claude-fable-5-2',
+    'Claude Opus 4.7',
+  ]) {
+    assert.deepEqual(providerModelEffortLevels('claude-code', { id, enabled: true }), allFive, id);
+  }
+
+  for (const id of [
+    'claude-opus-4-6',
+    'claude-sonnet-4-6',
+    'claude-sonnet-4-20250514',
+    'claude-haiku-4-5-20251001',
+    'claude-haiku-5-4',
+    'claude-3-5-sonnet-20241022',
+    'myopus-4-7',
+    'sol',
+  ]) {
+    assert.deepEqual(providerModelEffortLevels('claude-code', { id, enabled: true }), four, id);
+  }
+
+  // Explicit reasoningLevels wins; invalid values fall back to version inference; reasoning: false disables effort.
+  assert.deepEqual(
+    providerModelEffortLevels('claude-code', { id: 'claude-opus-4-7', enabled: true, reasoningLevels: ['low', 'high'] }),
+    ['low', 'high'],
+  );
+  assert.deepEqual(
+    providerModelEffortLevels('claude-code', { id: 'claude-opus-4-7', enabled: true, reasoningLevels: ['bogus'] }),
+    allFive,
+  );
+  assert.deepEqual(
+    providerModelEffortLevels('claude-code', { id: 'claude-opus-4-7', enabled: true, reasoning: false }),
+    [],
+  );
+
+  // Third-party provider offering claude-opus-4-7 without reasoningLevels exposes xhigh even if official cache has fewer.
+  const relay = {
+    id: 'prov-relay',
+    name: 'Relay',
+    category: 'compatible',
+    enabled: true,
+    endpoints: { anthropic: 'https://relay.example/v1' },
+    models: [{ id: 'claude-opus-4-7', name: 'Claude Opus 4.7', enabled: true }],
+  };
+  const officialCached = [
+    {
+      agentId: 'claude-code',
+      config: [],
+      levels: {
+        'claude-opus-4-7': {
+          id: 'effort',
+          name: 'Effort',
+          category: 'thought_level',
+          type: 'select',
+          value: 'high',
+          choices: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+        },
+      },
+    },
+  ];
+  const opt = selectableEffortOption(
+    'claude-code',
+    encodeProviderModelChoice('prov-relay', 'claude-opus-4-7'),
+    officialCached,
+    [relay],
+  );
+  assert.deepEqual(opt?.choices.map(c => c.value), allFive);
+
+  // Even when the provider record is absent, model ID inference keeps xhigh formatable.
+  assert.equal(
+    formatEffortChoiceLabel('claude-code', encodeProviderModelChoice('removed', 'claude-opus-4-7'), 'xhigh', [], []),
+    'Xhigh',
   );
 });

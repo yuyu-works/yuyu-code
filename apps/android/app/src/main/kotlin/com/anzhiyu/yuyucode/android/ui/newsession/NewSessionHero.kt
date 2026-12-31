@@ -352,6 +352,11 @@ internal fun NewSessionLatestArtifactsRow(
                     ArtifactKind.DOCUMENT -> Triple(YuyuIcon.Doc, colors.ink2, colors.subtle)
                     ArtifactKind.SLIDES -> Triple(YuyuIcon.Slides, colors.warning, colors.warningTint)
                     ArtifactKind.SHEET -> Triple(YuyuIcon.Table, colors.ok, colors.successTint)
+                    ArtifactKind.DIAGRAM -> {
+                        val pal = com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindPalette(ArtifactKind.DIAGRAM)
+                        Triple(YuyuIcon.Flowchart, pal.color, pal.tint)
+                    }
+                    ArtifactKind.UNKNOWN -> Triple(YuyuIcon.Artifacts, colors.ink2, colors.subtle)
                 }
                 val projectLabel = if (item.artifact.scratch) {
                     YuyuStrings.t("No project")

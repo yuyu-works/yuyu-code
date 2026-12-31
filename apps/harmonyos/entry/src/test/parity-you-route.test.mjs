@@ -11,7 +11,13 @@ import { resolveEffectiveDeviceName } from '../main/ets/state/DeviceNameModel.ts
 
 const { stringsFor } = load('theme/Strings.ets');
 function mount(t, options = {}) {
-  const accountSession = { sessionGeneration: 1 };
+  const accountSession = {
+    sessionGeneration: 1,
+    get state() { return reads.account ?? page.account; },
+    cancel() { actions.push('cancel'); },
+    async signOut() { actions.push('clear'); },
+  };
+  const securityLock = { isLocked: false, lockCount: 0 };
   const connections = new Set(), actions = [], generation = { a: 1, b: 1, c: 1 };
   const reads = { granted: true, bytes: 13, ...options };
   const messages = [];
@@ -35,8 +41,18 @@ function mount(t, options = {}) {
   } } };
   const parts = {
     yuyuUiCopy, youWords, resolveEffectiveDeviceName, ...load('theme/Typography.ets'), Scrim: () => {},
-    ...kit, ...model, accountSession, deviceCache: () => cache,
-    emptyInstanceSnapshot: () => ({ activeId: 'official', activeInstance: { name: 'Site' }, policy: { allowVendorPush: true, allowOfficialWebsiteLinks: true, isPrivateInstance: false } }),
+    ...kit, ...model, accountSession, securityLock,
+    instanceStore: {
+      activeInstance: () => ({ id: reads.activeId ?? page.instance.activeId }),
+      activePolicy: () => reads.policy ?? page.instance.policy, gate: () => reads.gate ?? '',
+    },
+    async signInAccount(context, language, device) { actions.push(['login', context.device, language, device]); },
+    async confirmAccountSignOut(context, zh) {
+      actions.push(['confirm', context.getHostContext().device, zh]);
+      return await reads.confirm;
+    },
+    deviceCache: () => cache,
+    emptyInstanceSnapshot: () => ({ activeId: 'official', activeInstance: { name: 'Site' }, policy: { allowVendorPush: true, allowOfficialWebsiteLinks: true, allowOfficialAccount: true, isPrivateInstance: false } }),
     emptyNotificationSnapshot: () => ({ rev: 0, enabled: false }),
     folderSize: () => 5, artifactCacheRoot: () => 'artifacts', linkIconCacheRoot: () => 'links',
     accountAvatarCacheRoot: () => 'accounts', botAvatarCacheRoot: () => 'bots',
@@ -58,12 +74,12 @@ function mount(t, options = {}) {
     YuyuYouPage: props => { child = props; },
   });
   const page = open(YuyuYouRoute, { store, strings: stringsFor('en'), palette: {},
-    account: { ...kit.initialAccountState(), status: 'signedOut' }, getUIContext: () => ({ getHostContext: () => ({}) }),
+    account: { ...kit.initialAccountState(), status: 'signedOut' }, getUIContext: () => ({ getHostContext: () => ({ device: 'this phone' }) }),
     onOpen: key => actions.push(key) });
   t.after(() => page.aboutToDisappear());
   const props = () => { textOn(page); return child; };
   props();
-  return { page, props, store, reads, generation, accountSession, connections, actions, messages };
+  return { page, props, store, reads, generation, accountSession, securityLock, connections, actions, messages };
 }
 
 test('device readings are independent of missing and disconnected computers', async t => {
@@ -178,9 +194,69 @@ test('dismiss and manage devices are local, single and scoped to the displayed a
       assert.equal(f.messages.length, outcome === 'failed' ? 1 : 0);
     }
   }
+});
+
+test('official sign in, retry, cancel, clear and profile each use their own action', t => {
   const f = mount(t);
-  for (const intent of ['signIn', 'signOut', 'retry', 'clearSignIn']) f.props().onAccount(intent);
-  assert.deepEqual(f.actions, Array(4).fill('account'));
+  f.store.chosenDeviceName = 'My tablet';
+  f.props().onAccount('signIn');
+  f.page.account = { ...f.page.account, error: 'network' };
+  f.props().onAccount('retry');
+  f.page.account = { ...f.page.account, error: '', status: 'signingIn', busy: true };
+  f.props().onAccount('cancel');
+  f.page.account = { ...f.page.account, error: 'storage', status: 'signedOut', busy: false };
+  f.props().onAccount('clearSignIn');
+  f.props().onOpen('account');
+  assert.deepEqual(f.actions, [
+    ['login', 'this phone', 'en', 'My tablet'], ['login', 'this phone', 'en', 'My tablet'],
+    'cancel', 'clear', 'account',
+  ]);
+});
+
+test('only the displayed official account can request sign-out, with one confirmation at a time', async t => {
+  const confirmation = Promise.withResolvers();
+  const f = mount(t, { confirm: confirmation.promise });
+  f.page.strings = stringsFor('zh-CN');
+  f.page.account = { ...f.page.account, status: 'signedIn', reading: { account: { id: 'me' } } };
+  const act = f.props().onAccount;
+  act('signOut');
+  act('signOut');
+  assert.deepEqual(f.actions, [['confirm', 'this phone', true]]);
+  confirmation.resolve(false);
+  await settle();
+  f.reads.account = { ...f.page.account, reading: { account: { id: 'different' } } };
+  act('signOut');
+  assert.equal(f.actions.length, 1);
+  f.reads.account = undefined;
+  act('signOut');
+  assert.equal(f.actions.length, 2);
+});
+
+test('stale account actions cannot run after lock, account, instance, policy or sign-in state changes', t => {
+  for (const change of [
+    f => { f.securityLock.isLocked = true; },
+    f => { f.accountSession.sessionGeneration++; },
+    f => { f.reads.activeId = 'another'; },
+    f => { f.reads.gate = 'policy'; },
+    f => { f.reads.policy = { ...f.page.instance.policy, allowOfficialAccount: false }; },
+    f => { f.page.instance.policy.policyBlocked = true; },
+    f => { f.reads.account = { ...f.page.account, busy: true }; },
+    f => { f.reads.account = { ...f.page.account, instanceId: 'another' }; },
+    f => { f.page.account.status = 'signingIn'; },
+    f => f.page.aboutToDisappear(),
+  ]) {
+    const f = mount(t);
+    const press = f.props().onAccount;
+    change(f);
+    press('signIn');
+    assert.deepEqual(f.actions, []);
+  }
+  const f = mount(t);
+  for (const action of ['clearSignIn', 'retry', 'cancel', 'signOut']) f.props().onAccount(action);
+  assert.deepEqual(f.actions, []);
+  f.page.instance = { ...f.page.instance, activeId: 'org', policy: { ...f.page.instance.policy, isPrivateInstance: true } };
+  f.props().onAccount('signIn');
+  assert.deepEqual(f.actions, ['account']);
 });
 
 test('the shared name dialog saves once, leaves failures editable and discards stale saves', async t => {

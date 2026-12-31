@@ -1,67 +1,46 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.anzhiyu.yuyucode.android.ui.usage
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
-import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.t
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.tf
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.model.*
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-
-internal fun LocalDate.planDay(): String {
-    val chinese = YuyuStrings.isChinese()
-    return format(DateTimeFormatter.ofPattern(if (chinese) "M月d日" else "MMM d",
-        if (chinese) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH))
-}
-
-internal fun AgentStatus.Subscription.dateText(today: LocalDate): String {
-    val date = date ?: return t("No expiry date yet")
-    val day = calendarDay(date.day)?.planDay() ?: return t("No expiry date yet")
-    val label = when (date.source) {
-        "estimated" -> tf("around %@", day)
-        "user" -> tf("%@ · Entered by you", day)
-        else -> day
-    }
-    val past = (daysLeft(today) ?: 0L) < 0
-    return when {
-        past && date.source == "estimated" -> t("Waiting for the next estimate")
-        past && date.source == "exact" -> tf("%@ has passed. Awaiting confirmation.", label)
-        past -> tf("%@ has passed", label)
-        renews -> tf("Renews %@", label)
-        else -> tf("Plan: Expires %@", label)
-    }
-}
-
-internal fun PlanStatus.badge(today: LocalDate): String? = when (attention(today)) {
-    PlanAttention.STOPPED -> t("Plan stopped")
-    PlanAttention.LOGIN -> t("Plan: Sign in again")
-    PlanAttention.SOON -> when (val left = subscription?.daysLeft(today)) {
-        0L -> t("Expires today")
-        1L -> t("Expires tomorrow")
-        else -> tf("Expires in %lld days", left)
-    }
-    null -> null
-}
 
 internal fun PlanReadError.description(): String = t(when (this) {
     PlanReadError.TIMEOUT -> "Reading limits timed out"
@@ -74,19 +53,21 @@ internal fun PlanReadError.description(): String = t(when (this) {
 internal fun PlanAttentionSummary(cards: List<PlanCardItem>, today: LocalDate) {
     val counts = cards.mapNotNull { it.status.attention(today) }.groupingBy { it }.eachCount()
     val count = counts.values.sum()
-    if (count == 0) return
     val colors = Palette.colors
-    val stopped = counts[PlanAttention.STOPPED] ?: 0
-    Text(
-        if (count == 1) t("1 account needs your attention") else tf("%lld accounts need your attention", count),
-        style = YuyuType.buttonSmall,
-        color = if (stopped > 0) colors.danger else colors.warning,
-    )
-    Text(
-        tf("Stopped %lld · Sign in %lld · Expiring %lld", stopped,
-            counts[PlanAttention.LOGIN] ?: 0, counts[PlanAttention.SOON] ?: 0),
-        style = YuyuType.tag, color = colors.ink3,
-    )
+    val detail = listOfNotNull(
+        counts[PlanAttention.STOPPED]?.let { tf("Plan: Ended %lld", it) },
+        counts[PlanAttention.LOGIN]?.let { tf("Plan: Sign in %lld", it) },
+        counts[PlanAttention.SOON]?.let { tf("Plan: Ending soon %lld", it) },
+    ).joinToString(" · ")
+    val style = YuyuType.facts.tabular.copy(fontSize = 14.5.sp, lineHeight = 20.sp)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            if (count == 1) t("1 account needs your attention") else tf("%lld accounts need your attention", count),
+            style = style, fontWeight = FontWeight.SemiBold,
+            color = if (PlanAttention.STOPPED in counts) colors.planBadText else colors.att,
+        )
+        Text(detail, style = style, color = colors.ink3)
+    }
 }
 
 @Composable
@@ -105,21 +86,26 @@ internal fun SubscriptionRows(
             t("Plan: Needs your attention") to urgent.sortedBy { it.status.attention(today)?.ordinal },
             t("Plan: Other accounts") to rest.sortedByDescending { it.limits.tightest(nowMs)?.reached == true },
         )
-        for ((title, group) in groups) {
+        for ((groupIndex, entry) in groups.withIndex()) {
+            val (title, group) = entry
             if (group.isEmpty()) continue
-            if (urgent.isNotEmpty()) Text("$title  ${group.size}", style = YuyuType.section, color = colors.ink3)
+            if (urgent.isNotEmpty()) {
+                Text("$title  ${group.size}", Modifier.padding(start = 4.dp, top = if (groupIndex > 0) 10.dp else 8.dp),
+                    style = YuyuType.section, color = colors.ink3)
+            }
             YuyuCard(Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                 group.forEachIndexed { index, card ->
-                    if (index > 0) HorizontalDivider(Modifier.padding(start = 60.dp), color = colors.line)
-                    androidx.compose.runtime.key(card.cardKey) {
+                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp),
+                        thickness = 0.5.dp, color = colors.lineSubtle)
+                    key(card.cardKey) {
                         SubscriptionRow(app, card, today, nowMs, mode) { open(card) }
                     }
                 }
             }
         }
-        if (cards.any { it.status.subscription?.date?.source == "estimated" }) {
-            Text(t("Approximate dates are based on the start date. Check the provider’s website."),
-                style = YuyuType.tag, color = colors.ink3)
+        if (cards.any { !it.status.unavailable && it.status.subscription?.date?.source == "estimated" }) {
+            Text(t("Approximate dates are based on the start date. Check the provider’s website. Tap an account to edit."),
+                Modifier.padding(horizontal = 4.dp), style = YuyuType.facts, fontSize = 12.5.sp, color = colors.ink3)
         }
     }
 }
@@ -135,73 +121,60 @@ private fun SubscriptionRow(
 ) {
     val colors = Palette.colors
     val status = card.status
-    val sub = status.subscription
-    val badge = status.badge(today)
-    val stopped = sub?.stopped != null
-    val windows = card.limits.cardWindows(now)
+    val words = card.subscriptionText(today)
+    val groups = card.limits.cardGroups(now)
+    val windows = groups.firstOrNull()?.windows.orEmpty()
     val hosts = card.hosts.distinctBy { it.hostId }.joinToString(" · ") { it.hostName }
-    val zh = YuyuStrings.isChinese()
+    // A clickable merges the account text for TalkBack. Nested clickables keep their own actions.
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = open).padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open)
+            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(Modifier.padding(top = 1.dp), contentAlignment = Alignment.Center) {
             ConcentricLimitRings(ratios = windows.map { it.percent / 100f }.ifEmpty { listOf(0f, 0f) },
-                size = 38.dp, strokeWidth = 2.5.dp, showRemaining = windows.isNotEmpty() && mode.showsRemaining)
-            AgentMark(card.agentId, size = 15.dp)
+                size = 44.dp, strokeWidth = 4.dp, showRemaining = windows.isNotEmpty() && mode.showsRemaining)
+            CompositionLocalProvider(LocalContentColor provides colors.ink) {
+                AgentMark(card.agentId, size = 16.dp, mono = status.unavailable,
+                    modifier = Modifier.alpha(if (status.unavailable) 0.6f else 1f),
+                    color = card.color.takeUnless { status.unavailable })
+            }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            UsageRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text(listOfNotNull(card.title, card.planTier).joinToString(" · "),
-                        style = YuyuType.rowTitle, color = colors.ink, maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis)
-                    if (card.isProvider) card.subtitle?.let { Text(it, style = YuyuType.tag, color = colors.ink2) }
-                    Text(hosts, style = YuyuType.tag, color = colors.ink3, maxLines = usageLineLimit,
-                        overflow = TextOverflow.Ellipsis)
-                }
-                Column(horizontalAlignment = Alignment.End, modifier = Modifier.widthIn(max = 154.dp)) {
-                    if (badge != null) Text(badge,
-                        Modifier.background(if (stopped) colors.dangerTint else colors.warningTint,
-                            RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-                        style = YuyuType.buttonSmall, color = if (stopped) colors.danger else colors.warning)
-                    if (sub != null && !stopped) {
-                        Text(sub.dateText(today), style = YuyuType.facts, color = colors.ink2)
-                        sub.date?.asOf?.let(::calendarDay)?.let {
-                            Text(tf("As of %@", it.planDay()), style = YuyuType.tag, color = colors.ink3)
+            Row(Modifier.fillMaxWidth()) {
+                Layout(modifier = Modifier.weight(1f), content = {
+                    Column(Modifier.padding(end = 8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically) {
+                            Text(card.title, style = YuyuType.rowTitle, color = colors.ink)
+                            card.planTier?.let { PlanTier(it) }
+                        }
+                        if (card.isProvider) card.subtitle?.let { Text(it, style = YuyuType.facts, color = colors.ink2) }
+                        Text(hosts, style = YuyuType.facts, color = colors.ink3)
+                    }
+                    if (words != null) DueLines(words, status.attention(today))
+                }) { children, constraints ->
+                    // Measure both date lines at the full available width before deciding where they fit.
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val identity = children.first().measure(loose)
+                    val dates = children.drop(1).map { it.measure(loose) }
+                    val combined = identity.width + (dates.maxOfOrNull { it.width } ?: 0)
+                    val width = constraints.constrainWidth(combined)
+                    val stacked = combined > width
+                    val dateTop = if (stacked) identity.height + 4.dp.roundToPx() else 0
+                    layout(width, maxOf(identity.height, dateTop + dates.sumOf { it.height })) {
+                        identity.placeRelative(0, 0)
+                        var y = dateTop
+                        for (line in dates) {
+                            line.placeRelative(if (stacked) 0 else width - line.width, y)
+                            y += line.height
                         }
                     }
                 }
+                YuyuIconView(YuyuIcon.ChevronRight, Modifier.padding(top = 3.dp, start = 2.dp),
+                    size = 14.dp, tint = colors.faint)
             }
-            if (stopped) Text(t("The plan ended or a payment failed."), style = YuyuType.facts, color = colors.ink2)
-            else if (status.loginRequired) {
-                val where = card.hosts.filter { it.loginRequired }.joinToString(" · ") { it.hostName }
-                Text(tf("Sign in again on %@", where), style = YuyuType.facts, color = colors.ink2)
-            }
-            for ((ref, reason) in status.errors) {
-                val name = card.hosts.firstOrNull { it.hostId == ref.first }?.hostName.orEmpty()
-                Text("$name · ${reason.description()}", style = YuyuType.facts, color = colors.warning)
-            }
-            if (status.errors.isNotEmpty()) {
-                val actions = rememberSubscriptionActions(app)
-                if (actions.error == null) {
-                    YuyuButton(text = t("Try again"), compact = true, loading = actions.press.shows,
-                        enabled = !actions.press.waits, onClick = { actions.run(card) })
-                } else PlanActionError(card, actions)
-            }
-            val tightest = card.limits.tightest(now)
-            val shown = if (card.limits.cardGroups(now).usesModelGroupPresentation()) listOfNotNull(tightest)
-                else windows
-            for (window in shown) {
-                val label = listOfNotNull(window.limit.model, shortWindowLabel(window.limit, zh)).joinToString(" · ")
-                val reset = window.limit.resetsAt?.let { formatResetShort(it, now, zh) }
-                val value = if (window.limit.isStale(now)) "0%" else window.formattedPercent(mode)
-                val color = when (window.level) {
-                    PlanLimitLevel.BAD -> colors.planBadText
-                    PlanLimitLevel.WARN -> colors.planWarnText
-                    PlanLimitLevel.OK -> colors.ink2
-                }
-                Text(listOfNotNull(label, value, reset).joinToString("  "), style = YuyuType.facts.tabular, color = color)
-            }
+            groups.forEachIndexed { index, group -> WindowLine(group, mode, now, showReset = index == 0) }
             val locale = YuyuStrings.activeLocale()
             for (balance in card.balances) {
                 Text(listOfNotNull(balance.localizedLabel(locale), balance.formattedAmount(locale),
@@ -211,16 +184,90 @@ private fun SubscriptionRow(
                 Text(if (it.count > 0) tf("Reset credits · %lld", it.count) else t("Reset credits"),
                     style = YuyuType.facts, color = colors.ink2)
             }
-            if (badge != null && sub != null) PlanWebsiteButton(card)
+            if (status.errors.isNotEmpty()) SubscriptionFeedback(card, rememberSubscriptionActions(app))
+            words?.hint?.let { hint ->
+                UsageRow(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(hint, Modifier.weight(1f), style = YuyuType.facts, fontSize = 13.5.sp,
+                        lineHeight = 19.sp, color = colors.ink2)
+                    if (status.attention(today) != PlanAttention.LOGIN) PlanWebsiteButton(card)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlanTier(tier: String) {
+    val colors = Palette.colors
+    val shape = RoundedCornerShape(6.dp)
+    Text(tier, Modifier.background(colors.subtle, shape).border(0.5.dp, colors.line, shape)
+        .padding(horizontal = 6.dp, vertical = 1.dp), style = YuyuType.tag, lineHeight = 15.sp, color = colors.ink2)
+}
+
+@Composable
+private fun DueLines(words: SubscriptionText, attention: PlanAttention?) {
+    val colors = Palette.colors
+    if (attention != null) {
+        val stopped = attention == PlanAttention.STOPPED
+        Text(words.top, Modifier.background(if (stopped) colors.dangerTint else colors.attTint,
+            RoundedCornerShape(6.dp)).padding(horizontal = 8.dp), style = YuyuType.tag.tabular,
+            fontSize = 12.sp, lineHeight = 20.sp, color = if (stopped) colors.danger else colors.att)
+    } else {
+        Text(words.top, style = YuyuType.facts.tabular, fontSize = 13.5.sp, lineHeight = 21.sp,
+            color = if (words.missingDate) colors.control else colors.ink)
+    }
+    words.bottom?.let { Text(it, style = YuyuType.facts.tabular, color = colors.ink3) }
+}
+
+@Composable
+private fun WindowLine(group: CardGroup, mode: PlanLimitDisplayMode, now: Double, showReset: Boolean) {
+    val colors = Palette.colors
+    val zh = YuyuStrings.isChinese()
+    val style = YuyuType.facts.tabular.copy(fontSize = 12.5.sp)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        group.planScopeLabel()?.let { Text(it, style = style, color = colors.ink2) }
+        for (window in group.windows) {
+            val color = when (window.level) {
+                PlanLimitLevel.BAD -> colors.planBadText
+                PlanLimitLevel.WARN -> colors.planWarnText
+                PlanLimitLevel.OK -> colors.ink
+            }
+            Text(buildAnnotatedString {
+                append(shortWindowLabel(window.limit, zh))
+                append(" ")
+                withStyle(SpanStyle(color = color, fontWeight = FontWeight.SemiBold)) {
+                    append(window.formattedPercent(mode))
+                }
+                if (showReset) window.limit.resetsAt?.let { append(" " + formatResetShort(it, now, zh)) }
+            }, style = style, color = colors.ink3)
         }
     }
 }
 
 @Composable
 internal fun PlanWebsiteButton(card: PlanCardItem) {
-    if (card.harness !in setOf("claude", "claude-code") || card.isProvider) return
+    val url = card.billingUrl ?: return
     val context = LocalContext.current
-    YuyuButton(text = t("Plan: Open website"), icon = YuyuIcon.External, compact = true,
-        style = YuyuButtonStyle.Subtle, maxLines = 2,
-        onClick = { openExternalUrl(context, "https://claude.ai/settings/billing") })
+    PlanButton(t("Plan: Open website"), external = true) { openExternalUrl(context, url) }
+}
+
+@Composable
+internal fun PlanButton(
+    label: String,
+    enabled: Boolean = true,
+    external: Boolean = false,
+    loading: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = Palette.colors
+    val shape = RoundedCornerShape(8.dp)
+    Row(Modifier.alpha(if (enabled || loading) 1f else 0.5f).clip(shape).background(colors.card)
+        .border(1.dp, colors.lineStrong, shape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .heightIn(min = 32.dp).padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (loading) DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
+        Text(label, Modifier.weight(1f, fill = false), style = YuyuType.buttonSmall, color = colors.ink)
+        if (external) YuyuIconView(YuyuIcon.External, size = 14.dp, tint = colors.ink)
+    }
 }

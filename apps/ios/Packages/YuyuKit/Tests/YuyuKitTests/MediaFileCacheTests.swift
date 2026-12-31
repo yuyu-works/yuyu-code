@@ -52,6 +52,36 @@ struct MediaFileCacheTests {
 
   private struct TransportFailure: Error, Equatable {}
 
+  /// Keeps all it is given until it is told to let go. The cache under test uses it inside its lock.
+  private final class HoldingStore<Value: AnyObject>: MediaCacheStore<Value> {
+    private var kept: [NSString: Value] = [:]
+
+    init() { super.init(costLimit: 0) }
+
+    override func object(forKey key: NSString) -> Value? { kept[key] }
+    override func setObject(_ value: Value, forKey key: NSString, cost: Int) { kept[key] = value }
+    override func removeObject(forKey key: NSString) { kept[key] = nil }
+    override func removeAllObjects() { kept = [:] }
+  }
+
+  /// Lets go of all it is given at once, as the app's may when the system is short of memory.
+  private final class EmptyStore<Value: AnyObject>: MediaCacheStore<Value> {
+    init() { super.init(costLimit: 0) }
+
+    override func object(forKey key: NSString) -> Value? { nil }
+    override func setObject(_ value: Value, forKey key: NSString, cost: Int) {}
+  }
+
+  private static func holdingCache(_ clock: FakeClock) -> MediaResourceCache<StubThumbnail> {
+    MediaResourceCache(
+      bytes: HoldingStore(), thumbnails: HoldingStore(), revalidationInterval: .seconds(5), now: { clock.now })
+  }
+
+  private static func emptyCache(_ clock: FakeClock) -> MediaResourceCache<StubThumbnail> {
+    MediaResourceCache(
+      bytes: EmptyStore(), thumbnails: EmptyStore(), revalidationInterval: .seconds(5), now: { clock.now })
+  }
+
   private static func fileRead(
     name: String = "preview.png",
     mimeType: String = "image/png",
@@ -151,9 +181,7 @@ struct MediaFileCacheTests {
 
   @Test func sameNameFileVersionChangeInvalidatesBytesAndAllThumbnailVariants() async throws {
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(
-      revalidationInterval: .seconds(5),
-      now: { clock.now })
+    let cache = Self.holdingCache(clock)
     let key = MediaCacheKey.file(
       hostId: "host-1", projectPath: "/Users/alice/app", path: "out/render.png", sessionId: "s-1")
     let smallVariant = MediaThumbnailVariant(width: 38, height: 26, scale: 2)
@@ -248,9 +276,7 @@ struct MediaFileCacheTests {
 
   @Test func mtimeMsAndSizeChangesInvalidateAndCanonicalPathsShareCache() async throws {
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(
-      revalidationInterval: .seconds(5),
-      now: { clock.now })
+    let cache = Self.holdingCache(clock)
 
     // Different spellings of the same file within the same project & session collapse to one key.
     let relKey = MediaCacheKey.file(
@@ -322,9 +348,7 @@ struct MediaFileCacheTests {
 
   @Test func unchangedFingerprintReusesBytesAndThumbnailsWithoutRedownloading() async throws {
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(
-      revalidationInterval: .seconds(5),
-      now: { clock.now })
+    let cache = Self.holdingCache(clock)
     let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "diagram.png", sessionId: "s1")
     let variant = MediaThumbnailVariant(width: 38, height: 26, scale: 3)
     let imageBytes = Data(repeating: 0x42, count: 256)
@@ -370,10 +394,10 @@ struct MediaFileCacheTests {
 
   @Test func evictedBytesWithWarmThumbnailRevalidatesViaProbeWithoutFullDownload() async throws {
     let clock = FakeClock()
-    // Tiny byte budget (64 B) forces `NSCache` to evict full bytes while retaining thumbnails (16 KB).
+    // Tiny byte budget (64 B) forces `NSCache` to evict full bytes while thumbnails stay.
     let cache = MediaResourceCache<StubThumbnail>(
-      bytesCostLimit: 64,
-      thumbnailsCostLimit: 16 * 1024,
+      bytes: MediaCacheStore(costLimit: 64),
+      thumbnails: HoldingStore(),
       revalidationInterval: .seconds(5),
       now: { clock.now })
     let keyA = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "a.png", sessionId: "s1")
@@ -414,13 +438,82 @@ struct MediaFileCacheTests {
     #expect(countersA.withLock { ($0.probes, $0.fulls, $0.decodes) } == (1, 1, 1))
   }
 
+  // MARK: - A Cache That Keeps Nothing
+
+  @Test func readsAndFollowsAFileWhenNothingIsKept() async throws {
+    let clock = FakeClock()
+    let cache = Self.emptyCache(clock)
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "a.png", sessionId: "s1")
+    let disk = Mutex((bytes: Data("first".utf8), version: "1", reads: 0))
+    let probe: @Sendable () async throws -> MediaRead = {
+      disk.withLock { Self.fileRead(bytes: $0.bytes, mtimeMs: 1, version: $0.version, probeOnly: true) }
+    }
+    let readFull: @Sendable () async throws -> MediaRead = {
+      disk.withLock {
+        $0.reads += 1
+        return Self.fileRead(bytes: $0.bytes, mtimeMs: 1, version: $0.version)
+      }
+    }
+
+    let first = try await cache.loadFileBytes(for: key, maxBytes: 1024, probe: probe, readFull: readFull)
+    let again = try await cache.loadFileBytes(for: key, maxBytes: 1024, probe: probe, readFull: readFull)
+    #expect(first.data == Data("first".utf8))
+    #expect(again.data == first.data)
+    #expect(again.revision == first.revision)
+    #expect(!again.contentChanged)
+    #expect(disk.withLock { $0.reads } == 2, "nothing was kept, so the file is read each time")
+
+    disk.withLock {
+      $0.bytes = Data("other".utf8)
+      $0.version = "2"
+    }
+    let changed = try await cache.loadFileBytes(for: key, maxBytes: 1024, probe: probe, readFull: readFull)
+    #expect(changed.data == Data("other".utf8))
+    #expect(changed.revision != first.revision)
+    #expect(changed.contentChanged)
+  }
+
+  @Test func decodesAThumbnailEachTimeWhenNothingIsKept() async throws {
+    let clock = FakeClock()
+    let cache = Self.emptyCache(clock)
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "a.png", sessionId: "s1")
+    let variant = MediaThumbnailVariant(width: 38, height: 26, scale: 2)
+    let bytes = Data("picture".utf8)
+    let decodes = Mutex(0)
+    for _ in 0..<2 {
+      let thumbnail = try await cache.loadFileThumbnail(
+        for: key, variant: variant, maxBytes: 1024,
+        probe: { Self.fileRead(bytes: bytes, mtimeMs: 1, version: "1", probeOnly: true) },
+        readFull: { Self.fileRead(bytes: bytes, mtimeMs: 1, version: "1") },
+        decode: { data, _ in
+          decodes.withLock { $0 += 1 }
+          return (StubThumbnail(tag: "t", bytes: data), data.count)
+        })
+      #expect(thumbnail.thumbnail == StubThumbnail(tag: "t", bytes: bytes))
+      #expect(cache.keptThumbnail(for: key, variant: variant) == nil)
+    }
+    #expect(decodes.withLock { $0 } == 2)
+  }
+
+  @Test func readsAnImmutableSourceWhenNothingIsKept() async throws {
+    let cache = Self.emptyCache(FakeClock())
+    let key = MediaCacheKey.blob(hostId: "h1", sessionId: "s1", hash: "sha256-b1")
+    let fetches = Mutex(0)
+    for _ in 0..<2 {
+      let read = try await cache.loadImmutableBytes(for: key) {
+        fetches.withLock { $0 += 1 }
+        return Data("blob".utf8)
+      }
+      #expect(read.data == Data("blob".utf8))
+    }
+    #expect(fetches.withLock { $0 } == 2)
+  }
+
   // MARK: - Legacy Host Fallback (Missing version & mtimeMs)
 
   @Test func legacyHostWithoutFingerprintFieldsFallsBackSafelyAndUpgradesWhenSupported() async throws {
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(
-      revalidationInterval: .seconds(5),
-      now: { clock.now })
+    let cache = Self.holdingCache(clock)
     let key = MediaCacheKey.file(hostId: "old-host", projectPath: "/p", path: "shot.png", sessionId: "s1")
     let variant = MediaThumbnailVariant(width: 38, height: 26, scale: 2)
 
@@ -520,9 +613,7 @@ struct MediaFileCacheTests {
 
   @Test func immutableBlobAndCarriedSourcesHitDirectlyWithoutRevalidation() async throws {
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(
-      revalidationInterval: .seconds(5),
-      now: { clock.now })
+    let cache = Self.holdingCache(clock)
     let blobKey = MediaCacheKey.blob(hostId: "h1", sessionId: "s1", hash: "sha256-deadbeef")
     let carriedKey = MediaCacheKey.carried(hostId: "h1", key: "s1/e1#0")
     let variant = MediaThumbnailVariant(width: 38, height: 26, scale: 3)
@@ -596,9 +687,7 @@ struct MediaFileCacheTests {
 
   @Test func concurrentRequestsDeduplicateAndIsolateWaiterCancellation() async throws {
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(
-      revalidationInterval: .seconds(5),
-      now: { clock.now })
+    let cache = Self.holdingCache(clock)
     let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "shared.png", sessionId: "s1")
     let payloadV1 = Data("shared-v1".utf8)
     let payloadV2 = Data("shared-v2".utf8)
@@ -635,20 +724,13 @@ struct MediaFileCacheTests {
     //    waiter A receives CancellationError while waiter B completes successfully.
     cache.invalidateSession(hostId: "h1", sessionId: "s1")
     let gate = Mutex<CheckedContinuation<Void, Never>?>(nil)
-    let started = Mutex<CheckedContinuation<Void, Never>?>(nil)
     let probeEntered = Mutex(false)
 
     let sharedProbe: @Sendable () async throws -> MediaRead = {
       counters.recordProbe()
       await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-        let notify = started.withLock { s -> CheckedContinuation<Void, Never>? in
-          probeEntered.withLock { $0 = true }
-          let c = s
-          s = nil
-          return c
-        }
         gate.withLock { $0 = cont }
-        notify?.resume()
+        probeEntered.withLock { $0 = true }
       }
       return Self.fileRead(bytes: payloadV2, mtimeMs: 200, version: "v2", probeOnly: true)
     }
@@ -660,15 +742,9 @@ struct MediaFileCacheTests {
     let waiterA = Task {
       try await cache.loadFileBytes(for: key, maxBytes: 1024, probe: sharedProbe, readFull: sharedFull)
     }
-    // Wait until waiterA's shared probe is in flight.
-    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-      let already = started.withLock { s -> Bool in
-        if probeEntered.withLock({ $0 }) { return true }
-        s = cont
-        return false
-      }
-      if already { cont.resume() }
-    }
+    // Wait until waiterA's shared probe is in flight. When the system is short of memory it empties
+    // the cache, and then nothing is probed: that fails here rather than waits for ever.
+    try await waitFor { probeEntered.withLock { $0 } }
     let waiterB = Task {
       try await cache.loadFileBytes(for: key, maxBytes: 1024, probe: sharedProbe, readFull: sharedFull)
     }
@@ -824,9 +900,7 @@ struct MediaFileCacheTests {
 
   @Test func invalidationMidFlightStartsFreshEpochAndPreventsStaleOverwrite() async throws {
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(
-      revalidationInterval: .seconds(5),
-      now: { clock.now })
+    let cache = Self.holdingCache(clock)
     let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "race.png", sessionId: "s1")
 
     let r1Entered = Mutex<CheckedContinuation<Void, Never>?>(nil)
@@ -899,9 +973,7 @@ struct MediaFileCacheTests {
 
   @Test func errorHandlingCoversColdMissDeletedTooLargeAndTransientProbeErrors() async throws {
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(
-      revalidationInterval: .seconds(5),
-      now: { clock.now })
+    let cache = Self.holdingCache(clock)
     let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "err.png", sessionId: "s1")
     let variant = MediaThumbnailVariant(width: 38, height: 26, scale: 2)
 
@@ -988,9 +1060,7 @@ struct MediaFileCacheTests {
 
   @Test func recordProbeAndHostCooldownAndThreadMutationDetection() async throws {
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(
-      revalidationInterval: .seconds(5),
-      now: { clock.now })
+    let cache = Self.holdingCache(clock)
     let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "neighbor.png", sessionId: "s1")
     let variant = MediaThumbnailVariant(width: 38, height: 26, scale: 2)
     let bytes = Data("neighbor-v1".utf8)
@@ -1126,7 +1196,7 @@ struct MediaFileCacheTests {
     let channel = DiskStubChannel(bytes: Data("PNG-FIRST".utf8), mtimeMs: 1_000, version: "9:1000:1000:1111")
     let client = HostClient(channel: channel)
     let clock = FakeClock()
-    let cache = MediaResourceCache<StubThumbnail>(revalidationInterval: .seconds(5), now: { clock.now })
+    let cache = Self.holdingCache(clock)
     let key = MediaCacheKey.file(hostId: "h1", projectPath: "/proj", path: "out/mock.png", sessionId: "s1")
 
     let probe: @Sendable () async throws -> MediaRead = {
@@ -1162,5 +1232,295 @@ struct MediaFileCacheTests {
 
     let lengths = channel.state.withLock { $0.requests.map(\.length) }
     #expect(lengths == [1024, 0, 0, 1024])
+  }
+
+  // MARK: - Shared Read Cancellation
+
+  @Test func cancelledLoadFileBytesWhileUnwindingDoesNotSpinLoopSurvivingCaller() async throws {
+    let clock = FakeClock()
+    let cache = Self.holdingCache(clock)
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "spin-file.png", sessionId: "s1")
+
+    let firstGate = Latch()
+    firstGate.shut()
+    defer { firstGate.open() }
+    let readEnded = Mutex(false)
+    let callCount = Mutex(0)
+
+    let callerA = Task {
+      try await cache.loadFileBytes(
+        for: key,
+        maxBytes: 1024,
+        probe: { Self.fileRead(bytes: Data("stale".utf8), mtimeMs: 100, version: "v1", probeOnly: true) },
+        readFull: {
+          defer { readEnded.withLock { $0 = true } }
+          callCount.withLock { $0 += 1 }
+          // Intentionally ignore task cancellation and stay blocked until the test releases `firstGate`,
+          // simulating slow unwinding or non-cancellable work where `defer` has not run yet.
+          await firstGate.pass()
+          return Self.fileRead(bytes: Data("stale".utf8), mtimeMs: 100, version: "v1")
+        })
+    }
+
+    try await waitFor { firstGate.held == 1 }
+
+    // Cancel Caller A while its underlying `readFull` is STILL blocked (its `defer` has NOT executed).
+    callerA.cancel()
+    await #expect(throws: CancellationError.self) { try await callerA.value }
+
+    // Caller B must NOT spin-loop waiting for Caller A's blocked `defer`; it must start fresh and
+    // return immediately while `firstGate` is still held.
+    let freshBytes = Data("fresh-v2".utf8)
+    let callerBResult = try await cache.loadFileBytes(
+      for: key,
+      maxBytes: 1024,
+      probe: { Self.fileRead(bytes: freshBytes, mtimeMs: 200, version: "v2", probeOnly: true) },
+      readFull: {
+        callCount.withLock { $0 += 1 }
+        return Self.fileRead(bytes: freshBytes, mtimeMs: 200, version: "v2")
+      })
+    #expect(callerBResult.data == freshBytes)
+    #expect(callCount.withLock { $0 } == 2)
+
+    // Now let Caller A's abandoned operation unwind; it must not overwrite Caller B's cached v2 bytes.
+    firstGate.open()
+    try await waitFor { readEnded.withLock { $0 } }
+
+    let cachedAfter = try await cache.loadFileBytes(
+      for: key,
+      maxBytes: 1024,
+      probe: {
+        Issue.record("Expected warm v2 hit after abandoned callerA unwound")
+        return .notFound
+      },
+      readFull: {
+        Issue.record("Expected warm v2 hit after abandoned callerA unwound")
+        return .notFound
+      })
+    #expect(cachedAfter.data == freshBytes)
+    #expect(cachedAfter.revision == callerBResult.revision)
+  }
+
+  @Test func cancelledLoadImmutableBytesWhileUnwindingDoesNotSpinLoopSurvivingCaller() async throws {
+    let cache = Self.holdingCache(FakeClock())
+    let key = MediaCacheKey.carried(hostId: "h1", key: "s1/e1#0")
+
+    let firstGate = Latch()
+    firstGate.shut()
+    defer { firstGate.open() }
+    let fetchEnded = Mutex(false)
+    let fetchCount = Mutex(0)
+
+    let callerA = Task {
+      try await cache.loadImmutableBytes(for: key) {
+        defer { fetchEnded.withLock { $0 = true } }
+        fetchCount.withLock { $0 += 1 }
+        await firstGate.pass()
+        return Data("stale-carried".utf8)
+      }
+    }
+
+    try await waitFor { firstGate.held == 1 }
+
+    callerA.cancel()
+    await #expect(throws: CancellationError.self) { try await callerA.value }
+
+    // Surviving caller completes immediately while Caller A's blocked decode is still unwinding.
+    let expected = Data("fresh-carried".utf8)
+    let bPayload = try await cache.loadImmutableBytes(for: key) {
+      fetchCount.withLock { $0 += 1 }
+      return expected
+    }
+    #expect(bPayload.data == expected)
+    #expect(fetchCount.withLock { $0 } == 2)
+
+    // Release blocked Caller A and verify cache stays untouched.
+    firstGate.open()
+    try await waitFor { fetchEnded.withLock { $0 } }
+
+    let hit = try await cache.loadImmutableBytes(for: key) {
+      Issue.record("Expected cached immutable bytes after abandoned fetch unwound")
+      return Data()
+    }
+    #expect(hit.data == expected)
+  }
+
+  @Test func cancelledThumbnailProbeWhileUnwindingDoesNotSpinLoopSurvivingCaller() async throws {
+    let clock = FakeClock()
+    // Empty byte store + holding thumbnail store forces `loadFileThumbnail` through `runThumbnailProbe`.
+    let cache = MediaResourceCache<StubThumbnail>(
+      bytes: EmptyStore(),
+      thumbnails: HoldingStore(),
+      revalidationInterval: .seconds(5),
+      now: { clock.now })
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "spin-thumb.png", sessionId: "s1")
+    let variant = MediaThumbnailVariant(width: 38, height: 26, scale: 2)
+    let imageBytes = Data("thumb-v1".utf8)
+
+    // Populate warm thumbnail and fingerprint metadata (bytes are immediately dropped by EmptyStore).
+    let initial = try await cache.loadFileThumbnail(
+      for: key,
+      variant: variant,
+      maxBytes: 1024,
+      probe: { Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1", probeOnly: true) },
+      readFull: { Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1") },
+      decode: { data, _ in (StubThumbnail(tag: "t1", bytes: data), data.count) })
+    #expect(initial.thumbnail.bytes == imageBytes)
+
+    // Expire freshness so the next `loadFileThumbnail` enters `runThumbnailProbe`.
+    clock.advance(by: .seconds(10))
+
+    let firstGate = Latch()
+    firstGate.shut()
+    defer { firstGate.open() }
+    let probeCount = Mutex(0)
+
+    let callerA = Task {
+      try await cache.loadFileThumbnail(
+        for: key,
+        variant: variant,
+        maxBytes: 1024,
+        probe: {
+          probeCount.withLock { $0 += 1 }
+          await firstGate.pass()
+          return Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1", probeOnly: true)
+        },
+        readFull: { Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1") },
+        decode: { data, _ in (StubThumbnail(tag: "t1", bytes: data), data.count) })
+    }
+
+    try await waitFor { firstGate.held == 1 }
+
+    callerA.cancel()
+    await #expect(throws: CancellationError.self) { try await callerA.value }
+
+    // Caller B must complete immediately without spinning on Caller A's blocked probe.
+    let callerB = try await cache.loadFileThumbnail(
+      for: key,
+      variant: variant,
+      maxBytes: 1024,
+      probe: {
+        probeCount.withLock { $0 += 1 }
+        return Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1", probeOnly: true)
+      },
+      readFull: {
+        Issue.record("Unchanged thumbnail probe should not trigger full read")
+        return .notFound
+      },
+      decode: { _, _ in
+        Issue.record("Unchanged thumbnail probe should reuse warm thumbnail without re-decoding")
+        return (StubThumbnail(tag: "unexpected", bytes: Data()), 0)
+      })
+    #expect(callerB.thumbnail == initial.thumbnail)
+    #expect(callerB.revision == initial.revision)
+    #expect(probeCount.withLock { $0 } == 2)
+
+    firstGate.open()
+  }
+
+  @Test func operationOriginatedCancellationErrorPropagatesWithoutInfiniteRetry() async throws {
+    let cache = Self.holdingCache(FakeClock())
+    let immutableKey = MediaCacheKey.blob(hostId: "h1", sessionId: "s1", hash: "cancel-self")
+    let fileKey = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "cancel-self.png", sessionId: "s1")
+
+    // yuyu: Let a second call succeed so a retry fails the test instead of hanging the suite.
+    let immutableCalls = Mutex(0)
+    await #expect(throws: CancellationError.self) {
+      _ = try await cache.loadImmutableBytes(for: immutableKey) {
+        let call = immutableCalls.withLock {
+          $0 += 1
+          return $0
+        }
+        if call == 1 { throw CancellationError() }
+        return Data("retried".utf8)
+      }
+    }
+    #expect(immutableCalls.withLock { $0 } == 1)
+
+    let fileCalls = Mutex(0)
+    await #expect(throws: CancellationError.self) {
+      _ = try await cache.loadFileBytes(
+        for: fileKey,
+        maxBytes: 1024,
+        probe: { .notFound },
+        readFull: {
+          let call = fileCalls.withLock {
+            $0 += 1
+            return $0
+          }
+          if call == 1 { throw CancellationError() }
+          return Self.fileRead(bytes: Data("retried".utf8), version: "v1")
+        })
+    }
+    #expect(fileCalls.withLock { $0 } == 1)
+  }
+
+  @Test func operationOriginatedThumbnailCancellationPropagatesWithoutRetry() async throws {
+    let clock = FakeClock()
+    let cache = MediaResourceCache<StubThumbnail>(
+      bytes: EmptyStore(), thumbnails: HoldingStore(), revalidationInterval: .seconds(5), now: { clock.now })
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "cancel-thumb.png", sessionId: "s1")
+    let variant = MediaThumbnailVariant(width: 38, height: 26, scale: 2)
+    let bytes = Data("thumb-v1".utf8)
+    let probeCalls = Mutex(0)
+    let probe: @Sendable () async throws -> MediaRead = {
+      let call = probeCalls.withLock {
+        $0 += 1
+        return $0
+      }
+      if call == 1 { throw CancellationError() }
+      return Self.fileRead(bytes: bytes, mtimeMs: 100, version: "v1", probeOnly: true)
+    }
+    let load = {
+      try await cache.loadFileThumbnail(
+        for: key, variant: variant, maxBytes: 1024, probe: probe,
+        readFull: { Self.fileRead(bytes: bytes, mtimeMs: 100, version: "v1") },
+        decode: { data, _ in (StubThumbnail(tag: "t1", bytes: data), data.count) })
+    }
+    let initial = try await load()
+    clock.advance(by: .seconds(10))
+    await #expect(throws: CancellationError.self) { _ = try await load() }
+    #expect(probeCalls.withLock { $0 } == 1)
+    let recovered = try await load()
+    #expect(recovered.revision == initial.revision)
+    #expect(probeCalls.withLock { $0 } == 2)
+  }
+
+  @Test func concurrentCancellationChurnCompletesCleanlyForSurvivingCaller() async throws {
+    let cache = Self.holdingCache(FakeClock())
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "churn.png", sessionId: "s1")
+    let expected = Data("churn-ok".utf8)
+    let readCount = Mutex(0)
+
+    for round in 0..<8 {
+      cache.invalidateItem(key)
+      let ephemeral = Task {
+        try await cache.loadFileBytes(
+          for: key,
+          maxBytes: 1024,
+          probe: { Self.fileRead(bytes: expected, mtimeMs: Double(round), version: "v\(round)", probeOnly: true) },
+          readFull: {
+            readCount.withLock { $0 += 1 }
+            try await Task.sleep(for: .milliseconds(25))
+            return Self.fileRead(bytes: expected, mtimeMs: Double(round), version: "v\(round)")
+          })
+      }
+      let survivor = Task {
+        try await cache.loadFileBytes(
+          for: key,
+          maxBytes: 1024,
+          probe: { Self.fileRead(bytes: expected, mtimeMs: Double(round), version: "v\(round)", probeOnly: true) },
+          readFull: {
+            readCount.withLock { $0 += 1 }
+            try await Task.sleep(for: .milliseconds(5))
+            return Self.fileRead(bytes: expected, mtimeMs: Double(round), version: "v\(round)")
+          })
+      }
+      ephemeral.cancel()
+      _ = await ephemeral.result
+      let payload = try await survivor.value
+      #expect(payload.data == expected)
+    }
+    #expect(readCount.withLock { $0 } <= 16)
   }
 }

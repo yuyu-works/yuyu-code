@@ -34,8 +34,11 @@ final class ShareModel {
   let bots: [ShareChoices.Bot]
   private(set) var items: [SharedItem] = []
   private(set) var loading = true
-  /// Files left out because the hosts take none that large.
-  private(set) var tooLarge: [String] = []
+  /// Files and images left out because they exceed the upload size cap.
+  var tooLarge: [String] { intake.tooLargeNames }
+  /// Files and images skipped because the per-message attachment cap was reached.
+  var skippedForLimit: Int { intake.skippedForLimitCount }
+  private var intake = ShareIntakeTracker()
   private(set) var thumbnail: UIImage?
   var note = ""
   /// Where it goes.
@@ -54,7 +57,7 @@ final class ShareModel {
   }
 
   var target: Target?
-  /// The agent picked for a new session, by its computer; else the computer's first.
+  /// Explicit picks only. The app resolves an automatic choice when it opens the draft.
   var agents: [String: String] = [:]
   private(set) var saving = false
   private(set) var savingAction: PendingShare.Action?
@@ -86,16 +89,14 @@ final class ShareModel {
     self.choices = choices.online
     offline = choices.offlineHosts
     bots = self.choices.orderedBots
-    places = self.choices.hosts
-      .flatMap { host in host.projects.map { Place(host: host, project: $0) } }
-      .sorted { $0.project.lastOpenedAt > $1.project.lastOpenedAt }
+    places = self.choices.orderedProjects().map { Place(host: $0.host, project: $0.project) }
     faces = AppGroup.container.flatMap { AppGroupFile.faces(in: $0).read() } ?? BotFaces()
     target =
       bots.first(where: \.isPersonal).map(Target.bot) ?? bots.first.map(Target.bot) ?? places.first?.target
       ?? self.choices.sessions.first.map(Target.session)
   }
 
-  /// Every project on the computers, the latest opened first.
+  /// Every project on the computers, pinned first then the latest opened.
   let places: [Place]
   let faces: BotFaces
   var selectedBot: ShareChoices.Bot? {
@@ -105,14 +106,16 @@ final class ShareModel {
   var hasAssistant: Bool { bots.contains(where: \.isPersonal) }
   var selectedBotOffline: Bool { selectedBot?.offline == true }
 
-  func agentId(on host: ShareChoices.Host) -> String? { agents[host.id] ?? host.agents?.first?.id }
+  func agentId(on host: ShareChoices.Host) -> String? {
+    agents[host.id] ?? ShareChoices.Agent.defaultID(in: host.agents)
+  }
 
   var destination: PendingShare.Destination? {
     switch target {
     case .bot(let bot): .bot(hostId: bot.hostId, botId: bot.id, botName: bot.name)
     case .session(let session): .session(hostId: session.hostId, sessionId: session.id)
     case .project(let hostId, let path):
-      .newSession(hostId: hostId, projectPath: path, agentId: choices.host(hostId).flatMap(agentId(on:)))
+      .newSession(hostId: hostId, projectPath: path, agentId: agents[hostId])
     case nil: nil
     }
   }
@@ -127,26 +130,34 @@ final class ShareModel {
         .first { !$0.allSatisfy(\.isWhitespace) }
       let title = providers.contains(where: ItemLoader.isText) ? nil : words
       for provider in providers {
-        do {
-          if let shared = try await ItemLoader.load(provider, title: title, into: folder) { add(shared) }
-        } catch {
-          Logger.share.error("Could not read a shared item: \(error.localizedDescription)")
+        guard let kind = ItemLoader.classify(provider) else { continue }
+        switch kind {
+        case .image, .file:
+          guard intake.reserveSlotOrSkipOverLimit() else { continue }
+          do {
+            switch try await ItemLoader.loadAttachment(provider, kind: kind, into: folder) {
+            case .staged(let shared):
+              intake.recordAttached()
+              items.append(shared)
+            case .tooLarge(let name):
+              intake.recordTooLarge(name: name)
+            }
+          } catch {
+            Logger.share.error("Could not read a shared item: \(error.localizedDescription)")
+          }
+        case .link, .text:
+          do {
+            if let shared = try await ItemLoader.loadTextOrLink(provider, kind: kind, title: title) {
+              items.append(shared)
+            }
+          } catch {
+            Logger.share.error("Could not read a shared item: \(error.localizedDescription)")
+          }
         }
       }
     }
     if case .image(let url)? = items.first { thumbnail = await ItemLoader.thumbnail(url) }
     loading = false
-  }
-
-  private func add(_ item: SharedItem) {
-    if case .file(let url) = item,
-      let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > ByteStreams.maxUpload
-    {
-      tooLarge.append(url.lastPathComponent)
-      return
-    }
-    guard items.count < AttachmentLimits.count else { return }
-    items.append(item)
   }
 
   /// Removes the copies, once the share is saved or cancelled.
@@ -187,14 +198,19 @@ final class ShareModel {
       }
     }
     let queuedOffline = (selectedBotOffline && action == .sendNow) ? true : nil
-    let share = PendingShare(
+    var pending = PendingShare(
       destination: destination,
       text: PendingShare.draft(note: note, shared: texts),
       files: files,
       action: action,
       queuedOffline: queuedOffline,
+      deliveryStatus: action == .sendNow ? .queued : nil,
       accountId: choices.accountId
     )
+    if case .newSession(let host, _, let picked?) = destination {
+      pending.agentAccountID = choices.host(host)?.agents?.first { $0.id == picked }?.accountID
+    }
+    let share = pending
     do {
       try await Task.detached(priority: .userInitiated) { [access] in
         try store.add(share, copying: sources, access: access)
@@ -211,22 +227,34 @@ final class ShareModel {
 }
 
 /// Reads an item provider off the main thread. File representations last only as long as their
-/// handler runs, so each is copied out inside it.
+/// handler runs, so each is pre-checked for size before copying out inside it.
 nonisolated enum ItemLoader {
-  static func load(_ provider: NSItemProvider, title: String?, into folder: URL) async throws -> SharedItem? {
+  enum ProviderKind: Sendable {
+    case image
+    case file(UTType)
+    case link
+    case text
+  }
+
+  enum AttachmentOutcome: Sendable {
+    case staged(SharedItem)
+    case tooLarge(name: String)
+  }
+
+  static func classify(_ provider: NSItemProvider) -> ProviderKind? {
     if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-      return .image(try await file(provider, type: .image, into: folder))
+      return .image
     }
     if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
       let type = provider.registeredContentTypes.first { !$0.conforms(to: .url) } ?? .data
-      return .file(try await file(provider, type: type, into: folder))
+      return .file(type)
     }
     if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-      return try await object(provider, URL.self).map { .link($0, title: title) }
+      return .link
     }
-    if isText(provider) { return try await text(provider).map { .text($0) } }
+    if isText(provider) { return .text }
     if let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .data) }) {
-      return .file(try await file(provider, type: type, into: folder))
+      return .file(type)
     }
     return nil
   }
@@ -247,17 +275,56 @@ nonisolated enum ItemLoader {
     return try await object(provider, String.self)
   }
 
-  private static func file(_ provider: NSItemProvider, type: UTType, into folder: URL) async throws -> URL {
+  static func loadAttachment(
+    _ provider: NSItemProvider,
+    kind: ProviderKind,
+    into folder: URL
+  ) async throws -> AttachmentOutcome {
+    let type: UTType
+    let isImage: Bool
+    switch kind {
+    case .image:
+      type = .image
+      isImage = true
+    case .file(let utType):
+      type = utType
+      isImage = false
+    case .link, .text:
+      preconditionFailure("loadAttachment only handles image and file kinds")
+    }
+    switch try await stagedFile(provider, type: type, into: folder) {
+    case .staged(let url):
+      return .staged(isImage ? .image(url) : .file(url))
+    case .tooLarge(let name):
+      return .tooLarge(name: name)
+    }
+  }
+
+  static func loadTextOrLink(
+    _ provider: NSItemProvider,
+    kind: ProviderKind,
+    title: String?
+  ) async throws -> SharedItem? {
+    switch kind {
+    case .link:
+      return try await object(provider, URL.self).map { .link($0, title: title) }
+    case .text:
+      return try await text(provider).map { .text($0) }
+    case .image, .file:
+      return nil
+    }
+  }
+
+  private static func stagedFile(
+    _ provider: NSItemProvider,
+    type: UTType,
+    into folder: URL
+  ) async throws -> ShareIntakeStageResult {
     try await withCheckedThrowingContinuation { continuation in
       _ = provider.loadFileRepresentation(for: type, openInPlace: false) { url, _, error in
         guard let url else { return continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
         do {
-          // A folder each, so two files of one name keep it.
-          let place = folder.appending(path: UUID().uuidString)
-          try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
-          let copy = place.appending(path: url.lastPathComponent)
-          try FileManager.default.copyItem(at: url, to: copy)
-          continuation.resume(returning: copy)
+          continuation.resume(returning: try ShareIntake.stageFile(from: url, into: folder))
         } catch {
           continuation.resume(throwing: error)
         }

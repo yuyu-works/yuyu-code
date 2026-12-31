@@ -120,6 +120,7 @@ test('only an ellipse of a known size in a picture with gradients is written as 
 test('editing a Bot sends its look only when a new one is picked', async () => {
   const sent = [];
   const { BotEditorSheet } = load('components/BotEditorSheet.ets', {
+    LengthMetrics: { vp: n => n },
     ...kit, scaledFont: (size) => size, botStrings: () => ({}), botPermissionSegment: () => '',
   });
   const bot = (avatar) => ({ id: 'b', hostId: 'mac', name: 'Ann', handle: 'ann', description: '', agentId: 'claude',
@@ -127,7 +128,7 @@ test('editing a Bot sends its look only when a new one is picked', async () => {
   const edit = async (avatar, change) => {
     const sheet = open(BotEditorSheet, { initialHostId: 'mac', editingBot: bot(avatar), onSaved() {}, onClose() {},
       palette: {}, lang: 'en',
-      store: { hosts: [], hostAgentsByHost: {}, agentOptionsByHost: {}, hostById: () => undefined, isHostConnected: () => true,
+      store: { agentAccount: () => undefined, hosts: [], hostAgentsByHost: {}, agentOptionsByHost: {}, hostById: () => undefined, isHostConnected: () => true,
         agentNameForHost: () => 'Claude', formatModelChoiceLabel: (_host, agentId, model) => kit.formatModelChoiceLabel(agentId, model, [], []), selectableModelChoices: () => [], refreshAgentOptions: async () => {}, hostSupportsOrigamiAvatars: () => true, updateBot: async (_host, _id, changes) => { sent.push(changes.avatar); return bot(avatar); } } });
     change?.(sheet);
     await sheet.submit();

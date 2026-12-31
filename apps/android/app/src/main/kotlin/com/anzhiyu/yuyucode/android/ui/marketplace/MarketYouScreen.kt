@@ -56,7 +56,7 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatar
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
-import com.anzhiyu.yuyucode.kit.client.addSkill
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.discardPublishDraft
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
@@ -731,7 +731,7 @@ private fun YouListingRow(
             add(if (hasPending) YuyuStrings.tf("%@ live", v) else v)
         }
         if (listing.visibility == ListingVisibility.ONLY_ME) {
-            add(YuyuStrings.t("only you"))
+            add(YuyuStrings.t("only you (listing)"))
         } else {
             add(YuyuStrings.tf("%@ installs", formatCompactInstalls(listing.installs.total)))
         }
@@ -874,7 +874,7 @@ fun MarketPublisherScreen(
     val hostUi by host.state.collectAsState()
     val routes = hostUi.marketRoutes
     var items by remember(routes, handle) { mutableStateOf<List<CommunityItem>>(emptyList()) }
-    var settings by remember(host.id) { mutableStateOf(MarketSettings()) }
+    var settings by remember(host, routes) { mutableStateOf(MarketSettings()) }
     var installedPlugins by remember(host.id) { mutableStateOf<List<InstalledYuyuPlugin>>(emptyList()) }
     var workflows by remember(host.id) { mutableStateOf<List<WorkflowEntry>>(emptyList()) }
     var communityInstalledState by remember(host.id) { mutableStateOf<CommunityInstalled?>(null) }
@@ -1052,11 +1052,15 @@ fun MarketPublisherScreen(
                                             installingKeys = installingKeys + entry.key
                                             scope.launch {
                                                 runCatching {
-                                                    host.client.addSkill(SkillSource.Yuyu(entry.itemId))
+                                                    val (updated, _) = MarketSkillInstall(host.client).install(
+                                                        SkillSource.Yuyu(entry.itemId),
+                                                    ) { host.state.value.marketRoutes === routes }
+                                                    settings = updated
                                                     host.marketplaceState.markInstalledDirty()
                                                     app.showToast(YuyuStrings.tf("%@ installed", entry.title))
-                                                    reload()
-                                                }.onFailure { error = it.message }
+                                                }.onFailure {
+                                                    if (host.state.value.marketRoutes === routes) error = skillInstallError(it)
+                                                }
                                                 installingKeys = installingKeys - entry.key
                                             }
                                         }

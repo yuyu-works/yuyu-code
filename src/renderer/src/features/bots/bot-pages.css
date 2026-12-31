@@ -12,6 +12,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   container: ui-as-main / inline-size;
 }
 .kbn {
@@ -1011,7 +1012,7 @@
   width: var(--status-dot-size);
   height: var(--status-dot-size);
   border-radius: var(--status-dot-radius);
-  background: var(--attention-dot);
+  background: var(--status-dot-unread);
   box-shadow: 0 0 0 1.5px var(--bg-app);
 }
 .kbw-bar-sep {
@@ -1834,7 +1835,7 @@
   background: var(--danger);
 }
 .kbp-sdot--warn {
-  background: var(--warning);
+  background: var(--status-dot-warning);
 }
 .kbp-sdot--muted {
   background: var(--text-tertiary);
@@ -3290,7 +3291,7 @@ button.kbs-crumb:hover {
   font-variant-numeric: tabular-nums;
 }
 .kbmd-meta__count[data-warn] {
-  color: var(--attention);
+  color: var(--warning);
 }
 .kbmd-editor-head {
   display: flex;
@@ -4162,6 +4163,13 @@ button.kbs-crumb:hover {
 .kbp-ask--clickable:hover {
   background: var(--bg-hover);
 }
+.kbp-ask--grant .kbp-it__t,
+.kbp-ask--grant .kbp-it__d {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .kbp-ask .kbp-it__tile {
   background: color-mix(in srgb, var(--attention-dot) 10%, transparent);
   color: var(--attention);
@@ -4272,7 +4280,7 @@ button.kbs-crumb:hover {
   color: var(--fill-ink);
 }
 
-/* Status dots and collapsed top-bar status pill. */
+/* Browser tab attention mark and text status tags. */
 .kbp-fdot {
   display: inline-block;
   flex: none;
@@ -4280,25 +4288,6 @@ button.kbs-crumb:hover {
   height: var(--status-dot-size);
   border-radius: var(--status-dot-radius);
   background: var(--attention-dot);
-}
-.kbp-idle-dot {
-  display: inline-block;
-  flex: none;
-  width: var(--status-dot-size);
-  height: var(--status-dot-size);
-  border-radius: var(--status-dot-radius);
-  background: var(--success);
-  opacity: 0.85;
-}
-.kbp-status-dot {
-  display: inline-block;
-  flex: none;
-  width: var(--status-dot-size);
-  height: var(--status-dot-size);
-  border-radius: var(--status-dot-radius);
-}
-.kbp-status-dot--muted {
-  background: var(--text-tertiary);
 }
 .kbp-status-tag {
   display: inline-flex;
@@ -4317,7 +4306,7 @@ button.kbs-crumb:hover {
   color: var(--success);
 }
 .kbp-status-tag[data-tone='attention'] {
-  background: var(--warning-tint);
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
   color: var(--attention);
 }
 .kbp-bar-status {
@@ -4785,7 +4774,7 @@ button.kbs-crumb:hover {
   color: var(--danger);
 }
 .kbr-run-mark[data-tone='wait'] {
-  color: var(--warning);
+  color: var(--attention-dot);
 }
 .kbr-run-mark[data-tone='busy'] {
   color: var(--attention-dot);

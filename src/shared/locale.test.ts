@@ -237,4 +237,42 @@ describe('locale catalogs and zh-CN CLDR plural rules (#8318)', () => {
     expect(tEn('usage:quota.failure.auth')).toBe('Sign-in expired; sign in again')
     expect(tZh('usage:quota.failure.auth')).toBe('登录已失效，请重新登录')
   })
+
+  it.each(['en', 'zh-CN'] as const)(
+    'reserves reset advice for local key recovery (%s)',
+    (locale) => {
+      const t = createTranslator(locale, ['settings'])
+      const reset = /reset|重置/i
+      expect(t('hosts.keyFailed')).not.toMatch(reset)
+      expect(t('hosts.recovery.locked')).toMatch(reset)
+    },
+  )
+
+  it('pluralizes live overview counts in English and Chinese', () => {
+    const tEn = createTranslator('en', ['overview'])
+    const tZh = createTranslator('zh-CN', ['overview'])
+    for (const [kind, singular, plural, label] of [
+      ['liveSession', 'session', 'sessions', '个会话'],
+      ['liveWorkflow', 'workflow', 'workflows', '个需求'],
+      ['liveBot', 'Bot', 'Bots', '个 Bot'],
+      ['liveRoutine', 'routine', 'routines', '个定时任务'],
+    ]) {
+      const key = `overview:workbench.panorama.pulse.${kind}`
+      expect(tEn(key, { count: 1 })).toBe(`1 ${singular}`)
+      expect(tEn(key, { count: 2 })).toBe(`2 ${plural}`)
+      for (const count of [1, 2]) {
+        expect(tZh(key, { count })).toBe(`${count} ${label}`)
+      }
+    }
+  })
+
+  it('pluralizes workflow editor error counts properly in en and zh-CN (#11703)', () => {
+    const tEn = createTranslator('en', ['tasks'])
+    const tZh = createTranslator('zh-CN', ['tasks'])
+
+    expect(tEn('tasks:editor.errorCount', { count: 1 })).toBe('1 error')
+    expect(tEn('tasks:editor.errorCount', { count: 2 })).toBe('2 errors')
+    expect(tZh('tasks:editor.errorCount', { count: 1 })).toBe('1 处错误')
+    expect(tZh('tasks:editor.errorCount', { count: 2 })).toBe('2 处错误')
+  })
 })

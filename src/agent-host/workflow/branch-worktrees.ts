@@ -16,6 +16,7 @@ import { mapLimit } from '../map-limit'
 import type { WorktreeRecord } from '../storage'
 import type { RemoveWorktreeOptions, RemoveWorktreeResult } from '../worktrees/api'
 import { worktreeHeld, worktreeHolds } from '../worktrees/held-work'
+import { parallelTargets } from '../worktrees/retained-branches'
 import type { LaneRecord, TaskRecord } from './model'
 
 const MAIN = 'main'
@@ -64,11 +65,6 @@ interface FolderSessions {
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
-function basedOn(record: WorktreeRecord, base: string): WorktreeRecord {
-  const repositories = record.repositories?.map((entry) => ({ ...entry, base }))
-  return { ...record, base, ...(repositories ? { repositories } : {}) }
-}
-
 async function isWorktreeFolder(folder: string): Promise<boolean> {
   return stat(path.join(folder, '.git')).then(
     () => true,
@@ -96,14 +92,8 @@ export function taskWorktreeRemoval(
     record,
     into,
   }: BranchWorktree): Promise<{ record: WorktreeRecord; state: WorktreeInspection }> => {
-    const own = { record, state: await manager.inspect(projectPath, record) }
-    if (own.state.merged || own.state.unreachable) return own
-    for (const branch of into) {
-      const against = basedOn(record, branch)
-      const state = await manager.inspect(projectPath, against)
-      if (state.merged) return { record: against, state }
-    }
-    return own
+    const checked = into.length ? { ...record, [parallelTargets]: into } : record
+    return { record: checked, state: await manager.inspect(projectPath, checked) }
   }
 
   return {
@@ -199,8 +189,12 @@ export class BranchWorktrees {
   constructor(private readonly host: BranchWorktreesHost) {}
 
   private target(task: TaskRecord, lane: LaneRecord, record: WorktreeRecord): BranchWorktree {
+    return { projectPath: task.projectPath, record, into: this.targets(task, lane) }
+  }
+
+  targets(task: TaskRecord, lane: LaneRecord): string[] {
     // What only a parallel branch has is not safe there: that branch may go as well.
-    if (lane.id === MAIN) return { projectPath: task.projectPath, record, into: [] }
+    if (lane.id === MAIN) return []
     const into: string[] = []
     const main = task.lanes.find((other) => other.id === MAIN)
     // Usually the task's own branch has the work, so it is asked first.
@@ -214,10 +208,13 @@ export class BranchWorktrees {
       if (parent.worktree) into.push(parent.worktree.branch)
       parentId = parent.parent
     }
-    return { projectPath: task.projectPath, record, into: [...new Set(into)] }
+    return [...new Set(into)]
   }
 
-  /** Removes merged and dropped branch worktrees; the task's own stays with its branch. */
+  /**
+   * Removes merged and dropped branch worktrees; the task's own stays with its branch. Of a task the
+   * user stopped they all stay, as Stop says, until the user removes them.
+   */
   async clean(task: TaskRecord): Promise<void> {
     const worktrees = this.host.worktrees()
     if (!worktrees) return
@@ -225,7 +222,10 @@ export class BranchWorktrees {
     for (const lane of task.lanes) {
       if (lane.id === MAIN || !lane.worktree || task.status === 'running') continue
       if (lane.state !== 'merged' && lane.state !== 'abandoned') continue
-      const result = await this.remove(worktrees, task, lane, lane.worktree)
+      const result =
+        task.status === 'cancelled'
+          ? await this.look(worktrees, task, lane, lane.worktree)
+          : await this.remove(worktrees, task, lane, lane.worktree)
       if (result) done.push({ lane, result })
     }
     if (done.length === 0) return
@@ -234,6 +234,20 @@ export class BranchWorktrees {
       for (const { lane, result } of done) changed = this.settle(lane, result) || changed
       if (changed && this.host.tasks.get(task.id) === task) this.host.save(task)
     })
+  }
+
+  /** What a worktree that stays holds; null when that cannot be told. */
+  private async look(
+    worktrees: TaskWorktreeRemoval,
+    task: TaskRecord,
+    lane: LaneRecord,
+    record: WorktreeRecord,
+  ): Promise<BranchRemoval | null> {
+    const target = this.target(task, lane, record)
+    const state = await worktrees.inspect(target).catch(() => null)
+    if (!state) return null
+    if (!state.exists && !state.unlisted && !state.unreachable) return { removed: true }
+    return { removed: false, kept: worktreeHolds(target.projectPath, record, state) }
   }
 
   /** Removes the worktree of one branch whose task is gone or never got to it. */

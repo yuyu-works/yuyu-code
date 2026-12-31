@@ -19,6 +19,8 @@ import { SIDE_INSET_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import { resolveMediaSwipeDelta } from '../state/AttachmentPreview';
 import type { DraftImageReader } from '../state/AttachmentPreview';
+import { formatMediaSaveFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { readOrientation, writeOrientation } from '../state/MainWindow';
 import { MEDIA_CONTROLS_TOP, mediaVideoBox } from '../state/MediaViewerLayout';
@@ -36,7 +38,8 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuMediaPreviewStrings } from '../yuyu/YuyuMediaPreviewText';
 import type { YuyuMediaPreviewStrings } from '../yuyu/YuyuMediaPreviewText';
 import { YuyuIcon } from './YuyuIcon';
-import { saveMediaBytesToDevice } from './ThreadMediaCards';
+import { saveMediaBytesToDeviceResult } from './ThreadMediaCards';
+import { showAppToast, ToastOverlay } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 
 const VIEWER_BG: string = '#000000';
@@ -87,7 +90,8 @@ function writeTempMediaFile(key: string, ext: string, bytes: Uint8Array): string
 
 function extensionForMime(mime: string, name: string): string {
   const dot = name.lastIndexOf('.');
-  if (dot > 0 && dot < name.length - 1) return name.slice(dot + 1).toLowerCase();
+  const suffix = dot > 0 ? name.slice(dot + 1) : '';
+  if (/^[a-zA-Z0-9]{1,16}$/.test(suffix)) return suffix.toLowerCase();
   if (mime.includes('mp4')) return 'mp4';
   if (mime.includes('webm')) return 'webm';
   if (mime.includes('quicktime')) return 'mov';
@@ -529,6 +533,7 @@ export struct MediaViewerSheet {
     if (item === undefined || this.savingMedia) return;
     const state = this.slotStateOf(item.sourceKey);
     if (state.status !== 'ready') return;
+    const lang = this.zh ? 'zh-CN' : 'en';
     this.savingMedia = true;
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
@@ -549,12 +554,37 @@ export struct MediaViewerSheet {
           bytes = decodeFlexibleBase64(state.dataUrl.substring(comma + 1));
         }
       }
-      if (bytes !== null && bytes.byteLength > 0) {
-        const fallbackName = item.mediaKind === 'video' ? 'video.mp4' : 'image.png';
-        const name = item.name.length > 0 ? item.name : fallbackName;
-        await saveMediaBytesToDevice(ctx, name, bytes, this.zh ? 'zh-CN' : 'en');
+      if (bytes === null || bytes.byteLength === 0) {
+        showAppToast(
+          formatMediaSaveFailure(item.mediaKind, new Error('empty_media'), lang),
+          '',
+          undefined,
+          'alert',
+          4.5,
+        );
+        return;
       }
-    } catch { /* Ignore save failures. */ } finally {
+      const fallbackName = item.mediaKind === 'video' ? 'video.mp4' : 'image.png';
+      const name = item.name.length > 0 ? item.name : fallbackName;
+      const res = await saveMediaBytesToDeviceResult(ctx, name, bytes, lang);
+      if (res.status === 'failed') {
+        showAppToast(
+          formatMediaSaveFailure(item.mediaKind, res.error, lang),
+          '',
+          undefined,
+          'alert',
+          4.5,
+        );
+      }
+    } catch (error) {
+      showAppToast(
+        formatMediaSaveFailure(item.mediaKind, error as BotActionError, lang),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
+    } finally {
       this.savingMedia = false;
     }
   }
@@ -638,9 +668,8 @@ export struct MediaViewerSheet {
 
   private async loadSlot(item: MediaItem, force: boolean = false): Promise<void> {
     const existing = this.slotStates.get(item.sourceKey);
-    if (!force && existing !== undefined && (existing.status === 'ready' || existing.status === 'loading')) {
-      return;
-    }
+    // Item refreshes and neighboring preloads must leave a failed picture for the retry button.
+    if (existing !== undefined && !force && (item.mediaKind === 'image' || existing.status !== 'error')) return;
     if (item.sourceKey.startsWith('draft:')) {
       await this.loadDraft(item);
       return;
@@ -1043,6 +1072,21 @@ export struct MediaViewerSheet {
       .alignItems(HorizontalAlign.Center)
       .padding({ bottom: 28 })
       .position({ x: 0, y: `${MEDIA_CONTROLS_TOP}%` });
+
+
+      Column() {
+        ToastOverlay({
+          palette: this.palette,
+          textSizeIndex: this.store?.textSizeIndex ?? 2,
+          bottomOffset: 24,
+          language: this.zh ? 'zh-CN' : 'en',
+        });
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.End)
+      .alignItems(HorizontalAlign.Center)
+      .hitTestBehavior(HitTestMode.None);
     }
     .width('100%')
     .height('100%')

@@ -11,6 +11,7 @@ import {
   findDuplicateSshServer,
   findSshServerNameConflict,
   formatSshDialogError,
+  hasSshAddressScheme,
   isConfigSshServer,
   isValidSshHost,
   isValidSshPort,
@@ -41,8 +42,10 @@ import { SshDeleteConfirm } from './ssh-delete-confirm'
 import {
   displayConfigPath,
   formatCheckedAgo,
+  formatCredentialOriginSummary,
   formatHostKeyTrustHint,
   formatServerAddress,
+  formatSyncCredentialHint,
   shortHostKeyAlgo,
 } from './ssh-format'
 import {
@@ -148,8 +151,9 @@ function SshEditDialogBody({
   const scope = useHostScope()
   const fromConfig = isConfigSshServer(server)
   const configSignIn = serverSignInMode(server) === 'ssh_config'
+  const latest = servers.find((s) => s.id === server.id) ?? server
   const currentCred =
-    !configSignIn && server.credentialId
+    !configSignIn && server.credentialId && latest.credentialId === server.credentialId
       ? credentials.find((c) => c.id === server.credentialId)
       : undefined
   const others = currentCred
@@ -164,7 +168,11 @@ function SshEditDialogBody({
   const [name, setName] = useState(server.name ?? '')
   const [loginMode, setLoginMode] = useState<LoginMode>('current')
   const initialDraft = useMemo(
-    () => (configSignIn ? emptyLoginDraft('ssh_config') : draftFromCred(currentCred, fromConfig)),
+    // yuyu: Editing a name must not switch a pending credential back to SSH config.
+    () =>
+      configSignIn
+        ? emptyLoginDraft('ssh_config')
+        : draftFromCred(currentCred, fromConfig && !server.syncCredentialIssue),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   )
@@ -224,24 +232,25 @@ function SshEditDialogBody({
       return { kind: 'own', input, name: defaultLoginName(displayName, login.method, t) }
     }
     if (shared) return { kind: 'keep' }
-    // The server's own login, or none yet: a method or value typed replaces it in place.
-    const methodSame = currentCred && loginMethodOf(currentCred) === login.method && !configSignIn
+    // A refreshed credential list must not turn a rename into a login change.
     const unchanged =
-      methodSame &&
+      login.method === initialDraft.method &&
       login.password === '' &&
       login.passphrase === '' &&
       (login.method !== 'key' ||
         (login.keySource === 'file'
-          ? login.keyPath === (currentCred?.keyFilePath ?? '')
+          ? login.keyPath === initialDraft.keyPath
           : login.keyText.trim() === '')) &&
       (login.method !== 'agent' ||
-        (login.agentProvider === (currentCred?.agentProvider ?? 'system') &&
-          login.agentSocket === (currentCred?.agentSocketPath ?? '')))
+        (login.agentProvider === initialDraft.agentProvider &&
+          login.agentSocket === initialDraft.agentSocket))
     if (unchanged) return { kind: 'keep' }
     const input = loginDraftInput(login)
     if (!input || !loginDraftReady(login)) {
       // Nothing typed for a server without a login leaves it as it is.
-      return !currentCred || methodSame ? { kind: 'keep' } : 'invalid'
+      return !currentCred || loginMethodOf(currentCred) === login.method
+        ? { kind: 'keep' }
+        : 'invalid'
     }
     if (currentCred) {
       return { kind: 'update', credentialId: currentCred.id, name: currentCred.name, input }
@@ -262,7 +271,11 @@ function SshEditDialogBody({
     try {
       const applied = await applySshLoginChange(api, change)
       created = applied.created
-      const toConfig = fromConfig && login.method === 'ssh_config' && !login.savedId
+      const toConfig =
+        fromConfig &&
+        initialDraft.method !== 'ssh_config' &&
+        login.method === 'ssh_config' &&
+        !login.savedId
       const input: SshServerUpsertInput = {
         id: server.id,
         alias: server.alias,
@@ -305,6 +318,14 @@ function SshEditDialogBody({
   const methods: SshLoginDraft['method'][] = fromConfig
     ? ['ssh_config', 'password', 'key']
     : ['password', 'key', 'agent']
+
+  // Keep the draft intact while the requested credential finishes syncing.
+  const credentialNotice =
+    loginMode === 'current' &&
+    !login.savedId &&
+    (latest.syncCredentialIssue || latest.missingCredentialSecret)
+      ? formatSyncCredentialHint(latest, t)
+      : null
 
   const loginSection = (() => {
     if (loginMode === 'changeShared') {
@@ -413,7 +434,27 @@ function SshEditDialogBody({
           hideHint={Boolean(currentCred) && loginMode === 'current'}
           autoFocusSecret={loginMode === 'own'}
         />
+        {currentCred && loginMode === 'current' && (
+          <>
+            <small className="ss-field__hint">
+              {formatCredentialOriginSummary(currentCred, t)}
+            </small>
+            {currentCred.keyFingerprint && (
+              <div className="ss-fp ss-fp--form">
+                <span className="ss-fp__algo">{shortHostKeyAlgo(currentCred.keyAlgorithm)}</span>
+                <code data-selectable="" title={currentCred.keyFingerprint}>
+                  {currentCred.keyFingerprint}
+                </code>
+                <CopyAction
+                  text={currentCred.keyFingerprint}
+                  label={t('sshServers.actions.copy')}
+                />
+              </div>
+            )}
+          </>
+        )}
         {currentCred &&
+          !latest.missingCredentialSecret &&
           loginMode === 'current' &&
           login.method === 'password' &&
           loginMethodOf(currentCred) === 'password' && (
@@ -492,11 +533,19 @@ function SshEditDialogBody({
                   />
                 </label>
               </div>
-              {duplicate && (
+              {hasSshAddressScheme(host) ? (
+                <small className="ss-field__error" role="alert">
+                  {t('sshServers.addDialog.schemeAddress')}
+                </small>
+              ) : host !== '' && !isValidSshHost(host) ? (
+                <small className="ss-field__error" role="alert">
+                  {t('sshServers.addDialog.invalidAddress')}
+                </small>
+              ) : duplicate ? (
                 <small className="ss-field__error" role="alert">
                   {t('sshServers.addDialog.duplicate', { name: sshServerDisplayName(duplicate) })}
                 </small>
-              )}
+              ) : null}
               <label className="ss-field">
                 <span>{t('sshServers.addDialog.username')}</span>
                 <input
@@ -527,6 +576,14 @@ function SshEditDialogBody({
                 />
               )}
             </span>
+            {credentialNotice && (
+              <div className="k-alert" data-tone="amber" role="status">
+                <Icon icon={Alert02Icon} size={16} />
+                <span className="k-alert__body">
+                  <small>{credentialNotice}</small>
+                </span>
+              </div>
+            )}
             {loginSection}
           </div>
 

@@ -42,6 +42,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -56,10 +57,12 @@ import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.LocalThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
+import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.composer.PlanLimitSingleRing
@@ -139,7 +142,8 @@ internal fun YuyuDividerRow(
         is FromYuyuEvent.DecisionAnswer -> YuyuIcon.Shapes to YuyuStrings.t("Sent your decision to the agent")
         is FromYuyuEvent.DecisionUndo -> YuyuIcon.Undo to YuyuStrings.t("Undid decision · Continuing")
         is FromYuyuEvent.InboxAnswer -> YuyuIcon.Inbox to YuyuStrings.t("Replied from inbox")
-        is FromYuyuEvent.Other -> YuyuIcon.Info to YuyuStrings.t("Kettu continued the session")
+        is FromYuyuEvent.WorkStall, is FromYuyuEvent.Other ->
+            YuyuIcon.Info to YuyuStrings.t("Yuyu Code sent this session a message")
     }
 
     Column(
@@ -224,32 +228,46 @@ internal fun YuyuDividerRow(
     }
 }
 
-/**
- * Quiet left-aligned event line for non-divider `FromYuyuEvent` items (e.g., `work_asks`,
- * `resumed` with `cut`/`background`/`released`, `decision_answer`, `decision_undo`, `inbox_answer`).
- */
-@Composable
-internal fun YuyuEventLine(
-    entry: UserEntry,
-    onOpenSession: ((String) -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val event = entry.kettuEvent ?: return
-    val colors = Palette.colors
-    var expanded by remember(entry.id) { mutableStateOf(false) }
-    val promptText = remember(entry.content) { entry.content.plainText().trim() }
+/** Formats display-only action text for `WorkAsks`, keeping question/elicitation text verbatim and renaming approval tool labels. */
+internal fun formatWorkAsksAction(event: FromYuyuEvent.WorkAsks): String {
+    val label = event.label.takeIf { it.isNotBlank() }
+    return when (event.ask) {
+        "question" -> if (label != null) YuyuStrings.tf("asks: %@", label) else YuyuStrings.t("has a question")
+        "plan" -> YuyuStrings.t("sent its plan for review")
+        "elicitation" -> if (label != null) YuyuStrings.tf("waits for an answer: %@", label) else YuyuStrings.t("waits for an answer")
+        else -> if (label != null) YuyuStrings.tf("asks to approve: %@", McpCall.displayTitle(label)) else YuyuStrings.t("asks for approval")
+    }
+}
 
-    val triple: Triple<YuyuIcon, String, String?> = when (event) {
-        is FromYuyuEvent.WorkAsks -> {
-            val label = event.label.takeIf { it.isNotBlank() }
-            val actionText = when (event.ask) {
-                "question" -> if (label != null) YuyuStrings.tf("asks: %@", label) else YuyuStrings.t("has a question")
-                "plan" -> YuyuStrings.t("sent its plan for review")
-                "elicitation" -> if (label != null) YuyuStrings.tf("waits for an answer: %@", label) else YuyuStrings.t("waits for an answer")
-                else -> if (label != null) YuyuStrings.tf("asks to approve: %@", McpCall.displayTitle(label)) else YuyuStrings.t("asks for approval")
+internal data class YuyuEventContent(
+    val icon: YuyuIcon,
+    val text: String,
+    val target: SessionRef? = null,
+    val canExpand: Boolean = true,
+)
+
+internal fun UserEntry.yuyuEventContent(
+    currentHostId: String,
+    sessionTitle: (SessionRef) -> String?,
+): YuyuEventContent? {
+    return when (val event = kettuEvent) {
+        null -> null
+        is FromYuyuEvent.WorkStall -> {
+            val target = from?.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
+                SessionRef(from?.hostId?.takeIf { it.isNotBlank() } ?: currentHostId, sid)
             }
-            val head = entry.from?.title?.takeIf { it.isNotBlank() }?.let { "$it · $actionText" } ?: actionText
-            Triple(YuyuIcon.Bell, head, entry.from?.sessionId?.takeIf { it.isNotBlank() })
+            val title = target?.let(sessionTitle)?.takeIf { it.isNotBlank() }
+                ?: from?.title?.takeIf { it.isNotBlank() }
+                ?: YuyuStrings.t("Work session")
+            val displayTitle = from?.hostName?.takeIf { it.isNotBlank() }?.let { "$it · $title" } ?: title
+            val notice = YuyuStrings.tf("is still running, with no activity for %lld minutes", event.minutes)
+            YuyuEventContent(YuyuIcon.AlertCircle, "$displayTitle $notice", target, canExpand = false)
+        }
+        is FromYuyuEvent.WorkAsks -> {
+            val actionText = formatWorkAsksAction(event)
+            val head = from?.title?.takeIf { it.isNotBlank() }?.let { "$it · $actionText" } ?: actionText
+            val target = from?.sessionId?.takeIf { it.isNotBlank() }?.let { SessionRef(currentHostId, it) }
+            YuyuEventContent(YuyuIcon.Bell, head, target)
         }
         is FromYuyuEvent.Resumed -> {
             val line = when (event.reason) {
@@ -257,7 +275,7 @@ internal fun YuyuEventLine(
                 "released" -> YuyuStrings.t("Started again; Kettu asked this work to continue from where it stopped")
                 else -> YuyuStrings.t("The computer was cut off; Kettu asked this work to continue from where it stopped")
             }
-            Triple(YuyuIcon.Rotate, line, null)
+            YuyuEventContent(YuyuIcon.Rotate, line)
         }
         is FromYuyuEvent.DecisionAnswer -> {
             val label = event.optionLabel?.takeIf { it.isNotBlank() }
@@ -271,10 +289,10 @@ internal fun YuyuEventLine(
                     else -> YuyuStrings.t("Sent your decision to the agent")
                 }
             }
-            Triple(YuyuIcon.Shapes, line, null)
+            YuyuEventContent(YuyuIcon.Shapes, line)
         }
         is FromYuyuEvent.DecisionUndo ->
-            Triple(YuyuIcon.Undo, YuyuStrings.t("Undid the last choice"), null)
+            YuyuEventContent(YuyuIcon.Undo, YuyuStrings.t("Undid the last choice"))
         is FromYuyuEvent.InboxAnswer -> {
             val label = event.label?.takeIf { it.isNotBlank() }
             val note = event.note?.takeIf { it.isNotBlank() }
@@ -285,25 +303,42 @@ internal fun YuyuEventLine(
                 else -> YuyuStrings.t("Replied from inbox")
             }
             val time = event.answeredAt?.takeIf { it > 0.0 }?.let(::formatDelegationTime)?.takeIf { it.isNotBlank() }
-            Triple(YuyuIcon.Inbox, if (time != null) "$line · $time" else line, null)
+            YuyuEventContent(YuyuIcon.Inbox, if (time != null) "$line · $time" else line)
         }
         is FromYuyuEvent.FileAccessReopened ->
-            Triple(YuyuIcon.FolderOpen, YuyuStrings.t("Kettu reopened with Full Disk Access · continuing the task"), null)
+            YuyuEventContent(YuyuIcon.FolderOpen, YuyuStrings.t("Kettu reopened with Full Disk Access · continuing the task"))
         is FromYuyuEvent.FileAccessAllowed -> {
             val label = event.label.takeIf { it.isNotBlank() }
-            Triple(
+            YuyuEventContent(
                 YuyuIcon.Check,
                 if (label != null) YuyuStrings.tf("Allowed reading %@, continue the task", label)
                 else YuyuStrings.t("File access allowed · Continuing"),
-                null,
             )
         }
         is FromYuyuEvent.Retried ->
-            Triple(YuyuIcon.Refresh, YuyuStrings.t("Retrying · Continuing where it stopped"), null)
+            YuyuEventContent(YuyuIcon.Refresh, YuyuStrings.t("Retrying · Continuing where it stopped"))
         is FromYuyuEvent.Other ->
-            Triple(YuyuIcon.Info, YuyuStrings.t("Kettu continued the session"), null)
+            YuyuEventContent(YuyuIcon.Info, YuyuStrings.t("Yuyu Code sent this session a message"))
     }
-    val (icon, text, openTargetSessionId) = triple
+}
+
+/** Quiet left-aligned event line for non-divider system messages. */
+@Composable
+internal fun YuyuEventLine(
+    entry: UserEntry,
+    currentHostId: String,
+    onOpenSession: (SessionRef) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val refs = LocalThreadRefs.current
+    val (icon, text, target, canExpand) = entry.yuyuEventContent(currentHostId) { ref ->
+        refs?.computer(ref.hostId)?.records?.session(ref.sessionId)?.title
+    } ?: return
+    val colors = Palette.colors
+    var expanded by remember(entry.id) { mutableStateOf(false) }
+    val promptText = remember(entry.content, canExpand) {
+        if (canExpand) entry.content.plainText().trim() else ""
+    }
 
     Column(
         modifier = modifier
@@ -315,9 +350,9 @@ internal fun YuyuEventLine(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = openTargetSessionId != null && onOpenSession != null || promptText.isNotEmpty()) {
-                    if (openTargetSessionId != null && onOpenSession != null) {
-                        onOpenSession(openTargetSessionId)
+                .clickable(enabled = target != null || promptText.isNotEmpty()) {
+                    if (target != null) {
+                        onOpenSession(target)
                     } else if (promptText.isNotEmpty()) {
                         expanded = !expanded
                     }
@@ -333,7 +368,7 @@ internal fun YuyuEventLine(
                 color = colors.threadMuted,
                 modifier = Modifier.weight(1f),
             )
-            if (openTargetSessionId != null && onOpenSession != null) {
+            if (target != null) {
                 YuyuIconView(icon = YuyuIcon.External, size = 12.dp, tint = colors.control)
             } else if (promptText.isNotEmpty()) {
                 YuyuIconView(
@@ -499,7 +534,7 @@ internal fun RemoteDelegationRow(
                 }
                 stopped -> Text(text = YuyuStrings.t("Stopped"), style = YuyuType.tag, color = colors.ink3)
                 hostOffline && !done -> Text(text = YuyuStrings.t("Offline"), style = YuyuType.tag, color = colors.ink3)
-                running -> DotMatrix(size = 11.dp, color = colors.info, animated = true)
+                running -> DotMatrix(size = 11.dp, color = colors.fox, animated = true)
                 background != null -> BackgroundTasksMark(session = background, size = 11.dp)
                 done -> Text(text = YuyuStrings.t("Done"), style = YuyuType.tag, color = colors.ink3)
             }
@@ -1033,6 +1068,82 @@ internal fun RateLimitThreadCard(
 
 private val StepCheckJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
+internal data class StepCheckCardModel(
+    val callTool: String,
+    val outcome: String?,
+    val waitingForUserQuestion: String?,
+    val summary: String?,
+    val kettuReply: String,
+    val refused: Boolean,
+    val running: Boolean,
+    val checkLines: List<Pair<Boolean, String>>,
+    val nextKind: String?,
+    val headerTitle: String,
+    val showStatusTag: Boolean,
+    val nextLineText: String?,
+)
+
+internal fun parseStepCheckCardModel(
+    tool: ToolEntry,
+    formatText: (String) -> String = { it },
+): StepCheckCardModel {
+    val callTool = McpCall.of(tool.title)?.singleOrNull()?.tool.orEmpty()
+    val parsedInput = tool.rawInput?.let {
+        runCatching { StepCheckJson.parseToJsonElement(it) as? JsonObject }.getOrNull()
+    }
+    val structuredObj = tool.structured as? JsonObject
+    val outcome = (parsedInput?.get("outcome") as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+    val waitingForUserQuestion = if (callTool == "report_step") {
+        (parsedInput?.get("waiting_for_user") as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
+    val summary = (parsedInput?.get("summary") as? JsonPrimitive)?.content
+        ?: (parsedInput?.get("note") as? JsonPrimitive)?.content
+    val kettuReply = tool.content.filterIsInstance<ToolContent.Markdown>()
+        .joinToString("\n\n") { stripToolMarkdownFence(it.markdown).trim() }
+        .trim()
+    val acceptedFromStructured = (structuredObj?.get("accepted") as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+    val refused = if (acceptedFromStructured != null) {
+        !acceptedFromStructured
+    } else {
+        tool.status == ToolEntry.Status.FAILED ||
+            kettuReply.contains("refused", ignoreCase = true) ||
+            kettuReply.contains("rejected", ignoreCase = true)
+    }
+    val running = tool.status == ToolEntry.Status.IN_PROGRESS || tool.status == ToolEntry.Status.PENDING
+    val checkLines = parseStepCheckLines(structuredObj, outcome, formatText)
+    val nextObj = structuredObj?.get("next") as? JsonObject
+    val nextKind = (nextObj?.get("kind") as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+
+    val headerTitle = when {
+        callTool == "pick_step_agents" -> YuyuStrings.t("Pick step agents")
+        waitingForUserQuestion != null -> YuyuStrings.t("Waiting for you (step)")
+        !outcome.isNullOrBlank() -> YuyuStrings.tf("Report step · %@", outcome)
+        else -> YuyuStrings.t("Report step")
+    }
+    // Mirror desktop: hide the "Accepted" badge on an accepted waiting_for_user question card.
+    val showStatusTag = !running && (refused || waitingForUserQuestion == null)
+    val nextLineText = when (nextKind) {
+        "user" -> YuyuStrings.t("Reply here and the step goes on.")
+        else -> null
+    }
+    return StepCheckCardModel(
+        callTool = callTool,
+        outcome = outcome,
+        waitingForUserQuestion = waitingForUserQuestion,
+        summary = summary,
+        kettuReply = kettuReply,
+        refused = refused,
+        running = running,
+        checkLines = checkLines,
+        nextKind = nextKind,
+        headerTitle = headerTitle,
+        showStatusTag = showStatusTag,
+        nextLineText = nextLineText,
+    )
+}
+
 @Composable
 internal fun StepCheckCard(
     tool: ToolEntry,
@@ -1043,38 +1154,15 @@ internal fun StepCheckCard(
     val colors = Palette.colors
     var showFeedback by remember(tool.id) { mutableStateOf(false) }
 
-    val callTool = remember(tool.title) { McpCall.of(tool.title)?.singleOrNull()?.tool.orEmpty() }
-    val parsedInput = remember(tool.rawInput) {
-        tool.rawInput?.let { runCatching { StepCheckJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+    val model = remember(tool, formatText, LocalLanguageVersion.current) {
+        parseStepCheckCardModel(tool, formatText)
     }
-    val structuredObj = tool.structured as? JsonObject
-    val outcome = (parsedInput?.get("outcome") as? JsonPrimitive)?.content
-    val summary = (parsedInput?.get("summary") as? JsonPrimitive)?.content
-        ?: (parsedInput?.get("note") as? JsonPrimitive)?.content
-    val kettuReply = remember(tool.content) {
-        tool.content.filterIsInstance<ToolContent.Markdown>()
-            .joinToString("\n\n") { stripToolMarkdownFence(it.markdown).trim() }
-            .trim()
-    }
-    val acceptedFromStructured = (structuredObj?.get("accepted") as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
-    val refused = if (acceptedFromStructured != null) {
-        !acceptedFromStructured
-    } else {
-        tool.status == ToolEntry.Status.FAILED ||
-            kettuReply.contains("refused", ignoreCase = true) ||
-            kettuReply.contains("rejected", ignoreCase = true)
-    }
-    val running = tool.status == ToolEntry.Status.IN_PROGRESS || tool.status == ToolEntry.Status.PENDING
-
-    val checkLines = remember(structuredObj, outcome, formatText, LocalLanguageVersion.current) {
-        parseStepCheckLines(structuredObj, outcome, formatText)
-    }
+    val refused = model.refused
+    val running = model.running
+    val isWaitingQuestion = model.waitingForUserQuestion != null
 
     val cardShape = RoundedCornerShape(14.dp)
-    val borderColor = when {
-        refused -> colors.dangerBorder
-        else -> colors.line
-    }
+    val borderColor = if (refused) colors.dangerBorder else colors.line
 
     // Clean full-border card with ZERO colored left vertical bar (per g7-flow & iOS StepCheckCards.swift).
     Surface(
@@ -1100,30 +1188,25 @@ internal fun StepCheckCard(
                     DotMatrix(size = 12.dp, color = colors.fox, animated = true)
                 } else {
                     YuyuIconView(
-                        icon = if (callTool == "pick_step_agents") YuyuIcon.Users else YuyuIcon.Workflow,
+                        icon = if (model.callTool == "pick_step_agents") YuyuIcon.Users else YuyuIcon.Workflow,
                         size = 15.dp,
                         tint = when {
                             running -> colors.threadMuted
                             refused -> colors.dangerStrong
+                            isWaitingQuestion -> colors.att
                             else -> colors.ok
                         },
                     )
                 }
                 Text(
-                    text = if (callTool == "pick_step_agents") {
-                        YuyuStrings.t("Pick step agents")
-                    } else if (!outcome.isNullOrBlank()) {
-                        YuyuStrings.tf("Report step · %@", outcome)
-                    } else {
-                        YuyuStrings.t("Report step")
-                    },
+                    text = model.headerTitle,
                     style = YuyuType.facts.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (!running) {
+                if (model.showStatusTag) {
                     YuyuTag(
                         text = if (refused) YuyuStrings.t("Refused") else YuyuStrings.t("Accepted"),
                         color = if (refused) colors.dangerStrong else colors.ok,
@@ -1132,9 +1215,16 @@ internal fun StepCheckCard(
                 }
             }
 
-            if (checkLines.isNotEmpty()) {
+            if (model.waitingForUserQuestion != null) {
+                YuyuMarkdown(
+                    markdown = model.waitingForUserQuestion,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (model.checkLines.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    checkLines.forEach { (ok, label) ->
+                    model.checkLines.forEach { (ok, label) ->
                         Row(
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1155,9 +1245,9 @@ internal fun StepCheckCard(
                 }
             }
 
-            if (!summary.isNullOrBlank()) {
+            if (!model.summary.isNullOrBlank()) {
                 Text(
-                    text = summary,
+                    text = model.summary,
                     style = YuyuType.facts,
                     color = colors.ink2,
                     maxLines = 3,
@@ -1165,7 +1255,15 @@ internal fun StepCheckCard(
                 )
             }
 
-            if (kettuReply.isNotEmpty()) {
+            if (model.nextLineText != null) {
+                Text(
+                    text = model.nextLineText,
+                    style = YuyuType.facts,
+                    color = colors.ink2,
+                )
+            }
+
+            if (model.kettuReply.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -1194,7 +1292,7 @@ internal fun StepCheckCard(
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
                         SelectionContainer {
-                            Text(text = kettuReply, style = YuyuType.facts, color = colors.ink2)
+                            Text(text = model.kettuReply, style = YuyuType.facts, color = colors.ink2)
                         }
                     }
                 }

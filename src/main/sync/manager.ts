@@ -1,6 +1,4 @@
-// 配置同步统一编排管理器：串联密钥存储、E2EE 加密内核、白名单提供器、
-// 细粒度合并与本地备份、可执行资产确认门禁、可插拔存储后端以及在线主机热推通知。
-
+// 配置同步负责密钥、加密、白名单、合并与备份、可执行资产确认、存储和在线通知。
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -199,10 +197,13 @@ import {
   openConflicts,
   portableBookmark,
   settleAgreedBookmarks,
+  settleBookmarkLogin,
+  stagedBookmark,
   twinConflict,
   updateKeptBookmarks,
 } from './ssh-bookmarks'
 import { writeForSync, type FolderIssue, type SyncedFilesLoss } from './synced-files'
+import { itemKey, rollbackOutcomeLookupKeys, resolveRollbackSettings } from './rollback-keys'
 
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
@@ -297,10 +298,19 @@ export interface SyncApplyItemOutcome {
   itemId: string
   status: SyncApplyItemStatus
   reason?: string
+  pendingLocalChecksum?: string
+}
+
+/** Per-field outcome for a setting inside `SyncApplyBatch.settings`. */
+export interface SyncApplySettingOutcome {
+  key: string
+  status: SyncApplyItemStatus
+  reason?: string
 }
 
 /** Optional per-item result returned by `LocalSyncAdapter.applyRemoteChanges`. */
 export interface SyncApplyResult {
+  settings?: SyncApplySettingOutcome[]
   upserts?: SyncApplyItemOutcome[]
   deletes?: SyncApplyItemOutcome[]
 }
@@ -311,7 +321,7 @@ export type SyncRollbackOperation = 'upsert' | 'delete'
 /** Selector identifying a specific item operation to retry during backup rollback. */
 export interface SyncRollbackItemRef {
   operation: SyncRollbackOperation
-  domain: Exclude<ConfigSyncDomain, 'settings'>
+  domain: ConfigSyncDomain
   itemId: string
 }
 
@@ -429,24 +439,6 @@ function formatSyncRollbackErrorMessage(params: {
   return `${heading} (${counts.join(', ')}): ${preview}${suffix}`
 }
 
-function rollbackOutcomeLookupKeys(
-  domain: Exclude<ConfigSyncDomain, 'settings'>,
-  rawItemId: string,
-): string[] {
-  const keys = [itemKey(domain, rawItemId)]
-  const decoded = decodeSyncItemId(rawItemId)
-  if (decoded && decoded !== rawItemId) {
-    keys.push(itemKey(domain, decoded))
-  }
-  if (rawItemId.length > 0) {
-    const encoded = encodeSyncItemId(rawItemId)
-    if (encoded !== rawItemId) {
-      keys.push(itemKey(domain, encoded))
-    }
-  }
-  return keys
-}
-
 function resolveRollbackOperationOutcomes(
   operation: SyncRollbackOperation,
   batchItems:
@@ -533,10 +525,7 @@ function resolveRollbackOperationOutcomes(
   }
 }
 
-/**
- * Validates per-item rollback outcomes and throws `SyncRollbackError` whenever any upsert or
- * delete failed or was deferred.
- */
+/** Rejects failed or deferred settings and collection items, keeping progress for retry. */
 export function assertSyncRollbackSucceeded(
   result: SyncApplyResult | void,
   context?: { batch?: SyncApplyBatch; snapshot?: SyncBackupSnapshot },
@@ -563,12 +552,9 @@ export function assertSyncRollbackSucceeded(
     deferred,
   )
 
+  const appliedCount = applied.length + resolveRollbackSettings(result.settings, failed, deferred)
   if (failed.length === 0 && deferred.length === 0) return
 
-  const appliedSettingsCount = context?.batch
-    ? Object.keys(context.batch.settings).filter((key) => key !== 'memory.providers').length
-    : 0
-  const appliedCount = applied.length + appliedSettingsCount
   const status: SyncRollbackFailureStatus =
     appliedCount > 0 ? 'partial' : failed.length > 0 ? 'failed' : 'deferred'
 
@@ -863,6 +849,7 @@ interface SyncRound {
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
   exported: ExportedSyncItems
+  bookmarks: NonNullable<LocalSyncInput['hostsNetwork']>['sshBookmarks']
   plugins: LocalSyncInput['plugins']
   /** The settings as they are here, with what does not sync. */
   settings: Record<string, unknown>
@@ -975,10 +962,6 @@ export interface SyncRunResult {
   error?: string
   /** Trying again cannot help: the sign-in, the key or the cloud's copy needs the user first. */
   needsUser?: true
-}
-
-function itemKey(domain: ConfigSyncDomain, itemId: string): string {
-  return `${domain}\0${itemId}`
 }
 
 function exportedItem(
@@ -3020,6 +3003,14 @@ export class ConfigSyncManager {
       this.pruneConfirmedTombstones(this.state)
       const { items } = this.state
       tidyExchanges(this.state, round.now, (key) => items[key]?.pendingUpload === true)
+      if (this.state.issues.some((i) => i.domain === 'settings' && i.reason === 'write_failed')) {
+        await this.saveState(masterKey)
+        this.runState = 'error'
+        this.lastErrorCode = 'write_failed'
+        this.lastError = 'Synced settings could not be written'
+        const result = { ...this.roundResult('error', round), error: this.lastError }
+        return { result, rerun: false }
+      }
       if (round.rerun !== 'write') this.state.lastSyncAt = this.now()
       this.runState = 'idle'
       await this.saveState(masterKey)
@@ -3298,6 +3289,7 @@ export class ConfigSyncManager {
     }
     return {
       exported,
+      bookmarks: raw.hostsNetwork?.sshBookmarks ?? raw.optional?.sshBookmarks,
       plugins: raw.plugins,
       settings,
       unset,
@@ -4359,14 +4351,7 @@ export class ConfigSyncManager {
     return stored && computeSyncChecksum(stored.state) === computeSyncChecksum(state) ? last : null
   }
 
-  /**
-   * Writes the incoming batch to this computer. The local side is read once more right before, so
-   * what changed since the round began becomes a conflict instead of being overwritten, and once
-   * more after, to see what really landed. A joining mode can change even on a pull with no writes.
-   *
-   * The snapshot comes before that read, since taking it is slow. It holds what was read first,
-   * and nothing that differs from it by then is replaced.
-   */
+  // Read again after the slow snapshot to catch edits, then after the write to see what landed.
   private async applyIncoming(
     round: SyncRound,
     first: LocalRead,
@@ -4461,6 +4446,16 @@ export class ConfigSyncManager {
       }),
     })
     const applied = this.recordApplyOutcomes(batch.upserts, result, state)
+    for (const { key, status } of result?.settings ?? []) {
+      if (status === 'applied') continue
+      // A cleared mode needs the previous set of synced agents to be cleared again on retry.
+      if (key === START_MODES) throw new SyncBackendError('write_failed', 'Cannot save start modes')
+      // Retry from the cloud record while the pre-write value stays unchanged here.
+      const held = (state.held ??= {})
+      held[key] = checksumOf(valueHere(before, key))
+      if (Object.hasOwn(this.knownPrefs(state), key)) held[HELD_PREF + key] = held[key]
+      this.addIssue(round, 'settings', key, 'write_failed')
+    }
     if (pulledChanges === 0) {
       const landed = retried.filter((item) => applied.has(itemKey(item.domain, item.itemId)))
       if (landed.length > 0) await backUp(before, landed)
@@ -4487,15 +4482,20 @@ export class ConfigSyncManager {
     }
 
     const after = await this.readLocal(state)
+    const outcomes = [...(result?.upserts ?? []), ...(result?.deletes ?? [])]
+    for (const { domain, itemId, reason } of outcomes) {
+      if (domain !== 'skills' && domain !== 'mcp') continue
+      if (reason !== 'local_change' || after.gaps.has(domain, itemId)) continue
+      const entry = state.items[itemKey(domain, itemId)]
+      const here = exportedItem(after.exported, domain, itemId)
+      if (entry) this.keepConcurrentChange(round, entry, here)
+    }
     this.checkLanded(round, before, after, incoming, applied)
     return after
   }
 
-  /**
-   * The settings to write, with `null` for each start mode that was cleared in the cloud. One the
-   * cloud never had is a choice made here and stays. When nothing tells them apart it goes, so
-   * that access taken back on another computer does not return from this one.
-   */
+  // Clear modes removed in the cloud unless known to be local-only. Restoring a revoked
+  // grant is worse than clearing a mode whose origin is unknown.
   private withClearedModes(
     local: LocalRead,
     { batch, syncedModes }: Pick<IncomingChanges, 'batch' | 'syncedModes'>,
@@ -4529,11 +4529,8 @@ export class ConfigSyncManager {
     )
   }
 
-  /**
-   * Preferences also travel as individual settings. While the user is choosing,
-   * neither side's scalar copy may replace the other and come back as a new edit.
-   * Keep the cloud field in its group so unrelated settings can still go out.
-   */
+  // Keep the cloud value in the group while its scalar setting awaits a choice.
+  // This lets other edits sync without feeding either copy back as a new edit.
   private holdConflictedPreferences(round: SyncRound, incoming: IncomingChanges): void {
     const held = this.conflictedPreferences(round.state)
     if (!held) return
@@ -4579,7 +4576,10 @@ export class ConfigSyncManager {
       const record = this.enabledDomains.has('settings')
         ? state.settingsGroups[settingsGroupOf(key)]?.fields[key]
         : undefined
-      const value = record && !record.deleted ? record.value : prefs[key]
+      // A peer that writes only preferences leaves the group at the pre-write value.
+      const retryPref =
+        state.held?.[key] !== undefined && this.isHeld(state, HELD_PREF + key, record?.value)
+      const value = record && !record.deleted && !retryPref ? record.value : prefs[key]
       const known = field === undefined ? value : isFields(value) ? value[field] : undefined
       if (known === undefined || checksumOf(known) === checksumOf(valueHere(local, name))) continue
       if (field === undefined) {
@@ -5490,6 +5490,7 @@ export class ConfigSyncManager {
           continue
         }
         if (domain === 'plugins' && pluginIds.installedAlias(entry, local.exported)) continue
+        if (stagedBookmark(entry)) clearPendingApply(entry)
         if (entry.pendingApply && !pluginIds.uninstalledAlias(entry, local.exported)) {
           // Hold the conflict even while the clear is being written. Only the
           // local choice needs proof of deletion. A first import still retries.
@@ -5760,6 +5761,7 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const value = withoutUnusedFields(exported, state.items[key]?.record.value)
     const pending = state.items[key]
+    settleBookmarkLogin(pending, local.bookmarks, value, computeSyncChecksum)
     if (pending?.pendingMemoryDelete) {
       if (computeSyncChecksum(value) !== pending.record.baseChecksum) {
         delete pending.pendingMemoryDelete
@@ -6815,10 +6817,7 @@ export class ConfigSyncManager {
     })
   }
 
-  /**
-   * Updates `pendingApply` on tracked items based on adapter apply outcomes and returns
-   * the set of item keys that were confirmed applied.
-   */
+  /** Updates `pendingApply` from adapter outcomes and returns the confirmed item keys. */
   private recordApplyOutcomes(
     upserts: SyncApplyBatch['upserts'],
     result: SyncApplyResult | void,
@@ -6836,13 +6835,13 @@ export class ConfigSyncManager {
       if (outcome && (outcome.status === 'deferred' || outcome.status === 'failed')) {
         if (entry && !entry.record.deleted && !entry.gated) {
           notePendingApply(entry, outcome.status, outcome.reason, this.now())
+          if (outcome.pendingLocalChecksum)
+            entry.pendingLocalChecksum = outcome.pendingLocalChecksum
         }
       } else {
         appliedKeys.add(key)
         if (entry) clearPendingApply(entry)
-        if (entry?.encryptedValue) {
-          delete entry.encryptedValue
-        }
+        if (entry?.encryptedValue) delete entry.encryptedValue
       }
     }
     return appliedKeys

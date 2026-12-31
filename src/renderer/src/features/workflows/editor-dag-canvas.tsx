@@ -58,15 +58,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
 import {
+  flowLaneEdges,
   headOf,
   intoJoin,
-  laneMiddle,
   layoutFlow,
   pathOf,
   type FlowEdge,
   type FlowLayout,
   type FlowMetrics,
 } from '@renderer/features/tasks/flow-layout'
+import { useEdgeLabelSizes } from '@renderer/features/tasks/use-edge-label-sizes'
 import { cn } from '@renderer/lib/utils'
 
 const METRICS: FlowMetrics = {
@@ -88,6 +89,8 @@ const METRICS: FlowMetrics = {
 const MIN_FIT = 0.35
 const MARGIN = 24
 const TOP = 60
+const EDITOR_EDGE_LABEL_CLASS =
+  'max-w-60 truncate rounded-full px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium whitespace-nowrap'
 
 /** The control of the selected step's node that gets the focus back after a change it made. */
 type NodeControl = 'up' | 'down' | 'node'
@@ -117,7 +120,6 @@ type EdgeData = {
   edge: FlowEdge
   label: string | null
   dashed: boolean
-  back: boolean
 }
 
 function placement(layout: FlowLayout, size: { width: number; height: number }): Viewport {
@@ -236,7 +238,33 @@ function CanvasInner({
     }
   }, [workflow])
 
-  const layout = useMemo(() => (drawn ? layoutFlow(drawn, METRICS) : null), [drawn])
+  const laneEdges = useMemo(() => (drawn ? flowLaneEdges(drawn) : []), [drawn])
+  const labelEntries = useMemo(() => {
+    if (!workflow) return []
+    return laneEdges.flatMap((edge) => {
+      const sourceStep = workflow.steps.find((s) => s.id === edge.from)
+      const outcomeText = edge.outcomes.join(' / ')
+      const limit =
+        sourceStep?.outcomes.find((o) => o.name === edge.outcomes[0])?.limit ??
+        workflow.sendBackLimit
+      const text = edge.back
+        ? `${outcomeText} · ≤${limit}`
+        : edge.to === 'end:dropped'
+          ? outcomeText || null
+          : null
+      return text ? [{ id: edge.id, text }] : []
+    })
+  }, [laneEdges, workflow])
+  const { labelSizeOf, probe: labelProbe } = useEdgeLabelSizes(
+    labelEntries,
+    EDITOR_EDGE_LABEL_CLASS,
+    { fontSize: 10, padX: 16, height: 18, maxWidth: 240 },
+  )
+
+  const layout = useMemo(
+    () => (drawn ? layoutFlow(drawn, METRICS, { labelSizeOf }) : null),
+    [drawn, labelSizeOf],
+  )
 
   const stepMap = useMemo(
     () => new Map(steps.map((s, i) => [s.id, { step: s, index: i }])),
@@ -319,7 +347,7 @@ function CanvasInner({
         source: edge.from,
         target: edge.to,
         type: 'editorFlow',
-        data: { edge, label, dashed, back: edge.back } satisfies EdgeData,
+        data: { edge, label, dashed } satisfies EdgeData,
       }
     })
   }, [layout, workflow])
@@ -388,6 +416,7 @@ function CanvasInner({
 
   return (
     <div ref={box} className="relative min-h-0 flex-1 overflow-hidden bg-(--thread-card)">
+      {labelProbe}
       {syntaxError && (
         <div className="pointer-events-none absolute inset-x-3 top-14 z-20 flex justify-center">
           <span className="rounded-full border border-(--danger-border) bg-(--danger-tint) px-3 py-1 text-small font-medium text-danger shadow-(--thread-card-shadow)">
@@ -692,16 +721,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
         <span className="min-w-0 flex-1 truncate text-ui font-medium text-primary">
           {step.name || step.id}
         </span>
-        <span
-          className={cn(
-            'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-            step.mode === 'input' || step.mode === 'review'
-              ? 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)'
-              : step.mode === 'collab'
-                ? 'bg-(--control-on-tint) text-(--control-on)'
-                : 'bg-subtle text-secondary',
-          )}
-        >
+        <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
           {t(stepModeLabelKey(step.mode))}
         </span>
         {selected && (
@@ -745,12 +765,12 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
           </span>
         )}
         {step.mode === 'input' ? (
-          <span className="inline-flex items-center gap-0.5 text-(--attention)">
+          <span className="inline-flex items-center gap-0.5 text-secondary">
             <Glyph icon={UserIcon} size={10} />
             <span>{t('editor.badgeByYou')}</span>
           </span>
         ) : step.host ? (
-          <span className="inline-flex max-w-28 items-center gap-0.5 truncate rounded bg-(--control-on-tint) px-1.5 py-0.5 font-medium text-(--control-on)">
+          <span className="inline-flex max-w-28 items-center gap-0.5 truncate rounded bg-subtle px-1.5 py-0.5 font-medium text-secondary">
             <Glyph icon={ComputerIcon} size={10} className="shrink-0" />
             <span className="truncate">{step.host}</span>
           </span>
@@ -761,7 +781,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
           </span>
         )}
         {parallelCount > 1 && (
-          <span className="inline-flex items-center gap-0.5 rounded bg-(--control-on-tint) px-1.5 py-0.5 font-medium text-(--control-on)">
+          <span className="inline-flex items-center gap-0.5 rounded bg-subtle px-1.5 py-0.5 font-medium text-secondary">
             <Glyph icon={GitForkIcon} size={10} />
             <span>{t('editor.badgeParallel', { count: parallelCount })}</span>
           </span>
@@ -773,7 +793,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
           </span>
         )}
         {step.reviewOf.length > 0 && (
-          <span className="rounded bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--agent-violet)">
+          <span className="rounded bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
             {t('editor.badgeCrossReview')}
           </span>
         )}
@@ -807,10 +827,10 @@ const EditorEndNode = memo(function EditorEndNode({ data }: NodeProps) {
 })
 
 const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
-  const { edge, label, dashed, back } = data as EdgeData
+  const { edge, label, dashed } = data as EdgeData
   const { points, dot } = edge.join ? intoJoin(edge.points) : { points: edge.points, dot: null }
-  const [lx, ly] = back ? laneMiddle(edge.points) : edge.label
-  const strokeColor = back ? 'var(--warning)' : 'var(--text-tertiary)'
+  const [lx, ly] = edge.label
+  const strokeColor = 'var(--text-tertiary)'
 
   return (
     <>
@@ -818,9 +838,9 @@ const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
         path={pathOf(points, 10)}
         style={{
           stroke: strokeColor,
-          strokeWidth: back ? 1.5 : 1.35,
+          strokeWidth: 1.35,
           strokeDasharray: dashed ? '4 3' : undefined,
-          opacity: back ? 0.92 : 0.65,
+          opacity: 0.65,
         }}
       />
       {!edge.join && (
@@ -831,7 +851,7 @@ const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
           strokeWidth={1.5}
           strokeLinecap="round"
           strokeLinejoin="round"
-          style={{ opacity: back ? 0.95 : 0.72 }}
+          style={{ opacity: 0.72 }}
         />
       )}
       {dot && <circle cx={dot[0]} cy={dot[1]} r={3.5} fill={strokeColor} opacity={0.75} />}
@@ -840,8 +860,8 @@ const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
           <span
             style={{ transform: `translate(${lx}px, ${ly}px) translate(-50%, -50%)` }}
             className={cn(
-              'pointer-events-none absolute rounded-full px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium whitespace-nowrap shadow-(--thread-card-shadow)',
-              back ? 'bg-(--warning-tint) text-warning' : 'bg-surface text-secondary',
+              'pointer-events-none absolute bg-surface text-secondary shadow-(--thread-card-shadow)',
+              EDITOR_EDGE_LABEL_CLASS,
             )}
           >
             {label}

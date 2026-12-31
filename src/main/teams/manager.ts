@@ -57,21 +57,11 @@ import {
   requiredVersions,
   type Verified,
 } from '@shared/team-crypto/local'
-import {
-  decryptObject,
-  objectDigest,
-  rewrap,
-  sealObject,
-  unwrapDEK,
-  verifyObject,
-  verifyRewrap,
-  wrapAAD,
-} from '@shared/team-crypto/object'
+import { decryptObject, objectDigest, sealObject, verifyObject } from '@shared/team-crypto/object'
 import {
   deviceID,
   digest,
   generateDevice,
-  head as parseHead,
   keyCheck,
   type Head,
   type Keys,
@@ -146,7 +136,6 @@ import {
   type TeamPostRemovalChecklist,
   type TeamProjectSummary,
   type TeamRecoveryMode,
-  type TeamResourceScope,
   type TeamResourceWithdrawalInfo,
   type TeamRestoreReport,
   type TeamRole,
@@ -215,7 +204,10 @@ import {
   type StoredTeamDeviceKey,
   type StoredTeamSecrets,
   type StoredTeamState,
+  type StoredWithdrawal,
 } from './storage'
+import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
+import { noteDigests, resourceKey } from './withdrawals'
 
 export interface TeamLogger {
   info(message: string, meta?: Record<string, unknown>): void
@@ -421,6 +413,7 @@ const BACKFILL_BATCH_MAX = 500
 const CHECK_MS = 10 * 60_000
 /** How long to wait before a server that could not be reached is asked again. */
 const RETRY_MS = 60_000
+const RESTORE_RETRY_MS = 10 * 60_000
 
 function isConfirmedServerNotFound(err: TeamHttpError): boolean {
   return (err.fromServer && err.status === 404) || err.errorCode === 'version_rollback'
@@ -620,6 +613,8 @@ interface PublishedRecords {
 
 /** A team or project whose shared content is read: its chain, and the keys that open the content. */
 interface ContentScope extends PublishedRecords {
+  wraps: PublishedWraps
+  listsVerified?: boolean
   projectId?: string
   projectStates?: Map<number, State>
   publications: Map<string, Map<number, Publication>>
@@ -661,8 +656,12 @@ interface SyncPass {
   rolledBack: TeamRolledBackItem[]
   missing: TeamHttpError[]
   behind: boolean
+  scopes: ContentScope[]
   teamScope: ContentScope | null
   lists: Pick<StoredOfflineTeamCache, 'withdrawals' | 'activations'>
+  currentTables: number
+  resourceHeads: Record<string, number>
+  withdrawalHeads: Map<string, number>
   withdrawn: Map<string, TeamResourceWithdrawalInfo>
   /** By project, the resource versions its activation table turns on. */
   activeIn: Map<string, Set<string>>
@@ -693,6 +692,12 @@ function hasPassedAgain(pass: SyncPass, projectId?: string): boolean {
     !behind &&
     missing.length === 0
   )
+}
+
+interface PulledChain {
+  chain: StoredChainCommit[]
+  head: WireChainResponse['head']
+  conflict: boolean
 }
 
 /** Whether a chain here ends where the server says that it ends. A shorter one there does not. */
@@ -833,9 +838,6 @@ async function openEnvelopes(
   return damaged
 }
 
-export const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
-  `${r.scope}:${r.resourceId}:${r.version}`
-
 /** What the records of each type hold, from type 1 on. */
 const RECORD_KINDS = ['project-info', 'repo', 'resource', 'activations', 'withdrawals'] as const
 
@@ -915,19 +917,20 @@ function withdrawalsIn(contents: Contents): WithdrawalEntry[] {
   return decodeWithdrawalList(encode(fields(merged), true)).entries
 }
 
-/**
- * A withdrawal list as read, or null for a scope without one. Where the user went on with an older
- * one, what this computer knows to be withdrawn stays so: a restore must not bring it back.
- */
+/** An accepted older list cannot undo withdrawals already known to this computer. */
 function withKnown(
   read: Published<WithdrawalEntry[]> | null,
   scope: PublishedRecords,
-  saved: StoredList<WithdrawalEntry> | undefined,
+  saved: StoredList<StoredWithdrawal> | undefined,
   objectId: string,
 ): Published<WithdrawalEntry[]> | null {
-  if (!read?.value || !scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  if (!scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  // Older clients kept number-only withdrawals without marking them after confirmation.
+  const carried = saved?.entries ?? []
+  for (const entry of carried) entry.digestHex ??= null
+  if (!read?.value) return read
   const known = new Map<string, WithdrawalEntry>()
-  for (const entry of [...(saved?.entries ?? []), ...read.value]) {
+  for (const entry of [...carried, ...read.value]) {
     const key = resourceKey(entry)
     if (!known.has(key) || entry.mode === 'security-stop') known.set(key, entry)
   }
@@ -940,37 +943,12 @@ function keepList<T>(
   key: string,
   read: Published<T[]> | null,
 ): boolean {
-  if (!read) {
-    delete store[key]
-    return true
-  }
-  if (read.value) store[key] = { source: read.source, entries: read.value }
-  return store[key]?.source === read.source
+  if (!read) delete store[key]
+  else if (read.value) store[key] = { source: read.source, entries: read.value }
+  return !read || store[key]?.source === read.source
 }
 
-/**
- * Notes in the lists which content each entry withdraws, as far as it was read here. A newer version
- * takes its place soon, and after a restore even its number, so what was noted once stays.
- */
-function noteDigests(
-  lists: StoredOfflineTeamCache['withdrawals'],
-  before: StoredOfflineTeamCache | undefined,
-  resources: readonly DecryptedResourceVersion[] = [],
-): void {
-  for (const [from, list] of Object.entries(lists)) {
-    const noted = before?.withdrawals[from]?.entries ?? []
-    const seen = [...noted, ...(before?.detail.resources ?? []), ...resources]
-    list.entries = list.entries.map((entry) => {
-      const known = seen.find((r) => r.digestHex && resourceKey(r) === resourceKey(entry))
-      return known ? { ...entry, digestHex: known.digestHex } : entry
-    })
-  }
-}
-
-/**
- * What a list withdrew of these versions before the user went on without them. Their digest covers
- * the number as well as the content, so it fits no other version, even one with the same text.
- */
+/** Earlier withdrawals by digest, which covers both version number and content. */
 function withdrawnBefore(
   secrets: StoredTeamSecrets | null,
   from: string,
@@ -989,7 +967,8 @@ function addWithdrawn(
   entries = pass.lists.withdrawals[from]?.entries ?? [],
 ): void {
   for (const entry of entries) {
-    const key = resourceKey(entry)
+    const number = resourceKey(entry)
+    const key = entry.digestHex ? `${number}:${entry.digestHex}` : number
     if (pass.withdrawn.has(key) && entry.mode !== 'security-stop') continue
     const { reason, mode } = entry
     pass.withdrawn.set(key, { reason, mode, fromScope: from === 'team' ? 'team' : 'project' })
@@ -999,22 +978,15 @@ function addWithdrawn(
 /** Whether a record that went back pauses its scope. A skill that is only gone does not. */
 const pausesFor = ({ kind, found }: TeamRolledBackItem) => kind !== 'resource' || found > 0
 
-/** Whether a version of a skill or prompt is not one of those that went back or are gone. */
-const isLeft =
-  (items: readonly TeamRolledBackItem[]) =>
-  (r: { scope: TeamResourceScope; resourceId: string; version: number }): boolean =>
-    !items.some(
-      ({ kind, id, projectId, found }) =>
-        kind === 'resource' &&
-        id === r.resourceId &&
-        (projectId ? 'project' : 'team') === r.scope &&
-        r.version > found,
-    )
+function resourceRollback(items: readonly TeamRolledBackItem[], id: string, from: string | null) {
+  return items.find((i) => i.kind === 'resource' && i.id === id && i.projectId === from)
+}
 
 /** Notes what the user agreed to go on with, for the checks that follow. */
 function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }: LocalTeam): void {
   const accepted = (localState.acceptedVersions ??= {})
   const lists = secrets?.offlineCache
+  if (lists) noteDigests(lists, lists)
   for (const item of items) {
     const { kind, id, projectId, known, found } = item
     const name = recordName(projectId, RECORD_KINDS.indexOf(kind) + 1, id)
@@ -1023,16 +995,19 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
     if (kind === 'activations') delete lists?.activations[id]
   }
   if (!secrets || !lists) return
-  // A withdrawn version that is gone must not count against the one that gets its number next, but
-  // it stays withdrawn should it come back. Without its digest nothing can tell the two apart.
-  noteDigests(lists.withdrawals, lists)
-  const staysListed = isLeft(items)
   const gone = (secrets.withdrawnContent ??= {})
-  for (const [from, list] of Object.entries(lists.withdrawals)) {
+  for (const [from, list] of Object.entries(lists.withdrawals ?? {})) {
+    // A replacement can already have the same number when only the lists went back.
+    const olderList = items.some(
+      (i) => i.kind === 'withdrawals' && (i.projectId ?? 'team') === from,
+    )
     list.entries = list.entries.filter((entry) => {
-      const { reason, mode, digestHex } = entry
-      if (staysListed(entry) || !digestHex) return true
-      const name = `${from}:${digestHex}`
+      const { reason, mode, scope, resourceId } = entry
+      const projectId = scope === 'team' ? null : from
+      if (!olderList && !resourceRollback(items, resourceId, projectId)) return true
+      entry.digestHex ??= null
+      if (!entry.digestHex) return true
+      const name = `${from}:${entry.digestHex}`
       if (gone[name]?.mode !== 'security-stop') gone[name] = { reason, mode }
       return false
     })
@@ -1070,6 +1045,9 @@ function checkSeen(localState: StoredTeamState, name: string, point: VersionPoin
     } catch {
       return version
     }
+  }
+  if (agreed && point.version >= agreed.known && name.split(':')[1] === '3') {
+    delete acceptedVersions![name]
   }
   const { version, team, project } = point
   highestVersions[name] = {
@@ -1184,6 +1162,7 @@ export class TeamManager {
   /** Checking a signature is slow, so a chain that grew only has its new commits checked. */
   private passed = new Map<string, PassedTeam>()
   private knownAccounts = ''
+  private restoreRetryAt = new Map<string, number>()
   private retry: ReturnType<typeof setTimeout> | null = null
   private readonly now: () => number
   private readonly rekeyJitterMs: number
@@ -2022,7 +2001,9 @@ export class TeamManager {
         if (state === 'failed') waiting.add(instanceId)
       }
       for (const { summary } of this.details.values()) {
-        if (needsRetry(summary)) waiting.add(summary.instanceId)
+        if (!needsRetry(summary)) continue
+        if (this.waitingForRestore(summary.teamId)) this.retryLater()
+        else waiting.add(summary.instanceId)
       }
       for (const account of this.options.listAccounts()) {
         for (const id of this.departures.pendingFor(account)) {
@@ -2051,11 +2032,19 @@ export class TeamManager {
     return this.snapshot()
   }
 
+  private waitingForRestore(teamId: string): boolean {
+    return (this.restoreRetryAt.get(teamId) ?? 0) > this.now()
+  }
+
   private async syncAccount(account: TeamAccount, timed = false): Promise<void> {
     const { instanceId, storageKey, accountId } = account
     const saved = await listLocalTeamIds(this.options.userDataPath, storageKey, accountId)
     const each = async (teamId: string, run: () => Promise<unknown>) => {
-      if (timed && this.details.get(teamId)?.summary.deviceNotAllowed) return
+      if (
+        timed &&
+        (this.waitingForRestore(teamId) || this.details.get(teamId)?.summary.deviceNotAllowed)
+      )
+        return
       try {
         await this.exclusive(teamId, run)
       } catch (err) {
@@ -2080,7 +2069,12 @@ export class TeamManager {
     if (closed) return
     const ctx = await this.options.resolveTransport(instanceId)
     if (ctx && ctx.accountId !== accountId) return
-    const list = ctx && (await new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams())
+    const list =
+      ctx &&
+      (await this.unlessBusy(
+        () => new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams(),
+        REPLAY_WAIT_MAX_S,
+      ))
     if (account.access !== 'signed-out') {
       this.teamLists.set(instanceId, list?.ok ? 'read' : 'failed')
       if (!list?.ok) this.retryLater()
@@ -2162,7 +2156,9 @@ export class TeamManager {
       return asSaved('offline', { ok: false, code: 'service' })
     }
 
-    const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher, true)
+    const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher, true, (send) =>
+      this.unlessBusy(send, REPLAY_WAIT_MAX_S),
+    )
     const [teams, pulled] = await Promise.all([
       listed === undefined
         ? http.listTeams().then((res) => (res.ok ? res.data.teams : null))
@@ -2170,10 +2166,14 @@ export class TeamManager {
       this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)),
     ])
     const meta = teams?.find((t) => t.id === teamId)
+    this.restoreRetryAt.delete(teamId)
     if (localState.leftVoluntarily && !pulled.ok) return {}
     if (!pulled.ok) {
       // A refusal alone says nothing about a removal: the account's own list has to agree.
-      const out = isServerRefusal(pulled) && teams !== null && !meta
+      const paused =
+        pulled.fromServer && pulled.status === 409 && pulled.errorCode === 'restore_replay_mode'
+      if (paused) this.restoreRetryAt.set(teamId, this.now() + RESTORE_RETRY_MS)
+      const out = paused || (isServerRefusal(pulled) && teams !== null && !meta)
       if (!out) {
         const failure = mapHttpError(pulled)
         if (isSignInOver(pulled)) return asSaved('signed-out', failure)
@@ -2195,13 +2195,14 @@ export class TeamManager {
         const mayBeRemoved = Boolean(known?.owner && known.owner !== me)
         // A server that went back to a backup knows nobody who came after it, so its word counts
         // for no removal until that is over. Without an answer to that it does not either.
-        const restoring = await isRestoring(http, teams)
+        const restoring = paused || (await isRestoring(http))
         if (restoring === null) return asSaved('offline', { ok: false, code: 'network' })
-        if (restoring) {
-          localState.missingInRestoreAt = this.now()
+        const now = this.now()
+        if (restoring || (localState.missingInRestoreAt ?? 0) > now) {
+          localState.missingInRestoreAt = now
           await this.saveState(ctx, teamId, localState)
         }
-        const lately = this.now() - (localState.missingInRestoreAt ?? -Infinity) < RESTORE_MS
+        const lately = now - (localState.missingInRestoreAt ?? -Infinity) < RESTORE_MS
         if (restoring || (mayBeRemoved && lately)) {
           const saved = this.savedDetail(account, teamId, local, 'partial')
           const summary = { ...saved.summary, restoreReplayMode: true, missingInRestore: true }
@@ -2229,7 +2230,12 @@ export class TeamManager {
     }
 
     const chain = pulled.ok ? pulled.chain : localState.teamChain
-    const replay = await this.acceptTeamChain(ctx, teamId, localState, chain)
+    const replay = await this.acceptTeamChain(
+      ctx,
+      teamId,
+      localState,
+      pulled.ok ? pulled : { chain, conflict: false },
+    )
     if (!replay) return asSaved('online')
     localState.removedInfo = null
     delete localState.leftVoluntarily
@@ -2485,9 +2491,14 @@ export class TeamManager {
     let { replay } = read
     const meta = teams?.find((t) => t.id === teamId)
     let last = this.lastDetail(ctx, teamId, secrets)
-    if (last && recheck?.accepted) {
+    const accepted = recheck?.accepted
+    if (last && accepted) {
       // The older version may be one that does not open here. The newer one is no copy of it.
-      last = { ...last, resources: last.resources.filter(isLeft(recheck.accepted)) }
+      const resources = last.resources.filter((r) => {
+        const rollback = resourceRollback(accepted, r.resourceId, r.projectId)
+        return !rollback || r.version <= rollback.found
+      })
+      last = { ...last, resources }
     }
     const missing: TeamHttpError[] = []
     const restoring = teams
@@ -2531,7 +2542,7 @@ export class TeamManager {
           http.getTeamChain(teamId, seq),
         )
         if (more.ok) {
-          const longer = await this.acceptTeamChain(ctx, teamId, localState, more.chain)
+          const longer = await this.acceptTeamChain(ctx, teamId, localState, more)
           if (!longer) return { detail: this.savedDetail(ctx, teamId, local, 'online') }
           replay = longer
         } else {
@@ -2581,11 +2592,15 @@ export class TeamManager {
       rolledBack: [],
       missing,
       behind: false,
+      scopes: [],
       teamScope: null,
       lists: {
         withdrawals: { ...secrets?.offlineCache?.withdrawals },
         activations: { ...secrets?.offlineCache?.activations },
       },
+      currentTables: 0,
+      resourceHeads: {},
+      withdrawalHeads: new Map(),
       withdrawn: new Map(),
       activeIn: new Map(),
       resources: [],
@@ -2684,12 +2699,23 @@ export class TeamManager {
     }
     let resources = last?.resources ?? []
     if (pass.secrets && !isLocked(localState)) {
+      const complete = !!projectRows && pass.currentTables === projects.length
+      noteDigests(
+        { ...pass.lists, detail: pass, resourceHeads: pass.resourceHeads },
+        pass.secrets.offlineCache,
+        complete,
+        pass.withdrawalHeads,
+      )
       for (const from of ['team', ...projects.map((p) => p.projectId)]) {
+        addWithdrawn(pass, from)
         addWithdrawn(pass, from, withdrawnBefore(pass.secrets, from, pass.resources))
       }
       resources = pass.resources.map((r) => {
         const key = resourceKey(r)
-        const withdrawn = pass.withdrawn.get(key) ?? null
+        const numbered = pass.withdrawn.get(key)
+        const exact = pass.withdrawn.get(`${key}:${r.digestHex}`)
+        const withdrawn =
+          numbered?.mode === 'security-stop' ? numbered : (exact ?? numbered ?? null)
         const activeProjectIds: string[] = []
         for (const [projectId, versions] of pass.activeIn) {
           if (versions.has(`${key}:${r.digestHex}`)) activeProjectIds.push(projectId)
@@ -2773,12 +2799,76 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
-        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources)
-        secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
+        const { resourceHeads } = pass
+        const cache = { detail: withoutCodes(detail), resourceHeads, ...pass.lists }
+        secrets.offlineCache = cache
       }
       await this.saveSecrets(ctx, teamId, secrets)
     }
     await this.saveState(ctx, teamId, localState)
+    if (
+      meta &&
+      pass.whole &&
+      !pass.cutShort &&
+      !restoring &&
+      !teamRekeys.length &&
+      pass.tasks &&
+      pass.secrets?.device &&
+      !isLocked(localState) &&
+      !pass.checking.size
+    ) {
+      const account = bytesToHex(uuidToBytes(ctx.accountId))
+      // A cached list can still be displayed when this pass could not verify it.
+      const ready = new Set(
+        pass.scopes
+          .filter(
+            (s) => s.listsVerified && !s.state.recovering && !isLocked(localState, s.projectId),
+          )
+          .map((s) => s.projectId),
+      )
+      const confirmed = projectsRes.ok && !pass.behind && ready.has(undefined)
+      const allVisible = confirmed && projects.every((p) => ready.has(p.projectId))
+      for (const phase of ['controls', 'resources'] as const) {
+        for (const scope of pass.scopes) {
+          const { state, projectId, wraps } = scope
+          if (isLocked(localState, projectId) || state.recovering || state.epoch <= 1) continue
+          if (projectId ? !lead(state, replay.state, account) : !isTeamManager(state, account))
+            continue
+          const active =
+            phase === 'resources' && (projectId ? confirmed && ready.has(projectId) : allVisible)
+              ? resources.filter(
+                  (r) =>
+                    r.projectId === (projectId ?? null) &&
+                    !r.withdrawn &&
+                    r.activeProjectIds?.some((id) =>
+                      projectId ? id === projectId : ready.has(id),
+                    ),
+                )
+              : []
+          if (phase === 'resources' && !active.length) continue
+          await wraps
+            .rewrapPublished({
+              http,
+              teamId,
+              projectId,
+              state,
+              team: replay.state,
+              device: pass.secrets.device,
+              keys: scope.keys,
+              teamStates: replay.statesBySeq,
+              projectStates: scope.projectStates,
+              phase,
+              active,
+              read: async (id, version) => {
+                await this.readResource({ ...pass, missing: [] }, scope, id, version)
+              },
+            })
+            .catch(() => {
+              // The next pass retries missing wraps independently of this successful sync.
+            })
+        }
+      }
+    }
     return { detail: applyLocks(detail, localState), behind: pass.behind }
   }
 
@@ -2841,6 +2931,7 @@ export class TeamManager {
   }
 
   private forgetTeam(teamId: string): void {
+    this.restoreRetryAt.delete(teamId)
     this.details.delete(teamId)
     this.passed.delete(teamId)
     this.teamInstances.delete(teamId)
@@ -3013,16 +3104,18 @@ export class TeamManager {
   private async pullChain(
     stored: readonly StoredChainCommit[],
     readPage: (fromSeq: number) => Promise<TeamHttpResult<WireChainResponse>>,
-  ): Promise<
-    { ok: true; chain: StoredChainCommit[]; head: WireChainResponse['head'] } | TeamHttpError
-  > {
+  ): Promise<({ ok: true } & PulledChain) | TeamHttpError> {
     const chain = [...stored]
+    let conflict = false
     while (true) {
       const res = await readPage(chain.length)
       if (!res.ok) return res
       const before = chain.length
       for (const c of res.data.commits) {
-        if (c.seq < chain.length) continue
+        if (c.seq < chain.length) {
+          conflict ||= !sameBase64(chain[c.seq]?.hashB64, c.hash)
+          continue
+        }
         chain.push({
           seq: c.seq,
           hashB64: c.hash,
@@ -3031,8 +3124,12 @@ export class TeamManager {
           receiptB64: c.receipt,
         })
       }
-      if (!res.data.hasMore || chain.length === before) {
-        return { ok: true, chain, head: res.data.head }
+      const { head } = res.data
+      // Invite pages may carry only the commits, with no separate head.
+      const at = head && chain[head.seq]
+      conflict ||= !!at && !sameBase64(at.hashB64, head.hash)
+      if (conflict || !res.data.hasMore || chain.length === before) {
+        return { ok: true, chain, head, conflict }
       }
     }
   }
@@ -3042,9 +3139,10 @@ export class TeamManager {
     ctx: TeamTransportContext,
     teamId: string,
     localState: StoredTeamState,
-    chain: StoredChainCommit[],
+    { chain, conflict }: Pick<PulledChain, 'chain' | 'conflict'>,
   ): Promise<VerifiedReplay | null> {
     try {
+      if (conflict) throw new ProtocolError('chain_conflict')
       const replay = await this.withReceiptKeys(ctx, () => this.checkTeamChain(ctx, teamId, chain))
       localState.teamChain = chain
       return replay
@@ -3064,10 +3162,11 @@ export class TeamManager {
   private async acceptProjectChain(
     pass: Pick<SyncPass, 'ctx' | 'teamId' | 'localState' | 'team' | 'behind'>,
     projectId: string,
-    chain: StoredChainCommit[],
+    { chain, conflict }: Pick<PulledChain, 'chain' | 'conflict'>,
   ): Promise<ProjectReplay | null> {
     const { ctx, teamId, localState, team } = pass
     try {
+      if (conflict) throw new ProtocolError('chain_conflict')
       const replay = await this.withReceiptKeys(ctx, () =>
         this.checkProjectChain(ctx, teamId, projectId, chain, team),
       )
@@ -3519,18 +3618,20 @@ export class TeamManager {
     await this.dropAccepted(pass)
     const scope: ContentScope = {
       ...recordsOf(team, localState),
+      wraps: new PublishedWraps(),
       publications: team.publicationsByVersion,
       keys: secrets.teamKeys,
       readChain: () => http.getTeamChain(teamId, localState.teamChain.length),
     }
     pass.teamScope = scope
+    pass.scopes.push(scope)
     const read = await this.readPublished(pass, scope, 5, teamId, withdrawalsIn)
     const current = keepList(
       lists.withdrawals,
       'team',
       withKnown(read, scope, lists.withdrawals.team, teamId),
     )
-    addWithdrawn(pass, 'team')
+    scope.listsVerified = current && (!read || !!read.value)
     const kept = pass.last?.resources.filter((r) => r.scope === 'team') ?? []
     pass.resources.push(...(await this.readResources(pass, scope, kept)))
     return current
@@ -3539,7 +3640,12 @@ export class TeamManager {
   /** Goes on with no older version once the server has a newer one again. */
   private async dropAccepted({ http, teamId, localState }: SyncPass, projectId?: string) {
     const { acceptedVersions } = localState
-    for (const [name, { found }] of Object.entries(acceptedVersions ?? {})) {
+    for (const [name, choice] of Object.entries(acceptedVersions ?? {})) {
+      if (!choice) {
+        delete acceptedVersions![name]
+        continue
+      }
+      const { found } = choice
       const [scope, type, id] = name.split(':') as [string, string, string]
       if (scope !== (projectId ?? 'team') || type === '3') continue
       const kind = Number(type) as 1 | 2 | 4 | 5
@@ -3642,6 +3748,7 @@ export class TeamManager {
       if (!object.ok && object.reason === 'invalid') {
         return alarm('invalid_object', 'A published record failed verification.')
       }
+      if (object.ok) scope.wraps.add(object.verified, res.data)
       if (object.versionPoint) {
         try {
           if (before) checkVersion(before, object.versionPoint)
@@ -3671,6 +3778,13 @@ export class TeamManager {
     const { http, teamId, localState } = pass
     const { projectId } = scope
     if (isLocked(localState, projectId, pass.checking)) return kept
+    // A list can carry earlier stops. Use the first publication since our last verified list.
+    const from = projectId ?? 'team'
+    const saved = pass.secrets?.offlineCache?.withdrawals?.[from]
+    const first = Number(saved?.source.split(':')[0] ?? 0) + 1
+    const key = objectKey(5, uuidToBytes(projectId ?? teamId))
+    const stop = scope.accepted.has(key) ? undefined : scope.publications.get(key)?.get(first)
+    if (stop) pass.withdrawalHeads.set(from, stop.previous[0])
     const res = projectId
       ? await http.listProjectResources(teamId, projectId)
       : await http.listTeamResources(teamId)
@@ -3712,12 +3826,11 @@ export class TeamManager {
         return null
       }
       return this.tryDecryptResourceVersion(
-        pass.team.statesBySeq,
-        scope.projectStates,
+        pass,
+        scope,
         resourceId,
         res.data,
         scope.keys,
-        localState,
         projectId ? 'project' : 'team',
         projectId ?? null,
         version === undefined,
@@ -3754,7 +3867,6 @@ export class TeamManager {
   ): TeamProjectSummary {
     const { last, teamId } = pass
     pass.resources.push(...(last?.resources.filter((r) => r.projectId === id) ?? []))
-    addWithdrawn(pass, id)
     addActive(pass, id)
     const before = last?.projects.find((p) => p.projectId === id) ?? unreadProject(teamId, id)
     return { ...before, code, localBinding, writesPaused: true }
@@ -3779,7 +3891,7 @@ export class TeamManager {
       pass.missing.push(pulled)
       return asBefore()
     }
-    let project = await this.acceptProjectChain(pass, projectId, pulled.chain)
+    let project = await this.acceptProjectChain(pass, projectId, pulled)
     if (!project) return asBefore()
     const ended = endsAt(pulled.chain, pulled.head)
     pass.cutShort ||= !ended
@@ -3811,7 +3923,7 @@ export class TeamManager {
       if (rotated) {
         const more = await pull(pulled.chain)
         if (more.ok) {
-          project = await this.acceptProjectChain(pass, projectId, more.chain)
+          project = await this.acceptProjectChain(pass, projectId, more)
           if (!project) return asBefore()
         } else {
           pass.missing.push(more)
@@ -3833,6 +3945,7 @@ export class TeamManager {
       const { effective: counted } = project
       const scope: ContentScope = {
         ...recordsOf(project, localState, { team, effective: counted }),
+        wraps: new PublishedWraps(),
         projectId,
         projectStates: project.statesBySeq,
         publications: project.publicationsByVersion,
@@ -3840,6 +3953,7 @@ export class TeamManager {
         readChain: () =>
           http.getProjectChain(teamId, projectId, localState.projectChains[projectId]!.length),
       }
+      if (!counted?.pauseWrites && !tasks?.length) pass.scopes.push(scope)
       const about = await this.readPublished(
         pass,
         scope,
@@ -3862,6 +3976,8 @@ export class TeamManager {
       }
 
       const table = await this.readPublished(pass, scope, 4, projectId, activationsIn)
+      const olderTable = scope.accepted.has(objectKey(4, uuidToBytes(projectId)))
+      if (!table || (table.value && !olderTable)) pass.currentTables++
       const tableRead = keepList(lists.activations, projectId, table)
       const withdrawals = await this.readPublished(pass, scope, 5, projectId, withdrawalsIn)
       const withdrawalsRead = keepList(
@@ -3869,7 +3985,11 @@ export class TeamManager {
         projectId,
         withKnown(withdrawals, scope, lists.withdrawals[projectId], projectId),
       )
-      addWithdrawn(pass, projectId)
+      scope.listsVerified =
+        tableRead &&
+        withdrawalsRead &&
+        (!table || !!table.value) &&
+        (!withdrawals || !!withdrawals.value)
       if (tableRead && withdrawalsRead) addActive(pass, projectId)
 
       pass.resources.push(...(await this.readResources(pass, scope, kept)))
@@ -3886,7 +4006,6 @@ export class TeamManager {
       }
     } else {
       pass.resources.push(...kept)
-      addWithdrawn(pass, projectId)
     }
     await this.pauseRolledBack(pass, project.state, projectId)
     if (lockOf(localState, projectId).reasonCode === 'content_rolled_back') {
@@ -4209,87 +4328,6 @@ export class TeamManager {
     }
   }
 
-  private resolveStatesForObjectHeader(
-    header: Uint8Array,
-    teamStatesBySeq: Map<number, State>,
-    projStatesBySeq?: Map<number, State>,
-    isRewrap = false,
-  ): { scopeState: State; teamState?: State; teamHead: Head; projectHead?: Head } | null {
-    try {
-      const required = isRewrap
-        ? [0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12]
-        : [0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12, 13]
-      const m = cborMap(decode(header), required, [3, 10])
-      const th = parseHead(m.get(9))
-      const teamSnap = teamStatesBySeq.get(th[0])
-      if (!teamSnap) return null
-      if (projStatesBySeq) {
-        if (!m.has(10)) return null
-        const ph = parseHead(m.get(10))
-        const projSnap = projStatesBySeq.get(ph[0])
-        if (!projSnap) return null
-        return { scopeState: projSnap, teamState: teamSnap, teamHead: th, projectHead: ph }
-      }
-      return { scopeState: teamSnap, teamHead: th }
-    } catch {
-      return null
-    }
-  }
-
-  private unwrapObjectDek(
-    teamStatesBySeq: Map<number, State>,
-    projStatesBySeq: Map<number, State> | undefined,
-    verified: ReturnType<typeof verifyObject>,
-    record: WireObjectRecord,
-    keysByEpoch: Record<string, string>,
-  ): Uint8Array | null {
-    const directKeyB64 = keysByEpoch[String(verified.ctx.epoch)]
-    if (directKeyB64) {
-      const epochKey = fromBase64(directKeyB64)
-      try {
-        return unwrapDEK(epochKey, verified.wrapNonce, verified.wrapped, wrapAAD(verified.ctx))
-      } finally {
-        epochKey.fill(0)
-      }
-    }
-    // Try verified rewrap records whose epoch is held by this device.
-    for (const w of record.wraps ?? []) {
-      try {
-        const wBody = fromBase64(w.record)
-        const wSig = fromBase64(w.signature)
-        const wStates = this.resolveStatesForObjectHeader(
-          wBody,
-          teamStatesBySeq,
-          projStatesBySeq,
-          true,
-        )
-        if (!wStates) continue
-        const wVerified = verifyRewrap(
-          wStates.scopeState,
-          wStates.teamState,
-          { body: wBody, signature: wSig },
-          verified.ctx,
-        )
-        const wKeyB64 = keysByEpoch[String(wVerified.ctx.epoch)]
-        if (!wKeyB64) continue
-        const wKey = fromBase64(wKeyB64)
-        try {
-          return unwrapDEK(
-            wKey,
-            wVerified.wrapNonce,
-            wVerified.wrapped,
-            wrapAAD({ ...verified.ctx, epoch: wVerified.ctx.epoch }),
-          )
-        } finally {
-          wKey.fill(0)
-        }
-      } catch {
-        // Ignore unusable rewrap candidate and continue.
-      }
-    }
-    return null
-  }
-
   private verifyAndDecryptObject(
     teamStatesBySeq: Map<number, State>,
     projStatesBySeq: Map<number, State> | undefined,
@@ -4311,7 +4349,7 @@ export class TeamManager {
       const header = fromBase64(record.header)
       const ciphertext = fromBase64(record.ciphertext)
       const signature = fromBase64(record.signature)
-      const resolved = this.resolveStatesForObjectHeader(header, teamStatesBySeq, projStatesBySeq)
+      const resolved = resolveStatesForObjectHeader(header, teamStatesBySeq, projStatesBySeq)
       if (!resolved) return { ok: false, reason: 'invalid' }
       const verified = verifyObject(
         resolved.scopeState,
@@ -4331,13 +4369,7 @@ export class TeamManager {
           return { ok: false, reason: 'invalid' }
         }
       }
-      const dek = this.unwrapObjectDek(
-        teamStatesBySeq,
-        projStatesBySeq,
-        verified,
-        record,
-        keysByEpoch,
-      )
+      const dek = unwrapObjectDek(teamStatesBySeq, projStatesBySeq, verified, record, keysByEpoch)
       if (!dek) return { ok: false, reason: 'no_key', versionPoint }
       try {
         const plain = decryptObject(dek, verified.nonce, header, ciphertext, verified.ctx.type)
@@ -4351,21 +4383,23 @@ export class TeamManager {
   }
 
   private tryDecryptResourceVersion(
-    teamStatesBySeq: Map<number, State>,
-    projStatesBySeq: Map<number, State> | undefined,
+    pass: SyncPass,
+    content: ContentScope,
     resourceId: string,
     item: WireObjectRecord,
     keysByEpoch: Record<string, string>,
-    localState: StoredTeamState,
     scope: 'team' | 'project',
     projectId: string | null,
     enforceWatermark: boolean,
   ): DecryptedResourceVersion | { seen: number; found: number } | null {
+    const { localState, team } = pass
+    const teamStatesBySeq = team.statesBySeq
+    const projStatesBySeq = content.projectStates
     try {
       const header = fromBase64(item.header)
       const ciphertext = fromBase64(item.ciphertext)
       const signature = fromBase64(item.signature)
-      const resolved = this.resolveStatesForObjectHeader(header, teamStatesBySeq, projStatesBySeq)
+      const resolved = resolveStatesForObjectHeader(header, teamStatesBySeq, projStatesBySeq)
       if (!resolved) return null
       const verified = verifyObject(
         resolved.scopeState,
@@ -4383,13 +4417,7 @@ export class TeamManager {
         })
         if (seen !== null) return { seen, found }
       }
-      const dek = this.unwrapObjectDek(
-        teamStatesBySeq,
-        projStatesBySeq,
-        verified,
-        item,
-        keysByEpoch,
-      )
+      const dek = unwrapObjectDek(teamStatesBySeq, projStatesBySeq, verified, item, keysByEpoch)
       if (!dek) return null
       let plain: Uint8Array
       try {
@@ -4398,6 +4426,9 @@ export class TeamManager {
         dek.fill(0)
       }
       const decoded = decodeResourceVersion(plain)
+      const digestHex = bytesToHex(objectDigest(header, ciphertext))
+      content.wraps.add(verified, item, digestHex)
+      pass.resourceHeads[digestHex] = (resolved.projectHead ?? resolved.teamHead)[0]
       return {
         resourceId,
         scope,
@@ -4407,7 +4438,7 @@ export class TeamManager {
         body: decoded.body,
         summary: decoded.summary ?? null,
         version: verified.ctx.version,
-        digestHex: bytesToHex(objectDigest(header, ciphertext)),
+        digestHex,
         authorDeviceId: bytesToUuid(verified.signer),
         createdAt: item.createdAt ?? new Date().toISOString(),
         active: false,
@@ -4426,7 +4457,10 @@ export class TeamManager {
     maxSeconds = 1,
   ): Promise<R> {
     const res = await send()
-    const seconds = !res.ok && res.errorCode === 'rate_limited' ? Number(res.body?.retryAfter) : NaN
+    const seconds =
+      !res.ok && res.status === 429 && res.fromServer && res.errorCode === 'rate_limited'
+        ? Number(res.body?.retryAfter)
+        : NaN
     if (!(seconds >= 1 && seconds <= maxSeconds)) return res
     await (this.options.wait ?? sleep)(seconds * 1_000)
     return send()
@@ -5342,7 +5376,6 @@ export class TeamManager {
     }
 
     const signing = toSigningDevice(secrets.device)
-    let projectGrantId: string | null = null
     try {
       if (!isNewMember) {
         // Own additional device (method 1 or 2): no rotation, lazy backfill TK and all project PKs.
@@ -5516,7 +5549,6 @@ export class TeamManager {
 
         secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
         if (projectGrant) {
-          projectGrantId = projectGrant.projectId
           secrets.projectKeys[projectGrant.projectId] = {
             ...(secrets.projectKeys[projectGrant.projectId] ?? {}),
             [String(projectGrant.epoch)]: toBase64(projectGrant.epochKey),
@@ -5540,9 +5572,6 @@ export class TeamManager {
         secrets,
       )
       await this.syncTeam(ctx.instanceId, params.teamId)
-      // Rewrap published records under the new epochs so the new member can decrypt them without historical keys.
-      if (isNewMember) await this.rewrapPublished(ctx, http, params.teamId)
-      if (projectGrantId) await this.rewrapPublished(ctx, http, params.teamId, projectGrantId)
       return { ok: true, data: undefined }
     } catch (err) {
       return mapProtocolError(err)
@@ -6193,6 +6222,17 @@ export class TeamManager {
         (fromSeq) => http.getProjectChain(params.teamId, params.projectId, fromSeq),
       )
       if (!pulled.ok) return mapHttpError(pulled)
+      if (pulled.conflict) {
+        await this.raiseScopeAlarm(
+          ctx,
+          params.teamId,
+          localState,
+          'chain_conflict',
+          'Project history differs.',
+          params.projectId,
+        )
+        return { ok: false, code: 'chain_conflict' }
+      }
       const projReplay = await this.withReceiptKeys(ctx, () =>
         this.checkProjectChain(ctx, params.teamId, params.projectId, pulled.chain, teamReplay),
       )
@@ -6511,13 +6551,17 @@ export class TeamManager {
     const compare = async <T>(
       projectId: string | null,
       readPage: (fromSeq: number) => Promise<TeamHttpResult<WireChainResponse>>,
-      accept: (chain: StoredChainCommit[]) => Promise<T | null>,
+      accept: (chain: PulledChain) => Promise<T | null>,
       send: ReplaySender,
     ): Promise<{ replay: T | null; stopped: TeamFailure | null }> => {
       const own = () =>
         projectId ? (localState.projectChains[projectId] ?? []) : localState.teamChain
       const pulled = await patient(() => this.pullChain(own(), readPage))
-      const replay = pulled.ok ? await accept(pulled.chain) : null
+      const replay = pulled.ok ? await accept(pulled) : null
+      if (pulled.ok && !replay) {
+        report.left.push({ projectId, reason: 'conflict' })
+        return { replay, stopped: null }
+      }
       const replayed: Replayed = pulled.ok
         ? await this.replayChain(own(), pulled.head.seq, (commits) => patient(() => send(commits)))
         : { applied: 0, failed: pulled }
@@ -6723,117 +6767,10 @@ export class TeamManager {
         )
       }
       await this.syncTeam(ctx.instanceId, params.teamId)
-      if (!projState.members.has(bytesToHex(uuidToBytes(params.accountId)))) {
-        await this.rewrapPublished(ctx, http, params.teamId, params.projectId)
-      }
       return { ok: true, data: undefined }
     } catch (err) {
       return mapProtocolError(err)
     } finally {
-      signing.seed.fill(0)
-      signing.secret.fill(0)
-    }
-  }
-
-  /** Rewrap published records at the current epoch so new members can read them without historical keys. */
-  private async rewrapPublished(
-    ctx: TeamTransportContext,
-    http: TeamHttpClient,
-    teamId: string,
-    projectId?: string,
-  ): Promise<void> {
-    const { secrets, localState } = await this.readLocal(ctx, teamId)
-    if (!secrets?.device || isLocked(localState, projectId)) return
-    const team = this.replayTeamChain(ctx, teamId, localState.teamChain)
-    const projectChain = projectId ? localState.projectChains[projectId] : undefined
-    if (projectId && !projectChain?.length) return
-    const project =
-      projectId && projectChain
-        ? this.replayProjectChain(ctx, teamId, projectId, projectChain, team)
-        : undefined
-    const { state } = project ?? team
-    const keys = projectId ? (secrets.projectKeys[projectId] ?? {}) : secrets.teamKeys
-    const currentKeyB64 = keys[String(state.epoch)]
-    if (!currentKeyB64) return
-    const currentKey = fromBase64(currentKeyB64)
-    const signing = toSigningDevice(secrets.device)
-    const wraps: Array<{ record: string; signature: string }> = []
-    try {
-      const records = recordsOf(
-        project ?? team,
-        localState,
-        project && { team, effective: project.effective },
-      )
-      for (const { type, id } of state.publications.values()) {
-        if (type !== 1 && type !== 2 && type !== 4 && type !== 5) continue
-        const objId = bytesToUuid(id)
-        const published = publishedAt(records, type, objId)
-        const latest = published?.latest
-        if (!latest) continue
-        const pub = (project ?? team).publicationsByVersion.get(published.key)?.get(latest)
-        const objRes = await this.fetchControlObjectVersion(
-          http,
-          teamId,
-          projectId,
-          type,
-          objId,
-          latest,
-          latest,
-        )
-        if (!pub || !objRes.ok) continue
-        const header = fromBase64(objRes.data.header)
-        const ciphertext = fromBase64(objRes.data.ciphertext)
-        const signature = fromBase64(objRes.data.signature)
-        const resolved = this.resolveStatesForObjectHeader(
-          header,
-          team.statesBySeq,
-          project?.statesBySeq,
-        )
-        if (!resolved) continue
-        const verified = verifyObject(
-          resolved.scopeState,
-          resolved.teamState,
-          { body: header, signature },
-          ciphertext,
-          pub,
-        )
-        if (verified.ctx.epoch >= state.epoch) continue
-        const dek = this.unwrapObjectDek(
-          team.statesBySeq,
-          project?.statesBySeq,
-          verified,
-          objRes.data,
-          keys,
-        )
-        if (!dek) continue
-        try {
-          const wrapped = rewrap(
-            verified.ctx,
-            state,
-            project ? team.state : undefined,
-            uuidToBytes(secrets.device.deviceId),
-            signing.seed,
-            currentKey,
-            dek,
-          )
-          wraps.push({
-            record: toBase64(wrapped.body),
-            signature: toBase64(wrapped.signature),
-          })
-        } finally {
-          dek.fill(0)
-        }
-      }
-      for (let i = 0; i < wraps.length; i += 100) {
-        const batch = { wraps: wraps.slice(i, i + 100) }
-        await (projectId
-          ? http.postProjectObjectWraps(teamId, projectId, batch)
-          : http.postTeamObjectWraps(teamId, batch))
-      }
-    } catch {
-      // Best-effort rewrap; failure never rolls back an already-committed member grant.
-    } finally {
-      currentKey.fill(0)
       signing.seed.fill(0)
       signing.secret.fill(0)
     }
@@ -7689,11 +7626,11 @@ export class TeamManager {
         const projectRead = await this.pullChain(localState.projectChains[projectId] ?? [], (seq) =>
           http.getProjectChain(teamId, projectId, seq),
         )
-        const team = await this.acceptTeamChain(ctx, teamId, localState, teamRead.chain)
+        const team = await this.acceptTeamChain(ctx, teamId, localState, teamRead)
         if (!team) return { failed: null }
         if (!projectRead.ok) return { failed: projectRead }
         const pass = { ctx, teamId, localState, team, behind: false }
-        const project = await this.acceptProjectChain(pass, projectId, projectRead.chain)
+        const project = await this.acceptProjectChain(pass, projectId, projectRead)
         if (!project) {
           if (pass.behind) continue
           return { failed: null }
@@ -7742,9 +7679,10 @@ export class TeamManager {
     for (const draft of this.recoveryDrafts.values()) {
       draft.seed.fill(0)
     }
+    this.restoreRetryAt.clear()
     this.recoveryDrafts.clear()
     this.passed.clear()
   }
 }
 
-export { isTeamManager }
+export { isTeamManager, resourceKey }

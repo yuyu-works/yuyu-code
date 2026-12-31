@@ -5,7 +5,6 @@
 // leaves the tools turned off, and those of an untrusted server that changed since the user
 // accepted them, out of lists and refuses calls to them, and records each call's metadata. Keys and tokens stay here: agents only ever hold the caller's token.
 
-import { append } from '@shared/append'
 import { createHash, randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import type http from 'node:http'
@@ -62,6 +61,7 @@ import {
 } from './jsonrpc'
 import { SessionLine, SLOW_CALL_MS } from './session-line'
 import { absenceOf, type BridgeAsker } from './absent'
+import { collectPaginatedItems } from './pagination'
 import { toolGuard, type ToolChanges } from './tool-changes'
 import { LineTransport, StatelessTransport } from './transports'
 
@@ -155,6 +155,12 @@ export interface RouterDeps {
   tools?: ToolChanges
   /** A tool call through the router ended. */
   called?(call: RouterCall): void
+  /** An instance failed to start and the server is now in the error state. */
+  startFailed?(info: { serverId: string; sessionId: string | null }): void
+  /** An instance finished starting and opening cleanly. */
+  started?(info: { serverId: string; startMs: number }): void
+  /** An instance received the first page of `tools/list`. */
+  listed?(info: { serverId: string; tools: number }): void
   appVersion: string
   home: string
   log: LogFn
@@ -271,6 +277,8 @@ interface ClientEntry {
   serverId: string
   spec: string
   sharing: Sharing
+  /** Upstream tool names per request cursor before `filterTools`, for pagination progress checks. */
+  rawToolsByCursor: Map<string, string[]>
 }
 
 /** The one session a caller stands for, or null for a folder's token several sessions share. */
@@ -300,7 +308,10 @@ export class McpRouter {
   >()
   private readonly logs: InstanceLog[] = []
   /** Why a server last failed to start or ended, until it starts again. */
-  private readonly failures = new Map<string, { reason: string; at: number }>()
+  private readonly failures = new Map<
+    string,
+    { reason: string; at: number; missingCommand?: string }
+  >()
   /** The tools turned off of each server, as links last heard of them. */
   private readonly toolsOffSeen = new Map<string, string>()
   /** The link currently receiving a `tools/list` response, skipped by synchronous `heldChanged`. */
@@ -597,6 +608,7 @@ export class McpRouter {
     caller: RouterCaller,
     down: Transport,
     closed?: () => void,
+    listedRawTools?: LinkPolicy['listedRawTools'],
   ): Link {
     const instance = this.instanceFor(server, caller)
     const linked: Linked = {
@@ -612,14 +624,18 @@ export class McpRouter {
         this.links.delete(linked)
         closed?.()
       },
-      this.policy(server.id, caller),
+      this.policy(server.id, caller, listedRawTools),
     )
     this.links.add(linked)
     return linked.link
   }
 
   /** What a caller may use of a server, read from the library and the session as they are now. */
-  private policy(serverId: string, caller: RouterCaller): LinkPolicy {
+  private policy(
+    serverId: string,
+    caller: RouterCaller,
+    listedRawTools?: LinkPolicy['listedRawTools'],
+  ): LinkPolicy {
     return {
       toolOff: (name) =>
         this.deps
@@ -642,6 +658,7 @@ export class McpRouter {
           outcome,
           ...(caller.terminal ? { terminal: { ...caller.terminal, folder: caller.folder } } : {}),
         }),
+      ...(listedRawTools ? { listedRawTools } : {}),
     }
   }
 
@@ -716,13 +733,49 @@ export class McpRouter {
         } finally {
           this.listingLink = previous
         }
+        if (first && !this.closing) {
+          const current = this.deps.servers().find((item) => item.id === server.id)
+          if (
+            current?.on &&
+            specDigest(current.spec) === instance.options.spec &&
+            !(current.spec.type === 'stdio' && runOf(current).mode === 'agent')
+          ) {
+            this.deps.listed?.({ serverId: server.id, tools: tools.length })
+          }
+        }
       },
       client: { name: 'kettu', version: this.deps.appVersion },
       log: (level, message) => this.deps.log(level, log.mask?.(message) ?? message),
-      mask: (text) => log.mask?.(text) ?? text,
-      status: (error) => {
+      mask: (text) => (log.mask ?? this.deps.mask?.(server.id))?.(text) ?? text,
+      status: (error, details) => {
         if (error === null) this.failures.delete(server.id)
-        else this.failures.set(server.id, { reason: error, at: Date.now() })
+        else {
+          this.failures.set(server.id, {
+            reason: error,
+            at: Date.now(),
+            ...(details?.missingCommand !== undefined
+              ? { missingCommand: details.missingCommand }
+              : {}),
+          })
+        }
+      },
+      started: (startMs) => {
+        if (this.closing) return
+        const current = this.deps.servers().find((item) => item.id === server.id)
+        if (!current?.on || specDigest(current.spec) !== instance.options.spec) return
+        if (current.spec.type === 'stdio' && runOf(current).mode === 'agent') return
+        this.deps.started?.({ serverId: server.id, startMs })
+      },
+      startFailed: (link) => {
+        if (this.closing) return
+        const current = this.deps.servers().find((item) => item.id === server.id)
+        if (!current?.on || specDigest(current.spec) !== instance.options.spec) return
+        if (current.spec.type === 'stdio' && runOf(current).mode === 'agent') return
+        if (this.state(current).state !== 'error') return
+        const linked = link ? [...this.links].find((item) => item.link === link) : undefined
+        const sessionId =
+          sharing === 'all' ? null : linked ? sessionOf(linked.caller) : log.sessionId
+        this.deps.startFailed?.({ serverId: server.id, sessionId })
       },
       ended: (ended) => {
         if (this.instances.get(key) === ended) this.instances.delete(key)
@@ -884,15 +937,21 @@ export class McpRouter {
    */
   client(server: MarketServer, caller: RouterCaller): Promise<Client> {
     if (this.closing) return Promise.reject(new Error('The router is closed'))
+    return this.ensureClient(server, caller).promise
+  }
+
+  private ensureClient(server: MarketServer, caller: RouterCaller): ClientEntry {
     const key = `${caller.key}|${server.id}`
     const held = this.clients.get(key)
-    if (held) return held.promise
+    if (held) return held
+    const rawToolsByCursor = new Map<string, string[]>()
     const entry: ClientEntry = {
       promise: null as never,
       callerKey: caller.key,
       serverId: server.id,
       spec: specDigest(server.spec),
       sharing: sharingOf(server),
+      rawToolsByCursor,
     }
     const made = (async () => {
       const sdk = await this.loadSdk()
@@ -900,9 +959,18 @@ export class McpRouter {
         throw new Error('The server stopped')
       }
       const [mine, theirs] = sdk.InMemoryTransport.createLinkedPair()
-      const link = this.link(server, caller, theirs, () => {
-        if (this.clients.get(key) === entry) this.clients.delete(key)
-      })
+      const link = this.link(
+        server,
+        caller,
+        theirs,
+        () => {
+          if (this.clients.get(key) === entry) this.clients.delete(key)
+        },
+        (cursor, names) => {
+          if (rawToolsByCursor.size >= 256) rawToolsByCursor.clear()
+          rawToolsByCursor.set(cursor ?? '', names)
+        },
+      )
       const client = new sdk.Client({ name: 'kettu', version: this.deps.appVersion })
       try {
         await theirs.start()
@@ -925,20 +993,28 @@ export class McpRouter {
       if (this.clients.get(key) === entry) this.clients.delete(key)
     })
     this.clients.set(key, entry)
-    return made
+    return entry
   }
 
   /** A server's tools for the gateway, read as an agent would, so kept answers serve it too. */
   async tools(server: MarketServer, caller: RouterCaller): Promise<Tool[]> {
-    const client = await this.client(server, caller)
-    const tools: Tool[] = []
-    let cursor: string | undefined
-    do {
-      const page = await client.listTools(cursor === undefined ? undefined : { cursor })
-      append(tools, page.tools)
-      cursor = page.nextCursor
-    } while (cursor !== undefined && tools.length < 2000)
-    return tools
+    if (this.closing) throw new Error('The router is closed')
+    const entry = this.ensureClient(server, caller)
+    const client = await entry.promise
+    return collectPaginatedItems<Tool>({
+      serverName: server.name,
+      log: this.deps.log,
+      keyOf: (tool) => tool.name,
+      fetchPage: async (cursor) => {
+        const page = await client.listTools(cursor === undefined ? undefined : { cursor })
+        const progressKeys = entry.rawToolsByCursor.get(cursor ?? '')
+        return {
+          items: page.tools,
+          nextCursor: page.nextCursor,
+          ...(progressKeys !== undefined ? { progressKeys } : {}),
+        }
+      },
+    })
   }
 
   /** A call of the gateway's to one of a server's tools, on behalf of `caller`. */
@@ -1135,7 +1211,14 @@ export class McpRouter {
     if (running > 0) return { state: 'running', instances: running }
     if (mine.some((instance) => instance.isStarting)) return { state: 'starting' }
     const failed = this.failures.get(server.id)
-    if (failed) return { state: 'error', reason: failed.reason, at: failed.at }
+    if (failed) {
+      return {
+        state: 'error',
+        reason: failed.reason,
+        at: failed.at,
+        ...(failed.missingCommand !== undefined ? { missingCommand: failed.missingCommand } : {}),
+      }
+    }
     return { state: 'idle' }
   }
 

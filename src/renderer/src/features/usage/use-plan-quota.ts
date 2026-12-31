@@ -9,6 +9,7 @@ import {
   type HostExternalQuotaCard,
   type HostExternalQuotaSource,
   type NativeDedupCardInput,
+  type ReconciledExternalCard,
   type ReconciledExternalSourceGroup,
 } from '@shared/external-quotas'
 import {
@@ -18,7 +19,7 @@ import {
   type PlanLimitReadWay,
   type RequestedPlanLimitReads,
 } from '@shared/plan-accounts'
-import { isResourcePackLimit } from '@shared/plan-limits'
+import { isResourcePackLimit, summarizeAgentPlanLimits } from '@shared/plan-limits'
 import {
   analyzeQuotaWindow,
   groupQuotaWindows,
@@ -30,13 +31,35 @@ import {
   type QuotaWindowAnalysis,
   type QuotaWindowGroup,
 } from '@shared/plan-quota'
-import type { AgentId } from '@shared/thread'
+import {
+  PlanReadRequests,
+  finishPlanRead,
+  livePlanWindows,
+  planReadWarning,
+  samePlanOwner,
+  type PlanAttention,
+  type PlanReads,
+  type PlanTarget,
+} from '@shared/plan-subscriptions'
+import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
+import type { AgentId, HarnessId } from '@shared/thread'
 import { limitShortScope } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { accountCardKey, accountKey, ownKey } from '@renderer/lib/plan-readings'
+import {
+  accountCardKey,
+  accountKey,
+  limitWays,
+  newestReadings,
+  ownKey,
+  readAtOf,
+} from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
-import { usePlanReadings } from '@renderer/stores/agents'
-import { refreshHostProviderBalances } from '@renderer/stores/agent-providers'
+import { agentsOn, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import {
+  isAgentOfficialDisabled,
+  refreshHostProviderBalances,
+  useAgentProvidersStore,
+} from '@renderer/stores/agent-providers'
 import {
   externalQuotaHostKey,
   externalSourcePrefKey,
@@ -50,24 +73,70 @@ import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { usePlanCardOrder, usePlanOrderStore } from '@renderer/stores/plan-order'
 import {
   planLimitWays,
+  reachable,
   readLimitsThrough,
   useUsageHost,
   useUsageHostAgents,
   useUsageHostAway,
   type UsageViewMode,
 } from '@renderer/stores/usage'
-import {
-  cardRings,
-  externalUsageCard,
-  usageCards,
-  type CardRing,
-  type LimitRead,
-  type UsageCard,
-} from './plan-cards'
+import { cardRings, usageCards, type CardRing, type CardState, type UsageCard } from './plan-cards'
 
 const EMPTY_LIMIT_WAYS: ReadonlyMap<string, readonly PlanLimitReadWay[]> = new Map()
-const EMPTY_READS: Partial<Record<string, LimitRead>> = {}
-const EMPTY_READ_ERRORS: Partial<Record<string, string>> = {}
+const EMPTY_READS: PlanReads = {}
+
+function agentForRead({ hostId, agentId }: PlanLimitReadWay) {
+  return agentsOn(useAgentsStore.getState(), hostId).byId[agentId]
+}
+
+function unchangedFailure(before: AgentStatus | undefined, way: PlanLimitReadWay): boolean {
+  if (!before?.limitsError) return false
+  const current = agentForRead(way)
+  return (
+    current?.limitsError === before.limitsError &&
+    samePlanOwner(before, current) &&
+    readAtOf(current.limits) === readAtOf(before.limits)
+  )
+}
+
+/** Converts one reconciled external quota card into the unified `UsageCard` presentation model. */
+function externalUsageCard(entry: ReconciledExternalCard, now: number): UsageCard {
+  const { hostId, card, provenance } = entry
+  const rings = cardRings(card.limits, now)
+  const unmeasured = card.limits.filter((l) => l.usedPercent === null && l.amount !== undefined)
+  const hasData = rings.length > 0 || unmeasured.length > 0 || card.balances.length > 0
+  const state: CardState = card.state === 'error' ? 'failed' : hasData ? 'ready' : 'notYet'
+  const mergedExternalCount = Math.max(0, provenance.length - 1)
+  return {
+    key: `${hostId ?? ''}\0${card.key}`,
+    agentId: (card.brand ?? 'custom') as AgentId,
+    harnessId: (card.brand ?? 'custom') as HarnessId,
+    hostId,
+    name: card.title,
+    email: null,
+    plan: card.tier,
+    tier: card.tier,
+    rings,
+    ...(unmeasured.length > 0 ? { unmeasured } : {}),
+    balances: card.balances,
+    state,
+    readAt: card.observedAt,
+    places: [],
+    resets: null,
+    showHostLabel: false,
+    externalBrand: card.brand,
+    externalSource: {
+      sourceKey: card.sourceKey,
+      kind: card.sourceKind,
+      title: card.sourceTitle,
+      pooledCount: card.pooled?.count ?? null,
+      activeRoute: card.route?.active === true,
+      error: card.error,
+    },
+    ...(state === 'failed' && card.error ? { limitsError: card.error } : {}),
+    ...(provenance.length > 1 ? { provenance, mergedExternalCount } : {}),
+  }
+}
 
 function cardUsesResourcePackCoverage(card: UsageCard): boolean {
   return card.rings.some(
@@ -84,10 +153,10 @@ function cardUsesCreditsCoverage(card: UsageCard): boolean {
   return (card.balances ?? []).some((b) => b.currency === 'credits' && b.amount > 0)
 }
 
-function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
+export function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
   const coveredByResourcePack = cardUsesResourcePackCoverage(card)
   const coveredByCredits = cardUsesCreditsCoverage(card)
-  const windows: QuotaWindowItem[] = card.rings.map((ring) => ({
+  const windows: QuotaWindowItem[] = livePlanWindows(card.rings, card.accountPlan).map((ring) => ({
     ring,
     analysis: analyzeQuotaWindow(
       {
@@ -103,6 +172,13 @@ function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
     percent: ring.percent,
     resetsAt: ring.limit.resetsAt,
   }))
+  const mainIds = new Set(
+    summarizeAgentPlanLimits(
+      windows.map((item) => item.ring.limit),
+      { harnessId: card.harnessId, now, keepExpired: true },
+    ).poolWindows.map((limit) => limit.window),
+  )
+  const main = windows.filter((item) => mainIds.has(item.ring.limit.window))
   const groups = groupQuotaWindows(
     windows,
     (item) => item.ring.limit,
@@ -110,11 +186,14 @@ function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
   )
   return {
     key: card.key,
+    attention: card.accountPlan?.attention,
+    expiresOn: card.accountPlan?.subscription?.date?.day,
     name: card.name,
     tier: card.tier,
     state: card.state,
     card,
     windows,
+    main,
     groups,
     showGroupHeadings: showQuotaGroupHeadings(groups),
   }
@@ -141,12 +220,15 @@ export interface QuotaWindowItem {
 }
 
 export interface QuotaCardModel {
+  attention?: PlanAttention
+  expiresOn?: string
   key: string
   name: string
   tier: string | null
   state: UsageCard['state']
   card: UsageCard
   windows: QuotaWindowItem[]
+  main: QuotaWindowItem[]
   groups: QuotaWindowGroup<QuotaWindowItem>[]
   showGroupHeadings: boolean
 }
@@ -165,10 +247,11 @@ export interface PlanQuotaState {
   named: boolean
   readAt: number
   reading: boolean
+  scope?: string
   sort: QuotaSortMode
   now: number
   refreshAll: () => void
-  retryCard: (cardKey: string) => void
+  retryCard: (cardKey: string, target?: PlanTarget) => void
   retryExternalSource: (hostId: string | null, sourceKey: string) => void
   toggleExternalInRing: (prefKey: string) => void
   toggleExternalCollapsed: (prefKey: string) => void
@@ -186,7 +269,11 @@ export function usePlanQuota(
   const hostKey = host.kind === 'all' ? '*' : (host.hostId ?? '')
   const now = useNow()
   const shownHosts = useUsageHostAgents()
-  const readings = usePlanReadings()
+  const allReadings = usePlanReadings()
+  const readings = useMemo(
+    () => (SUBSCRIPTION_ACCOUNTS ? newestReadings(shownHosts) : allReadings),
+    [allReadings, shownHosts],
+  )
   const away = useUsageHostAway() !== null
   const sort = usePlanOrderStore((s) => s.sort)
   const customOrder = usePlanCardOrder(shownHosts)
@@ -217,14 +304,12 @@ export function usePlanQuota(
   const [scopeState, setScopeState] = useState<{
     hostKey: string
     requested: RequestedPlanLimitReads
-    reads: Partial<Record<string, LimitRead>>
-    readErrors: Partial<Record<string, string>>
+    reads: PlanReads
     refreshing: boolean
   }>({
     hostKey,
     requested: EMPTY_REQUESTED_PLAN_LIMITS,
     reads: EMPTY_READS,
-    readErrors: EMPTY_READ_ERRORS,
     refreshing: false,
   })
 
@@ -234,7 +319,6 @@ export function usePlanQuota(
       hostKey,
       requested: EMPTY_REQUESTED_PLAN_LIMITS,
       reads: EMPTY_READS,
-      readErrors: EMPTY_READ_ERRORS,
       refreshing: false,
     })
   }
@@ -242,20 +326,23 @@ export function usePlanQuota(
   const requested =
     scopeState.hostKey === hostKey ? scopeState.requested : EMPTY_REQUESTED_PLAN_LIMITS
   const reads = scopeState.hostKey === hostKey ? scopeState.reads : EMPTY_READS
-  const readErrors = scopeState.hostKey === hostKey ? scopeState.readErrors : EMPTY_READ_ERRORS
 
   const onlineWays = useCallback(
     (options?: { force?: boolean }) => {
       const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
-      return planLimitWays((hostId) => hostId === null || online.has(hostId), options)
+      const connected = (id: string | null) => id === null || online.has(id)
+      return SUBSCRIPTION_ACCOUNTS
+        ? limitWays(shownHosts, connected, options)
+        : planLimitWays(connected, options)
     },
-    [onlineHosts],
+    [onlineHosts, shownHosts],
   )
 
   const nextReads = away
     ? EMPTY_LIMIT_WAYS
     : selectPlanLimitReads({
         away,
+        subscriptions: SUBSCRIPTION_ACCOUNTS,
         shownHosts,
         readings,
         used,
@@ -267,7 +354,7 @@ export function usePlanQuota(
     setScopeState((prev) => {
       if (prev.hostKey !== hostKey) return prev
       const nextReadStates = { ...prev.reads }
-      for (const key of nextReads.keys()) nextReadStates[key] = 'reading'
+      for (const key of nextReads.keys()) nextReadStates[key] = { state: 'reading' }
       return {
         ...prev,
         requested: mergeRequestedPlanLimits(prev.requested, nextReads),
@@ -280,6 +367,7 @@ export function usePlanQuota(
     hostKey,
     keys: new Set(),
   })
+  const requests = useRef(new PlanReadRequests())
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -288,44 +376,73 @@ export function usePlanQuota(
     }
   }, [])
 
+  const readCard = useCallback(
+    async (
+      key: string,
+      ways: readonly PlanLimitReadWay[],
+      mode: 'initial' | 'retry' | 'refresh' | 'background',
+      target?: PlanTarget,
+    ) => {
+      const track = mode !== 'background' || SUBSCRIPTION_ACCOUNTS
+      const accept = track ? requests.current.start(key) : undefined
+      let message: string | undefined
+      let through = target && ways[0]
+      let before: AgentStatus | undefined
+      try {
+        if (target && !reachable(target.hostId)) message = errorMessage({ code: 'host_offline' })
+        else
+          await readLimitsThrough(
+            ways,
+            mode === 'retry' || mode === 'refresh' ? { force: true } : undefined,
+            (way) => {
+              through = way
+              if (track && mode === 'background') before = agentForRead(way)
+            },
+          )
+      } catch (error) {
+        message = errorMessage(error)
+        console.warn(planReadWarning(message))
+      }
+      if (!accept?.() || !mountedRef.current) return
+      if (
+        target &&
+        !samePlanOwner(
+          target.agent,
+          agentsOn(useAgentsStore.getState(), target.hostId).byId[target.agent.id],
+        )
+      ) {
+        message = undefined
+        through = undefined
+      }
+      // A host in backoff resolves without reading. Keep the computer that supplied the limits.
+      const skipped = through && message === undefined && unchangedFailure(before, through)
+      setScopeState((prev) => {
+        if (prev.hostKey !== hostKey) return prev
+        if (skipped && prev.reads[key]?.state === 'succeeded') return prev
+        const next = finishPlanRead(
+          prev.reads,
+          key,
+          message,
+          SUBSCRIPTION_ACCOUNTS ? through : undefined,
+          !!target,
+        )
+        return next === prev.reads ? prev : { ...prev, reads: next }
+      })
+    },
+    [hostKey],
+  )
+
   useEffect(() => {
     if (dispatchedRef.current.hostKey !== hostKey) {
+      requests.current.clear()
       dispatchedRef.current = { hostKey, keys: new Set() }
     }
     for (const [key, ways] of requested.entries) {
       if (dispatchedRef.current.keys.has(key)) continue
       dispatchedRef.current.keys.add(key)
-      readLimitsThrough(ways).then(
-        () => {
-          if (!mountedRef.current) return
-          setScopeState((prev) => {
-            if (prev.hostKey !== hostKey || (!(key in prev.reads) && !(key in prev.readErrors))) {
-              return prev
-            }
-            const next = { ...prev.reads }
-            delete next[key]
-            const nextErrors = { ...prev.readErrors }
-            delete nextErrors[key]
-            return { ...prev, reads: next, readErrors: nextErrors }
-          })
-        },
-        (error: unknown) => {
-          const message = errorMessage(error)
-          console.warn(`Could not read the plan limits: ${message}`)
-          if (!mountedRef.current) return
-          setScopeState((prev) =>
-            prev.hostKey === hostKey
-              ? {
-                  ...prev,
-                  reads: { ...prev.reads, [key]: 'failed' },
-                  readErrors: { ...prev.readErrors, [key]: message },
-                }
-              : prev,
-          )
-        },
-      )
+      void readCard(key, ways, 'initial')
     }
-  }, [hostKey, requested.entries])
+  }, [hostKey, requested.entries, readCard])
 
   // Re-read visible accounts when switching to the quota view (throttled per-host by default).
   const prevViewRef = useRef<UsageViewMode>(activeView)
@@ -335,15 +452,20 @@ export function usePlanQuota(
     if (!switchedToQuota || away) return
     const waysByKey = onlineWays()
     const visibleKeys = new Set(
-      usageCards(shownHosts, readings, used, EMPTY_READS, Date.now()).cards.map((c) => c.key),
+      usageCards(
+        shownHosts,
+        readings,
+        used,
+        EMPTY_READS,
+        Date.now(),
+        SUBSCRIPTION_ACCOUNTS,
+      ).cards.map((c) => c.key),
     )
     for (const [key, ways] of waysByKey) {
       const matched =
         visibleKeys.has(key) || [...visibleKeys].some((cardKey) => cardKey.startsWith(`${key}:`))
       if (!matched || ways.length === 0) continue
-      void readLimitsThrough(ways).catch((error: unknown) =>
-        console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
-      )
+      void readCard(key, ways, 'background')
     }
     const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
     for (const id of shownHostIds) {
@@ -351,19 +473,30 @@ export function usePlanQuota(
         void refreshExternalQuotas(id)
       }
     }
-  }, [activeView, away, onlineHosts, onlineWays, readings, shownHostIds, shownHosts, used])
+  }, [
+    activeView,
+    away,
+    onlineHosts,
+    onlineWays,
+    readCard,
+    readings,
+    shownHostIds,
+    shownHosts,
+    used,
+  ])
 
   const {
     cards: rawCards,
     unreported,
     limitsOff,
   } = useMemo(
-    () => usageCards(shownHosts, readings, used, reads, now, readErrors),
-    [shownHosts, readings, used, reads, now, readErrors],
+    () => usageCards(shownHosts, readings, used, reads, now, SUBSCRIPTION_ACCOUNTS),
+    [shownHosts, readings, used, reads, now],
   )
 
   // Re-read expired windows immediately while staying on the page.
   const expiredRef = useRef<Map<string, string>>(new Map())
+  const expiryWays = SUBSCRIPTION_ACCOUNTS ? onlineWays : planLimitWays
   const expiredTokens = rawCards
     .map((card) => {
       const expired = card.rings
@@ -374,7 +507,10 @@ export function usePlanQuota(
             ring.limit.observedAt < ring.limit.resetsAt,
         )
         .map((ring) => `${ring.limit.window}@${ring.limit.resetsAt}`)
-      return expired.length > 0 ? `${card.key}=${expired.join(',')}` : null
+      if (!expired.length) return null
+      // Account keys can contain both line breaks and the token separator.
+      const key = SUBSCRIPTION_ACCOUNTS ? encodeURIComponent(card.key) : card.key
+      return `${key}=${expired.join(',')}`
     })
     .filter((entry): entry is string => entry !== null)
     .join('\n')
@@ -384,12 +520,13 @@ export function usePlanQuota(
       if (!expiredTokens) expiredRef.current.clear()
       return
     }
-    const waysByKey = planLimitWays()
+    const waysByKey = expiryWays()
     const currentKeys = new Set<string>()
     for (const line of expiredTokens.split('\n')) {
       const sep = line.indexOf('=')
       if (sep <= 0) continue
-      const cardKey = line.slice(0, sep)
+      const key = line.slice(0, sep)
+      const cardKey = SUBSCRIPTION_ACCOUNTS ? decodeURIComponent(key) : key
       const sig = line.slice(sep + 1)
       currentKeys.add(cardKey)
       if (expiredRef.current.get(cardKey) === sig) continue
@@ -398,63 +535,51 @@ export function usePlanQuota(
       )?.[1]
       if (!matchedWays || matchedWays.length === 0) continue
       expiredRef.current.set(cardKey, sig)
-      void readLimitsThrough(matchedWays).catch((error: unknown) =>
-        console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
-      )
+      void readCard(cardKey, matchedWays, 'background')
     }
     for (const key of expiredRef.current.keys()) {
       if (!currentKeys.has(key)) expiredRef.current.delete(key)
     }
-  }, [away, expiredTokens])
+  }, [away, expiredTokens, expiryWays, readCard])
 
   const retryCard = useCallback(
-    (cardKey: string) => {
+    (cardKey: string, target?: PlanTarget) => {
       if (away) return
-      const waysByKey = onlineWays()
-      const matched = [...waysByKey].find(
+      const retry = (ways: readonly PlanLimitReadWay[]) => {
+        setScopeState((prev) =>
+          prev.hostKey !== hostKey
+            ? prev
+            : {
+                ...prev,
+                reads: {
+                  ...prev.reads,
+                  [cardKey]: { state: 'reading', target: target && ways[0], recheck: !!target },
+                },
+              },
+        )
+        void readCard(cardKey, ways, 'retry', target)
+      }
+      if (SUBSCRIPTION_ACCOUNTS && target) {
+        const { hostId, agent } = target
+        const current = agentsOn(useAgentsStore.getState(), hostId).byId[agent.id]
+        if (
+          !current ||
+          !samePlanOwner(agent, current) ||
+          current.disabled ||
+          current.registered === false ||
+          isAgentOfficialDisabled(useAgentProvidersStore.getState().byHost, hostId, current)
+        )
+          return
+        // Do not fall back to another computer: only this agent can clear its stopped flag.
+        retry([{ hostId, agentId: agent.id }])
+        return
+      }
+      const matched = [...onlineWays()].find(
         ([wayKey]) => wayKey === cardKey || cardKey.startsWith(`${wayKey}:`),
       )
-      if (!matched || matched[1].length === 0) return
-      const [, ways] = matched
-      setScopeState((prev) => {
-        if (prev.hostKey !== hostKey) return prev
-        const nextErrors = { ...prev.readErrors }
-        delete nextErrors[cardKey]
-        return {
-          ...prev,
-          reads: { ...prev.reads, [cardKey]: 'reading' },
-          readErrors: nextErrors,
-        }
-      })
-      readLimitsThrough(ways, { force: true }).then(
-        () => {
-          if (!mountedRef.current) return
-          setScopeState((prev) => {
-            if (prev.hostKey !== hostKey) return prev
-            const next = { ...prev.reads }
-            delete next[cardKey]
-            const nextErrors = { ...prev.readErrors }
-            delete nextErrors[cardKey]
-            return { ...prev, reads: next, readErrors: nextErrors }
-          })
-        },
-        (error: unknown) => {
-          const message = errorMessage(error)
-          console.warn(`Could not read the plan limits: ${message}`)
-          if (!mountedRef.current) return
-          setScopeState((prev) =>
-            prev.hostKey === hostKey
-              ? {
-                  ...prev,
-                  reads: { ...prev.reads, [cardKey]: 'failed' },
-                  readErrors: { ...prev.readErrors, [cardKey]: message },
-                }
-              : prev,
-          )
-        },
-      )
+      if (matched?.[1].length) retry(matched[1])
     },
-    [away, hostKey, onlineWays],
+    [away, hostKey, onlineWays, readCard],
   )
 
   const retryExternalSource = useCallback(
@@ -493,40 +618,14 @@ export function usePlanQuota(
     if (entries.length === 0 && externalHostsToRefresh.length === 0) return
     setScopeState((prev) => (prev.hostKey === hostKey ? { ...prev, refreshing: true } : prev))
     const tasks: Promise<unknown>[] = [
-      ...entries.map(async ([wayKey, ways]) => {
-        try {
-          await readLimitsThrough(ways, { force: true })
-          if (!mountedRef.current) return
-          setScopeState((prev) => {
-            if (prev.hostKey !== hostKey) return prev
-            const next = { ...prev.reads }
-            delete next[wayKey]
-            const nextErrors = { ...prev.readErrors }
-            delete nextErrors[wayKey]
-            return { ...prev, reads: next, readErrors: nextErrors }
-          })
-        } catch (error) {
-          const message = errorMessage(error)
-          console.warn(`Could not read the plan limits: ${message}`)
-          if (!mountedRef.current) return
-          setScopeState((prev) =>
-            prev.hostKey === hostKey
-              ? {
-                  ...prev,
-                  reads: { ...prev.reads, [wayKey]: 'failed' },
-                  readErrors: { ...prev.readErrors, [wayKey]: message },
-                }
-              : prev,
-          )
-        }
-      }),
+      ...entries.map(([key, ways]) => readCard(key, ways, 'refresh')),
       ...externalHostsToRefresh.map((id) => refreshExternalQuotas(id, { force: true })),
     ]
     void Promise.allSettled(tasks).finally(() => {
       if (!mountedRef.current) return
       setScopeState((prev) => (prev.hostKey === hostKey ? { ...prev, refreshing: false } : prev))
     })
-  }, [away, hostKey, onlineHosts, onlineWays, rawCards, shownHostIds, shownHosts])
+  }, [away, hostKey, onlineHosts, onlineWays, rawCards, readCard, shownHostIds, shownHosts])
 
   const reconciled = useMemo(() => {
     const nativeInputs: NativeDedupCardInput[] = rawCards.map((card) => ({
@@ -570,7 +669,12 @@ export function usePlanQuota(
         ...(unmeasured.length > 0 ? { unmeasured } : { unmeasured: undefined }),
         balances: overlay.balances,
         readAt: overlay.readAt,
-        state: card.state === 'reading' ? card.state : hasData ? 'ready' : card.state,
+        state:
+          card.state === 'reading' || (SUBSCRIPTION_ACCOUNTS && card.state === 'failed')
+            ? card.state
+            : hasData
+              ? 'ready'
+              : card.state,
         provenance: overlay.provenance,
         mergedExternalCount: overlay.mergedExternalCount,
       }
@@ -638,7 +742,7 @@ export function usePlanQuota(
   const reading =
     scopeState.refreshing ||
     externalLoading ||
-    Object.values(reads).some((state) => state === 'reading')
+    Object.values(reads).some((read) => read?.state === 'reading')
 
   return {
     cards,
@@ -651,6 +755,7 @@ export function usePlanQuota(
     named: shownHosts.length > 1,
     readAt,
     reading,
+    scope: hostKey,
     sort,
     now,
     refreshAll,

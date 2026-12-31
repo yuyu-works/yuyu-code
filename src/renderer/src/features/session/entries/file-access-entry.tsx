@@ -46,7 +46,9 @@ import { hasMarkedHidden } from './approval-text'
 import { HiddenTextNotice } from './tool-parts'
 import { RequestFoldsContext, useCardRequestFolds, useRegisterRequestFold } from './request-folds'
 import '@renderer/styles/file-access.css'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { currentLocale } from '@renderer/lib/i18n'
+import { permissionGuide } from '@renderer/lib/mac-permissions'
+import { productName } from '@shared/yuyu/brand-text'
 
 const glideOptions = rowGlide('.fa-opt', '[data-picked="true"]')
 
@@ -146,7 +148,7 @@ function FdaListPicture({ waiting }: { waiting: boolean }) {
       </span>
       <span className="flex h-6 min-w-0 items-center gap-1.75 rounded-lg bg-card px-1.75 text-key whitespace-nowrap shadow-tile-on">
         <BrandIcon size={12} />
-        <span className="min-w-0 truncate">{PRODUCT_NAME}</span>
+        <span className="min-w-0 truncate">{productName(currentLocale())}</span>
         <MiniSwitch on />
       </span>
       <span className="flex h-6 min-w-0 items-center gap-1.75 rounded-lg bg-card px-1.75 text-key whitespace-nowrap opacity-50 shadow-sunk">
@@ -214,7 +216,7 @@ function DraggableYuyuTile() {
       </span>
       <BrandIcon size={22} />
       <span>
-        <b>{PRODUCT_NAME}</b> <small>{t('fileAccess.step1.dragIntoList')}</small>
+        <b>{productName(currentLocale())}</b> <small>{t('fileAccess.step1.dragIntoList')}</small>
       </span>
     </span>
   )
@@ -498,6 +500,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   const homeDir = inferHomeDir(entry.paths)
   const allowSingleFile = entry.access === 'read' && !entry.hasDirectory
   const where = hostId !== null ? (other?.name ?? null) : served
+  const guide = permissionGuide('full-disk-access', here)
   const hostLabel = where ? markHidden(where) : t('fileAccess.thisMac')
 
   // Settled tool card: collapsed into the `Request file access` tool row when present.
@@ -634,9 +637,13 @@ export const FileAccessEntry = memo(function FileAccessEntry({
               : t('fileAccess.fallback.titleRead', { agent: agentName, file: targetName })}
           </span>
           <span className="fa-hint__text">
-            {here
-              ? t('fileAccess.fallback.body', { agent: agentName })
-              : t('fileAccess.away', { host: hostLabel })}
+            {here ? (
+              t('fileAccess.fallback.body', { agent: agentName })
+            ) : (
+              <>
+                {t('fileAccess.away', { host: hostLabel })} {guide.description}
+              </>
+            )}
           </span>
           {here && (
             <span className="fa-hint__actions">
@@ -754,7 +761,9 @@ export const FileAccessEntry = memo(function FileAccessEntry({
         {!here && (
           <div className="fa-away">
             <Icon icon={ComputerIcon} size={15} />
-            <span>{t('fileAccess.away', { host: hostLabel })}</span>
+            <span>
+              {t('fileAccess.away', { host: hostLabel })} {guide.description}
+            </span>
           </div>
         )}
         <div ref={glideOptions} className="fa-opts" role="radiogroup">
@@ -815,11 +824,8 @@ export const FileAccessEntry = memo(function FileAccessEntry({
         <div className="ks-setup__steps fa-steps">
           <span className="ks-plan__label">{t('computerSetup.step', { n: 1, count: 2 })}</span>
           <h4 className="fa-step-title">{t('fileAccess.step1.title')}</h4>
-          <p className="fa-step-text">
-            <Trans t={t} i18nKey="fileAccess.step1.body" components={{ b: <b /> }} />
-          </p>
-          {openedSettings && <p className="fa-step-note">{t('fileAccess.step1.pickLaterNote')}</p>}
-          <DraggableYuyuTile />
+          <p className="fa-step-text">{guide.description}</p>
+          {guide.kind === 'drag' && <DraggableYuyuTile />}
           <span className="ks-setup__dots" aria-hidden>
             <span data-state="current" />
             <span />
@@ -849,6 +855,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
     <div
       ref={card}
       data-entry-id={entryId}
+      data-entry-session={sessionId}
       data-elsewhere={here ? undefined : ''}
       className={cn('min-w-0', animation)}
     >

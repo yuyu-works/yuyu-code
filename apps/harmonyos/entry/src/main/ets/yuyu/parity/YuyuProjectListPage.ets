@@ -1,24 +1,33 @@
-import type { BotView, TaskStepSummary } from '@yuyu/kit';
+import type { BotView } from '@yuyu/kit';
 import { sessionReasonText } from '../../components/RequestCopy';
 import { SwarmMemberMark } from '../../components/SwarmMarks';
+import { WorkflowMovedNotice, WorkflowRecordList, WorkflowRecordRow } from '../../components/WorkflowRecord';
+import { backSteps } from '../../state/BackSteps';
+import { formatCount } from '../../state/CountWords';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { relativeTimeText } from '../../theme/BotV2Strings';
 import { homeNewSessionStrings } from '../../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../../theme/Palette';
 import { formatMonthHeading, projectStrings } from '../../theme/ProjectStrings';
+import { sessionStrings } from '../../theme/SessionStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
-import { YuyuHomeCard, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
+import { movedNotice, recordLabel, recordLine, RECORD_SINCE_KEY } from '../YuyuWorkflowRecord';
+import type { RecordedWorkflow } from '../YuyuWorkflowRecord';
+import { returnCopy } from '../YuyuWorkflowReturnText';
+import { sourceRowLine } from '../YuyuWorkflowWords';
+import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import { homeNested, homeProgress } from './YuyuHomeModel';
 import type { HomeNested } from './YuyuHomeModel';
-import { homeChildren, homeRound, homeRunning, homeStep, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
-import type { HomeCardData, HomeFace, HomeRingStep } from './YuyuHomeCards';
+import { homeChildren, homeRound, homeRunning, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
+import type { HomeCardData, HomeFace } from './YuyuHomeCards';
 import { batchSummary, listSearch, sessionListWords } from './YuyuHomeListText';
 import { listArchiveCount, listCan, listRowAnchor, projectListView, projectPanels, sessionActions } from './YuyuProjectListModel';
 import type {
   ListAction, ListGroup, ListRow, ListView, ProjectListInput, ProjectPanel,
 } from './YuyuProjectListModel';
+import { YuyuWaitCount } from './YuyuWaitCount';
 
 class GroupRows implements IDataSource {
   private items: ListRow[] = [];
@@ -123,11 +132,16 @@ export struct YuyuSessionList {
   @Prop showSearch: boolean = true;
   @Prop placeholder: string = '';
   @Prop emptyLabel: string = '';
+  @Prop noResultsLabel: string = '';
   @Prop selecting: boolean = false;
   @Prop selected: string[] = [];
   @BuilderParam leading?: () => void;
   @Prop archivedCount: number = 0;
+  /** How long ago the computer went out of reach, while it is. */
+  @Prop away: string | undefined = undefined;
   onOpenArchived: () => void = () => {};
+  onOpenRecord: () => void = () => {};
+  onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onQuery: (value: string) => void = () => {};
   onRetry: () => void = () => {};
   onOpen: (row: ListRow) => void = () => {};
@@ -135,6 +149,7 @@ export struct YuyuSessionList {
   onOpenSwarm: (coordinatorId: string, member: SwarmSidebarMember) => void = () => {};
   onMenu: (row: ListRow) => void = () => {};
   actions: (row: ListRow) => ListAction[] = () => [];
+  swipeGuard?: (row: ListRow) => () => boolean;
   onAction: (row: ListRow, action: ListAction) => void = () => {};
   @State private sections: ListSection[] = [];
   @State private expanded: string[] = [];
@@ -156,6 +171,8 @@ export struct YuyuSessionList {
     const words = projectStrings(this.language);
     if (group.kind === 'waiting') return words.needsYouTitle;
     if (group.kind === 'running') return sessionListWords(this.language).running;
+    if (group.kind === 'pinned') return words.pinned;
+    if (group.kind === 'all') return this.view.groups.length === 1 ? '' : words.sessionsGroup;
     if (group.kind === 'today') return words.today;
     if (group.kind === 'yesterday') return words.yesterday;
     if (group.kind === 'this_week') return sessionListWords(this.language).earlier;
@@ -191,8 +208,9 @@ export struct YuyuSessionList {
     if (this.view.state === 'failed') return words.failed;
     if (this.view.state === 'offline') return projectStrings(this.language).computerOffline;
     if (this.view.state === 'reading') return projectStrings(this.language).readingDots;
+    if (!this.sections.length && this.noResultsLabel) return this.noResultsLabel;
     if (this.view.state === 'empty') return this.emptyLabel || words.empty;
-    return this.sections.length === 0 ? words.noResults : '';
+    return this.sections.length === 0 && !this.view.record?.length ? words.noResults : '';
   }
 
   @Builder
@@ -251,6 +269,20 @@ export struct YuyuSessionList {
   }
 
   @Builder
+  private Record() {
+    Row({ space: 8 }) {
+      YuyuIcon({ icon: 'flowchart', iconSize: 18, tint: this.palette.ink2 });
+      Text(returnCopy(this.language).record).fontSize(scaledFont(16, this.textSizeIndex))
+        .fontColor(this.palette.ink).layoutWeight(1);
+      Text(String(this.view.record?.length ?? 0)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink3);
+      YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+    }.width('100%').padding(16).borderRadius(18).backgroundColor(this.palette.card)
+      .margin({ top: 12 }).accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText(recordLabel(this.view.record?.length ?? 0, this.language))
+      .onClick((): void => this.onOpenRecord());
+  }
+
+  @Builder
   private Archived() {
     Row({ space: 8 }) {
       YuyuIcon({ icon: 'archive', iconSize: 18, tint: this.palette.ink2 });
@@ -259,7 +291,7 @@ export struct YuyuSessionList {
       Text(String(this.archivedCount)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink3);
       YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
     }.width('100%').padding(16).borderRadius(18).backgroundColor(this.palette.card)
-      .margin({ top: 12 }).accessibilityRole(AccessibilityRoleType.BUTTON)
+      .margin({ top: this.view.record?.length ? 8 : 12 }).accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => this.onOpenArchived());
   }
 
@@ -281,37 +313,45 @@ export struct YuyuSessionList {
       (action === 'pin' || action === 'unpin' || action === 'read' || action === 'unread') === start);
   }
 
+  private swipeTint(action: ListAction, background: boolean): string {
+    if (action === 'confirmDelete') return background ? this.palette.dangerTint : this.palette.danger;
+    if (action === 'archive' || action === 'pin' || action === 'unpin') {
+      return background ? this.palette.infoTint : this.palette.info;
+    }
+    return background ? this.palette.controlTint : this.palette.control;
+  }
+
   @Builder
-  private Swipe(row: ListRow, start: boolean) {
+  private Swipe(row: ListRow, start: boolean, current?: () => boolean) {
     Row({ space: 10 }) {
       ForEach(this.buttons(row, start), (action: ListAction) => {
         Column({ space: 2 }) {
           YuyuIcon({ icon: swipeIcon(action), iconSize: 18,
-            tint: action === 'confirmDelete' ? this.palette.danger : this.palette.control });
+            tint: this.swipeTint(action, false) });
           Text(listActionLabel(action, this.language)).fontSize(scaledFont(12, this.textSizeIndex))
-            .fontColor(action === 'confirmDelete' ? this.palette.danger : this.palette.control);
+            .fontColor(this.swipeTint(action, false));
         }.justifyContent(FlexAlign.Center).constraintSize({ minWidth: 62, minHeight: 56 })
-          .padding({ left: 6, right: 6 }).backgroundColor(action === 'confirmDelete' ?
-            this.palette.dangerTint : this.palette.controlTint).borderRadius(28)
+          .padding({ left: 6, right: 6 }).backgroundColor(this.swipeTint(action, true)).borderRadius(28)
           .accessibilityText(listActionLabel(action, this.language)).accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick((): void => this.perform(row, action));
+          .onClick((): void => this.perform(row, action, current));
       }, (action: ListAction): string => action)
     }.padding({ left: start ? 12 : 0, right: start ? 0 : 12 });
   }
 
-  private perform(row: ListRow, action: ListAction): void {
+  private perform(row: ListRow, action: ListAction, current?: () => boolean): void {
     this.scroller.closeAllSwipeActions();
-    if (!this.selecting && this.actions(row).includes(action)) this.onAction(row, action);
+    if (!this.selecting && (!current || current()) && this.actions(row).includes(action)) this.onAction(row, action);
   }
 
   private swipe(row: ListRow): SwipeActionOptions {
     const options: SwipeActionOptions = {};
-    if (this.buttons(row, true).length) options.start = { builder: (): void => { this.Swipe(row, true); } };
+    const current = this.swipeGuard?.(row);
+    if (this.buttons(row, true).length) options.start = { builder: (): void => { this.Swipe(row, true, current); } };
     const end = this.buttons(row, false);
     if (end.length) {
       options.end = end.includes('archive') ?
-        { builder: (): void => { this.Swipe(row, false); }, onAction: (): void => this.perform(row, 'archive') } :
-        { builder: (): void => { this.Swipe(row, false); } };
+        { builder: (): void => { this.Swipe(row, false, current); }, onAction: (): void => this.perform(row, 'archive', current) } :
+        { builder: (): void => { this.Swipe(row, false, current); } };
     }
     return options;
   }
@@ -327,21 +367,14 @@ export struct YuyuSessionList {
     const children = homeNested(row);
     const task = row.node?.task;
     if (task) {
-      data.ring = task.steps.map((step: TaskStepSummary): HomeRingStep => {
-        if (step.state === 'running') return 'run';
-        if (step.state === 'done') return 'done';
-        if (step.state === 'needs_you' || step.state === 'waiting') return 'wait';
-        return step.state === 'error' ? 'error' : 'idle';
-      });
-      const current = task.steps.find(step => step.state === 'running' ||
-        step.state === 'needs_you' || step.state === 'error');
-      if (current) data.detail = current.name;
-      if (task.status === 'done') {
-        data.subtitle = homeWords(this.language).done;
-        data.detail = relativeTimeText(task.updatedAt, this.language, this.nowMs);
-      }
-      if (children.length) data.tag = homeStep(task.status === 'running' ? task.at ?? 0 : 0, task.steps.length, this.language);
-    } else if (children.length) {
+      workflowCard(data, task, this.away, relativeTimeText(task.endedAt ?? task.updatedAt, this.language, this.nowMs),
+        !this.selecting && children.length > 0, this.language);
+    } else if (row.session && row.kind === 'session') {
+      const asks = row.waiting > 0 && !!this.view.workflowAsks?.includes(row.session.id);
+      data.line = sourceRowLine(row.session, this.view.tasks ?? [], asks ? 'asks' : row.waiting || row.running ? 'busy' : 'quiet',
+        (at: number): string => relativeTimeText(at, this.language, this.nowMs), this.language);
+    }
+    if (!task && children.length) {
       const kind = row.members?.length ? 'member' : row.node?.children.length ? 'session' : 'agent';
       data.tag = homeChildren(children.length, this.language, kind);
       const waiting = children.filter(child => child.waiting).length;
@@ -349,15 +382,19 @@ export struct YuyuSessionList {
       if (waiting && !row.node?.ownWaits) {
         data.subtitle = homeChildren(waiting, this.language, kind, 'wait');
         data.detail = '';
+        data.line = undefined;
       } else if (running && !row.waiting && row.session?.phase !== 'running') {
         data.subtitle = homeChildren(running, this.language, kind, 'run');
         data.detail = '';
+        data.line = undefined;
       }
     }
+    if (row.ownerPending) data.detail = [homeWords(this.language).ownerPending, data.detail].filter(part => !!part).join(' · ');
     if (this.selecting) data.tag = undefined;
-    data.expanded = !this.selecting && children.length > 0 && this.openCards.includes(listRowAnchor(row));
-    const summary = data.counts ? batchSummary(this.language, row.running, row.waiting, row.batch ?? 0) : data.subtitle;
-    data.accessibilityLabel = [data.title, summary, data.detail ?? '', data.tag ?? '',
+    data.expanded = !this.selecting && children.length > 0 && (!task || data.unfold !== undefined) &&
+      this.openCards.includes(listRowAnchor(row));
+    const summary = data.counts ? batchSummary(this.language, row.running, row.waiting, row.batch ?? 0) : homeCardLine(data);
+    data.accessibilityLabel = [data.title, summary, data.tag ?? '',
       row.fresh ? homeWords(this.language).unread : ''].filter(s => !!s).join(' ');
     return data;
   }
@@ -399,11 +436,11 @@ export struct YuyuSessionList {
                 child.step?.state === 'running') {
                 Circle().width(14).height(14).fill(Color.Transparent).stroke(this.palette.lineStrong).strokeWidth(1.5);
               } else {
-                YuyuIcon({ icon: child.startedHere ? 'message' : 'user', iconSize: 16, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'user', iconSize: 16, tint: this.palette.ink3 });
               }
             }.width(26).height(26).margin({ left: child.level > 1 ? 40 : 0 }).backgroundColor(this.palette.card);
           }.width(child.level > 1 ? 66 : 38).height(42);
-          Text(child.startedHere ? homeWords(this.language).started : child.title)
+          Text(child.title)
             .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
           if ((child.step?.rounds ?? 0) > 1) {
             Text(homeRound(child.step?.rounds ?? 0, this.language)).fontSize(scaledFont(13, this.textSizeIndex))
@@ -478,6 +515,21 @@ export struct YuyuSessionList {
         }
       }, (section: ListSection, index: number): string =>
         JSON.stringify([this.identity, index, section.id, section.title, section.count]))
+      if (this.view.record?.length && !this.query.trim()) {
+        ListItem() {
+          this.Record();
+        }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
+      } else if (this.view.record?.length) {
+        ForEach(this.view.record ?? [], (run: RecordedWorkflow) => {
+          ListItem() {
+            WorkflowRecordRow({
+              run, faint: this.away !== undefined, palette: this.palette, language: this.language, isDark: this.isDark,
+              textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
+              onOpen: (): void => this.onOpenTask(run.task.hostId, run.task.id),
+            });
+          }.padding({ left: 12, right: 12, bottom: 8 }).backgroundColor(this.palette.desk);
+        }, (run: RecordedWorkflow): string => run.task.id + recordLine(run, this.nowMs, this.language))
+      }
       if (this.archivedCount && !this.query.trim()) {
         ListItem() {
           this.Archived();
@@ -536,11 +588,15 @@ export struct YuyuProjectListPage {
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBotWork: (hostId: string, botId: string, path: string, homeHostId?: string) => void = () => {};
   onSessionMenu: (row: ListRow) => void = () => {};
+  @Prop actionVersion: number = 0;
+  swipeGuard?: (row: ListRow) => () => boolean;
   onSessionAction: (row: ListRow, action: ListAction) => void = () => {};
   onUndo: () => void = () => {};
   @State private query: string = '';
   @State private view: ListView = { state: 'reading', groups: [], total: 0 };
   @State private panels: ProjectPanel[] = [];
+  @State private recordShown: boolean = false;
+  @StorageLink(RECORD_SINCE_KEY) recordSince: number = 0;
   private scope: string = '';
 
   aboutToAppear(): void { this.update(); }
@@ -552,7 +608,7 @@ export struct YuyuProjectListPage {
       this.scope = this.identity();
       this.query = '';
     }
-    this.panels = projectPanels(this.input);
+    this.panels = this.query.trim() ? [] : projectPanels(this.input);
     this.view = projectListView(this.input, this.query, this.nowMs);
   }
 
@@ -582,24 +638,38 @@ export struct YuyuProjectListPage {
     else this.onOpenSession(row.hostId, row.id);
   }
 
+  private backLabel(): string {
+    const back = sessionListWords(this.language).back;
+    const waiting = this.input.waitingElsewhere ?? 0;
+    const copy = sessionStrings(this.language);
+    return waiting > 0 ? back + ', ' + formatCount(waiting, copy.needsYouCount, copy.needYouCount) : back;
+  }
+
   @Builder
   private Top() {
     Row({ space: 8 }) {
-      Row() {
-        YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Row() {
+          YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+        }.width(44).height(44).justifyContent(FlexAlign.Center).borderRadius(22).backgroundColor(this.palette.card);
         if (this.input.waitingElsewhere) {
-          Text(String(this.input.waitingElsewhere)).fontColor(this.palette.att).fontSize(scaledFont(12, this.textSizeIndex));
+          YuyuWaitCount({ count: this.input.waitingElsewhere, palette: this.palette, overEdge: true });
         }
-      }.constraintSize({ minWidth: 44, minHeight: 44 }).justifyContent(FlexAlign.Center)
-        .borderRadius(22).backgroundColor(this.palette.card).accessibilityRole(AccessibilityRoleType.BUTTON)
-        .accessibilityText(sessionListWords(this.language).back).onClick((): void => this.onBack());
-      Column({ space: 2 }) {
-        Text(this.title()).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink)
-          .fontWeight(FontWeight.Bold).textAlign(TextAlign.Center);
+      }.accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.backLabel())
+        .onClick((): void => this.onBack());
+      Column({ space: 1 }) {
+        Text(this.title()).maxFontSize(scaledFont(16, this.textSizeIndex))
+          .minFontSize(scaledFont(13, this.textSizeIndex))
+          .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD)
+          .fontColor(this.palette.ink).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center);
         Text([this.input.hostName, this.input.branch ?? ''].filter(s => !!s).join(' · '))
-          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).textAlign(TextAlign.Center)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD);
       }.layoutWeight(1).constraintSize({ minHeight: 44 }).justifyContent(FlexAlign.Center)
-        .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.title() + ' ' + projectStrings(this.language).switchProjectHint)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText([this.title(), this.input.hostName, this.input.branch ?? '',
+          projectStrings(this.language).switchProjectHint].filter(s => !!s).join(' '))
         .onClick((): void => this.onSwitchProject(this.input.hostId, this.input.path, this.view.total));
       Row() {
         YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
@@ -609,21 +679,57 @@ export struct YuyuProjectListPage {
     }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 });
   }
 
+  private away(): string | undefined {
+    if (this.input.phase !== 'offline') return undefined;
+    const reading = this.input.home.readings.find(item => item.hostId === this.input.hostId);
+    return relativeTimeText(reading?.offlineSince, this.language, this.nowMs);
+  }
+
+  private moved(): string[] {
+    return this.query.trim() ? [] : movedNotice(this.view.record ?? [], this.recordSince, this.language);
+  }
+
+  @Builder
+  private RecordSheet() {
+    WorkflowRecordList({
+      runs: this.view.record ?? [], faint: this.input.phase === 'offline', palette: this.palette, language: this.language,
+      isDark: this.isDark, textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
+      onClose: (): void => { this.recordShown = false; },
+      onOpen: (taskId: string): void => {
+        this.recordShown = false;
+        this.onOpenTask(this.input.hostId, taskId);
+      },
+    });
+  }
+
+  @Builder
+  private Lead() {
+    this.Panels();
+    if (this.moved().length) {
+      WorkflowMovedNotice({ lines: this.moved(), palette: this.palette, language: this.language,
+        textSizeIndex: this.textSizeIndex, onRead: (): void => { this.recordSince = 0; } })
+        .margin({ bottom: 8 });
+    }
+  }
+
   @Builder
   private Panels() {
-    if (this.panels.length && !this.query.trim()) {
-      Row({ space: 8 }) {
+    if (this.panels.length) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Stretch }) {
         ForEach(this.panels, (panel: ProjectPanel) => {
           Column({ space: 6 }) {
             YuyuIcon({ icon: this.panelIcon(panel), iconSize: 20, tint: this.palette.ink });
             Text(this.panelName(panel)).fontSize(scaledFont(12.5, this.textSizeIndex)).textAlign(TextAlign.Center)
-              .fontColor(this.palette.ink2);
-          }.layoutWeight(1).constraintSize({ minHeight: 66 }).justifyContent(FlexAlign.Center).padding(6)
+              .fontWeight(FontWeight.Medium).fontColor(this.palette.ink2).wordBreak(WordBreak.BREAK_WORD);
+          }.flexGrow(1).width(this.textSizeIndex > 2 ? 'calc(50% - 8vp)' : 'calc(25% - 8vp)')
+            .margin(4).constraintSize({ minWidth: 68, minHeight: 62 }).justifyContent(FlexAlign.Center).padding(6)
             .backgroundColor(this.palette.card).borderRadius(18).accessibilityRole(AccessibilityRoleType.BUTTON)
             .accessibilityText(this.panelName(panel))
-            .onClick((): void => this.onOpenPanel(this.input.hostId, this.input.path, panel));
+            .onClick((): void => {
+              if (this.panels.includes(panel)) this.onOpenPanel(this.input.hostId, this.input.path, panel);
+            });
         }, (panel: ProjectPanel): string => panel)
-      }.width('100%').margin({ bottom: 10 });
+      }.width('100%').margin({ bottom: 6 });
     }
   }
 
@@ -631,14 +737,18 @@ export struct YuyuProjectListPage {
     Column() {
       this.Top();
       YuyuSessionList({
-        identity: this.identity(), view: this.view, query: this.query, nowMs: this.nowMs,
+        identity: this.identity() + '/' + this.actionVersion, swipeGuard: this.swipeGuard,
+        view: this.view, query: this.query, nowMs: this.nowMs,
         palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
         isDark: this.isDark, reduceMotion: this.reduceMotion,
         placeholder: this.input.phase === 'ready' ? listSearch(this.language, this.view.total, false) :
           sessionListWords(this.language).search,
-        leading: (): void => { this.Panels(); },
+        noResultsLabel: this.query.trim() ? sessionListWords(this.language).noResults + ' · “' + this.query.trim() + '”' : '',
+        leading: (): void => { this.Lead(); }, away: this.away(),
         archivedCount: listArchiveCount(this.input.archivedCount, this.input.missing),
-        onOpenArchived: (): void => this.onOpenArchived(this.input.hostId, this.input.path),
+        onOpenArchived: (): void => { if (!this.query.trim()) this.onOpenArchived(this.input.hostId, this.input.path); },
+        onOpenRecord: (): void => { this.recordShown = true; },
+        onOpenTask: (hostId: string, taskId: string): void => this.onOpenTask(hostId, taskId),
         onQuery: (query: string): void => { this.query = query; this.update(); },
         onRetry: (): void => this.onRetry(this.input.hostId),
         onOpenSession: this.onOpenSession, onOpenSwarm: this.onOpenSwarm,
@@ -658,6 +768,10 @@ export struct YuyuProjectListPage {
           onTap: (): void => this.onNewSession(this.input.hostId, this.input.path) });
       }
     }.width('100%').height('100%').constraintSize({ maxWidth: 680 }).backgroundColor(this.palette.desk)
-      .padding({ top: this.topInset, bottom: this.bottomInset });
+      .padding({ top: this.topInset, bottom: this.bottomInset })
+      .bindSheet($$this.recordShown, this.RecordSheet, {
+        height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
+        onWillAppear: (): void => backSteps.notifyCover(),
+      });
   }
 }

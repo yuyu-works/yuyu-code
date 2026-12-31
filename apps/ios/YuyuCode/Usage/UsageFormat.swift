@@ -11,6 +11,13 @@ nonisolated enum UsageFormat {
 
   static func count(_ value: Int) -> String { count(Double(value)) }
 
+  /// `count` for tokens: in the unit this device shows them in.
+  static func tokens(_ value: Double) -> String {
+    TokenUnitStore.shared.unit.text(GeometrySafety.finite(value)) { count($0) }
+  }
+
+  static func tokens(_ value: Int) -> String { tokens(Double(value)) }
+
   /// A count in full with the locale's grouping: "1,284".
   static func whole(_ value: Double) -> String {
     let safe = GeometrySafety.finite(value)
@@ -118,6 +125,24 @@ nonisolated enum UsageFormat {
     date(at).formatted(.dateTime.hour().minute())
   }
 
+  /// Keep the phone's clock format even when the date has a fixed month-day order.
+  static func lastRead(_ at: Date, now: Date, offline: Bool) -> String {
+    let calendar = Calendar.current
+    let time = clock(at.timeIntervalSince1970 * 1000)
+    let stamp: String
+    if calendar.isDate(at, inSameDayAs: now) {
+      stamp = time
+    } else if ShownLanguage.locale.language.languageCode == "zh" {
+      let month = calendar.component(.month, from: at)
+      let day = calendar.component(.day, from: at)
+      stamp = String(format: "%02d-%02d", month, day) + " " + time
+    } else {
+      let day = Date.FormatStyle.dateTime.month(.abbreviated).day().locale(Locale(identifier: "en_US")).format(at)
+      stamp = day + ", " + time
+    }
+    return offline ? String(localized: "Offline · Last read \(stamp)") : String(localized: "Last read \(stamp)")
+  }
+
   /// When a window resets: the time today, the weekday and time within the week, else the date.
   static func reset(_ at: Double) -> String {
     let date = date(at)
@@ -211,6 +236,11 @@ nonisolated enum UsageFormat {
   static func figure(_ value: Double) -> String {
     GeometrySafety.finite(value).formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
   }
+
+  /// `figure` for tokens: in the unit this device shows them in.
+  static func tokenFigure(_ value: Double) -> String {
+    TokenUnitStore.shared.unit.text(GeometrySafety.finite(value)) { figure($0) }
+  }
 }
 
 // The usage charts' colors, from the desktop's tokens.
@@ -247,22 +277,7 @@ extension Palette {
 
 extension PlanLimit {
   /// Kettu's name for the windows it knows, else the agent's own.
-  var windowName: String {
-    switch window {
-    case "five_hour": String(localized: "5 hours")
-    case "seven_day": String(localized: "Weekly")
-    case "seven_day_opus": String(localized: "Weekly · Opus")
-    case "seven_day_sonnet": String(localized: "Weekly · Sonnet")
-    case "monthly": String(localized: "Monthly")
-    case "annual": String(localized: "Annual")
-    default:
-      if let scope, let length {
-        length == 5 * 3_600_000 ? String(localized: "5-hour · \(scope)") : String(localized: "Weekly · \(scope)")
-      } else {
-        label
-      }
-    }
-  }
+  var windowName: String { localizedWindowName }
 
   /// A window's short name, as durations so cards compare: "5h", "7d", "30d"; a window for one
   /// model or group goes by it and its length, "Fable 7d", and one of unknown length by the last
@@ -284,26 +299,7 @@ extension PlanLimit {
   }
 
   /// A window's title on an account's page, and the model it counts.
-  var title: (name: String, model: String?) {
-    switch window {
-    case "five_hour": (String(localized: "5-hour"), nil)
-    case "seven_day": (String(localized: "7-day"), nil)
-    case "monthly": (String(localized: "Monthly"), nil)
-    case "annual": (String(localized: "Annual"), nil)
-    default:
-      if let scope {
-        if length == 5 * 3_600_000 {
-          (String(localized: "5-hour"), scope)
-        } else if length == 7 * 86_400_000 {
-          (String(localized: "7-day"), scope)
-        } else {
-          (label.components(separatedBy: " · ").first ?? label, scope)
-        }
-      } else {
-        (label, nil)
-      }
-    }
-  }
+  var title: (name: String, model: String?) { localizedTitle }
 
   /// The window in a sentence: "72% of its week", "41% of its Fable week", or in left mode,
   /// "28% left of its week".

@@ -40,7 +40,7 @@ jobs:
     name: iOS
     # The image with the Xcode that release builds use, so what builds for release builds here.
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -54,6 +54,8 @@ jobs:
           package-manager-cache: false
       - name: Check iOS strings
         run: node tools/yuyu/ios-strings.mjs --check
+      - name: Check iOS release notes
+        run: node apps/ios/tools/release-notes.mjs
       # Release builds use Xcode 27.2. Pick it when the image has it; otherwise pick the newest
       # stable Xcode 26 or later (the Icon Composer app icon and Swift 6.2 package need 26).
       - name: Select Xcode
@@ -106,7 +108,7 @@ jobs:
       # and timing-sensitive relay and channel tests are not starved on 3-vCPU runners.
       - name: Test YuyuKit
         if: steps.checks.outputs.light != 'true'
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: swift test --build-system swiftbuild --no-parallel --package-path apps/ios/Packages/YuyuKit
       # Run even if YuyuKit tests fail so a single run reports both package and app build issues.
       - name: Build for iOS Simulator

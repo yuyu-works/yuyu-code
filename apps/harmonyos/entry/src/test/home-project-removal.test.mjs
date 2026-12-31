@@ -1,13 +1,16 @@
+import * as projectToolsText from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { homeProjectRunningCount } from '../../../yuyu_kit/src/main/ets/model/HomeDisplay.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { formatCount } from '../main/ets/state/CountWords.ts';
 import { openApp } from './app-store.mjs';
 
 const session = (id, extra = {}) => ({ id, agentId: 'codex', origin: 'user', status: 'ready',
   projectPath: '/code', updatedAt: 1, ...extra });
 
-function removal(holdRemoval = false) {
+function removal({ holdRemoval = false, parity = false } = {}) {
   const queued = Promise.withResolvers();
   const { store } = openApp(new Map());
   const securityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
@@ -47,14 +50,58 @@ function removal(holdRemoval = false) {
   // Leave the list offscreen and draw the actual confirmation and its buttons.
   const offscreen = new Proxy({}, { get: () => () => offscreen });
   const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', {
-    ...load('theme/ProjectStrings.ets'), List: () => offscreen, scaledFont: n => n, IOS_PARITY_UI: false,
+    ...load('theme/ProjectStrings.ets'), ...projectToolsText, List: () => offscreen, scaledFont: n => n, IOS_PARITY_UI: parity,
+    homeProjectRunningCount,
     emptyInstanceSnapshot: () => ({}), PersistentStorage: { persistProp() {} },
-    securityLock, accountSession: { sessionGeneration: 1 },
+    securityLock, accountSession: { sessionGeneration: 1 }, formatCount,
   });
   const tab = Object.assign(new HomeSessionsTab.struct(), { store, strings: { language: 'en' }, palette: {} });
   const remove = () => controls(tab).find(c => c.label === 'Remove').press();
   return { tab, store, rows, pending, sent, remove, securityLock, list, notices, reads, queued };
 }
+
+test('classic Home keeps the offline removal question and reports failure without sending', async () => {
+  const { tab, store, rows, pending, reads, sent, notices, remove } = removal();
+  store.isHostConnected = () => false;
+  store.clients.delete('a');
+  rows[0].line = { kind: 'running', nodes: rows[0].nodes };
+  await tab.beginRemoveProject(rows[0]);
+  assert.match(textOn(tab), /Remove Alpha\?.*Computer a.*1 running session stops/);
+  assert.doesNotMatch(textOn(tab), /This removes/);
+  controls(tab).find(c => c.label === 'Cancel').press();
+  assert.equal(tab.removeTarget, null);
+  assert.deepEqual(notices, []);
+
+  await tab.beginRemoveProject(rows[0]);
+  remove();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(tab.removeTarget, null);
+  assert.deepEqual(notices, ['Couldn’t remove the project']);
+  assert.deepEqual(reads, []);
+  assert.equal(pending.size, 0);
+  assert.deepEqual(sent, []);
+});
+
+test('an offline question cannot remove a project when the computer reconnects', async () => {
+  for (const parity of [false, true]) {
+    const { tab, store, rows, pending, reads, sent, remove } = removal({ parity });
+    store.isHostConnected = () => false;
+    await tab.beginRemoveProject(rows[0]);
+    if (parity) {
+      assert.equal(tab.removeTarget, null);
+      continue;
+    }
+    assert.match(textOn(tab), /Remove Alpha\?/);
+    store.isHostConnected = () => true;
+    store.hostConnectionGeneration = () => 2;
+    remove();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(tab.removeTarget, null);
+    assert.deepEqual(reads, []);
+    assert.equal(pending.size, 0);
+    assert.deepEqual(sent, []);
+  }
+});
 
 test('the removal button acts on the project named by the visible confirmation', async () => {
   const { tab, rows, pending, sent, remove } = removal();
@@ -94,7 +141,7 @@ test('a previous removal cannot return after cancellation or a change of connect
 
 test('removal uses the same connection through confirmation and queueing', async () => {
   for (const stage of ['before', 'queued']) {
-    const { tab, store, rows, pending, sent, queued } = removal(true);
+    const { tab, store, rows, pending, sent, queued } = removal({ holdRemoval: true });
     const reading = tab.beginRemoveProject(rows[0]);
     pending.get('a')();
     await reading;
@@ -282,7 +329,7 @@ test('the same running step, routine and Bot count once each, on their own compu
 
 for (const stage of ['confirmation', 'queue']) {
   test('a session starting during ' + stage + ' invalidates the old project removal', async () => {
-    const { tab, rows, list, store, sent, queued } = removal(stage === 'queue');
+    const { tab, rows, list, store, sent, queued } = removal({ holdRemoval: stage === 'queue' });
     store.readRunningWork = async () => [];
     await tab.beginRemoveProject(rows[0]);
     const target = tab.removeTarget;
@@ -494,4 +541,32 @@ test('a parent lookup no longer contributes after the only referring child leave
   assert.deepEqual(store.projectRemovalImpact('a', '/code').runningIds, ['a/hidden']);
   client.wire.receive({ type: 'session.removed', sessionId: 'child' });
   assert.deepEqual(store.projectRemovalImpact('a', '/code').runningIds, []);
+});
+
+
+test('#2334: an unresolved subagent in an unrelated project does not block removing target project', async () => {
+  const { tab, rows, store, list, notices } = removal();
+  store.receiveUpdate('a', { projects: [{ path: '/code', name: 'Alpha' }, { path: '/other', name: 'Other' }] });
+  list('a', [
+    session('one', { projectPath: '/code' }),
+    session('subB', { origin: 'subagent', parentId: 'missingB', projectPath: '/other' }),
+  ]);
+  store.clients.get('a').call = async (request) => {
+    if (request.method === 'sessions.runningWork') return { runningWork: [] };
+    if (request.method === 'updates.runningWork') return { workingSessionIds: [] };
+    throw new Error('unavailable');
+  };
+  await tab.beginRemoveProject(rows[0]);
+  assert.notEqual(tab.removeTarget, null);
+  assert.deepEqual(store.projectRemovalImpact('a', '/code')?.removedIds, ['a/one']);
+  assert.equal(notices.length, 0);
+
+  // If target project also lists /other in its folders, subB could belong to a target parent and must still block.
+  store.receiveUpdate('a', {
+    projects: [
+      { path: '/code', name: 'Alpha', folders: ['/code', '/other'] },
+      { path: '/other', name: 'Other' },
+    ],
+  });
+  assert.equal(store.projectRemovalImpact('a', '/code'), undefined);
 });

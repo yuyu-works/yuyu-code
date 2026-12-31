@@ -2,7 +2,9 @@ import Foundation
 
 /// What the notification extension leaves in a notification it opened, for the app: enough to open
 /// its session, answer its request, mute its session, and tell when it no longer applies.
-public struct PushNotice: Codable, Hashable, Sendable {
+public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
+  public var description: String { "PushNotice(\(kind.rawValue))" }
+
   /// 权限审批通知分类：允许一次 + 打开 + 拒绝，或仅允许一次 + 打开。
   public static let permissionCategory = "permission"
   public static let allowOnlyCategory = "permission.allow"
@@ -73,8 +75,37 @@ public struct PushNotice: Codable, Hashable, Sendable {
   /// Digests of the opaque event keys, shared by different computers reporting the same event.
   public var subscriptionKeys: [String]?
   public var subscriptionReplay: Bool?
+  var subscriptionRoute: String?
+  var subscriptionSentAt: Date?
   /// The Bot whose chat or job it is, as `BotCard.key` names it.
   public var botKey: String?
+  /// What was typed as an answer that wasn't used, on the notification that says so. Only the person
+  /// takes that one away: the text is nowhere else.
+  public var typed: String?
+  private var replyOwner: ReplyOwner?
+  private var requestGone: Bool?
+
+  /// The pairing key identifies the computer independently of its notification signer.
+  public struct ReplyOwner: Codable, Hashable, Sendable {
+    private let account: String
+    private let instance: String
+    private let host: String
+
+    public init?(account: String?, instance: String, host: String) {
+      guard let account, !account.isEmpty, !instance.isEmpty, !host.isEmpty else { return nil }
+      self.account = account
+      self.instance = instance
+      self.host = host
+    }
+  }
+
+  public func replyText(for owner: ReplyOwner?) -> String? {
+    guard let owner, replyOwner == owner else { return nil }
+    return typed
+  }
+
+  /// The answered request's own short text (nil when redacted or absent), used for Live Activity confirmation.
+  public var requestText: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
@@ -83,7 +114,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     soundScenario: YuyuNotificationSoundScenario? = nil,
     botId: String? = nil, botName: String? = nil, deliverableCount: Int? = nil,
     primaryDeliverable: PushDeliverable? = nil,
-    limitLevel: String? = nil
+    limitLevel: String? = nil, requestText: String? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -103,6 +134,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.deliverableCount = deliverableCount
     self.primaryDeliverable = primaryDeliverable
     self.limitLevel = limitLevel
+    self.requestText = requestText
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -114,16 +146,22 @@ public struct PushNotice: Codable, Hashable, Sendable {
     var actions: PushActions?
     var quickOptionIds: [String]?
     var allowsTextReply: Bool?
+    var requestText: String?
 
     switch content.kind {
     case .permission(_, let request, let answers):
       kind = .permission
       requestId = request
       actions = answers
+      let shown = content.shownText
+      requestText =
+        (shown.title != nil && !content.facts.redacted) ? LiveActivityFeedback.normalizeText(shown.body) : nil
       let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
       // Allow Lock Screen quick choice and inline text reply only when details are visible and this
       // is a single non-multi-select question with a requestId, preventing blind answers.
-      if content.title != nil, content.body != nil, request != nil, isQuestion {
+      if !content.facts.redacted, !content.facts.requireFaceIDToAllow,
+        content.title != nil, content.body != nil, request != nil, isQuestion
+      {
         let quick = content.facts.quickOptions
         let singleQuestion = (quick?.questionCount ?? 1) == 1 && !(quick?.multiSelect ?? false)
         if singleQuestion {
@@ -152,6 +190,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
         host: content.host, hostName: alert.safeHost(content.hostName), tag: content.tag,
         kind: .subscriptionExpiry, agentId: alert.agentId, limitLevel: alert.level.rawValue)
       subscriptionKeys = alert.digests
+      subscriptionRoute = alert.route
+      subscriptionSentAt = alert.sentAt
       return
     case .planLimit(let agent):
       kind = .planLimit
@@ -166,7 +206,9 @@ public struct PushNotice: Codable, Hashable, Sendable {
     }
 
     let isDestructive = content.facts.risk == .destructive
-    let bodyAllowsQuickApprove = !content.facts.redacted && Self.allowsRemoteQuickApproval(content.body)
+    let bodyAllowsQuickApprove =
+      !content.facts.redacted && !content.facts.requireFaceIDToAllow
+      && content.title != nil && content.allowsQuickApproval(showing: content.shownText.body)
     let allowId = (isDestructive || !bodyAllowsQuickApprove) ? nil : actions?.allow.optionId
     let denyId = actions?.deny?.optionId ?? content.facts.denyOnly?.optionId
     if isDestructive {
@@ -184,7 +226,13 @@ public struct PushNotice: Codable, Hashable, Sendable {
       botName: detailsVisible ? content.facts.botName : nil,
       deliverableCount: detailsVisible ? content.facts.deliverableCount : nil,
       primaryDeliverable: detailsVisible ? content.facts.primaryDeliverable : nil,
-      limitLevel: content.facts.limitLevel)
+      limitLevel: content.facts.limitLevel,
+      requestText: requestText)
+  }
+
+  /// Agent and request text safe to show on the Lock Screen Live Activity confirmation card.
+  public func feedbackDetails(showDetails: Bool) -> (agentId: String?, requestText: String?) {
+    showDetails ? (agentId, requestText) : (nil, nil)
   }
 
   /// The category whose actions answer or manage the notification, nil when none apply.
@@ -226,7 +274,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public static func allowsRemoteQuickApproval(_ body: String?) -> Bool {
     guard let raw = body?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
     guard !raw.contains(where: \.isNewline) else { return false }
-    let shown = YuyuBrand.permissionBody(raw)
+    let shown = YuyuBrand.permissionBody(raw, style: .approvalLayout)
     if shown.contains("…") || shown.contains("...") || raw.contains("…") || raw.contains("...") {
       return false
     }
@@ -253,6 +301,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     case allow
     /// Escalated Bot work file change without shown change details; user must open the app.
     case rejectUnshownBotWorkEdit
+    case rejectCommandContext
     /// Request is no longer waiting in the session.
     case notFound
   }
@@ -266,11 +315,13 @@ public struct PushNotice: Codable, Hashable, Sendable {
     for entry in entries {
       switch entry {
       case .botWorkRequest(let work) where work.waits && work.permission?.requestId == requestId:
+        if work.commandInput != nil || work.permission?.commandPreview != nil { return .rejectCommandContext }
         if work.lacksEditChanges {
           return .rejectUnshownBotWorkEdit
         }
         return .allow
       case .tool(let tool) where tool.permissionResult == nil && tool.permission?.requestId == requestId:
+        if tool.commandInput != nil || tool.permission?.commandPreview != nil { return .rejectCommandContext }
         return .allow
       default:
         continue
@@ -279,12 +330,65 @@ public struct PushNotice: Codable, Hashable, Sendable {
     return .notFound
   }
 
+  public enum NotificationQuestionCheck: Equatable, Sendable {
+    case allow, reject, notFound
+  }
+
+  /// Push previews may be clipped or absent. Validate the answer against the pending question.
+  public func checkNotificationQuestion(entries: [ThreadEntry], choice: Int? = nil) -> NotificationQuestionCheck {
+    guard kind == .permission, let id = requestId, !id.isEmpty else { return .reject }
+    let matches = entries.compactMap { entry -> ToolEntry? in
+      switch entry {
+      case .tool(let tool) where tool.permissionResult == nil && tool.permission?.requestId == id:
+        return tool
+      case .botWorkRequest(let work) where work.waits && work.permission?.requestId == id:
+        return work.syntheticToolEntry
+      default: return nil
+      }
+    }
+    guard let tool = matches.first else { return .notFound }
+    guard matches.count == 1, let questions = tool.permission?.questions, questions.count == 1,
+      let question = questions.first, !question.multiSelect,
+      choice.map({ question.options.indices.contains($0) }) ?? question.allowsText
+    else { return .reject }
+    return .allow
+  }
+
   /// Builds a single-question custom ("Something else") answer from inline notification text input.
   /// Returns nil when the typed string is empty or whitespace-only.
   public static func questionTextAnswer(from rawText: String) -> QuestionAnswer? {
     let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
     return QuestionAnswer(question: 0, choices: [], text: trimmed)
+  }
+
+  /// The notice of the notification that says an answer wasn't used: it opens the same session and
+  /// offers no answers itself. `typed` is what was written, kept until it is opened.
+  public func unanswered(typed: String? = nil, owner: ReplyOwner? = nil, gone: Bool = false) -> PushNotice {
+    var notice = self
+    notice.allow = nil
+    notice.deny = nil
+    notice.quickOptionIds = nil
+    notice.allowsTextReply = nil
+    notice.typed = typed
+    notice.replyOwner = typed == nil ? nil : owner
+    notice.requestGone = gone ? true : nil
+    return notice
+  }
+
+  /// Keep a draft or final feedback separate from the computer's session-wide notification tag.
+  public var unansweredId: String {
+    if typed != nil { return "typed:\(tag):\(requestId ?? "")" }
+    return requestGone == true ? "gone:\(host):\(sessionId ?? ""):\(requestId ?? "")" : tag
+  }
+
+  public var keepsAnswerFeedback: Bool { typed != nil || requestGone == true }
+
+  /// Only muting a session (no answered request) clears its other notifications.
+  public func shouldRemove(host: String, sessionId: String, answeredRequestId: String?) -> Bool {
+    guard self.host == host, self.sessionId == sessionId, typed == nil else { return false }
+    guard let answeredRequestId else { return true }
+    return !answeredRequestId.isEmpty && kind == .permission && requestId == answeredRequestId && requestGone != true
   }
 
   /// 解析通知动作标识符中的单选提问选项 ID（如 "question.1" → quickOptionIds[1]）。
@@ -350,11 +454,12 @@ public struct PushPresentation: Hashable, Sendable {
     guard let notice = PushNotice(content) else { return nil }
     let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
 
-    if let rawTitle = content.title, let rawBody = content.body, !content.facts.redacted {
+    if !content.facts.redacted, case (let rawTitle?, let rawBody?) = content.shownText {
       self.title = rawTitle
       self.subtitle = Self.buildSubtitle(content: content, notice: notice, isQuestion: isQuestion)
+      let brandsBody = notice.kind == .permission && !isQuestion && content.facts.actionKind != "execute"
       self.body = Self.buildBody(
-        rawBody: notice.kind == .permission ? YuyuBrand.permissionBody(rawBody) : rawBody, content: content,
+        rawBody: brandsBody ? YuyuBrand.permissionBody(rawBody) : rawBody, content: content,
         notice: notice)
     } else {
       let redacted = Self.redactedCopy(kind: notice.kind, isQuestion: isQuestion, hostName: notice.hostName)
@@ -530,5 +635,15 @@ public struct PushPresentation: Hashable, Sendable {
     case "gemini-cli": return "Gemini CLI"
     default: return nil
     }
+  }
+}
+
+extension PushContent {
+  /// A phone can translate the surrounding words even when the host omitted the template.
+  func allowsQuickApproval(showing shown: String?) -> Bool {
+    guard let body, PushNotice.allowsRemoteQuickApproval(body) else { return false }
+    if body == shown { return true }
+    guard case .run(let command?, 0, _) = parts, let shown else { return false }
+    return body.contains(command) && shown.contains(command) && PushNotice.allowsRemoteQuickApproval(shown)
   }
 }

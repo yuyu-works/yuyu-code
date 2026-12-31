@@ -1239,7 +1239,7 @@ export interface KettuCalls {
     args: [options: { id: string; title: string | null }]
     result: SessionInfo
   }
-  /** Pins a session to the top of the sidebar, or with `pinned: false` unpins it. */
+  /** Pins a session to the top of the sidebar, or with `pinned: false` unpins it. Fails for a sub-session: pin the session it belongs to. */
   'sessions.pin': { args: [options: { id: string; pinned?: boolean }]; result: SessionInfo }
   /**
    * Changes what a session runs on: its agent or account, model, effort or permission mode; name at
@@ -1379,7 +1379,7 @@ export interface KettuCalls {
    * mode `'replace'`, used when left out, writes the whole file at once; `'create'` fails when
    * something is there; `'append'` adds to the end, for content larger than one call carries.
    * With the `version` of a read or an earlier write, it fails when the file changed since, so
-   * nobody else's change is lost.
+   * nobody else's change is lost. Cannot be combined with `mode: 'create'`.
    */
   'files.write': {
     args: [
@@ -1500,8 +1500,10 @@ export interface KettuCalls {
    */
   'native.start': { args: []; result: null }
   /**
-   * Needs `native`: ends the program and all it started, and resolves once it is gone. Its input
-   * ends first, then it is asked to end, and after 3 seconds it is made to.
+   * Needs `native`: ends the program and all it started. Its input ends first (waiting up to 1
+   * second), then its process tree is asked to end and forced 2 seconds later; resolves once the
+   * program exits or after up to 5 more seconds (immediately if already `down` or `failed`, or up
+   * to 1 second if still starting).
    */
   'native.stop': { args: []; result: null }
   /**
@@ -1601,7 +1603,7 @@ export interface KettuCalls {
     result: PluginGitResult
   }
   /**
-   * Needs `git.write`: works with stashes. `save` puts the changes aside, new files too with
+   * Needs `git.write` (for every action, `list` included): works with stashes. `save` puts the changes aside, new files too with
    * `untracked`; `list` gives them; `apply`, `pop` and `drop` take the `stash` of a list, and with
    * its `commit` fail when another one is there by now.
    */
@@ -1812,7 +1814,7 @@ export interface KettuCalls {
   /**
    * Wakes the plugin later, loading its script when it is not loaded and sending it
    * `background.wake`. Needs `background`. Give either `every`, minutes or hours such as `'15m'`
-   * or `'2h'` from `'1m'` on, or `at`, a moment at least a minute and at most a year away, in
+   * or `'2h'` from `'1m'` up to 366 days, or `at`, a moment at least a minute and at most 366 days away, in
    * milliseconds since the epoch or as text with its zone (`'2026-12-31T09:00:00Z'`). The same
    * `name` again replaces what was scheduled under it, the manifest's schedules included.
    *
@@ -1846,7 +1848,8 @@ export interface KettuCalls {
    * the same `id` replaces the first.
    *
    * `onClick` is any JSON value, at most 4,000 characters of it, that comes back in
-   * `system.notificationClicked` when the user clicks; without it a click brings Kettu forward.
+   * `system.notificationClicked` when the user clicks (kept for at most the 50 most recent
+   * notifications per plugin); without it a click brings Kettu forward.
    */
   'system.notify': { args: [notice: SystemNotice]; result: { id: string; shown: boolean } }
   /**
@@ -1873,7 +1876,8 @@ export interface KettuCalls {
   /**
    * Holds a key combination that works in every app and sends `system.shortcut`. Needs
    * `system.shortcuts`. Written as `'Mod+Shift+K'`, where `Mod` is Cmd on a Mac and Ctrl elsewhere:
-   * two or more of `Mod`, `Ctrl`, `Alt` and `Shift` with a key, or one with a function key.
+   * two or more of `Mod`, `Ctrl`, `Alt` and `Shift` with a key, or one with a function key, always
+   * including at least one of `Mod`, `Ctrl` or `Alt` (never `Shift` alone).
    * Resolves to the combination as `system.shortcut` names it.
    *
    * Fails when the system, another app, Kettu or another plugin has the combination. It is freed
@@ -2101,7 +2105,7 @@ export interface YuyuApiInfo {
  *
  * - `unknown_function`: this app has no call of that name.
  * - `permission_denied`: the manifest does not name the permission, or the domain, it needs.
- * - `invalid_params`: the arguments do not fit.
+ * - `invalid_params`: the arguments do not fit (note: most calls added since 0.2.14 report `failed` for invalid arguments or state, with details in `message`; only a few return specific codes).
  * - `not_found`: the session, computer, file or request they name is not there.
  * - `busy`: too much at once, or too often. Try again later.
  * - `timeout`: no answer in time.
@@ -2792,7 +2796,7 @@ export interface KettuEvents {
    * With `prompt.attach`, a listener may return `attach`, which goes to the agent after what the
    * user wrote; the thread shows it under the message.
    *
-   * With `prompt.rewrite`, it may return `rewrite`, the new text of the message, or `hold`, which
+   * With `prompt.rewrite`, it may return `rewrite`, the new text of the message (at most 250,000 characters; empty or longer text is ignored), or `hold`, which
    * gives the message back to the user's composer with the reason. Plugins are asked one after
    * another, in the order they were installed, each with the text as the one before left it. The
    * thread shows the message as it went, which plugins changed it, and what the user wrote, which
@@ -3141,7 +3145,8 @@ export interface KettuEvents {
 
   /**
    * Needs `system.notify`: the user clicked a notification that has an `onClick`, which is here as
-   * it was given, or null when Kettu's background process restarted since. The script is loaded
+   * it was given, or null when Kettu's background process restarted since or more than 50 newer
+   * notifications of this plugin dropped it. The script is loaded
    * for it. `system.open` works for the next 5 seconds.
    */
   'system.notificationClicked': { id: string; onClick: unknown }
@@ -4456,7 +4461,7 @@ export interface PluginPullRequest {
 // Receiving requests
 
 export interface OpenInit extends Omit<FetchInit, 'timeoutMs'> {
-  /** At most about 1 MB of text or base64, a downloaded file as large as it is. */
+  /** At most 1,000,000 bytes of text or base64, a downloaded file as large as it is. */
   body?: RequestBody
   /** How long the headers of the answer may take: 1,000 to 300,000 ms; default 60,000. */
   timeoutMs?: number
@@ -4528,7 +4533,7 @@ export interface ListenerRequest {
 export interface ListenerAnswer {
   /** 200 to 599; 200 by default. */
   status?: number
-  /** Kettu sets the connection's headers and those that say which sites may read the answer. */
+  /** Kettu sets the connection's headers and `access-control-*` headers; setting them fails the answer. */
   headers?: Record<string, string | string[]>
   /**
    * Text or base64, at most about 1 MB; or the handle of a file `network.download` kept, or of a
@@ -5010,11 +5015,15 @@ export interface SlotRunRequest {
   artifact?: { id: string; title: string; type: ArtifactKind }
   /** For `browser.action`: always an http or https address, without a name or password in it. */
   page?: { url: string; title: string }
-  /** For a project's menu. */
+  /**
+   * For a project's menu. In New session, `composer.action` and the composer's menu can
+   * also receive the selected project with `workspace.read` or `sessions.summary` (`projectPath`
+   * still needs `projects.paths`). Check for a project before using it.
+   */
   project?: {
     projectKey: string
     projectName: string | null
-    /** With `projects.paths`. */
+    /** Only with `projects.paths`. */
     projectPath?: string
   }
   /** For an item or a result: the `id` the script gave it; left out for an item without one. */
@@ -5062,7 +5071,7 @@ export interface SlotItem {
 }
 
 export interface SetItemOptions {
-  /** The session it is for, by its id; not for `tray.widget` and `island.item`. */
+  /** The session it is for, by its id; not for `tray.widget` and `island.item`. Needs `sessions.summary`. */
   session?: string
   /** Ask `slot.item` this many seconds later, while it is on screen: 15 to 86,400. */
   refreshSeconds?: number

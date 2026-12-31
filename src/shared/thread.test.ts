@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { continueResends, stoppedTurn, type StoppedTurnInput } from './continue-turn'
+import { continueResends, retryContext, stoppedTurn, type StoppedTurnInput } from './continue-turn'
 import type { SessionWorktree } from './git'
 import enHost from './locales/en/host.json'
 import enYuyu from './locales/en/yuyu.json'
@@ -42,6 +42,7 @@ import {
   PENDING_INTER_SESSION_SUMMARY_CHARS,
   insertEntriesBefore,
   prependEntries,
+  readMcpNoticeServer,
   replacePrefixBefore,
   retryableTurn,
   samePendingInterSessionTasks,
@@ -1308,6 +1309,33 @@ describe('isThreadEntry', () => {
     expect(isThreadEntry({ ...mcp, servers: [{ name: 'db' }] })).toBe(false)
     expect(isThreadEntry({ ...mcp, decision: 'allow' })).toBe(false)
     expect(isThreadEntry({ ...mcp, after: undefined })).toBe(false)
+
+    const baseNotice = { kind: 'notice', id: 'n:mcp', severity: 'warning', title: 'context7' }
+    for (const why of ['held', 'key', 'sign-in', 'failed'] as const) {
+      const target = { id: 'manual:context7', why }
+      expect(isThreadEntry({ ...baseNotice, mcpServer: target })).toBe(true)
+      expect(readMcpNoticeServer(target)).toEqual(target)
+    }
+    // Forward compatibility: unknown why strings from newer hosts stay readable.
+    const futureTarget = { id: 'kettu:abcdefgh23', why: 'future-why' }
+    expect(isThreadEntry({ ...baseNotice, mcpServer: futureTarget })).toBe(true)
+    expect(readMcpNoticeServer(futureTarget)).toEqual(futureTarget)
+    // Unreadable mcpServer drops only the action button; the notice entry remains valid.
+    for (const bad of [
+      undefined,
+      {},
+      { why: 'held' },
+      { id: '', why: 'held' },
+      { id: '   ', why: 'held' },
+      { id: 123, why: 'held' },
+      { id: 'manual:x' },
+      { id: 'manual:x', why: 42 },
+      null,
+      'manual:x',
+    ]) {
+      expect(isThreadEntry({ ...baseNotice, mcpServer: bad })).toBe(true)
+      expect(readMcpNoticeServer(bad)).toBeNull()
+    }
     expect(isThreadEntry({ ...mcp, items: [{ kind: 'secret', target: 'x' }] })).toBe(false)
     expect(isThreadEntry({ ...mcp, items: [{ kind: 'env' }] })).toBe(false)
     expect(isThreadEntry({ ...mcp, files: ['.mcp.json', 3] })).toBe(false)
@@ -1480,6 +1508,115 @@ describe('retryableTurn', () => {
     const turn = retryableTurn(state([user, done, failed]))
     expect(turn?.notice.id).toBe('e:9')
     expect(turn?.prompt.id).toBe('e:1')
+  })
+
+  const plan: ThreadEntry = {
+    kind: 'plan',
+    id: 'p:1',
+    items: [{ content: 'Check result', status: 'completed', priority: 'medium' }],
+  }
+  const approval: ThreadEntry = { ...user, id: 'u:approval', approval: true }
+
+  it('retries the latest failure on an older host without sending a target', () => {
+    const summary = { lastTurn: { reason: 'failed' as const, endedAt: 10 } }
+    const target = { noticeId: failed.id, turnId: 'legacy-10' }
+    const thread = state([user, failed])
+    for (const clicked of [target, undefined]) {
+      const retry = retryContext(thread, summary, clicked)
+      expect(retry?.content).toEqual(user.content)
+      expect(retry?.failure).toBeUndefined()
+    }
+    const newer = { lastTurn: { ...summary.lastTurn, endedAt: 11 } }
+    expect(retryContext(thread, newer, target)).toBeNull()
+    expect(retryContext(thread, { lastTurn: null }, target)).toBeNull()
+    expect(retryContext(thread, { ...summary, status: 'running' }, target)).toBeNull()
+    const held = { ...thread, session: { ...thread.session, heldOutside: true } }
+    expect(retryContext(held, summary, target)).toBeNull()
+    expect(retryContext(state([user, failed, plan]), summary, target)).toBeNull()
+    expect(retryContext(state([user, failed, done]), summary, target)).toBeNull()
+    expect(retryContext(thread, summary, { ...target, noticeId: 'other' })).toBeNull()
+    const upgraded = { ...summary, supportsTargetedRetry: true as const }
+    expect(retryContext(thread, upgraded, target)?.failure).toEqual(target)
+  })
+
+  it('binds retries to a known host and the failure on the clicked card, including a partial page', () => {
+    const summary = {
+      supportsTargetedRetry: true as const,
+      lastTurn: { reason: 'failed' as const, endedAt: 10 },
+    }
+    const latest = { ...failed, retryTurnId: 'turn-2' }
+    const thread = state([user, latest, plan])
+    const target = { noticeId: latest.id, turnId: 'turn-2' }
+    expect(retryContext(thread, { lastTurn: summary.lastTurn }, target)).toBeNull()
+    expect(retryContext(thread, summary, { ...target, turnId: 'turn-1' })).toBeNull()
+    expect(retryContext(thread, summary, { ...target, noticeId: 'other' })).toBeNull()
+    expect(retryContext(state([latest, plan]), summary, target)?.failure).toEqual(target)
+    expect(retryContext(state([user, failed, plan]), summary)?.failure).toEqual({
+      noticeId: failed.id,
+      turnId: 'legacy-10',
+    })
+    expect(retryContext(thread, { ...summary, lastTurn: null }, target)).toBeNull()
+    expect(retryContext(state([user, latest, approval]), summary, target)).toBeNull()
+    expect(retryContext(state([user, latest, done]), summary, target)).toBeNull()
+  })
+
+  it('skips a display-only report without crossing a card answer', () => {
+    const shown = { ...user, id: 'shown', shown: true as const }
+    expect(retryableTurn(state([user, shown, failed, plan]))?.prompt).toBe(user)
+    expect(retryableTurn(state([user, approval, shown, failed, plan]))).toBeNull()
+    expect(trailingRetryableNotice(state([approval, shown, failed, plan]))).toBeNull()
+    expect(trailingRetryableNotice(state([shown, failed, plan]))).toBe(failed)
+  })
+
+  it('keeps only the latest failure active and retryable after a plan update', () => {
+    const old = { ...failed, id: 'n:old' }
+    const thread = state([user, old, done, failed, plan])
+    const replica = { state: thread, older: null }
+    expect(lastVisibleEntry(thread)).toBe(failed)
+    expect(turnFailedNoticeState(thread, old.id)).toBe('recovered')
+    expect(failedTurnRetryContent(replica, old.id)).toBeNull()
+    expect(failedTurnRetryContent(replica, failed.id)).toBe(user.content)
+    expect(turnFailedNoticeState(thread, failed.id)).toBe('active')
+    expect(canDismissTurnFailedNotice(thread, failed.id)).toBe(false)
+    expect(trailingRetryableNotice(thread)).toBeNull()
+  })
+
+  it('keeps a paged failure active after a plan update until its prompt loads', () => {
+    const page = state([failed, plan])
+    expect(trailingRetryableNotice(page)).toBe(failed)
+    expect(turnFailedNoticeState(page, failed.id)).toBe('active')
+    expect(failedTurnRetryContent({ state: page, older: 1 }, failed.id)).toBe(EMPTY_RETRY_CONTENT)
+    expect(failedTurnRetryContent({ state: page, older: null }, failed.id)).toBeNull()
+    expect(retryableTurn(prependEntries(page, [user]))?.prompt).toBe(user)
+  })
+
+  it('does not retry across new work, a card answer or a later stop', () => {
+    const boundaries: ThreadEntry[] = [
+      done,
+      { ...user, id: 'u:new' },
+      approval,
+      { kind: 'turn_end', id: 'end', stopReason: 'end_turn', durationMs: 1 },
+      { ...failed, id: 'stop', cause: 'agent_stopped' },
+      { ...failed, id: 'blocked', cause: 'update_resume_blocked' },
+    ]
+    for (const boundary of boundaries) {
+      const tail = [failed, plan, boundary]
+      expect(retryableTurn(state([user, ...tail]))).toBeNull()
+      expect(trailingRetryableNotice(state(tail))).toBeNull()
+      expect(turnFailedNoticeState(state(tail), failed.id)).toBe('recovered')
+    }
+    expect(retryableTurn(state([user, approval, failed, plan]))).toBeNull()
+    expect(trailingRetryableNotice(state([approval, failed, plan]))).toBeNull()
+    expect(retryableTurn(state([user, unpaid, plan]))).toBeNull()
+    expect(retryableTurn(state([user, failed, { ...plan, id: 'p:2' }, done, plan]))).toBeNull()
+  })
+
+  it("keeps a failure to retry when a workflow's result comes after it", () => {
+    const result = { kind: 'task_delivery', id: 'd:1' } as unknown as ThreadEntry
+    const thread = state([user, failed, result])
+    expect(retryableTurn(thread)?.prompt).toBe(user)
+    expect(turnFailedNoticeState(thread, failed.id)).toBe('active')
+    expect(retryableTurn(state([user, failed, result, done]))).toBeNull()
   })
 
   it('gives a turn refused for want of credit too', () => {
@@ -2721,6 +2858,27 @@ describe('structured diff protocol guards', () => {
           { oldStart: 4, newStart: 4, oldText: 'd\ne\n', newText: 'd\nE\n' },
         ],
       },
+      {
+        type: 'diff',
+        path: 'unknown-create.ts',
+        oldText: null,
+        newText: 'const x = 1\n',
+        beforeUnknown: true,
+      },
+      {
+        type: 'diff',
+        path: 'crlf.ts',
+        oldText: 'a\nb\n',
+        newText: 'a\nc\n',
+        oldEol: 'crlf',
+      },
+      {
+        type: 'diff',
+        path: 'mixed.ts',
+        oldText: 'a\nb\nc\n',
+        newText: 'a\nB\nc\n',
+        oldEol: '1c1l1c',
+      },
     ]
 
     for (const diff of validDiffs) {
@@ -2731,6 +2889,12 @@ describe('structured diff protocol guards', () => {
 
   it('rejects malformed structured diff fields, partial ranges, and invalid hunk arrays', () => {
     const invalidDiffs: unknown[] = [
+      // beforeUnknown and oldEol constraints
+      { type: 'diff', path: 'a.ts', oldText: null, newText: 'b\n', beforeUnknown: false },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', beforeUnknown: true },
+      { type: 'diff', path: 'a.ts', oldText: null, newText: 'b\n', oldEol: 'crlf' },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldEol: 'invalid' },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldEol: '0c' },
       // 单 Hunk 缺对、非法行号或 oldText 为 null
       { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldStart: 5 },
       { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', newStart: 5 },

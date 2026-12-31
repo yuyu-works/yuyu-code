@@ -146,11 +146,25 @@ extension HostClient {
       "artifacts.resolve", ["id": .string(id), "threadId": .string(threadId), "resolved": .bool(resolved)])
   }
 
-  /// The user sent the threads to a session.
-  public func markSent(_ id: String, threadIds: [String], sessionId: String) async throws {
-    try await send(
-      "artifacts.markSent",
-      ["id": .string(id), "threadIds": .array(threadIds.map(JSONValue.string)), "sessionId": .string(sessionId)])
+  /// yuyu: Scope marking to stored comment identities, even if a reply arrives after the last read.
+  func markSent(_ id: String, snapshots: [CommentThreadSnapshot], sessionId: String) async throws {
+    var params: JSONObject = [
+      "id": .string(id), "threadIds": .array(snapshots.map { .string($0.threadId) }), "sessionId": .string(sessionId),
+    ]
+    var scopes: [JSONValue] = []
+    for snapshot in snapshots where snapshot.hasIndices {
+      var refs: [JSONValue] = []
+      for comment in snapshot.userComments where comment.sentAt == nil {
+        guard let n = comment.n, n >= 0, let createdAt = Int(exactly: comment.createdAt), createdAt >= 0 else {
+          throw HostRequestError(code: "internal", message: t("The host sent a malformed answer."))
+        }
+        refs.append(["n": .int(n), "createdAt": .int(createdAt)])
+      }
+      scopes.append(["threadId": .string(snapshot.threadId), "comments": .array(refs)])
+    }
+    // A host without per-comment indices only supports marking a freshly rechecked whole thread.
+    if !scopes.isEmpty { params["sentComments"] = .array(scopes) }
+    try await send("artifacts.markSent", .object(params))
   }
 
   // MARK: Export
@@ -158,12 +172,25 @@ extension HostClient {
   /// A typed version printed by its viewer, as PDF bytes, as documents, slides, and sheets export
   /// to PDF. Only a desktop app prints: a daemon throws `unavailable`.
   public func printArtifactPdf(_ id: String, version: Int) async throws -> Data {
+    try await checkedArtifactPDF(id, version: version, hostId: nil).data
+  }
+
+  /// The print RPC has no proxy or session parameters. Never substitute a local artifact for a remote one.
+  @concurrent public func checkedArtifactPDF(
+    _ id: String, version: Int, hostId: String?, checking: @MainActor @Sendable () -> Void = {}
+  ) async throws -> ArtifactPDFDocument {
+    guard hostId?.isEmpty != false else {
+      throw HostRequestError(
+        code: "unavailable",
+        message: "PDF export is only available on the computer that created this artifact.")
+    }
     let result = try await channel.request("artifacts.printPdf", ["id": .string(id), "version": .int(version)])
-    if let pdf = result.bytesValue { return pdf }
-    guard let pdf = result.stringValue.flatMap({ Data(base64Encoded: $0) }) else {
+    try Task.checkCancellation()
+    guard let pdf = result.bytesValue ?? result.stringValue.flatMap({ Data(base64Encoded: $0) }) else {
       throw HostRequestError(code: "internal", message: t("The host sent a malformed answer."))
     }
-    return pdf
+    await checking()
+    return try await ArtifactPDFDocument.check(pdf)
   }
 
   /// A typed version converted on the host to one of its non-PDF formats: "docx" or "md" for a
@@ -210,12 +237,7 @@ extension HostClient {
     }
     switch route {
     case .hostPrintPdf:
-      if let hostId, !hostId.isEmpty {
-        throw HostRequestError(
-          code: "unavailable",
-          message: "PDF export is only available on the computer that created this artifact.")
-      }
-      let pdf = try await printArtifactPdf(id, version: version)
+      let pdf = try await checkedArtifactPDF(id, version: version, hostId: hostId).data
       return ArtifactExportedFile(title: title, data: pdf, fileExtension: format.fileExtension)
     case .hostExport:
       let result = try await exportArtifact(

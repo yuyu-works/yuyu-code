@@ -1511,6 +1511,7 @@ function wireTeams(wired, store, parts = {}, { files, safe } = { files: new Memo
   const told = new Map();
   const { initializeTeams, TEAM_STATE_KEY, teamDesk, openTeam, showComputers, backToMyComputers } = load('state/TeamState.ets', {
     ...kit, ...wired.account, TEAM_INSTANCES: true, instanceStore: store,
+    systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => performance.now() },
     AppTeamFiles: function () { return files; }, SystemTeamSafe: function () { return safe; },
     AppStorage: { setOrCreate: (key, value) => { told.set(key, value); } },
     hilog: { warn: (_domain, _tag, _format, line) => { wired.logged.push(line); } },
@@ -1710,6 +1711,31 @@ test('teams are open only on servers that may be used, and once the sign-in is k
   session.state = { status: 'signedOut', reading: null, error: 'expired' };
   await starting.desk.follow();
   assert.equal(starting.desk.state().servers.length, 2);
+});
+
+test('a managed server lock hides cached teams of other company servers without changing the choice', async t => {
+  const { wired, dir, store, company, teams, payments } = await wiredWithTeams(t, 'yuyu-teams-managed-');
+  const probe = await companyProbe(dir, 'locked-b', COMPANY_B_ORIGIN, COMPANY_B_ID);
+  const current = await addCompany(wired, store, probe, COMPANY_B_ORIGIN);
+  const cached = () => teams.desk.state().servers.some(row =>
+    row.serverId === company.id && row.teams.some(team => team.teamId === payments.teamId));
+  assert.equal(cached(), true);
+  const choices = [];
+  teams.desk.choose = async (...pair) => { choices.push(pair); };
+  assert.equal(store.registry.setManagedLock(current.id), true);
+  store.refreshPolicy();
+  assert.equal(cached(), false);
+  assert.equal(teams.openTeam(company.id, payments.teamId), 'managed_locked');
+  assert.deepEqual(choices, []);
+  assert.equal(store.activeInstance().id, current.id);
+
+  assert.equal(store.registry.setManagedLock(null), true);
+  store.refreshPolicy();
+  assert.equal(cached(), true);
+  store.switchInstance = () => ({ ok: false, error: 'managed_locked' });
+  assert.equal(teams.openTeam(company.id, payments.teamId), 'managed_locked');
+  assert.deepEqual(choices, []);
+  assert.equal(store.activeInstance().id, current.id);
 });
 
 test('a team opens on whatever server it is on, and the way back ends at the computers', async (t) => {

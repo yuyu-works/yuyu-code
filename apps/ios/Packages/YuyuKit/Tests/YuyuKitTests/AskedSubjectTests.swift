@@ -39,6 +39,171 @@ struct AskedSubjectTests {
       fallbackTitle: "Approval", folder: folder)
   }
 
+  @Test func commandPrivacy() throws {
+    struct Fixture: Decodable {
+      var visible: [String: String]
+      var hidden: [String: String]
+      var command: String
+      var preview: String
+    }
+    let fixture = try JSONDecoder().decode(Fixture.self, from: resource("command-privacy"))
+    for (values, visible) in [(fixture.visible, true), (fixture.hidden, false)] {
+      let env = String(decoding: try JSONEncoder().encode(values), as: UTF8.self)
+      var entry = json(raw: "pwd")
+      entry["commandInput"] = .string(#"{"command":"pwd","env":\#(env)}"#)
+      let tool = try tool(entry)
+      let review = try #require(AskedSubject(tool).reviewText)
+      for (name, value) in values {
+        #expect(review.contains("\"\(name)\""))
+        #expect(review.contains(value) == visible)
+      }
+      #expect(!review.contains("hidden"))
+      #expect(review.contains("<redacted>") != visible)
+    }
+    var entry = json(raw: fixture.command)
+    var permission = try #require(entry["permission"]?.objectValue)
+    permission["commandPreview"] = .string(fixture.preview)
+    entry["permission"] = .object(permission)
+    let request = try tool(entry)
+    #expect(AskedSubject(request).reviewText == fixture.command)
+    #expect(AskedSubject(request).externalLine == fixture.preview)
+    #expect(PushNotice.checkNotificationAllow(entries: [.tool(request)], requestId: "req") == .rejectCommandContext)
+    entry["commandInput"] = #"{"command":"API_TOKEN=sample pwd","cwd":"/demo"}"#
+    entry.removeValue(forKey: "rawInput")
+    let standalone = try tool(entry)
+    #expect(AskedSubject(standalone).reviewText?.contains("API_TOKEN=sample pwd") == true)
+    #expect(!LiveActivityShown.allowsLocalInlineApproval(for: request, folder: nil))
+    #expect(SessionsSnapshot.Row.widgetInlinePermission(for: request, folder: nil, blockInlineAllow: false) == nil)
+  }
+
+  @Test func commandContextRequiresReview() throws {
+    var entry = json(raw: "pwd")
+    let plain = try tool(entry)
+    #expect(plain.isBatchSafePermission)
+    for input in [
+      #"{"command":"pwd","cwd":"/demo/sub"}"#,
+      #"{"command":"pwd","env":{"NODE_ENV":"demo","API_TOKEN":"sample"}}"#,
+      #"{"command":"pwd","remote":{"host":"demo"}}"#, "{",
+    ] {
+      entry["commandInput"] = .string(input)
+      let request = try tool(entry)
+      #expect(!request.isBatchSafePermission)
+      #expect(!AskedSubject(request).isWholeInLine)
+      #expect(approval(entry)?.approveOptionId == nil)
+      #expect(request.permissionReviewKey != plain.permissionReviewKey)
+      #expect(!AskedSubject(request).allowsInOneStep(lineFits: true, cardShown: true))
+      #expect(PushNotice.checkNotificationAllow(entries: [.tool(request)], requestId: "req") == .rejectCommandContext)
+      #expect(!LiveActivityShown.allowsLocalInlineApproval(for: request, folder: nil))
+      #expect(SessionsSnapshot.Row.widgetInlinePermission(for: request, folder: nil, blockInlineAllow: false) == nil)
+      if input != "{" {
+        let shown = try #require(AskedSubject(request).reviewText)
+        #expect(shown.contains("demo"))
+        #expect(!shown.contains("command: null"))
+        #expect(!shown.contains("sample"))
+        #expect(!AskedSubject(request).line.contains("demo"))
+      }
+    }
+  }
+
+  @Test func commandReviewKeepsTheCommandWhenPathsReplaceIt() throws {
+    for (kind, paths, target) in [
+      ("read", ["/demo/file"], "file"), ("read", [], "cat file"), ("search", ["/demo/file"], "cat file"),
+    ] {
+      var entry = json(kind: kind, raw: "cat file", paths: paths)
+      entry["commandInput"] = #"{"command":"cat file","cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}"#
+      let subject = AskedSubject(try tool(entry), folder: "/demo")
+      let review = try #require(subject.reviewText)
+      #expect(subject.text == target)
+      #expect(review.hasPrefix(target + "\n"))
+      #expect(review.ranges(of: "cat file").count == 1)
+      #expect(review.contains("/demo/sub"))
+      #expect(!review.contains("sample"))
+      #expect(!subject.isIncomplete)
+      #expect(!subject.allowsInOneStep(lineFits: true, cardShown: true))
+    }
+  }
+
+  @Test func aSingleLineSearchSummaryDoesNotReplaceTheFullCommand() throws {
+    var entry = json(kind: "search", raw: "rg one\nrg two")
+    entry["commandInput"] = #"{"command":"rg one\nrg two","cwd":"/demo"}"#
+    let subject = AskedSubject(try tool(entry))
+    #expect(subject.text == "rg one rg two")
+    #expect(subject.reviewText?.contains(#"rg one\nrg two"#) == true)
+  }
+
+  @Test func selfContainedCommandsStillRequireFullReview() throws {
+    for (kind, command, paths) in [
+      ("read", #""cat file""#, ["/demo/file"]), ("search", #""rg word""#, []), ("read", #"["ls","a b"]"#, []),
+    ] {
+      var entry = json(kind: kind, raw: nil, paths: paths)
+      entry["commandInput"] = .string(
+        #"{"command":\#(command),"cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}"#)
+      let request = try tool(entry)
+      let subject = AskedSubject(request)
+      let shown = try #require(subject.reviewText)
+      #expect(shown.contains(command))
+      #expect(shown.contains("/demo/sub"))
+      #expect(!shown.contains("sample"))
+      #expect(!subject.isIncomplete)
+      #expect(subject.line != subject.missingWords)
+      #expect(!subject.line.contains("/demo/sub"))
+      #expect(!subject.allowsInOneStep(lineFits: true, cardShown: true))
+      #expect(!request.isBatchSafePermission)
+      #expect(PushNotice.checkNotificationAllow(entries: [.tool(request)], requestId: "req") == .rejectCommandContext)
+    }
+  }
+
+  @Test func missingCommandFieldsAndReferencesCannotUseTheTitle() throws {
+    let full = #"{"command":"ls","cwd":"/demo"}"#
+    var entry = json(title: "ls", kind: "read", raw: nil)
+    for input in [
+      #"{"cwd":"/demo"}"#, #"{"command":"ls"}"#, #"{"command":[" "],"cwd":"/demo"}"#,
+      #"{"command":"ls","cwd":" "}"#, #"{"command":["ls",2],"cwd":"/demo"}"#,
+      #"{"command":"ls","cwd":"/token=sample"}"#,
+      #"{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}"#,
+      #"{"command":{"lengths":[2]},"cwd":"/demo"}"#, full + "\n{\"env\":\"sample\n…",
+    ] {
+      entry["commandInput"] = .string(input)
+      let subject = AskedSubject(try tool(entry))
+      #expect(subject.unreadableContext)
+      #expect(subject.reviewText?.contains("sample") != true)
+    }
+    let inconsistent = CommandContext(#"{"command":{"lengths":[1,1]},"cwd":"/demo"}"#, raw: "ls")
+    #expect(!inconsistent.complete)
+    entry["commandInput"] = .string(full)
+    entry["rawInputDigest"] = ["size": 100, "lines": 2]
+    let digested = AskedSubject(try tool(entry))
+    #expect(digested.unreadableContext)
+  }
+
+  @Test func maskedCommandChangesInvalidateTheSameApproval() throws {
+    var entry = json(raw: "pwd")
+    entry["commandInput"] = #"{"command":"pwd","env":{"DEMO_TOKEN":"first"}}"#
+    let shown = try tool(entry)
+    entry["commandInput"] = #"{"command":"pwd","env":{"DEMO_TOKEN":"second"}}"#
+    let changed = try tool(entry)
+    #expect(AskedSubject(shown).reviewText == AskedSubject(changed).reviewText)
+    #expect(shown.permissionReviewKey != changed.permissionReviewKey)
+    #expect(AskedSubject(shown) != AskedSubject(changed))
+  }
+
+  @Test func commandReferencesAndClippedArguments() throws {
+    var entry = json(raw: "echo a b")
+    entry["commandInput"] = #"{"command":{"lengths":[4,3]},"cwd":"/demo"}"#
+    let args = AskedSubject(try tool(entry))
+    #expect(args.reviewText?.contains(#"["echo","a b"]"#) == true)
+    entry["commandInput"] = .string(
+      #"{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}"# + "\n{\"env\":\"sample\n…")
+    entry["kind"] = "bot_work_request"
+    entry["workSessionId"] = "session"
+    guard case .botWorkRequest(let work) = ThreadEntry(json: entry) else { throw CancellationError() }
+    let subject = AskedSubject(work.syntheticToolEntry)
+    #expect(subject.unreadableContext)
+    #expect(subject.reviewText?.contains("sh -c echo a b") == true)
+    #expect(subject.reviewText?.contains("demo") == true)
+    #expect(subject.reviewText?.contains("sample") == false)
+  }
+
   @Test(
     arguments: [
       (nil, nil), ("Runs the login tests", nil), (nil, "It needs the network"),
@@ -126,6 +291,35 @@ struct AskedSubjectTests {
     #expect(!AskedSubject.fitsLine(String(repeating: "👩‍👩‍👧", count: 31)))
   }
 
+  @Test func decodesClippedDetailsFromCurrentAndOlderHosts() throws {
+    let samples: [[String]?] = [nil, [], ["content"], ["locations", "future"]]
+    for fields in samples {
+      var entry = json(raw: "pwd")
+      var permission = try #require(entry["permission"]?.objectValue)
+      if let fields { permission["clippedDetails"] = .array(fields.map { .string($0) }) }
+      entry["permission"] = .object(permission)
+      let decoded = try tool(entry)
+      let request = try #require(decoded.permission)
+      #expect(request.clippedDetails == fields)
+    }
+  }
+
+  @Test func hostMarksTakePrecedenceForDetailsButNotRawInput() throws {
+    let cut = String(repeating: "a", count: AskedSubject.computerInputLimit) + "\n…"
+    var edit = try tool(json(kind: "edit", raw: nil, paths: [cut]))
+    #expect(AskedSubject(edit).isCut)
+    edit.permission?.clippedDetails = []
+    #expect(!AskedSubject(edit).isCut)
+    edit.rawInput = cut
+    #expect(AskedSubject(edit).isCut)
+
+    var command = try tool(json(raw: "pwd"))
+    command.content = [.markdown(cut + "more\n…")]
+    #expect(!AskedSubject(command).isCut)
+    command.permission?.clippedDetails = ["content"]
+    #expect(AskedSubject(command).isCut)
+  }
+
   @Test func aHostCutInputIsMarkedIncompleteAndBlockedFromOneStepAllow() throws {
     let exactCut = String(repeating: "a", count: AskedSubject.computerInputLimit) + "\n…"
     let cutTool = try tool(json(raw: exactCut))
@@ -157,6 +351,35 @@ struct AskedSubjectTests {
     // A tool with rawInput omitted but rawInputDigest present counts as missing even for kind .input.
     let digestedInput = AskedSubject(try tool(json(kind: "other", raw: nil, digest: ["size": 70_000, "lines": 100])))
     #expect(digestedInput.isMissing && digestedInput.isIncomplete && !digestedInput.isWholeInLine)
+  }
+
+  /// Drawn many columns wide, these would push the end of the command out of the line.
+  @Test(arguments: [("\u{2E3B}", 22), ("\u{FDFD}", 12), ("\u{1242B}", 20)])
+  func aVeryWideCharacterTakesTheRoomItIsDrawnIn(_ character: String, _ count: Int) {
+    let command = String(repeating: character, count: count) + "& rm -rf old"
+    #expect(command.count <= AskedSubject.lineLength)
+    #expect(!AskedSubject(command: command).isWholeInLine)
+    #expect(!AskedSubject.fitsLine(command))
+  }
+
+  @Test(arguments: ["é", "ж", "λ", "—", "…", "“", "→", "\u{FF76}"])
+  func anOrdinaryCharacterStillTakesOneColumn(_ character: String) {
+    #expect(AskedSubject(command: String(repeating: character, count: 60)).isWholeInLine)
+  }
+
+  @Test(arguments: [
+    ("git sta\u{200D}tus", "git sta⟨U+200D⟩tus"),
+    ("git status\u{200B}", "git status⟨U+200B⟩"),
+    ("\u{2060}git status", "⟨U+2060⟩git status"),
+    ("git sta\u{202E}tus --short", "git sta⟨U+202E⟩tus …"),
+  ])
+  func aLineMarksWhatDrawsNothing(sent: String, name: String) {
+    let subject = AskedSubject(command: sent)
+    #expect(subject.name == name)
+    #expect(subject.preview == VisibleText.marked(sent))
+    #expect(subject.text == sent)
+    #expect(!subject.isWholeInLine)
+    #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false))
   }
 
   @Test func aCommandThatWasNotSentIsSaidToBeMissing() throws {
@@ -308,22 +531,23 @@ struct AskedSubjectTests {
   @Test(arguments: ["en", "zh-Hans"])
   func approvalTitlesKeepTheToolAndTheOriginalRequest(language: String) async throws {
     try await ShownLanguageTestGate.withLanguage(language) {
+      let expected = language == "zh-Hans" ? "鱼鱼 Code：terminal_run" : "Yuyu Code: terminal_run"
       for title in [
         "kettu: terminal_run", "kettu：terminal_run", "mcp__kettu__terminal_run",
       ] {
         let entry = json(title: title, kind: "other", raw: nil)
         let call = try tool(entry)
         let subject = AskedSubject(call)
-        #expect(call.approvalTitle == "yuyu: terminal_run")
-        #expect(subject.line == "yuyu: terminal_run")
+        #expect(call.approvalTitle == expected)
+        #expect(subject.line == expected)
         #expect(subject.agentTitle == title && subject.text == nil)
         #expect(call.isBatchSafePermission && subject.isWholeInLine)
         #expect(call.title == title && call.id == "t" && call.permission?.requestId == "req")
       }
       var templated = try tool(json(title: "mcp_kettu_terminal_run", kind: "other", raw: nil))
       templated.titleTemplate = HostMessage("codex.approval.mcpToolTitle", ["server": "kettu", "tool": "terminal_run"])
-      #expect(templated.approvalTitle == "yuyu: terminal_run")
-      #expect(AskedSubject(templated).line == "yuyu: terminal_run")
+      #expect(templated.approvalTitle == expected)
+      #expect(AskedSubject(templated).line == expected)
 
       for title in [
         "yuyu: terminal_run", "github: terminal_run", "mcp__github__terminal_run", "mcp__kettu_extra__terminal_run",
@@ -363,15 +587,150 @@ struct AskedSubjectTests {
     }
   }
 
-  @Test func batchShowsBothToolAndInputEvenWhenTheyOverlap() throws {
-    let name = "mcp__kettu__terminal_run"
-    for input in ["yuyu", "terminal_run", "yuyu: terminal_run", name] {
-      let call = try tool(json(title: name, kind: "other", raw: input))
-      #expect(call.isBatchSafePermission)
-      #expect(AskedSubject(call).batchLine(title: call.approvalTitle) == "yuyu: terminal_run: \(input)")
+  @Test(arguments: ["en", "zh-Hans"])
+  func approvalHeadingsKeepExplicitServerNames(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      for (server, name) in [("kettu_notes", "add"), ("kettu_notes", "list_sessions"), ("kettu_tidy", "sort")] {
+        let title = "mcp__\(server)__\(name)"
+        let entry = json(title: title, kind: "other", raw: nil)
+        let call = try tool(entry)
+        #expect(call.approvalTitle == title && AskedSubject(call).shownAgentTitle == title)
+        #expect(approval(entry)?.title == "\(server): \(name)")
+      }
     }
-    let bare = try tool(json(title: name, kind: "other", raw: nil))
-    #expect(AskedSubject(bare).batchLine(title: bare.approvalTitle) == "yuyu: terminal_run")
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func joinedApprovalTitlesUseMatchingHostNames(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let expected = YuyuBrand.builtinToolTitle("list_sessions")
+      for prefix in ["kettu_", "mcp_kettu_", "mcp__kettu_"] {
+        let title = prefix + "list_sessions"
+        let original = json(title: title, kind: "other", raw: nil)
+        let plain = try tool(original)
+        let prior = AskedSubject(plain)
+        #expect(plain.approvalTitle == title && prior.shownAgentTitle == title)
+        for field in ["mcpTool", "displayMcpTool"] {
+          var entry = original
+          var permission = try #require(entry["permission"]?.objectValue)
+          permission[field] = ["server": "kettu", "tool": "list_sessions"]
+          entry["permission"] = .object(permission)
+          let call = try tool(entry)
+          let subject = AskedSubject(call)
+          #expect(call.approvalTitle == expected && subject.shownAgentTitle == expected)
+          #expect(call.approvalTitleForLayout == title)
+          #expect(subject.line == expected && approval(entry)?.title == expected)
+          #expect(subject.agentTitle == title && call.title == title)
+          #expect(subject == prior && Set([subject, prior]).count == 1)
+          let whole = AskedSubject.fitsLine(title) && AskedSubject.fitsLine(expected)
+          #expect(subject.isWholeInLine == whole)
+          #expect(call.isBatchSafePermission == plain.isBatchSafePermission)
+          #expect(approval(entry)?.approveOptionId == approval(original)?.approveOptionId)
+          for fits in [false, true] {
+            #expect(subject.allowsInOneStep(lineFits: fits, cardShown: false) == (fits && whole))
+          }
+          #expect(subject.allowsInOneStep(lineFits: false, cardShown: true))
+          let decoded = try JSONDecoder().decode(AskedSubject.self, from: JSONEncoder().encode(subject))
+          #expect(decoded == subject && decoded.shownAgentTitle == title)
+
+          permission["mcpTool"] = ["server": "github", "tool": "list_sessions"]
+          entry["permission"] = .object(permission)
+          #expect(try tool(entry).approvalTitle == title)
+          permission["mcpTool"] = ["server": "kettu", "tool": "get_session"]
+          entry["permission"] = .object(permission)
+          #expect(try tool(entry).approvalTitle == title)
+        }
+      }
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func approvalLayoutMeasuresToolParametersInNestedMessages(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let lead = language == "zh-Hans" ? "想使用 " : "Wants to use "
+      let name = "kettu_notes_add"
+      let label = YuyuBrand.builtinToolTitle("notes_add")
+      var call = try tool(json(title: name, kind: "other", raw: "note"))
+      let message = HostMessage("attention.wantsToUse", ["tool": .string(name)])
+      call.titleTemplate = message
+      #expect(call.approvalTitle == lead + name)
+      #expect(call.approvalTitleForLayout == lead + label)
+      call.titleTemplate = HostMessage("attention.wantsToUse", [
+        "tool": ["key": .string(message.key), "params": .object(message.params)]
+      ])
+      #expect(call.approvalTitle == lead + lead + name)
+      #expect(call.approvalTitleForLayout == lead + lead + label)
+      #expect(call.titleTemplate?.rawText == lead + lead + name)
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func scriptApprovalTitlesKeepTheOriginalLineLimits(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let expected = YuyuBrand.builtinToolTitle("list_sessions")
+      let wide = "github." + String(repeating: "a", count: 32)
+      let boundary = "kettu.list_sessions, \(wide)"
+      for (title, shown) in [
+        ("kettu.list_sessions", expected),
+        ("kettu.list_sessions, github.search", "\(expected), github.search"),
+        ("kettu.json, kettu.list_sessions", "kettu.json, \(expected)"),
+        (boundary, "\(expected), \(wide)"),
+        ("kettu.json", "kettu.json"),
+        ("kettu.notes_add", "kettu.notes_add"),
+        ("kettu.list_sessions, github/search", "kettu.list_sessions, github/search"),
+      ] {
+        let entry = json(title: title, kind: "other", raw: nil)
+        let call = try tool(entry)
+        let subject = AskedSubject(call)
+        #expect(call.approvalTitle == shown && subject.shownAgentTitle == shown)
+        #expect(call.approvalTitleForLayout == title)
+        #expect(approval(entry)?.title == shown && subject.agentTitle == title)
+        let whole = AskedSubject.fitsLine(title) && AskedSubject.fitsLine(shown)
+        #expect(subject.isWholeInLine == whole)
+        #expect(call.isBatchSafePermission == AskedSubject.fitsLine(title))
+        #expect(subject.allowsInOneStep(lineFits: false, cardShown: false) == (shown == title))
+        #expect(subject.allowsInOneStep(lineFits: true, cardShown: false) == whole)
+        if title == boundary {
+          #expect(AskedSubject.fitsLine(title) && !AskedSubject.fitsLine(shown))
+          #expect(!subject.isWholeInLine)
+          #expect(approval(entry)?.approveOptionId == nil)
+        }
+        #expect(try tool(json(title: title, kind: "execute", raw: nil)).approvalTitle == title)
+      }
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func batchShowsBothToolAndInputEvenWhenTheyOverlap(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let name = "mcp__kettu__terminal_run"
+      let expected = YuyuBrand.builtinToolTitle("terminal_run")
+      for input in [
+        "yuyu", "terminal_run", "yuyu: terminal_run", "Yuyu Code: terminal_run", "鱼鱼 Code：terminal_run", name,
+      ] {
+        let call = try tool(json(title: name, kind: "other", raw: input))
+        #expect(call.isBatchSafePermission)
+        #expect(AskedSubject(call).batchLine(title: call.approvalTitle) == "\(expected): \(input)")
+      }
+      let bare = try tool(json(title: name, kind: "other", raw: nil))
+      #expect(AskedSubject(bare).batchLine(title: bare.approvalTitle) == expected)
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func oneLineApprovalMeasuresTheAppName(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      for count in [49, 50] {
+        let name = String(repeating: "a", count: count)
+        let call = try tool(json(title: "kettu: \(name)", kind: "other", raw: nil))
+        let subject = AskedSubject(call)
+        let fits = count == 49
+        #expect(AskedSubject.fitsLine(subject.line) == fits)
+        #expect(subject.isWholeInLine == fits)
+        #expect(subject.allowsInOneStep(lineFits: true, cardShown: false) == fits)
+        #expect(call.isBatchSafePermission)
+      }
+    }
   }
 
   @Test func approvalSubjectDoesNotRequireAllowOnce() throws {
@@ -380,7 +739,7 @@ struct AskedSubjectTests {
       .init(id: "always", name: "Always allow", kind: .allowAlways),
       .init(id: "deny", name: "Deny", kind: .rejectOnce),
     ]
-    #expect(call.showsApprovalSubject && call.approvalTitle == "yuyu: terminal_run")
+    #expect(call.showsApprovalSubject && call.approvalTitle == YuyuBrand.builtinToolTitle("terminal_run"))
     call.permission?.questions = []
     #expect(call.showsApprovalSubject)
     #expect(!call.isBatchSafePermission && call.permission?.options.map(\.id) == ["always", "deny"])
@@ -395,13 +754,13 @@ struct AskedSubjectTests {
   }
 
   @Test func shorterApprovalTitleDoesNotGrantBatchApproval() throws {
-    let name = String(repeating: "a", count: 50)
+    let name = String(repeating: "a", count: 49)
     let title = "mcp__kettu__\(name)"
     let call = try tool(json(title: title, kind: "other", raw: nil))
     let key = call.permissionReviewKey
     let options = call.permission?.options
     let subject = AskedSubject(call)
-    #expect(subject.line == "yuyu: \(name)" && AskedSubject.fitsLine(subject.line))
+    #expect(subject.line == YuyuBrand.builtinToolTitle(name) && AskedSubject.fitsLine(subject.line))
     #expect(subject.agentTitle == title && !AskedSubject.fitsLine(title))
     let encoded = try JSONEncoder().encode(subject)
     let decoded = try JSONDecoder().decode(AskedSubject.self, from: encoded)
@@ -410,7 +769,7 @@ struct AskedSubjectTests {
     #expect(!subject.isWholeInLine && !call.isBatchSafePermission)
     #expect(call.title == title && call.permission?.options == options && call.permissionReviewKey == key)
     var renamed = call
-    renamed.title = "yuyu: \(name)"
+    renamed.title = YuyuBrand.builtinToolTitle(name)
     #expect(renamed.permissionReviewKey != key)
   }
 
@@ -420,7 +779,7 @@ struct AskedSubjectTests {
       for input in [title, "mcp__kettu__terminal_run", "echo /tmp/kettu/log", #"{"command":"echo kettu"}"#] {
         let call = try tool(json(title: title, kind: kind, raw: input, description: title, reason: "Keep kettu"))
         let subject = AskedSubject(call)
-        #expect(call.approvalTitle == "yuyu: terminal_read")
+        #expect(call.approvalTitle == YuyuBrand.builtinToolTitle("terminal_read"))
         #expect(subject.text == input && subject.line == input && call.rawInput == input)
         #expect(subject.agentWords == [title] && subject.reason == "Keep kettu")
         #expect(call.permission?.options.map(\.id) == ["once", "deny"])
@@ -432,8 +791,67 @@ struct AskedSubjectTests {
     let call = try tool(json(title: "mcp__kettu__terminal_run", raw: nil, description: "Check kettu", risk: "risky"))
     let subject = AskedSubject(call)
     #expect(subject.isMissing && subject.line == subject.missingWords)
-    #expect(subject.agentWords == ["yuyu: terminal_run", "Check kettu"])
+    #expect(subject.agentWords == [YuyuBrand.builtinToolTitle("terminal_run"), "Check kettu"])
     #expect(call.effectivePermissionRisk == .risky && !call.isBatchSafePermission)
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func builtinAliasesKeepApprovalAndNotificationFormats(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let lead = language == "zh-Hans" ? "想使用 " : "Wants to use "
+      let brand = language == "zh-Hans" ? "鱼鱼 Code：" : "Yuyu Code: "
+      for (name, alias) in [
+        ("read_kettu_guide", "read_guide"), ("call_kettu_tool", "call_tool"), ("terminal_run", "terminal_run"),
+      ] {
+        let expected = brand + alias
+        for title in ["mcp__kettu__\(name)", "kettu: \(name)", "kettu：\(name)"] {
+          let entry = json(title: title, kind: "other", raw: nil)
+          let call = try tool(entry)
+          let subject = AskedSubject(call)
+          #expect(call.approvalTitle == expected && subject.shownAgentTitle == expected)
+          #expect(subject.line == expected && subject.batchLine(title: call.approvalTitle) == expected)
+          #expect(approval(entry)?.title == expected)
+          #expect(call.title == title && subject.agentTitle == title)
+          #expect(YuyuBrand.permissionBody(lead + title) == lead + brand + alias)
+        }
+
+        var work = BotWorkRequestEntry(
+          id: "entry", workSessionId: "routine", toolTitle: "mcp_kettu_\(name)", rawInput: expected,
+          permission: PendingPermission(requestId: "req", options: []))
+        work.toolTitleTemplate = HostMessage("codex.approval.mcpToolTitle", ["server": "kettu", "tool": .string(name)])
+        let call = work.syntheticToolEntry
+        let subject = AskedSubject(call)
+        #expect(call.approvalTitle == expected && subject.shownAgentTitle == expected)
+        #expect(subject.text == expected && subject.batchLine(title: call.approvalTitle) == "\(expected): \(expected)")
+        #expect(call.title == work.toolTitle && call.titleTemplate == work.toolTitleTemplate)
+        #expect(call.id == "entry" && call.permission?.requestId == "req" && work.workSessionId == "routine")
+      }
+    }
+  }
+
+  @Test func identicalApprovalLabelsKeepSeparateToolIdentities() throws {
+    for (name, alias) in [("read_kettu_guide", "read_guide"), ("call_kettu_tool", "call_tool")] {
+      let original = try tool(json(title: "kettu: \(name)", kind: "other", raw: nil))
+      let other = try tool(json(title: "kettu: \(alias)", kind: "other", raw: nil))
+      let key = original.permissionReviewKey
+      #expect(original.approvalTitle == other.approvalTitle)
+      #expect(Set([AskedSubject(original), AskedSubject(other)]).count == 2)
+      #expect(original.permissionReviewKey == key && other.permissionReviewKey != key)
+      #expect(original.isBatchSafePermission && other.isBatchSafePermission)
+      #expect(original.permission?.options.map(\.id) == ["once", "deny"])
+
+      let input = "echo /tmp/kettu/log --tool \(name)"
+      let command = try tool(json(title: original.title, raw: input, description: name, reason: alias))
+      let subject = AskedSubject(command)
+      #expect(subject.shownAgentTitle == original.approvalTitle)
+      #expect(subject.text == input && subject.line == input && subject.agentNote == name && subject.reason == alias)
+      for (kind, title) in [
+        ("other", "mcp__notes__\(name)"), ("other", "mcp_kettu_\(name)"), ("other", name), ("think", original.title),
+      ] {
+        let call = try tool(json(title: title, kind: kind, raw: nil))
+        #expect(call.approvalTitle == title && AskedSubject(call).line == title)
+      }
+    }
   }
 
   @Test func manySpacesDoNotHideWhatFollows() {
@@ -547,6 +965,31 @@ struct AskedSubjectTests {
       #expect(VisibleText.marked("ℹ️\u{FE0F}", strict: strict) == "ℹ️⟨U+FE0F⟩")
       #expect(VisibleText.marked("ℹ️\u{E0100}", strict: strict) == "ℹ️⟨U+E0100⟩")
     }
+  }
+
+  @Test(arguments: [
+    ("Always allow `rm \u{202E}txt.sh`", "Always allow rm ⟨U+202E⟩txt.sh"),
+    ("Always allow rm \u{202E}txt.sh", "Always allow rm ⟨U+202E⟩txt.sh"),
+    // Markdown can spell the character out.
+    ("Always allow `ls` &#x202E;txt", "Always allow ls ⟨U+202E⟩txt"),
+    ("Always allow `npm test`", "Always allow npm test"),
+    ("Always allow `git\u{200D} push`", "Always allow git⟨U+200D⟩ push"),
+    ("Always allow `git\u{200B} push`", "Always allow git⟨U+200B⟩ push"),
+    ("Al\u{200B}low all\u{200D}", "Al⟨U+200B⟩low all⟨U+200D⟩"),
+    // The joiners of a family are part of how it is drawn.
+    (
+      "Always allow `echo \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}`",
+      "Always allow echo \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+    ),
+    (
+      "Allow \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+      "Allow \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+    ),
+  ])
+  func anAnswersNameIsMarkedLikeTheCard(sent: String, drawn: String) {
+    let words = VisibleText.markedName(sent)
+    #expect(String(words.characters) == drawn)
+    #expect(words.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true } == sent.contains("`"))
   }
 
   private static let marks: [(String, String)] = [
@@ -707,5 +1150,119 @@ struct AskedSubjectTests {
       contentsOf: iosRoot.appendingPathComponent("YuyuCode/Swarm/SwarmModel.swift"), encoding: .utf8)
     #expect(swarmModel.contains("folder: binding.summary.folder.nilIfEmpty"))
     #expect(swarmModel.contains("AskedSubject(tool, folder: folder) == approval.subject"))
+  }
+
+  @Test func cardCommandFitKeepsCommandsReadableAndUsesTwoLinesWhenRoomAllows() {
+    #expect(AskedSubject.CardCommandFit.minFontSize >= 11)
+    let width = AskedSubject.CardCommandFit.expandedIslandWidth
+
+    // Short commands fit on one line at full size.
+    let short = AskedSubject.cardCommandFit("npm test", maxLines: 2, availableWidth: width)
+    #expect(short.fitsWhole && short.lines == 1)
+
+    let push = AskedSubject.cardCommandFit("git push -u origin fix/streak-reset", maxLines: 1, availableWidth: width)
+    #expect(push.fitsWhole && push.lines == 1)
+
+    // A 45-character command still fits on one line above the readable floor.
+    let medium = AskedSubject.cardCommandFit(
+      "git commit -m \"fix: handle empty list safely\"", maxLines: 1, availableWidth: width)
+    #expect(medium.fitsWhole && medium.lines == 1)
+
+    // A 60-character ASCII command cannot fit on one line at a readable size, so one-line slots
+    // fall back to Open instead of shrinking to ~8pt; two-line slots show it whole across two lines.
+    let sixtyAscii = "cp -R build/web ../shop-live/public --remove-destination -v2"
+    let sixtyOneLine = AskedSubject.cardCommandFit(sixtyAscii, maxLines: 1, availableWidth: width)
+    #expect(!sixtyOneLine.fitsWhole)
+    let sixtyTwoLines = AskedSubject.cardCommandFit(sixtyAscii, maxLines: 2, availableWidth: width)
+    #expect(sixtyTwoLines.fitsWhole && sixtyTwoLines.lines == 2)
+
+    // A 30-CJK command (60 columns) behaves the same: Open on one line, whole across two lines.
+    let thirtyCjk = "备份今天的数据并把旧的报告移到归档目录然后通知值班的同事们查"
+    #expect(!AskedSubject.cardCommandFit(thirtyCjk, maxLines: 1, availableWidth: width).fitsWhole)
+    let cjkTwoLines = AskedSubject.cardCommandFit(thirtyCjk, maxLines: 2, availableWidth: width)
+    #expect(cjkTwoLines.fitsWhole && cjkTwoLines.lines == 2)
+
+    // Over 60 columns never allows directly even with two lines.
+    let thirtyOneCjk = "备份今天的数据并把旧的报告移到归档目录然后通知值班的同事们查看"
+    #expect(!AskedSubject.cardCommandFit(thirtyOneCjk, maxLines: 2, availableWidth: width).fitsWhole)
+
+    // Narrow available width rejects commands that would truncate.
+    #expect(
+      !AskedSubject.cardCommandFit("git push -u origin fix/streak-reset", maxLines: 1, availableWidth: 140).fitsWhole)
+  }
+
+  @Test func cardCommandFitRejectsIncompleteOrUnsafeInputs() {
+    let width = AskedSubject.CardCommandFit.expandedIslandWidth
+    let rejected = [
+      "",
+      "   ",
+      "npm test\nnode reset.mjs",
+      "npm test && node reset.mjs",
+      "npm test || node reset.mjs",
+      "npm test; node reset.mjs",
+      "npm test | cat",
+      "npm te\u{200B}st",
+      "rm \u{202E}txt.sh",
+      "ls\u{1B}[8m",
+      "npm test" + String(repeating: " ", count: 16) + "x",
+      String(repeating: "\u{2E3B}", count: 22) + "x",
+    ]
+    for command in rejected {
+      #expect(
+        !AskedSubject.cardCommandFit(command, maxLines: 2, availableWidth: width).fitsWhole,
+        "\(command.debugDescription)")
+    }
+    // Non-command file paths still respect readable width, newlines, and invisible characters.
+    #expect(
+      AskedSubject.cardCommandFit("Sources/App/Main.swift", maxLines: 1, availableWidth: width, isCommand: false)
+        .fitsWhole)
+    #expect(
+      !AskedSubject.cardCommandFit("a.swift\nb.swift", maxLines: 2, availableWidth: width, isCommand: false).fitsWhole)
+    #expect(
+      !AskedSubject.cardCommandFit("a\u{200B}.swift", maxLines: 2, availableWidth: width, isCommand: false).fitsWhole)
+  }
+
+  @Test func swarmFallbackTitleFormatsThirdPartyMcpElicitationTitle() throws {
+    var form = try tool(json(title: "mcp__github__create_issue", kind: "other", raw: nil))
+    form.permission?.elicitation = .form(server: "github", message: "Fill details", fields: [])
+    #expect(
+      SwarmPendingApproval(
+        entry: .tool(form), memberName: "worker", sessionId: "s", requestedAt: 1, fallbackTitle: "Approval") == nil)
+    #expect(SwarmPendingApproval.fallbackToolTitle(form, fallbackTitle: "Approval") == "github: create_issue")
+
+    var thirdPartyKettuPrefix = form
+    thirdPartyKettuPrefix.title = "mcp__kettu_notes__add"
+    #expect(
+      SwarmPendingApproval.fallbackToolTitle(thirdPartyKettuPrefix, fallbackTitle: "Approval") == "kettu_notes: add")
+
+    var builtin = form
+    builtin.title = "mcp__kettu__terminal_run"
+    #expect(
+      SwarmPendingApproval.fallbackToolTitle(builtin, fallbackTitle: "Approval")
+        == YuyuBrand.builtinToolTitle("terminal_run"))
+
+    var withQuestion = form
+    withQuestion.question = "Which repository?"
+    #expect(SwarmPendingApproval.fallbackToolTitle(withQuestion, fallbackTitle: "Approval") == "Which repository?")
+
+    var withTemplate = form
+    withTemplate.titleTemplate = HostMessage("elicitation.formTitle", ["server": "github"])
+    let expectedTemplate = try #require(withTemplate.titleTemplate?.text)
+    #expect(SwarmPendingApproval.fallbackToolTitle(withTemplate, fallbackTitle: "Approval") == expectedTemplate)
+
+    var command = try tool(json(title: "mcp__github__create_issue", kind: "execute", raw: nil))
+    command.permission?.elicitation = .form(server: "github", message: "Fill details", fields: [])
+    #expect(SwarmPendingApproval.fallbackToolTitle(command, fallbackTitle: "Approval") == "mcp__github__create_issue")
+
+    var blank = form
+    blank.title = "   "
+    #expect(SwarmPendingApproval.fallbackToolTitle(blank, fallbackTitle: "Approval") == "Approval")
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let swarmModel = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Swarm/SwarmModel.swift"), encoding: .utf8)
+    #expect(swarmModel.contains("SwarmPendingApproval.fallbackToolTitle(tool, fallbackTitle: fallbackTitle)"))
   }
 }

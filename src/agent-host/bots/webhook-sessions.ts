@@ -136,6 +136,7 @@ type SessionProbe =
 export interface WebhookSessionsHost {
   now(): number
   disposed(): boolean
+  moving(botId: string): boolean
   log(level: 'info' | 'warn', message: string): void
   bot(botId: string): Bot | undefined
   request(requestId: string): BotRequest | undefined
@@ -212,6 +213,17 @@ export interface WebhookSessionsHost {
 /** A key's hash, different for every Bot and webhook, so equal keys never meet. */
 export function webhookKeyHash(botId: string, webhookId: string, key: string): string {
   return createHmac('sha256', webhookId).update(`${botId}\n${key}`).digest('hex')
+}
+
+// Calls without a key wait only during a move. A caller's key cannot contain a newline.
+function queueKey(call: WebhookWaitingCall): string {
+  return call.key ?? `\n${call.repeatId ?? call.deliveryId}`
+}
+
+// 0.1.97 kept only the hash of a conversation key. A missing key alone does not mark a move.
+function isUnkeyed(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall): boolean {
+  if (call.key !== null) return false
+  return webhookKeyHash(bot.id, session.webhookId, queueKey(call)) === session.keyHash
 }
 
 function placeOf(hook: BotWebhook): string {
@@ -467,17 +479,13 @@ export class WebhookSessions {
    * Takes a call for a key and tells what came of it. It is in line, and saved, before anything is
    * awaited that another call could overtake; a call still in line then has no outcome yet.
    */
-  async accept(
-    bot: Bot,
-    hook: BotWebhook,
-    call: WebhookWaitingCall & { key: string },
-  ): Promise<WebhookCallOutcome> {
+  async accept(bot: Bot, hook: BotWebhook, call: WebhookWaitingCall): Promise<WebhookCallOutcome> {
     const state = this.bots.get(bot.id) ?? { sessions: [], followUps: null }
-    const keyHash = webhookKeyHash(bot.id, hook.id, call.key)
+    const keyHash = webhookKeyHash(bot.id, hook.id, queueKey(call))
     let session = state.sessions.find(
       (item) => item.webhookId === hook.id && item.keyHash === keyHash,
     )
-    if (session && this.isRepeat(session, call)) return { outcome: 'repeat' }
+    if (session && this.isRepeat(bot, session, call)) return { outcome: 'repeat' }
     if (!this.host.hasSlot(bot)) this.host.assertQueueRoom(bot)
     if (session && this.keyWaitingCount(session) >= BOT_QUEUE_MAX) {
       throw new HostError('conflict', t('bot.webhook.conversationFull'), {
@@ -491,7 +499,7 @@ export class WebhookSessions {
     }
     this.bots.set(bot.id, state)
     if (!session) {
-      const earlier = this.host.requestOfKey(hook.id, call.key)
+      const earlier = call.key === null ? null : this.host.requestOfKey(hook.id, call.key)
       session = {
         webhookId: hook.id,
         keyHash,
@@ -614,9 +622,9 @@ export class WebhookSessions {
     if (requestId) this.byRequest.set(requestId, session)
   }
 
-  private isRepeat(session: WebhookKeySession, call: WebhookWaitingCall): boolean {
+  private isRepeat(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall): boolean {
     if (!call.repeatId) return false
-    const repeatKey = this.repeatIdOf(session, call)
+    const repeatKey = this.repeatIdOf(bot, session, call)
     const request = session.requestId ? this.host.request(session.requestId) : undefined
     const inJoined = repeatKey !== null && request?.joinedDedupKeys?.includes(repeatKey) === true
     if (!session.seen.includes(call.repeatId) && !inJoined) return false
@@ -629,8 +637,14 @@ export class WebhookSessions {
     return `webhook:${session.webhookId}:${session.keyHash.slice(0, 16)}:${repeatId}`
   }
 
-  private repeatIdOf(session: WebhookKeySession, call: WebhookWaitingCall): string | null {
-    return call.repeatId ? this.repeatKeyOf(session, call.repeatId) : null
+  private repeatIdOf(
+    bot: Bot,
+    session: WebhookKeySession,
+    call: WebhookWaitingCall,
+  ): string | null {
+    if (!call.repeatId) return null
+    if (isUnkeyed(bot, session, call)) return `webhook:${session.webhookId}:${call.repeatId}`
+    return this.repeatKeyOf(session, call.repeatId)
   }
 
   /** Older returning keys get the first chance at a slot, even when their probes take longer.
@@ -719,7 +733,7 @@ export class WebhookSessions {
         this.drop(bot, session, call, 'failed', cause, t('bot.webhook.notTaken'))
         continue
       }
-      if (bot.paused) return
+      if (bot.paused || this.host.moving(botId)) return
       const request = session.requestId ? this.host.request(session.requestId) : undefined
       const pending = call.send && !call.send.unsent ? call.send : undefined
       if (pending) {
@@ -957,7 +971,7 @@ export class WebhookSessions {
         this.retryLater(session, call)
         return 'wait'
       }
-      await this.host.follow(bot, hook, request, call, this.repeatIdOf(session, call), level)
+      await this.host.follow(bot, hook, request, call, this.repeatIdOf(bot, session, call), level)
     } catch (error) {
       if (isHostOutdated(error) || this.isGone(bot.id, session)) {
         this.refuse(bot, session, call, error)
@@ -995,7 +1009,7 @@ export class WebhookSessions {
     requestId: string,
   ): Promise<void> {
     const request = this.host.request(requestId)
-    if (request) await this.host.joined(request, this.repeatIdOf(session, call))
+    if (request) await this.host.joined(request, this.repeatIdOf(bot, session, call))
     if (this.isGone(bot.id, session)) {
       this.callers.get(call)?.reject(webhookRemoved())
       return
@@ -1023,7 +1037,7 @@ export class WebhookSessions {
         bot,
         hook,
         call,
-        this.repeatIdOf(session, call),
+        this.repeatIdOf(bot, session, call),
         // The connector can get its early answer during dispatch, before the queue check.
         { alreadyAccepted: () => !this.callers.has(call) },
       )
@@ -1062,6 +1076,7 @@ export class WebhookSessions {
     const caller = this.callers.get(call)
     if (caller) caller.resolve(outcome)
     else this.host.led(bot, session.webhookId, call, outcome)
+    if (session.waiting.length === 0 && isUnkeyed(bot, session, call)) this.forget(bot.id, session)
     this.host.changed()
   }
 

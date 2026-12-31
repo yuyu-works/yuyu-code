@@ -243,20 +243,34 @@ final class QuotaSources {
 
   private(set) var byHost: [String: ExternalQuotas] = [:]
   private(set) var ring: Set<String>
+  @ObservationIgnored private var readTracker = PlanLimitReadTracker()
 
   private init() {
     ring = Set(UserDefaults.standard.stringArray(forKey: Self.ringKey) ?? [])
   }
 
-  func read(_ hosts: [HostModel], again: Bool = false) async {
-    await withTaskGroup(of: (String, ExternalQuotas?).self) { group in
-      for host in hosts {
+  func read(_ hosts: [HostModel], again: Bool = false, bypassCooldown: Bool = false) async {
+    var uniqueHosts: [HostModel] = []
+    var seen: Set<String> = []
+    for host in hosts where seen.insert(host.id).inserted { uniqueHosts.append(host) }
+    let started = Set(
+      readTracker.start(uniqueHosts.map(\.id), force: again, quiet: true, bypassCooldown: bypassCooldown))
+    let targets = uniqueHosts.filter { started.contains($0.id) }
+    guard !targets.isEmpty else { return }
+    await withTaskGroup(of: (String, ExternalQuotas?, Bool).self) { group in
+      for host in targets {
         let (id, client) = (host.id, host.client)
         group.addTask {
-          (id, again ? try? await client.refreshExternalQuotas() : try? await client.externalQuotas())
+          do {
+            let quotas = try await (again ? client.refreshExternalQuotas() : client.externalQuotas())
+            return (id, quotas, true)
+          } catch {
+            return (id, nil, false)
+          }
         }
       }
-      for await (id, quotas) in group {
+      for await (id, quotas, ok) in group {
+        readTracker.finish(id, ok: ok, quiet: true, cancelled: Task.isCancelled)
         if let quotas, byHost[id] != quotas { byHost[id] = quotas }
       }
     }
@@ -382,6 +396,7 @@ struct QuotaBoard {
     var agentId: String?
     var name: String
     var rings: [QuotaWindow]
+    var group: QuotaGroup.Kind? = nil
     var state: PlanCard.State
     var risk: SubscriptionRisk = .other
   }
@@ -428,7 +443,7 @@ struct QuotaBoard {
     let order = sort.order(
       plans.map { card in
         QuotaSort.Card(
-          key: card.id, name: card.name, tier: card.card.tier ?? "", windows: card.windows,
+          key: card.id, name: card.name, tier: card.card.tier ?? "", windows: card.groups.sortWindows,
           emptyRank: card.card.state == .failed ? 0 : card.card.state == .notYet ? 1 : 2,
           risk: card.risk, day: card.card.subscription?.date?.day)
       }, saved: saved, now: now)
@@ -456,20 +471,23 @@ struct QuotaBoard {
       cards.map {
         Ring(
           id: $0.id, agentId: $0.card.agentId, name: $0.name, rings: $0.blocked ? [] : $0.rings,
+          group: $0.groups.count > 1 ? $0.groups.primaryQuotaGroup?.kind : nil,
           state: $0.card.state, risk: $0.risk)
       }
       + counted.map { source in
         let limits = source.card.limits
         let own = limits.quotaRings(now: now)
+        let groups = limits.quotaGroups(now: now)
         return Ring(
           id: source.id, agentId: nil, name: source.card.title,
           rings: own.isEmpty ? limits.filter { $0.usedPercent != nil }.map { QuotaWindow($0, now: now) } : own,
+          group: groups.count > 1 ? groups.primaryQuotaGroup?.kind : nil,
           state: .ready)
       }
     let windows = cards.flatMap(\.windows) + counted.flatMap { $0.card.limits.map { QuotaWindow($0, now: now) } }
     let out = windows.count { $0.reached }
     let early = windows.count { $0.runsOutAt != nil }
-    let next = windows.compactMap(\.resetsAt).filter { $0 > now }.min()
+    let next = windows.nextSummaryReset(now: now)
     let stopped = cards.count { $0.risk == .stopped }
     let login = cards.count { $0.risk == .login }
     let soon = cards.count { $0.risk == .soon }

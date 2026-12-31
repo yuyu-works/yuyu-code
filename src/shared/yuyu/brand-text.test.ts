@@ -361,6 +361,7 @@ describe('YUYU_STRINGS', () => {
       ['settings', 'systemPermissions.accessibility.description'],
       ['settings', 'remote.remoteDesktop.accessibility.name'],
       ['settings', 'remote.remoteDesktop.accessibility.description'],
+      ['remoteDesktop', 'viewer.shortcutAccess'],
     ] as const
     for (const [locale, names] of [
       ['en', MAC_CONTROL_NAMES.en],
@@ -368,7 +369,7 @@ describe('YUYU_STRINGS', () => {
     ] as const) {
       const resources = {
         [locale]: Object.fromEntries(
-          ['session', 'settings'].map((name) => [name, upstream(locale, name)]),
+          ['session', 'settings', 'remoteDesktop'].map((name) => [name, upstream(locale, name)]),
         ),
       } as Parameters<typeof brandResources>[0]
       for (const [version, shown] of [
@@ -399,14 +400,23 @@ describe('YUYU_STRINGS', () => {
       ['zh-CN', '鱼鱼 Code', '屏幕录制', '录屏与系统录音'],
     ] as const) {
       const resources = {
-        [locale]: { settings: upstream(locale, 'settings') },
+        [locale]: {
+          settings: upstream(locale, 'settings'),
+          composer: upstream(locale, 'composer'),
+        },
       } as Parameters<typeof brandResources>[0]
       for (const [version, expected] of [
         ['14.5', oldScreen],
         ['15.7', newScreen],
         [undefined, newScreen],
       ] as const) {
-        const settings = brandResources(resources, version)[locale].settings
+        const branded = brandResources(resources, version)[locale]
+        const settings = branded.settings
+        const areaBody = String(at(branded.composer, 'areaCapture.permissionBody'))
+        expect(areaBody, `composer:areaCapture.permissionBody on macOS ${version}`).toContain(
+          expected,
+        )
+        expect(areaBody).not.toContain('{{mac')
         for (const path of [
           'remote.remoteDesktop.screenRecording.name',
           'remote.remoteDesktop.screenRecording.description',
@@ -452,8 +462,10 @@ describe('YUYU_STRINGS', () => {
           remoteDesktop: upstream(locale === 'en' ? 'en' : 'zh-CN', 'remoteDesktop'),
         },
       } as Parameters<typeof brandResources>[0])[locale === 'en' ? 'en' : 'zh-CN'].remoteDesktop
+      for (const name of MAC_CONTROL_NAMES[locale]) {
+        expect(at(missing, 'viewer.errors.permissions_missing')).toContain(name)
+      }
       const texts = [
-        at(missing, 'viewer.errors.permissions_missing'),
         ...shared.map((key) => ios.strings[key]?.localizations[catalog]?.stringUnit.value),
         ...[...shared, 'Mac control permission', 'Accessibility permission'].map((key) =>
           line(android, `${map}["${key}"]`),

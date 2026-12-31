@@ -29,8 +29,8 @@ struct Breathing: ViewModifier {
   }
 }
 
-/// 导航栏下方居中贴合内容的原生液态玻璃计划胶囊（P1）：按步骤文字自然撑宽避免通栏大空白，
-/// 轻点在胶囊正下方以系统原生 Popover 展开完整步骤清单，保持胶囊原位可见。
+/// A Bot chat keeps the floating plan below its avatar. Regular sessions use PlanTitleLine.
+/// Tap the capsule to show the full plan without moving the current step.
 struct PlanStrip: View {
   let plan: PlanEntry
   let phase: PlanPhase
@@ -104,6 +104,54 @@ struct PlanStrip: View {
   }
 }
 
+/// The plan as the line under a session's title, in place of its branch: the ring, how far it is and
+/// the current step. A tap shows the whole list below it.
+struct PlanTitleLine: View {
+  let plan: PlanEntry
+  let phase: PlanPhase
+  var popoverWidth: CGFloat = 326
+  @Binding var open: Bool
+  @ScaledMetric(relativeTo: .caption) private var ring: CGFloat = 12
+
+  /// How far above the title, and below this line, a tap still counts: both are low.
+  static let reach: CGFloat = 5
+  /// Holds this line's place under a title.
+  static var room: some View { Text(verbatim: " ").font(.caption).accessibilityHidden(true) }
+
+  var body: some View {
+    let current = plan.currentIndex.map { plan.items[$0] } ?? plan.items.last
+    Button {
+      open.toggle()
+    } label: {
+      HStack(spacing: 5) {
+        PlanProgressRing(items: plan.items, phase: phase, size: ring)
+        Text(verbatim: "\(plan.stepNumber)/\(plan.items.count)").monospacedDigit().fixedSize()
+        if let current {
+          Text(verbatim: "·").opacity(0.5)
+          Text(current.content).lineLimit(1).contentTransition(.opacity)
+        }
+      }
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, 8)
+      .padding(.bottom, Self.reach)
+      .contentShape(Rectangle())
+      .padding(.horizontal, -8)
+    }
+    .buttonStyle(.plain)
+    .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+      PlanListPopover(plan: plan, phase: phase, width: popoverWidth)
+        .presentationCompactAdaptation(.popover)
+    }
+    .animation(.easeOut(duration: 0.2), value: plan.currentIndex)
+    .onDisappear { open = false }
+    .accessibilityLabel(
+      Text("Plan, step \(plan.stepNumber) of \(plan.items.count), \(current?.content ?? "")")
+    )
+    .accessibilityHint(open ? Text("Hides the plan") : Text("Shows the whole plan"))
+  }
+}
+
 /// 锚定在计划胶囊正下方的系统原生 Popover 步骤清单：
 /// 胶囊原位已展示进度与当前步骤，气泡内不再重复头部；短计划自然贴合内容高度，
 /// 长计划封顶内滚并自动定位到当前步骤。
@@ -168,7 +216,7 @@ private struct StepMark: View {
     if status == .completed {
       Image(icon: .checkCircle).font(Typography.icon(17)).foregroundStyle(Palette.ok)
     } else if current {
-      let color = phase == .ended ? Palette.ink3 : Palette.control
+      let color = phase == .ended ? Palette.ink3 : Palette.fox
       ZStack {
         Circle().stroke(color.opacity(0.22), lineWidth: 2.5)
         Circle().trim(from: 0, to: 0.6).stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))

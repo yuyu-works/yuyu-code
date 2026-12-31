@@ -184,7 +184,7 @@ object YuyuThemeConstants {
         "subagent-stopped-border" to "border-subtle",
         "subagent-failed" to "danger",
         "subagent-failed-border" to "border-subtle",
-        "status-dot-running" to "control-on",
+        "status-dot-running" to "send",
         "status-dot-active" to "send",
         "status-dot-waiting" to "attention-dot",
         "status-dot-done" to "success",

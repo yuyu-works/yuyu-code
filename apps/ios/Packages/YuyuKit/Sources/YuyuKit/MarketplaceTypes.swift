@@ -168,16 +168,19 @@ public enum MarketConnection: Hashable, Sendable, Codable {
   case disconnected
   /// The token expired and could not be renewed.
   case needsReconnect(reason: String)
-  case error(message: String)
+  case error(message: String, superseded: Bool = false)
 
-  private enum Keys: String, CodingKey { case state, account, reason, message }
+  private enum Keys: String, CodingKey { case state, account, reason, message, superseded }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
     switch try c.decode(String.self, forKey: .state) {
     case "connected": self = .connected(account: try c.decodeIfPresent(String.self, forKey: .account))
     case "needs-reconnect": self = .needsReconnect(reason: try c.decodeIfPresent(String.self, forKey: .reason) ?? "")
-    case "error": self = .error(message: try c.decodeIfPresent(String.self, forKey: .message) ?? "")
+    case "error":
+      self = .error(
+        message: try c.decodeIfPresent(String.self, forKey: .message) ?? "",
+        superseded: try c.decodeIfPresent(Bool.self, forKey: .superseded) ?? false)
     default: self = .disconnected
     }
   }
@@ -192,9 +195,10 @@ public enum MarketConnection: Hashable, Sendable, Codable {
     case .needsReconnect(let reason):
       try c.encode("needs-reconnect", forKey: .state)
       try c.encode(reason, forKey: .reason)
-    case .error(let message):
+    case .error(let message, let superseded):
       try c.encode("error", forKey: .state)
       try c.encode(message, forKey: .message)
+      if superseded { try c.encode(true, forKey: .superseded) }
     }
   }
 }
@@ -213,7 +217,8 @@ public enum ConnectStart: Hashable, Sendable, Decodable {
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
-    let loginId = try c.decode(String.self, forKey: .loginId)
+    // Older hosts omit the ID. Never use an empty ID for a cancel or reopen request.
+    let loginId = try c.decodeIfPresent(String.self, forKey: .loginId) ?? ""
     switch try c.decode(String.self, forKey: .kind) {
     case "browser":
       self = .browser(
@@ -449,8 +454,9 @@ public struct MarketSkill: Hashable, Sendable, Codable, Identifiable {
   public var version: String?
   public var agents: MarketAgents
   public var on: Bool
+  public var projects: McpProjects?
 
-  private enum Keys: String, CodingKey { case id, name, description, source, origin, version, agents, on }
+  private enum Keys: String, CodingKey { case id, name, description, source, origin, version, agents, on, projects }
 
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: Keys.self)
@@ -462,6 +468,7 @@ public struct MarketSkill: Hashable, Sendable, Codable, Identifiable {
     try c.encode(version, forKey: .version)
     try c.encode(agents, forKey: .agents)
     try c.encode(on, forKey: .on)
+    try c.encodeIfPresent(projects, forKey: .projects)
   }
 }
 
@@ -722,12 +729,82 @@ public struct McpStatus: Hashable, Sendable, Codable {
   public var places: [Place]
 }
 
+/// A sheet keeps its typed values in memory and only advances the version the user reviewed.
+public struct MarketKeyDraft: Sendable, CustomStringConvertible {
+  public enum Review: Equatable, Sendable {
+    case ready
+    case changed(version: String, origin: String?, checkOnComputer: Bool)
+    case unavailable
+  }
+
+  private let hostId: String
+  public let serverId: String
+  private let inputs: [McpInput]
+  private var reviewedOrigin: String?
+  public private(set) var targetVersion: String?
+  public var values: [String: String] = [:]
+  public var description: String { "MarketKeyDraft" }
+
+  public init(hostId: String, server: MarketServer, targetVersion: String?) {
+    self.hostId = hostId
+    serverId = server.id
+    inputs = Self.bindings(server.spec)
+    reviewedOrigin = Self.origin(server.spec)
+    self.targetVersion = targetVersion
+  }
+
+  public func review(hostId: String, settings: MarketSettings?) -> Review {
+    guard self.hostId == hostId, let settings,
+      let server = settings.mcp.first(where: { $0.id == serverId }), Self.bindings(server.spec) == inputs
+    else { return .unavailable }
+    let version = settings.mcpKeyTargetVersions[serverId]
+    if version == targetVersion { return .ready }
+    guard let version, !version.isEmpty else { return .unavailable }
+    let origin = Self.origin(server.spec)
+    return .changed(version: version, origin: origin, checkOnComputer: origin == nil || origin == reviewedOrigin)
+  }
+
+  public mutating func confirm(_ shown: Review, hostId: String, settings: MarketSettings?) {
+    guard case .changed(let version, let origin, _) = shown,
+      shown == review(hostId: hostId, settings: settings)
+    else { return }
+    reviewedOrigin = origin
+    targetVersion = version
+  }
+
+  private static func bindings(_ spec: McpSpec) -> [McpInput] {
+    spec.inputs.map { input in
+      var binding = input
+      binding.description = nil
+      return binding
+    }
+  }
+
+  // Paths, queries, credentials and command arguments can contain secrets.
+  private static func origin(_ spec: McpSpec) -> String? {
+    guard let raw = spec.url, let url = URL(string: raw, encodingInvalidCharacters: false),
+      let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+      let host = url.host()?.lowercased(), !host.isEmpty
+    else { return nil }
+    return "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
+  }
+}
+
 /// 宿主机设置中保存的 `marketplace` 配置段。
 public struct MarketSettings: Hashable, Sendable, Codable {
+  /// Read-only metadata from the same host reply as the servers, never part of a settings edit.
+  public private(set) var mcpKeyTargetVersions: [String: String] = [:]
   public var mcp: [MarketServer]
   public var skills: [MarketSkill]
   /// 被用户关闭的 Kettu 内置 Skill 名称列表（与桌面端 `settings-schema.ts` 的 `disabledBuiltinSkills` 保持一致）。
   public var disabledBuiltinSkills: [String]?
+
+  public init(hostSettings: JSONValue) throws {
+    self = try (hostSettings["marketplace"] ?? .null).decode()
+    if let versions = hostSettings["mcpKeyTargetVersions"] {
+      mcpKeyTargetVersions = try versions.decode()
+    }
+  }
 
   public init(mcp: [MarketServer] = [], skills: [MarketSkill] = [], disabledBuiltinSkills: [String]? = nil) {
     self.mcp = mcp
@@ -763,11 +840,98 @@ public struct MarketConnectionChange: Hashable, Sendable, Decodable {
   public var loginId: String?
   public var error: String?
 
+  /// A numbered failure ends one attempt. The host reports the saved account separately.
+  public var updatesConnection: Bool {
+    error == nil && (loginId == nil || signedIn)
+  }
+
+  /// A failed sign-in can leave an older account connected.
+  public var signedIn: Bool {
+    guard error == nil, case .connected = connection else { return false }
+    return true
+  }
+
   /// The change in a host's event, or nil for another kind.
   public init?(event: JSONValue) {
     guard event["type"]?.stringValue == "market.connectionChanged",
       let change = try? event.decode(as: MarketConnectionChange.self)
     else { return nil }
     self = change
+  }
+}
+
+/// One marketplace sign-in. Only the host's reply identifies which early event belongs to it.
+@MainActor
+public final class MarketLogin {
+  public let hostId: String
+  public let serverId: String
+  private enum Phase {
+    case preparing, starting, waiting(String), ended
+  }
+
+  private var phase = Phase.preparing
+  private struct Early {
+    let change: MarketConnectionChange
+    let deadline: ContinuousClock.Instant
+    let expiry: Task<Void, Never>
+  }
+  private var early: [Early] = []
+
+  public init(hostId: String, serverId: String) {
+    self.hostId = hostId
+    self.serverId = serverId
+  }
+
+  /// Do not collect events while the server is still being added to the host.
+  public func begin() {
+    guard case .preparing = phase else { return }
+    phase = .starting
+  }
+
+  public func receive(
+    _ change: MarketConnectionChange, from hostId: String, at now: ContinuousClock.Instant = .now
+  ) -> MarketConnectionChange? {
+    guard hostId == self.hostId, change.serverId == serverId else { return nil }
+    let id = change.loginId ?? ""
+    switch phase {
+    case .preparing, .ended: return nil
+    case .starting:
+      while let first = early.first, now >= first.deadline { early.removeFirst().expiry.cancel() }
+      guard !early.contains(where: { ($0.change.loginId ?? "") == id }) else { return nil }
+      if early.count == 8 { early.removeFirst().expiry.cancel() }
+      let lifetime = Duration.seconds(15)
+      let expiry = Task { [weak self] in
+        do { try await Task.sleep(for: lifetime) } catch { return }
+        guard !Task.isCancelled else { return }
+        self?.early.removeAll { ($0.change.loginId ?? "") == id }
+      }
+      early.append(Early(change: change, deadline: now + lifetime, expiry: expiry))
+      return nil
+    case .waiting(let loginId):
+      guard id == loginId else { return nil }
+      phase = .ended
+      return change
+    }
+  }
+
+  public func started(_ start: ConnectStart, at now: ContinuousClock.Instant = .now) -> MarketConnectionChange? {
+    guard case .starting = phase else { return nil }
+    phase = .waiting(start.loginId)
+    defer { clearEarly() }
+    guard let item = early.first(where: { now < $0.deadline && ($0.change.loginId ?? "") == start.loginId }) else {
+      return nil
+    }
+    phase = .ended
+    return item.change
+  }
+
+  public func cancel() {
+    phase = .ended
+    clearEarly()
+  }
+
+  private func clearEarly() {
+    for item in early { item.expiry.cancel() }
+    early.removeAll()
   }
 }

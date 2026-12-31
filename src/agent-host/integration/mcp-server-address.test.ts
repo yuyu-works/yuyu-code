@@ -301,3 +301,18 @@ it('says from its start that a server waits for its own keys', async () => {
   expect(await window.request('market.mcpChecks', undefined)).toEqual({})
   expect(two.seen).toEqual([])
 })
+
+it('reserves the app name for MCP previews and additions from a phone', async () => {
+  const host = await startTestHost()
+  closers.push(() => host.stop())
+  const phone = host.connect({ id: 'phone', name: 'Phone' })
+  const [row] = await phone.request('market.previewMcp', {
+    text: JSON.stringify({ mcpServers: { yuyu: { command: 'example' } } }),
+  })
+  expect(row?.nameConflict).toBe(true)
+  await expect(
+    phone.request('market.addMcp', {
+      choices: [{ id: row!.id, name: 'yuyu-code', agents: [] }],
+    }),
+  ).rejects.toThrow(/available name/)
+})

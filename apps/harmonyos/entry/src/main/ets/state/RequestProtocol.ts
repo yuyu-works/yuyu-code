@@ -24,6 +24,7 @@ import type {
   GenUiMode,
   GenUiNode,
   GenUiOption,
+  GenUiStateMap,
   GenUiStatus,
   GenUiSubmission,
   GenUiTabItem,
@@ -141,10 +142,10 @@ import type {
   WorkflowSuggestionProgress,
   WorkflowSuggestionPurpose,
   WorkflowSuggestionSource,
-  WorkflowSuggestionStepPreview,
   WorkflowSuggestionTool,
 } from '../../../../../yuyu_kit/src/main/ets/index';
-import { hostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import { genUiStateValues, hostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import { parseWorkflowDefinition } from './WorkflowProtocol';
 
 type WireObject = Record<string, unknown>;
 
@@ -1055,18 +1056,6 @@ export function parseWorkflowSuggestion(value: unknown): WorkflowSuggestionItem 
   const wfObj = asObject(obj.workflow);
   const workflowName = asString(wfObj?.name) || asString(obj.title) || id;
   const workflowDescription = asOptionalString(wfObj?.description);
-  const steps: WorkflowSuggestionStepPreview[] = [];
-  if (wfObj !== undefined && Array.isArray(wfObj.steps)) {
-    for (let i = 0; i < wfObj.steps.length; i++) {
-      const st = asObject(wfObj.steps[i]);
-      if (st === undefined) continue;
-      steps.push({
-        id: asString(st.id) || String(i),
-        title: asString(st.title) || asString(st.name) || asString(st.id),
-        role: asOptionalString(st.role),
-      });
-    }
-  }
 
   const tools: WorkflowSuggestionTool[] = [];
   if (Array.isArray(obj.tools)) {
@@ -1138,7 +1127,7 @@ export function parseWorkflowSuggestion(value: unknown): WorkflowSuggestionItem 
     source,
     workflowName,
     workflowDescription,
-    steps,
+    workflow: parseWorkflowDefinition(obj.workflow),
     hash: asString(obj.hash),
     approves: obj.approves === true,
     task: asString(obj.task),
@@ -1216,7 +1205,7 @@ function parseGenUiNode(value: unknown, depth: number = 0): GenUiNode | undefine
         const keys = Object.keys(row);
         for (let k = 0; k < keys.length; k++) {
           const val = row[keys[k]];
-          rec[keys[k]] = val === null || val === undefined ? '' : String(val);
+          rec[keys[k]] = typeof val === 'boolean' || asNumber(val) !== undefined ? String(val) : asString(val);
         }
         tableRows.push(rec);
       } else if (Array.isArray(obj.rows[i]) && tableColumns !== undefined) {
@@ -1224,7 +1213,7 @@ function parseGenUiNode(value: unknown, depth: number = 0): GenUiNode | undefine
         const rec: Record<string, string> = {};
         for (let c = 0; c < tableColumns.length; c++) {
           const val = arr[c];
-          rec[tableColumns[c].key] = val === null || val === undefined ? '' : String(val);
+          rec[tableColumns[c].key] = typeof val === 'boolean' || asNumber(val) !== undefined ? String(val) : asString(val);
         }
         tableRows.push(rec);
       }
@@ -1306,6 +1295,16 @@ function parseGenUiNode(value: unknown, depth: number = 0): GenUiNode | undefine
   const behavior: 'submit' | 'reset' | 'copy' | undefined =
     rawBehavior === 'submit' || rawBehavior === 'reset' || rawBehavior === 'copy' ? rawBehavior : undefined;
 
+  let min = asNumber(obj.min);
+  let max = asNumber(obj.max);
+  if (min !== undefined && max !== undefined && min > max) {
+    const lower = max;
+    max = min;
+    min = lower;
+  }
+  const step = asNumber(obj.step);
+  const maxLength = asInt(obj.maxLength);
+
   const resolvedAction = asOptionalString(obj.actionId) ?? asOptionalString(obj.action) ?? asOptionalString(obj.onClick);
 
   return {
@@ -1334,14 +1333,14 @@ function parseGenUiNode(value: unknown, depth: number = 0): GenUiNode | undefine
     language: asOptionalString(obj.language),
     direction,
     gapSize,
-    min: asNumber(obj.min),
-    max: asNumber(obj.max),
-    step: asNumber(obj.step),
+    min,
+    max,
+    step: step !== undefined && step > 0 ? step : undefined,
     unit: asOptionalString(obj.unit),
     minDate: typeof obj.min === 'string' && obj.min.length > 0 ? obj.min : undefined,
     maxDate: typeof obj.max === 'string' && obj.max.length > 0 ? obj.max : undefined,
     multiline: obj.multiline === true ? true : undefined,
-    maxLength: asInt(obj.maxLength),
+    maxLength: maxLength !== undefined && maxLength >= 0 ? maxLength : undefined,
     collapsible: obj.collapsible === true ? true : undefined,
     defaultOpen: typeof obj.defaultOpen === 'boolean' ? obj.defaultOpen : undefined,
     defaultTab: asOptionalString(obj.defaultTab),
@@ -1439,8 +1438,8 @@ export function parseGenUiEntry(raw: WireObject): GenUiEntry | undefined {
     specFooterActions,
     html: asOptionalString(raw.html),
     fallbackMarkdown: asOptionalString(raw.fallbackMarkdown),
-    stateJson: JSON.stringify(stateObj),
-    initialStateJson: JSON.stringify(initialStateObj),
+    stateJson: JSON.stringify(genUiStateValues(stateObj as GenUiStateMap)),
+    initialStateJson: JSON.stringify(genUiStateValues(initialStateObj as GenUiStateMap)),
     submission,
     artifactId: asOptionalString(raw.artifactId),
     device: parseFromDevice(raw.device),
@@ -2086,13 +2085,19 @@ export function parseFromKettuEvent(raw: WireObject, carriedText?: string): From
   const fromObj = asObject(raw.from);
   const trimmedCarried = carriedText !== undefined && carriedText.trim().length > 0 ? carriedText : undefined;
   const hostName = asOptionalString(fromObj?.hostName);
+  const hostId = asOptionalString(fromObj?.hostId);
+  // An empty sender id marks a notice for this session. Never link it to a fallback sender.
+  const sessionId = asOptionalString(fromObj?.sessionId);
 
   const eventObj = asObject(fromObj?.event) ?? asObject(raw.event);
   if (eventObj !== undefined) {
     const rawKind = asString(eventObj.kind);
     if (rawKind.length === 0) return undefined;
     let kind: FromYuyuEventKind = 'other';
-    if (rawKind === 'work_asks' || rawKind === 'resumed' || rawKind === 'retried' ||
+    const minutes = asNumber(eventObj.minutes);
+    if (rawKind === 'work_stall' && minutes !== undefined && Number.isSafeInteger(minutes) && minutes >= 1) {
+      kind = 'work_stall';
+    } else if (rawKind === 'work_asks' || rawKind === 'resumed' || rawKind === 'retried' ||
       rawKind === 'file_access_reopened' || rawKind === 'file_access_allowed' ||
       rawKind === 'decision_answer' || rawKind === 'decision_undo' || rawKind === 'inbox_answer') {
       kind = rawKind;
@@ -2108,6 +2113,9 @@ export function parseFromKettuEvent(raw: WireObject, carriedText?: string): From
     const answer = parseDecisionAnswerKind(eventObj.answer);
     return {
       kind,
+      minutes: kind === 'work_stall' ? minutes : undefined,
+      sessionId,
+      hostId,
       reason: asOptionalString(eventObj.reason) ?? asOptionalString(fromObj?.reason) ?? asOptionalString(raw.reason),
       waiting,
       version: asOptionalString(eventObj.version),
@@ -2152,6 +2160,8 @@ export function parseFromKettuEvent(raw: WireObject, carriedText?: string): From
   }
   return {
     kind,
+    sessionId,
+    hostId,
     reason: asOptionalString(fromObj?.reason) ?? asOptionalString(raw.reason),
     hostName,
     carriedText: trimmedCarried,

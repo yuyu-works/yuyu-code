@@ -1,17 +1,17 @@
 // Host General Settings Page (1:1 port of GeneralSettingsPage.swift):
-// - Prompt suggestions toggle
-// - Default agent & lightweight model info
-// - Shell executable (`settings.setShellPath`)
-// - Idle session release toggle & minutes (`sessions.idleRelease`)
-// - Git worktree directory
-// - Usage alerts, Cloud features, Workflows toggles
+// - Prompt suggestions, session titles and Workflows toggles
+// - Default agent and model for lightweight tasks
+// - When idle sessions let their agent go (`sessions.idleRelease` says the rule in force)
+// - Shell and the folder worktrees go to
+// - Whether cloud features are on, which only the computer itself changes
 
 import type {
-  ConfigChoice, HostLightModelConfig, HostSettings, HostSettingsPatch, IdleReleaseState, LightAgentChoice,
+  ConfigChoice, HostLightModelConfig, HostSettings, HostSettingsPatch, IdleReleasePolicy, IdleReleaseState, LightAgentChoice,
   RichAgentStatus, SessionConfig,
 } from '@yuyu/kit';
 import type { AgentStartOptions } from '../state/BotProtocol';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { gitFilesCopy } from '../theme/GitFilesStrings';
 import type { ThemePalette } from '../theme/Palette';
@@ -21,8 +21,11 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
+import { computersWords } from '../yuyu/parity/YuyuComputersText';
+import { SettingChoices } from '../components/SettingChoices';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuAppText } from '../yuyu/YuyuAppText';
 import { agentPasswordConsentText } from '../yuyu/YuyuHostText';
 import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -41,6 +44,7 @@ export struct HostGeneralSettingsPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop @Watch('switchHost') hostId: string = '';
+  @Prop section: '' | 'permissions' | 'developerTools' = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -57,6 +61,9 @@ export struct HostGeneralSettingsPage {
   @State lightAgentId: string = '';
   @State savingLight: boolean = false;
   @State saving: boolean = false;
+  /** Why the computer did not take a field, shown under it until the next Save. */
+  @State shellProblem: string = '';
+  @State worktreeProblem: string = '';
 
   @State changing: boolean = false;
   @State fresh: boolean = false;
@@ -84,6 +91,8 @@ export struct HostGeneralSettingsPage {
 
   private switchHost(): void {
     this.shellPathDraft = '';
+    this.shellProblem = '';
+    this.worktreeProblem = '';
     this.worktreeDirDraft = '';
     this.shellBase = '';
     this.worktreeBase = '';
@@ -111,9 +120,18 @@ export struct HostGeneralSettingsPage {
     if (st !== undefined) this.syncPaths(st);
     if (!this.fresh) return;
     void this.loadLightChoices();
-    void this.store.fetchIdleRelease(id).then((idle?: IdleReleaseState): void => {
-      if (visit === this.visit && id === this.hostId && idle !== undefined) this.idleState = idle;
-    }).catch((): void => {});
+    await this.loadIdleRule();
+  }
+
+  private async loadIdleRule(): Promise<void> {
+    try {
+      const id = this.hostId;
+      const visit = this.visit;
+      const idle = await this.store.fetchIdleRelease(id);
+      if (visit === this.visit && id === this.hostId) this.idleState = idle ?? null;
+    } catch {
+      // Computers without it show only the choice.
+    }
   }
 
   private async loadLightChoices(): Promise<void> {
@@ -224,15 +242,57 @@ export struct HostGeneralSettingsPage {
     const _rev = this.store.hostAdminRevision;
     void _rev;
     const all = this.store.hostRichAgentsByHost[this.hostId] ?? [];
-    const out: RichAgentStatus[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (all[i].enabled) out.push(all[i]);
-    }
-    return out;
+    return all.filter((agent: RichAgentStatus): boolean => this.store.canSetHostDefaultAgent(this.hostId, agent.id));
   }
 
-  private save(request: Promise<HostSettings | undefined>): void {
-    toastFailure(request.then((): void => {}), this.strings.language);
+  private async saveDefault(agentId: string, unset?: 'ask' | 'last'): Promise<void> {
+    if (!this.canChange()) return;
+    const id = this.hostId;
+    const visit = this.visit;
+    this.changing = true;
+    try {
+      await this.store.setHostDefaultAgent(id, agentId, (): boolean => visit === this.visit && id === this.hostId, unset);
+    } finally {
+      this.changing = false;
+    }
+  }
+
+  private unsetSelected(choice: 'ask' | 'last'): boolean {
+    const general = this.settings()?.general;
+    return general?.defaultAgent === '' && (general.defaultAgentUnset ?? 'ask') === choice;
+  }
+
+  @Builder
+  private UnsetDefault(choice: 'ask' | 'last') {
+    Button(choice === 'ask' ? providersThemesStrings(this.strings.language).askEachTimeLabel :
+      hostAdminStrings(this.strings.language).generalLastUsedAgent)
+      .enabled(this.canChange() && this.settings()?.general.defaultAgent !== undefined &&
+        this.settings()?.disabledAgents !== undefined)
+      .height(32).padding({ left: 12, right: 12 })
+      .fontSize(scaledFont(13, this.store.textSizeIndex))
+      .fontColor(this.unsetSelected(choice) ? this.palette.onFill : this.palette.ink2)
+      .backgroundColor(this.unsetSelected(choice) ? this.palette.control : this.palette.card)
+      .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
+      .onClick((): void => {
+        const mode = choice === 'ask' && this.settings()?.general.defaultAgentUnset === undefined ? undefined : choice;
+        toastFailure(this.saveDefault('', mode), this.strings.language);
+      });
+  }
+
+  private async setIdleRelease(release: string): Promise<void> {
+    await this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { release } });
+    await this.loadIdleRule();
+  }
+
+  private idleRuleLine(rule: IdleReleasePolicy): string {
+    return hostAdminStrings(this.strings.language).generalIdleRule
+      .replace('{out}', `${rule.outOfView}`).replace('{in}', `${rule.inView}`);
+  }
+
+  private problemText(error: Error): string {
+    const copy = hostAdminStrings(this.strings.language);
+    if (error.message === 'offline') return copy.hostOfflineNotice;
+    return friendlyErrorWords(error, this.strings.language, copy.generalRefused);
   }
 
   private shellEdited(): boolean {
@@ -285,20 +345,25 @@ export struct HostGeneralSettingsPage {
         (this.worktreeEdited() && pathDiffers(this.worktreeDirDraft, st.git.worktreeRoot)));
   }
 
+  /** Each field is saved for itself, so one the computer refuses does not hold back the other. */
   private async saveTextFields(): Promise<void> {
     if (!this.canSavePaths()) return;
     const id = this.hostId;
     const visit = this.visit;
     const active = (): boolean => visit === this.visit && id === this.hostId;
     const zh = this.strings.language === 'zh-CN';
-    let failure: string = yuyuUiCopy(this.strings.language).saveFailed;
     this.saving = true;
+    this.shellProblem = '';
+    this.worktreeProblem = '';
+    // The answer would be behind the keyboard.
+    this.getUIContext().getFocusController().clearFocus();
+    const copy = hostAdminStrings(this.strings.language);
     try {
       const read = await this.store.refreshHostSettings(id);
       if (!active()) return;
       if (!read) {
         this.fresh = false;
-        showAppToast(failure);
+        showAppToast(yuyuUiCopy(this.strings.language).saveFailed);
         return;
       }
       this.syncPaths();
@@ -313,7 +378,7 @@ export struct HostGeneralSettingsPage {
           if (shell) await this.store.setHostShellPath(id, shell);
           else await this.store.updateHostSettingsPatch(id, { terminal: { shellPath: null } });
         } catch (err) {
-          failure = rpcFailureWords(err, this.strings.language, failure);
+          if (active() && this.shellPathDraft.trim() === shell) this.shellProblem = this.problemText(err as Error);
         }
       }
       if (!active()) return;
@@ -324,7 +389,7 @@ export struct HostGeneralSettingsPage {
         if (!active()) return;
         if (!refreshed) {
           this.fresh = false;
-          showAppToast(failure);
+          showAppToast(yuyuUiCopy(this.strings.language).saveFailed);
           return;
         }
       }
@@ -333,25 +398,31 @@ export struct HostGeneralSettingsPage {
         try {
           await this.store.updateHostSettingsPatch(id, { git: { worktreeRoot: folder || null } });
         } catch (err) {
-          failure = rpcFailureWords(err, this.strings.language, failure);
+          if (active() && this.worktreeDirDraft.trim() === folder) this.worktreeProblem = this.problemText(err as Error);
         }
       }
       if (!active()) return;
+      let refreshed = true;
       if ((changeShell && this.settings()?.terminal.shellPath !== shell) ||
         (changeFolder && this.settings()?.git.worktreeRoot !== folder)) {
-        await this.store.refreshHostSettings(id);
+        refreshed = await this.store.refreshHostSettings(id);
       }
       if (!active()) return;
       const shellSaved = this.settings()?.terminal.shellPath === shell;
       const folderSaved = this.settings()?.git.worktreeRoot === folder;
+      if (changeShell && shellSaved && this.shellPathDraft.trim() === shell) this.shellProblem = '';
+      if (changeFolder && folderSaved && this.worktreeDirDraft.trim() === folder) this.worktreeProblem = '';
       this.syncPaths();
       if ((!changeShell || shellSaved) && (!changeFolder || folderSaved)) {
-        showAppToast(zh ? '已保存' : 'Saved', '', undefined, 'check-circle');
-      } else if (changeShell && changeFolder && shellSaved !== folderSaved) {
+        showAppToast(copy.generalSaved, '', undefined, 'check-circle');
+      } else if (refreshed && changeShell && changeFolder && shellSaved !== folderSaved) {
         if (shellSaved) showAppToast(zh ? 'Shell 已保存，工作树目录未保存' : 'Shell saved. Worktree folder not saved.');
         else showAppToast(zh ? '工作树目录已保存，Shell 未保存' : 'Worktree folder saved. Shell not saved.');
       } else {
-        showAppToast(failure);
+        const refused: string[] = [];
+        if (changeShell && !shellSaved) refused.push(copy.generalShellPath);
+        if (changeFolder && !folderSaved) refused.push(copy.generalWorktreeDir);
+        showAppToast(copy.generalNotSaved.replace('{fields}', refused.join(', ')), '', undefined, 'alert');
       }
     } finally {
       this.saving = false;
@@ -373,7 +444,7 @@ export struct HostGeneralSettingsPage {
               .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
               .onClick((): void => this.resolvePath(shell, latest, false));
             Button(gitFilesCopy(this.strings.language).keepMine)
-              .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => this.resolvePath(shell, latest, true));
           }.enabled(!this.saving);
         }.alignItems(HorizontalAlign.Start).width('100%');
@@ -440,7 +511,7 @@ export struct HostGeneralSettingsPage {
     Button(label())
       .height(32).padding({ left: 12, right: 12 }).borderRadius(16)
       .fontSize(scaledFont(13, this.store.textSizeIndex))
-      .fontColor(selected() ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(selected() ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(selected() ? this.palette.control : this.palette.card)
       .enabled(this.canChange() && !this.savingLight).onClick(choose);
   }
@@ -448,7 +519,7 @@ export struct HostGeneralSettingsPage {
   @Builder
   private LightPicker() {
     Column({ space: 8 }) {
-      Text(hostAdminStrings(this.strings.language).generalLightModel)
+      Text(yuyuAppText(this.strings.language).generalLightModel)
         .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
         .fontColor(this.palette.ink3).padding({ left: 4 });
       Scroll() {
@@ -522,7 +593,9 @@ export struct HostGeneralSettingsPage {
   build() {
     Column() {
       PageTitleBar({
-        title: hostAdminStrings(this.strings.language).generalTitle,
+        title: this.section === 'permissions' ? computersWords(this.strings.language).permissions :
+          this.section === 'developerTools' ? computersWords(this.strings.language).developer :
+            hostAdminStrings(this.strings.language).generalTitle,
         backLabel: hostAdminStrings(this.strings.language).back,
         palette: this.palette,
         isDark: this.isDark,
@@ -543,7 +616,7 @@ export struct HostGeneralSettingsPage {
             }.width('100%').padding(14).borderRadius(14).backgroundColor(this.palette.card);
           }
           if (this.settings() !== undefined) {
-            if (this.offered('strictPermissions') || this.offered('agentPasswords')) {
+            if (this.section !== 'developerTools' && (this.offered('strictPermissions') || this.offered('agentPasswords'))) {
               Column() {
                 if (this.offered('strictPermissions')) {
                   this.SwitchRow('strictPermissions');
@@ -552,253 +625,239 @@ export struct HostGeneralSettingsPage {
                   this.SwitchRow('agentPasswords');
                 }
               }.borderRadius(14).backgroundColor(this.palette.card).width('100%');
+            } else if (this.section === 'permissions') {
+              Text(this.strings.language === 'zh-CN' ? '这台电脑没有提供权限设置。' :
+                'This computer does not offer permission settings.')
+                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3);
             }
 
-            // Core toggles
-            Column() {
-              Row({ space: 10 }) {
-                Column({ space: 2 }) {
-                  Text(hostAdminStrings(this.strings.language).generalPromptSuggestions)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
-                  Text(hostAdminStrings(this.strings.language).generalPromptSuggestionsHint)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-                HostSwitch({
-                  on: this.settings()!.general.promptSuggestions !== false,
-                  palette: this.palette,
-                  language: this.strings.language,
-                  current: (): boolean => this.settings()!.general.promptSuggestions !== false,
-                  change: async (isOn: boolean): Promise<void> => {
-                    await this.store.updateHostSettingsPatch(this.hostId, { general: { promptSuggestions: isOn } });
-                  },
-                });
-              }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
-
-              Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-
-              Row({ space: 10 }) {
-                Column({ space: 2 }) {
-                  Text(providersThemesStrings(this.strings.language).sessionTitlesLabel)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
-                  Text(providersThemesStrings(this.strings.language).sessionTitlesSub)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-                HostSwitch({
-                  on: this.settings()!.general.sessionTitles !== false,
-                  palette: this.palette,
-                  language: this.strings.language,
-                  current: (): boolean => this.settings()!.general.sessionTitles !== false,
-                  change: async (isOn: boolean): Promise<void> => {
-                    await this.store.updateHostSettingsPatch(this.hostId, { general: { sessionTitles: isOn } });
-                  },
-                });
-              }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
-
-              Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-
-              Row() {
-                Text(hostAdminStrings(this.strings.language).generalUsageAlerts)
-                  .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                HostSwitch({
-                  on: this.settings()!.usage.alert,
-                  palette: this.palette,
-                  language: this.strings.language,
-                  current: (): boolean => this.settings()!.usage.alert,
-                  change: async (isOn: boolean): Promise<void> => {
-                    await this.store.updateHostSettingsPatch(this.hostId, { usage: { alert: isOn } });
-                  },
-                });
-              }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
-
-              if (this.settings()!.workflow !== undefined) {
-                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-                Row() {
-                  Text(hostAdminStrings(this.strings.language).generalWorkflowsEnabled)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                  HostSwitch({
-                    on: this.settings()!.workflow!.enabled,
-                    palette: this.palette,
-                    language: this.strings.language,
-                    current: (): boolean => this.settings()!.workflow!.enabled,
-                    change: async (isOn: boolean): Promise<void> => {
-                      await this.store.updateHostSettingsPatch(this.hostId, { workflow: { enabled: isOn } });
-                    },
-                  });
-                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
-              }
-
-              if (this.settings()!.cloud !== undefined) {
-                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-                Row() {
-                  Text(hostAdminStrings(this.strings.language).generalCloudEnabled)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                  HostSwitch({
-                    on: this.settings()!.cloud!.enabled,
-                    palette: this.palette,
-                    language: this.strings.language,
-                    current: (): boolean => this.settings()!.cloud!.enabled,
-                    change: async (isOn: boolean): Promise<void> => {
-                      await this.store.updateHostSettingsPatch(this.hostId, { cloud: { enabled: isOn } });
-                    },
-                  });
-                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
-              }
-            }
-            .borderRadius(14).backgroundColor(this.palette.card)
-            .border({ width: 0.5, color: this.palette.line }).width('100%');
-
-            // Default agent picker (Ask each time / enabled agents)
-            Column({ space: 8 }) {
-              Text(providersThemesStrings(this.strings.language).defaultAgentLabel)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                .fontColor(this.palette.ink3).padding({ left: 4 });
-              Scroll() {
-                Row({ space: 8 }) {
-                  Button(providersThemesStrings(this.strings.language).askEachTimeLabel)
-                    .height(32).padding({ left: 12, right: 12 })
-                    .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? '#FFFFFF' : this.palette.ink2)
-                    .backgroundColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? this.palette.control : this.palette.card)
-                    .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
-                    .onClick((): void => {
-                      this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: null } }));
-                    });
-                  ForEach(this.enabledAgents(), (agent: RichAgentStatus) => {
-                    Button(agent.name)
-                      .height(32).padding({ left: 12, right: 12 })
-                      .fontSize(scaledFont(13, this.store.textSizeIndex))
-                      .fontColor(this.settings()?.general.defaultAgent === agent.id ? '#FFFFFF' : this.palette.ink2)
-                      .backgroundColor(this.settings()?.general.defaultAgent === agent.id ? this.palette.control : this.palette.card)
-                      .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
-                      .onClick((): void => {
-                        this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: agent.id } }));
-                      });
-                  }, (agent: RichAgentStatus): string => `def-agent-${agent.id}`);
-                }
-              }
-              .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
-              Text(providersThemesStrings(this.strings.language).defaultAgentFooter)
-                .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4 });
-            }.alignItems(HorizontalAlign.Start).width('100%');
-
-            if (this.settings()?.general.lightModel !== undefined || this.lightAgents.length > 0) {
-              this.LightPicker();
-            }
-
-            // Idle session release
-            if (this.settings()!.idleSessions !== undefined || this.idleState !== null) {
-              Column({ space: 8 }) {
-                Row() {
+            if (!this.section) {
+              // Core toggles
+              Column() {
+                Row({ space: 10 }) {
                   Column({ space: 2 }) {
-                    Text(hostAdminStrings(this.strings.language).generalIdleRelease)
+                    Text(hostAdminStrings(this.strings.language).generalPromptSuggestions)
                       .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
-                    if (this.idleState !== null) {
-                      Text(yuyuUiCopy(this.strings.language).generalIdleReleaseSummary
-                        .replace('{live}', String(this.idleState.liveCount))
-                        .replace('{released}', String(this.idleState.releasedCount))
-                        .replace('{minutes}', String(this.idleState.minutes)))
-                        .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                    }
+                    Text(hostAdminStrings(this.strings.language).generalPromptSuggestionsHint)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1);
                   HostSwitch({
-                    on: this.settings()!.idleSessions?.enabled ?? this.idleState?.enabled ?? true,
+                    on: this.settings()!.general.promptSuggestions !== false,
                     palette: this.palette,
                     language: this.strings.language,
-                    current: (): boolean => this.settings()!.idleSessions?.enabled ?? this.idleState?.enabled ?? true,
+                    current: (): boolean => this.settings()!.general.promptSuggestions !== false,
                     change: async (isOn: boolean): Promise<void> => {
-                      await this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { enabled: isOn } });
+                      await this.store.updateHostSettingsPatch(this.hostId, { general: { promptSuggestions: isOn } });
                     },
                   });
-                }.width('100%');
-              }
-              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line }).width('100%');
-            }
+                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
 
-            // The plan use that pauses the computer's routines, which is changed there
-            if (this.settings()!.general.routinePausePercent !== undefined) {
-              Row({ space: 10 }) {
-                Column({ space: 2 }) {
-                  Text(yuyuRoutineText(this.strings.language).pauseAt)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
-                  Text(yuyuRoutineText(this.strings.language).pauseAtDetail)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-                Text(`${Math.round(this.settings()!.general.routinePausePercent!)}%`)
-                  .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink2);
-              }
-              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line }).width('100%');
-            }
+                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
 
-            if (this.offered('backgroundFetch') || this.offered('autoFixMaxFailures')) {
-              Column() {
-                if (this.offered('backgroundFetch')) {
-                  this.SwitchRow('backgroundFetch');
-                }
-                if (this.offered('autoFixMaxFailures')) {
-                  Row({ space: 10 }) {
-                    Text(this.strings.language === 'zh-CN' ? '自动修复连续失败上限' : 'Consecutive AutoFix failure limit')
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(providersThemesStrings(this.strings.language).sessionTitlesLabel)
+                      .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                    Text(providersThemesStrings(this.strings.language).sessionTitlesSub)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                  HostSwitch({
+                    on: this.settings()!.general.sessionTitles !== false,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.settings()!.general.sessionTitles !== false,
+                    change: async (isOn: boolean): Promise<void> => {
+                      await this.store.updateHostSettingsPatch(this.hostId, { general: { sessionTitles: isOn } });
+                    },
+                  });
+                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+
+                if (this.settings()!.workflow !== undefined) {
+                  Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                  Row() {
+                    Text(hostAdminStrings(this.strings.language).generalWorkflowsEnabled)
                       .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                    if (this.checking('autoFixMaxFailures') !== '') {
-                      this.CheckResult('autoFixMaxFailures');
-                    } else {
-                      Button(String(this.setting('autoFixMaxFailures')))
-                        .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                        .enabled(this.canChange())
-                        .bindMenu([1, 2, 3, 5, 10, 20].map((n: number): MenuElement => {
-                          return {
-                            value: String(n),
-                            action: (): void => toastFailure(this.changeSetting('autoFixMaxFailures', n), this.strings.language),
-                          };
-                        }));
-                    }
-                  }.padding(14).width('100%');
+                    HostSwitch({
+                      on: this.settings()!.workflow!.enabled,
+                      palette: this.palette,
+                      language: this.strings.language,
+                      current: (): boolean => this.settings()!.workflow!.enabled,
+                      change: async (isOn: boolean): Promise<void> => {
+                        await this.store.updateHostSettingsPatch(this.hostId, { workflow: { enabled: isOn } });
+                      },
+                    });
+                  }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
                 }
-              }.borderRadius(14).backgroundColor(this.palette.card).width('100%');
-            }
 
-            // Shell and Git paths
-            Column({ space: 12 }) {
-              Column({ space: 4 }) {
-                Text(this.strings.language === 'zh-CN' ? 'Shell 程序路径' : 'Shell executable')
-                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.shellPathDraft, placeholder: '/bin/zsh' })
-                  .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
-                  .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink).placeholderColor(this.palette.ink2).enabled(!this.saving)
-                  .onChange((v: string): void => {
-                    if (this.saving || v === this.shellPathDraft) return;
-                    this.shellPathDraft = v;
-                    if (this.shellBase !== this.currentPath(true)) this.syncPaths();
-                  });
-                this.PathConflict(true);
+                if (this.settings()!.cloud !== undefined) {
+                  Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                  Row() {
+                    Column({ space: 2 }) {
+                      Text(hostAdminStrings(this.strings.language).generalCloudEnabled)
+                        .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                      Text(hostAdminStrings(this.strings.language).generalOnComputerOnly)
+                        .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                    }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                    Text(this.settings()?.cloud?.enabled === true
+                      ? hostAdminStrings(this.strings.language).generalOn : hostAdminStrings(this.strings.language).generalOff)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+                }
+              }
+              .borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+
+              // Default agent picker (Ask each time / enabled agents)
+              Column({ space: 8 }) {
+                Text(providersThemesStrings(this.strings.language).defaultAgentLabel)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                  .fontColor(this.palette.ink3).padding({ left: 4 });
+                Scroll() {
+                  Row({ space: 8 }) {
+                    this.UnsetDefault('ask');
+                    if (this.settings()?.general.defaultAgentUnset !== undefined) {
+                      this.UnsetDefault('last');
+                    }
+                    ForEach(this.enabledAgents(), (agent: RichAgentStatus) => {
+                      Button(agent.name + ' · ' + agent.id)
+                        .enabled(this.canChange())
+                        .accessibilityText(agent.name + ' ' + (agent.account?.email ?? '') + ' ' + agent.id)
+                        .height(32).padding({ left: 12, right: 12 })
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
+                        .fontColor(this.store.configuredStartAgentId(this.hostId) === agent.id ? this.palette.onFill : this.palette.ink2)
+                        .backgroundColor(this.store.configuredStartAgentId(this.hostId) === agent.id ? this.palette.control : this.palette.card)
+                        .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
+                        .onClick((): void => {
+                          toastFailure(this.saveDefault(agent.id), this.strings.language);
+                        });
+                    }, (agent: RichAgentStatus): string => `def-agent-${agent.id}-${this.store.hostAdminRevision}`);
+                  }
+                }
+                .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+                Text(providersThemesStrings(this.strings.language).defaultAgentFooter)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4 });
               }.alignItems(HorizontalAlign.Start).width('100%');
 
-              Column({ space: 4 }) {
-                Text(hostAdminStrings(this.strings.language).generalWorktreeDir)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.worktreeDirDraft, placeholder: '/Users/me/worktrees' })
-                  .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
-                  .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink).placeholderColor(this.palette.ink2).enabled(!this.saving)
-                  .onChange((v: string): void => {
-                    if (this.saving || v === this.worktreeDirDraft) return;
-                    this.worktreeDirDraft = v;
-                    if (this.worktreeBase !== this.currentPath(false)) this.syncPaths();
-                  });
-                this.PathConflict(false);
-              }.alignItems(HorizontalAlign.Start).width('100%');
+              if (this.settings()?.general.lightModel !== undefined || this.lightAgents.length > 0) {
+                this.LightPicker();
+              }
 
-              Button(this.saving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
-                .width('100%').height(42).borderRadius(12)
-                .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
-                .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                .enabled(this.canSavePaths())
-                .onClick((): void => { void this.saveTextFields(); });
+              if ((this.settings()?.idleSessions?.release ?? '').length > 0) {
+                Column({ space: 8 }) {
+                  Text(hostAdminStrings(this.strings.language).generalIdleRelease)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                  if (this.idleState?.rule !== undefined) {
+                    Text(this.idleRuleLine(this.idleState.rule))
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  }
+                  SettingChoices({
+                    choices: [
+                      { value: 'auto', label: hostAdminStrings(this.strings.language).generalIdleAuto },
+                      { value: 'custom', label: hostAdminStrings(this.strings.language).generalIdleCustom },
+                      { value: 'never', label: hostAdminStrings(this.strings.language).generalIdleNever },
+                    ],
+                    value: this.settings()?.idleSessions?.release ?? '',
+                    palette: this.palette, textStep: this.store.textSizeIndex,
+                    onPick: (release: string): Promise<void> => this.setIdleRelease(release),
+                  });
+                }
+                .alignItems(HorizontalAlign.Start)
+                .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line }).width('100%');
+              }
+
+              // The plan use that pauses the computer's routines, which is changed there
+              if (this.settings()!.general.routinePausePercent !== undefined) {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(yuyuRoutineText(this.strings.language).pauseAt)
+                      .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                    Text(yuyuRoutineText(this.strings.language).pauseAtDetail)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                  Text(`${Math.round(this.settings()!.general.routinePausePercent!)}%`)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+                }
+                .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line }).width('100%');
+              }
             }
-            .padding(14).borderRadius(14).backgroundColor(this.palette.card)
-            .border({ width: 0.5, color: this.palette.line }).width('100%');
+            if (this.section !== 'permissions') {
+              if (this.offered('backgroundFetch') || this.offered('autoFixMaxFailures')) {
+                Column() {
+                  if (this.offered('backgroundFetch')) {
+                    this.SwitchRow('backgroundFetch');
+                  }
+                  if (this.offered('autoFixMaxFailures')) {
+                    Row({ space: 10 }) {
+                      Text(this.strings.language === 'zh-CN' ? '自动修复连续失败上限' : 'Consecutive AutoFix failure limit')
+                        .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                      if (this.checking('autoFixMaxFailures') !== '') {
+                        this.CheckResult('autoFixMaxFailures');
+                      } else {
+                        Button(String(this.setting('autoFixMaxFailures')))
+                          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                          .enabled(this.canChange())
+                          .bindMenu([1, 2, 3, 5, 10, 20].map((n: number): MenuElement => {
+                            return {
+                              value: String(n),
+                              action: (): void => toastFailure(this.changeSetting('autoFixMaxFailures', n), this.strings.language),
+                            };
+                          }));
+                      }
+                    }.padding(14).width('100%');
+                  }
+                }.borderRadius(14).backgroundColor(this.palette.card).width('100%');
+              }
+
+              // Shell and Git paths
+              Column({ space: 12 }) {
+                Column({ space: 4 }) {
+                  Text(this.strings.language === 'zh-CN' ? 'Shell 程序路径' : 'Shell executable')
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  TextInput({ text: this.shellPathDraft, placeholder: hostAdminStrings(this.strings.language).generalShellOwn })
+                    .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
+                    .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink).placeholderColor(this.palette.ink2).enabled(!this.saving)
+                    .onChange((v: string): void => {
+                      if (this.saving || v === this.shellPathDraft) return;
+                      this.shellPathDraft = v;
+                      if (this.shellBase !== this.currentPath(true)) this.syncPaths();
+                    });
+                  Text(this.shellProblem.length > 0 ? this.shellProblem : hostAdminStrings(this.strings.language).generalShellHint)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.shellProblem.length > 0 ? this.palette.danger : this.palette.ink3);
+                  this.PathConflict(true);
+                }.alignItems(HorizontalAlign.Start).width('100%');
+
+                Column({ space: 4 }) {
+                  Text(hostAdminStrings(this.strings.language).generalWorktreeDir)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  TextInput({ text: this.worktreeDirDraft, placeholder: hostAdminStrings(this.strings.language).generalWorktreeBeside })
+                    .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
+                    .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink).placeholderColor(this.palette.ink2).enabled(!this.saving)
+                    .onChange((v: string): void => {
+                      if (this.saving || v === this.worktreeDirDraft) return;
+                      this.worktreeDirDraft = v;
+                      if (this.worktreeBase !== this.currentPath(false)) this.syncPaths();
+                    });
+                  Text(this.worktreeProblem.length > 0 ? this.worktreeProblem : hostAdminStrings(this.strings.language).generalWorktreeHint)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.worktreeProblem.length > 0 ? this.palette.danger : this.palette.ink3);
+                  this.PathConflict(false);
+                }.alignItems(HorizontalAlign.Start).width('100%');
+
+                Button(this.saving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
+                  .width('100%').height(42).borderRadius(12)
+                  .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
+                  .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+                  .enabled(this.canSavePaths())
+                  .onClick((): void => { void this.saveTextFields(); });
+              }
+              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }
           }
         }
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })

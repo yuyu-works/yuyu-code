@@ -152,13 +152,14 @@ final class NotificationsModel {
     }
     set {
       withMutation(keyPath: \.showDetails) { UserDefaults.standard.set(newValue, forKey: Self.detailsKey) }
-      if YuyuBrand.SUBSCRIPTION_DATES { keepPushHosts() }
+      if YuyuBrand.SUBSCRIPTION_NOTICES { keepPushHosts() }
       syncLiveActivitiesNow(force: true)
       syncAll()
     }
   }
 
   @ObservationIgnored private(set) weak var app: AppModel?
+  @ObservationIgnored var subscriptionTap: SubscriptionAlertTap?
   // A standalone account can outlive a cold wake or a switch to another server.
   @ObservationIgnored private nonisolated let answerGeneration = Mutex(0)
 
@@ -307,6 +308,7 @@ final class NotificationsModel {
 
   /// Resets cached per-host notification state when switching server instances.
   func resetForInstanceSwitch() {
+    clearSubscriptionAlerts()
     answerGeneration.withLock { $0 += 1 }
     lastOverview = nil
     for task in followed.values { task.cancel() }
@@ -385,7 +387,7 @@ final class NotificationsModel {
   func setChoices(_ update: NotificationsUpdate, on host: HostModel) async throws {
     guard let remote = host.remote else { return }
     if let choice = update.subscriptionExpiry {
-      guard YuyuBrand.SUBSCRIPTION_DATES, host.state.isConnected,
+      guard YuyuBrand.SUBSCRIPTION_NOTICES, host.state.isConnected,
         let before = states[host.id], before.choices.subscriptionExpiry != nil,
         savingExpiry.insert(host.id).inserted
       else { throw PushError.unsupported }
@@ -417,7 +419,7 @@ final class NotificationsModel {
   /// A refresh or a change to another switch may have read the previous expiry choice.
   private func accept(_ state: NotificationsState, on host: HostModel, since revision: Int?) {
     var next = state
-    if YuyuBrand.SUBSCRIPTION_DATES, savingExpiry.contains(host.id) || expiryRevision[host.id] != revision,
+    if YuyuBrand.SUBSCRIPTION_NOTICES, savingExpiry.contains(host.id) || expiryRevision[host.id] != revision,
       let existing = states[host.id], existing.hostId == state.hostId, state.choices.subscriptionExpiry != nil
     {
       next.choices.subscriptionExpiry = existing.choices.subscriptionExpiry
@@ -496,7 +498,7 @@ final class NotificationsModel {
       let revision = expiryRevision[host.id]
       let generation = host.welcomeGeneration
       var state = try await remote.notifications()
-      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      guard !YuyuBrand.SUBSCRIPTION_NOTICES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
       else { return }
       accept(state, on: host, since: revision)
       keepPushHosts()
@@ -522,7 +524,7 @@ final class NotificationsModel {
       }
       guard update != NotificationsUpdate() else { return }
       state = try await remote.setNotifications(update)
-      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      guard !YuyuBrand.SUBSCRIPTION_NOTICES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
       else { return }
       accept(state, on: host, since: revision)
       sent[host.id] = target
@@ -565,7 +567,7 @@ final class NotificationsModel {
     #endif
     guard let app, let folder = AppGroup.container else { return }
     let file = AppGroupFile.pushHosts(in: folder)
-    if YuyuBrand.SUBSCRIPTION_DATES {
+    if YuyuBrand.SUBSCRIPTION_NOTICES {
       let policy = SubscriptionPushPolicy(
         details: showDetails, muted: Set(states.values.filter { $0.choices.subscriptionExpiry == false }.map(\.hostId)))
       pushHostsQueue.async {
@@ -574,7 +576,7 @@ final class NotificationsModel {
       }
     }
     if !allowsVendorPush {
-      guard clearForPolicy || app.knownHosts.readout != .unavailable else { return }
+      guard clearForPolicy || app.knownHosts.readout.opened else { return }
       let empty = PushHosts(known: [], liveKeys: [:])
       let work: @Sendable () -> Void = {
         guard file.read() != empty else { return }
@@ -583,6 +585,7 @@ final class NotificationsModel {
       if sync { pushHostsQueue.sync(execute: work) } else { pushHostsQueue.async(execute: work) }
       return
     }
+    // Nothing is known of the hosts while their file is unread; the keys kept before stay.
     guard let known = app.knownHosts.notificationHosts else { return }
     let visibleHosts = app.hosts
     let ids = Set(visibleHosts.map(\.id))
@@ -591,11 +594,10 @@ final class NotificationsModel {
       preserveNonEmpty
       ? known.filter { !$0.wasRemoved }
       : known.filter { ids.contains($0.id) }
-    let liveKeys = Dictionary(uniqueKeysWithValues: states.map { ($0.key, $0.value.hostKey) })
+    let liveKeys = Dictionary(states.map { ($0.key, $0.value.hostKey) }, uniquingKeysWith: { _, last in last })
     let clockOffsets = Dictionary(
       visibleHosts.map { ($0.id, $0.clock.measured) }, uniquingKeysWith: { first, _ in first }
-    )
-    .compactMapValues(\.self)
+    ).compactMapValues(\.self)
     let read = PushHosts(known: filtered, liveKeys: liveKeys, clockOffsets: clockOffsets)
     let work: @Sendable () -> Void = {
       let existing = file.read()
@@ -624,8 +626,12 @@ final class NotificationsModel {
 
   /// The host in the app that a notification's host id names.
   func host(signedAs id: String) -> HostModel? {
-    guard let app, let known = app.knownHosts.hosts.first(where: { $0.signingId == id }) else { return nil }
-    return app.host(known.id)
+    guard let app, app.knownHosts.readout.opened,
+      let known = app.knownHosts.hosts.first(where: { $0.signingId == id }),
+      !known.wasRemoved, !known.belongsElsewhere(signedIn: app.account.signedInId.value),
+      let host = app.host(known.id), !host.wasRemoved
+    else { return nil }
+    return host
   }
 
   // MARK: What is on screen
@@ -662,6 +668,23 @@ final class NotificationsModel {
     return (summary.origin, summary.parentId != nil)
   }
 
+  /// Direct pairings can survive sign-out, so a host sweep alone cannot retire these alerts.
+  func clearSubscriptionAlerts(signedBy signer: String? = nil) {
+    if signer == nil { subscriptionTap?.cancel() }
+    let through = Date.now
+    Task {
+      let center = UNUserNotificationCenter.current()
+      let opener = PushOpener.shared()
+      let ids = await center.deliveredNotifications().compactMap { item -> String? in
+        guard item.date <= through, let notice = Self.notice(of: item.request.content, opener: opener),
+          notice.kind == .subscriptionExpiry, signer == nil || signer == notice.host
+        else { return nil }
+        return item.request.identifier
+      }
+      if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    }
+  }
+
   private func tidy() async {
     guard app != nil else { return }
     let center = UNUserNotificationCenter.current()
@@ -671,10 +694,10 @@ final class NotificationsModel {
       let opener = PushOpener.shared()
       for item in delivered {
         let request = item.request
-        guard let notice = Self.notice(of: request.content, opener: opener) else { continue }
+        guard let notice = Self.notice(of: request.content, opener: opener), notice.typed == nil else { continue }
         guard let host = host(signedAs: notice.host) else {
-          // Its host was removed from this device.
-          stale.append(request.identifier)
+          // An unreadable pairing file is not evidence that the host was removed.
+          if app?.knownHosts.readout.opened == true { stale.append(request.identifier) }
           continue
         }
         if notice.kind == .subscriptionExpiry {
@@ -683,7 +706,7 @@ final class NotificationsModel {
           }
           continue
         }
-        guard host.isLive, let sessionId = notice.sessionId else { continue }
+        guard !notice.keepsAnswerFeedback, host.isLive, let sessionId = notice.sessionId else { continue }
         let summary = host.summaries[sessionId]
         let applies =
           switch notice.kind {
@@ -714,7 +737,11 @@ final class NotificationsModel {
     let requireFaceID = UserDefaults.standard.bool(forKey: AppLock.allowKey) || appLockEnabled
     let knownById = Dictionary(app.knownHosts.hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     let dismissed = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
-    for host in activeHosts where host.isLive { backgroundWaits.note(host.summaries.values, host: host.id) }
+    // BackgroundWaits compares this observation with lastTurn.endedAt, both on the host clock.
+    let now = Date.now
+    for host in activeHosts where host.isLive {
+      backgroundWaits.note(host.summaries.values, host: host.id, now: host.clock.hostTime(now))
+    }
     let draft: LocalActivityDraft? =
       liveActivity
       ? LiveActivityPicker.pickGlobal(
@@ -730,7 +757,7 @@ final class NotificationsModel {
         requireFaceIDToAllow: requireFaceID,
         blockQuestionOptions: appLockEnabled,
         dismissed: dismissed,
-        waits: backgroundWaits)
+        waits: backgroundWaits, now: now)
       : nil
     activities.syncGlobal(
       draft: draft, liveHostIds: liveIds, activeHostIds: activeIds, enabled: liveActivity, force: force)
@@ -750,15 +777,18 @@ final class NotificationsModel {
 
   /// A background push: a notification that no longer applies is withdrawn.
   func receivedBackground(_ userInfo: [AnyHashable: Any]) async -> Bool {
-    guard let sealed = userInfo["sealed"] as? String, let push = PushOpener.shared()?.open(sealed) else { return false }
+    guard let sealed = userInfo["sealed"] as? String, let opener = PushOpener.shared(), let push = opener.open(sealed)
+    else { return false }
     guard case .withdraw(let sessionId) = push.kind else { return false }
     let removedNotice = await removeDelivered(tag: push.tag)
+    guard opener.withdrawsWaitingActivity(push) else { return removedNotice }
     var clearedActivity = false
     if let host = host(signedAs: push.host) {
-      if host.isLive {
+      if app?.foreground == true, host.isLive {
         syncLiveActivitiesNow(force: true)
       } else {
-        // When offline in the background, end any active waiting Live Activity matching this withdrawal.
+        // In the background the app's own lists may still have the request, though the host counts as
+        // live. End any active waiting Live Activity matching this withdrawal.
         clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: host.id, sessionId: sessionId)
       }
     }
@@ -767,27 +797,29 @@ final class NotificationsModel {
   }
 
   /// Removes the notification of a tag: APNs gives it the tag as its identifier, and the extension
-  /// leaves the tag in the notice too.
+  /// leaves the tag in the notice too. Keep local drafts and final answer feedback.
   @discardableResult
   func removeDelivered(tag: String) async -> Bool {
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let ids = await center.deliveredNotifications().map(\.request)
-      .filter { $0.identifier == tag || Self.notice(of: $0.content, opener: opener)?.tag == tag }
+      .filter { request in
+        let notice = Self.notice(of: request.content, opener: opener)
+        return notice?.keepsAnswerFeedback != true && (request.identifier == tag || notice?.tag == tag)
+      }
       .map(\.identifier)
     center.removeDeliveredNotifications(withIdentifiers: ids)
     return !ids.isEmpty
   }
 
-  /// 清理同一主机、同一会话下已处理的锁屏通知（例如从灵动岛或桌面小组件审批后同步清除旧锁屏推送）。
-  func removeDelivered(host signingHostId: String, sessionId: String, kind: PushNotice.Kind? = nil) async {
+  /// A request can be answered from a widget or Live Activity whose tag differs from the push.
+  func removeDelivered(host signingHostId: String, sessionId: String, answeredRequestId: String? = nil) async {
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let ids = await center.deliveredNotifications().map(\.request)
       .filter { request in
         guard let notice = Self.notice(of: request.content, opener: opener) else { return false }
-        guard notice.host == signingHostId, notice.sessionId == sessionId else { return false }
-        return kind == nil || notice.kind == kind
+        return notice.shouldRemove(host: signingHostId, sessionId: sessionId, answeredRequestId: answeredRequestId)
       }
       .map(\.identifier)
     if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
@@ -914,28 +946,38 @@ extension HostModel {
 
 struct TimedOut: Error {}
 
-/// The work's result, or `TimedOut` once `limit` passes first.
+/// The work's result, or `TimedOut` once `limit` passes first. The work is cancelled then and not
+/// waited for, since a request to a host may go on for as long as it has no answer.
 func withTimeout<T: Sendable>(
   _ limit: Duration, answer: NotificationAnswerScope? = nil, _ work: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-  // The timer and the queued answer need the same cutoff even if either child starts late.
-  let pending = answer.map { (scope: $0, deadline: ContinuousClock.now + limit) }
-  return try await withThrowingTaskGroup(of: T.self) { group in
-    group.addTask {
-      guard let pending else { return try await work() }
-      return try await NotificationAnswerScope.$current.withValue(pending) { try await work() }
-    }
-    group.addTask {
-      if let pending {
-        try await Task.sleep(until: pending.deadline, clock: .continuous)
+  let deadline = ContinuousClock.now + limit
+  let (results, first) = AsyncThrowingStream<T, any Error>.makeStream()
+  let working = Task {
+    do {
+      if let answer {
+        let result = try await NotificationAnswerScope.$current.withValue((scope: answer, deadline: deadline)) {
+          try await work()
+        }
+        first.yield(result)
       } else {
-        try await Task.sleep(for: limit)
+        first.yield(try await work())
       }
-      throw TimedOut()
+      first.finish()
+    } catch {
+      first.finish(throwing: error)
     }
-    defer { group.cancelAll() }
-    return try await group.next()!
   }
+  let timer = Task {
+    try await Task.sleep(until: deadline, clock: .continuous)
+    first.finish(throwing: TimedOut())
+  }
+  defer {
+    working.cancel()
+    timer.cancel()
+  }
+  for try await result in results { return result }
+  throw CancellationError()
 }
 
 extension Logger {

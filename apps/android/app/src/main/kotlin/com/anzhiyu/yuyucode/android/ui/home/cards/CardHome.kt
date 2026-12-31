@@ -45,6 +45,7 @@ import com.anzhiyu.yuyucode.kit.model.HOME_BOTS_FOLD_KEY
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.kit.model.HomeTreeProjectMeta
+import com.anzhiyu.yuyucode.kit.model.PinPlace
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.resolveHomeTreeExpanded
@@ -58,6 +59,10 @@ internal class CardHomeActions(
     val moveBot: (String, String) -> Unit,
     val moveProject: (HostModel?, Boolean, Boolean, Int, Int, List<String>, List<String>) -> Unit,
     val peek: (HomeBotItem) -> Unit,
+    val showComputerPlace: Boolean,
+    val pinSession: (HostModel, SessionSummary, PinPlace?) -> Unit,
+    val openPinSession: (HostModel, SessionSummary) -> Unit,
+    val openPinTask: (HostModel, TaskSummary) -> Unit,
     val cleanup: () -> Unit,
     val archived: () -> Unit,
     val rename: (HostModel, SessionSummary) -> Unit,
@@ -79,6 +84,7 @@ internal class CardHomeState(
     val lists: Map<String, CardList>,
     val opened: MutableState<String?>,
     val motion: CardHomeMotion,
+    val record: WorkflowRecordNotice,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -124,7 +130,10 @@ internal fun CardHome(
     LaunchedEffect(listState, opened) {
         snapshotFlow { listState.isScrollInProgress }.collect { if (it) opened.value = null }
     }
-    val state = CardHomeState(app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections), opened, rememberCardMotion(listState))
+    val state = CardHomeState(
+        app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections), opened,
+        rememberCardMotion(listState), rememberWorkflowRecordNotice(),
+    )
     val groups = snapshot.groups.distinctBy { it.id }
     val foldKeys = sections.map { it.key } + if (grouped) groups.map { homeHostFoldKey(it.id) }
         else listOf(HOME_BOTS_FOLD_KEY, "card-projects")
@@ -203,7 +212,7 @@ internal fun CardHome(
                         detail = host?.compactHeaderConnection(region, app.regions.main, nowMs).orEmpty(),
                         optionalDetail = visual == HostLinkVisual.Online &&
                             host?.linkVisual == HostLinkVisual.Online && !host.needsYuyuUpdate,
-                        running = children.sumOf { it.running } + ownPins.sumOf { it.running },
+                        running = children.sumOf { it.runningAt(nowMs) } + ownPins.sumOf { it.runningAt(nowMs) },
                         waiting = if (group != null) needs.count { it.host.id == group.id }
                             else children.sumOf { it.waiting } + ownPins.sumOf { it.waiting },
                         expanded = open, offline = offline,

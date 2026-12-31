@@ -18,6 +18,9 @@ const MAX_UNWRITTEN = 8 * 1024 * 1024
 /** Grants a device session keeps, over all its sessions' pages. */
 const MAX_GRANTS = 256
 
+/** Minimum silence before a half-closed forward may yield its slot to a new connection. */
+export const DEFAULT_HALF_CLOSE_TIMEOUT_MS = 60_000
+
 export type Connect = (host: BrowserForward['host'], port: number) => net.Socket
 
 const connectLoopback: Connect = (host, port) =>
@@ -31,6 +34,7 @@ export interface HostForwardsOptions {
   transport: Pick<Transport, 'buffered' | 'drained'>
   highWater?: () => number
   max?: number
+  halfCloseTimeoutMs?: number
   connect?: Connect
   log: LogFn
 }
@@ -43,6 +47,12 @@ interface Forwarded {
   gotEnd: boolean
   /** It went without a word to the device: cancelled by it, or with its connection. */
   quiet: boolean
+  /** True while `socket.pause()` waits on the device's transport outbox to drain. */
+  readPaused: boolean
+  /** True while `socket.write()` returned false waiting on the dev server to drain. */
+  writePaused: boolean
+  /** Monotonic time of the half-close or the last activity in the remaining direction. */
+  silentSince: number
 }
 
 function grantKey(sessionId: string, host: string, port: number): string {
@@ -97,16 +107,31 @@ export class HostForwards {
       return this.refuse(stream, portError('forbidden', 'remote.portNotOpened'))
     }
     const max = this.options.max ?? MAX_FORWARDS
+    if (this.forwards.size >= max) this.reclaimSilentForward()
     if (this.forwards.size >= max) {
       return this.refuse(stream, portError('busy', 'remote.forwardsBusy', { max }))
     }
     const socket = (this.options.connect ?? connectLoopback)(forward.host, forward.port)
-    const forwarded: Forwarded = { socket, sentEnd: false, gotEnd: false, quiet: false }
+    const forwarded: Forwarded = {
+      socket,
+      sentEnd: false,
+      gotEnd: false,
+      quiet: false,
+      readPaused: false,
+      writePaused: false,
+      silentSince: 0,
+    }
     this.forwards.set(stream, forwarded)
     socket.on('data', (data: Buffer) => this.toDevice(stream, forwarded, data))
+    socket.on('drain', () => {
+      if (this.forwards.get(stream) !== forwarded || !forwarded.writePaused) return
+      forwarded.writePaused = false
+      if (forwarded.sentEnd) forwarded.silentSince = performance.now()
+    })
     socket.on('end', () => {
       if (this.forwards.get(stream) !== forwarded) return
       forwarded.sentEnd = true
+      forwarded.silentSince = performance.now()
       this.options.send({ type: 'stream.end', stream })
     })
     let failure: string | null = null
@@ -131,11 +156,14 @@ export class HostForwards {
     const forwarded = this.forwards.get(stream)
     if (!forwarded) return false
     if (forwarded.gotEnd) return true
-    forwarded.socket.write(data)
+    const ok = forwarded.socket.write(data)
     if (forwarded.socket.writableLength > MAX_UNWRITTEN) {
       this.drop(stream, forwarded)
       this.refuse(stream, portError('busy', 'remote.devServerSlow'))
+      return true
     }
+    forwarded.writePaused = ok === false
+    if (forwarded.sentEnd && data.byteLength > 0) forwarded.silentSince = performance.now()
     return true
   }
 
@@ -143,7 +171,9 @@ export class HostForwards {
   end(stream: number): boolean {
     const forwarded = this.forwards.get(stream)
     if (!forwarded) return false
+    if (forwarded.gotEnd) return true
     forwarded.gotEnd = true
+    forwarded.silentSince = performance.now()
     forwarded.socket.end()
     return true
   }
@@ -169,16 +199,42 @@ export class HostForwards {
 
   private toDevice(stream: number, forwarded: Forwarded, data: Buffer): void {
     if (this.forwards.get(stream) !== forwarded) return
+    if (forwarded.gotEnd && data.length > 0) forwarded.silentSince = performance.now()
     this.options.sendBytes(stream, new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
     if (this.options.transport.buffered() <= (this.options.highWater?.() ?? HIGH_WATER)) return
     // Every connection waits until the device has read what the session holds for it.
-    for (const { socket } of this.forwards.values()) socket.pause()
+    for (const entry of this.forwards.values()) {
+      entry.readPaused = true
+      entry.socket.pause()
+    }
     if (this.draining) return
     this.draining = true
     void this.options.transport.drained().then(() => {
       this.draining = false
-      for (const { socket } of this.forwards.values()) socket.resume()
+      for (const entry of this.forwards.values()) {
+        if (!entry.readPaused) continue
+        entry.readPaused = false
+        if (entry.gotEnd) entry.silentSince = performance.now()
+        entry.socket.resume()
+      }
     })
+  }
+
+  /** A quiet server may still be computing a reply. Reclaim one slot only on demand. */
+  private reclaimSilentForward(): void {
+    const timeoutMs = this.options.halfCloseTimeoutMs ?? DEFAULT_HALF_CLOSE_TIMEOUT_MS
+    if (timeoutMs <= 0) return
+    const cutoff = performance.now() - timeoutMs
+    let oldest: [number, Forwarded] | undefined
+    for (const entry of this.forwards) {
+      const [, forward] = entry
+      if (forward.sentEnd === forward.gotEnd || forward.silentSince > cutoff) continue
+      if (forward.gotEnd ? forward.readPaused : forward.writePaused) continue
+      if (!oldest || forward.silentSince < oldest[1].silentSince) oldest = entry
+    }
+    if (!oldest) return
+    this.drop(...oldest)
+    this.refuse(oldest[0], portError('timeout', 'remote.forwardEnded'))
   }
 
   private drop(stream: number, forwarded: Forwarded): void {

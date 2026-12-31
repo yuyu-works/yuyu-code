@@ -362,6 +362,7 @@ struct TeamSyncTests {
     let waiting = try await phone.look(sync)
     #expect(waiting.isRestoring && waiting.ending == nil && waiting.pause == nil && waiting.reach == .current)
     #expect(waiting.projects == before.projects && phone.box.items == kept)
+    #expect(world.now.asked.filter { $0 == "POST " }.count == 2)
     // It takes changes again before it has this team's record back, and does not say so then.
     world.change { $0.isRestoring = false }
     world.pass(6 * 86_400)
@@ -389,21 +390,52 @@ struct TeamSyncTests {
     #expect(try phone.keys == nil)
   }
 
-  @Test func oneTeamThatIsStillBeingRestoredIsEnough() async throws {
-    let setting = Setting()
-    let (world, tang) = (setting.world, setting.tang)
-    let phone = try TestPhone(world, tang)
+  @Test func aRestoreCanBeTheFirstAnswerAboutATeam() async throws {
+    let world = TeamWorld()
+    let phone = try TestPhone(world, world.join("唐棠"), isApproved: false)
     let sync = phone.start()
-    _ = try await phone.look(sync)
-    let kept = phone.box.items
-    let other: JSONValue = [
-      "id": "5a3c0000-0000-4000-8000-0000000000ff", "name": "会员组", "role": "member", "restoreReplayMode": true,
-    ]
-    world.change { ($0.standing[tang.id], $0.instead["teams"]) = (nil, .json(200, ["teams": [other]])) }
-    await sync.refresh(open: nil)
-    let team = await sync.load().first { $0.id == world.id }
-    #expect(team?.isRestoring == true && team?.ending == nil)
-    #expect(kept.allSatisfy { phone.box.items[$0.key] == $0.value })
+    #expect(await sync.load().isEmpty)
+    world.change { $0.once["chain/from/0"] = .refusal(409, "restore_replay_mode") }
+    let waiting = try await phone.look(sync)
+    #expect(waiting.isRestoring && waiting.reach == .current && waiting.ending == nil && waiting.pause == nil)
+    #expect(waiting.name == world.now.name && waiting.readAt == nil && !world.now.asked.contains("POST "))
+    #expect(await phone.start().load() == [waiting])
+    let back = try await phone.look(sync)
+    #expect(!back.isRestoring && back.reach == .current && back.ending == nil)
+  }
+
+  @Test(arguments: [(409, "team_conflict"), (503, "restore_replay_mode")])
+  func onlyARestoreRefusalMeansToWait(_ status: Int, _ code: String) async throws {
+    let world = TeamWorld()
+    let phone = try TestPhone(world, world.owner)
+    world.change { $0.once["chain/from/0"] = .refusal(status, code) }
+    let team = try await phone.look(phone.start())
+    #expect(!team.isRestoring && team.reach == .unreached && team.ending == nil)
+  }
+
+  @Test func oneTeamsRestoreDoesNotHideAnotherTeamsRemoval() async throws {
+    let setting = Setting()
+    let (active, restoring) = (setting.world, TeamWorld("会员组", number: 3))
+    let phone = try TestPhone(active, setting.tang)
+    let sync = phone.start(Self.server(active, restoring, for: setting.tang))
+    restoring.change {
+      $0.isRestoring = true
+      $0.instead["chain/from/0"] = .refusal(409, "restore_replay_mode")
+    }
+    let request = active.ask(TeamSuite.generateDevice(), of: setting.tang)
+    let team = try await phone.look(sync)
+    #expect(!team.isRestoring && team.reach == .current && team.projects.map(\.id) == [setting.project])
+    let device = try #require(team.waiting.first)
+    try await sync.decline(device, in: active.id)
+    #expect(active.request(request).status == "declined")
+
+    active.change { $0.standing[setting.tang.id] = nil }
+    await sync.refresh()
+    let teams = await sync.load()
+    let waiting = try #require(teams.first { $0.id == restoring.id })
+    #expect(waiting.isRestoring && waiting.ending == nil && waiting.reach == .current)
+    #expect(teams.first { $0.id == active.id }?.ending?.why == .removed)
+    #expect(try phone.keys == nil)
   }
 
   @Test(arguments: [(UInt64(1), TeamEnding.Why.removed), (2, .suspended), (3, .suspended)])
@@ -1101,7 +1133,9 @@ struct TeamSyncTests {
   // MARK: - Several teams
 
   /// A server where `person` is in both teams, the first of which comes first in their list.
-  private static func server(_ first: TeamWorld, _ second: TeamWorld, for person: TeamWorld.Person) -> TeamServer {
+  private static func server(
+    _ first: TeamWorld, _ second: TeamWorld, for person: TeamWorld.Person, firstPage: Gate? = nil
+  ) -> TeamServer {
     second.change { ($0.people[person.id], $0.standing[person.id]) = (person, "active") }
     let request = TeamIDs.bytes(TeamWorld.id(99))!
     second.commit([
@@ -1112,8 +1146,10 @@ struct TeamSyncTests {
     first.change { $0.olderReceiptKeys = keys }
     let fetch: AccountService.Fetch = { request in
       let path = request.url!.path()
-      guard path.hasSuffix("/teams") else {
-        return try await (path.contains(second.id) ? second : first).fetch(request)
+      guard request.httpMethod == "GET", path.hasSuffix("/teams") else {
+        let answer = try await (path.contains(second.id) ? second : first).fetch(request)
+        if path.hasSuffix("/chain/from/0") { await firstPage?.wait() }
+        return answer
       }
       let lists = [try await first.fetch(request), try await second.fetch(request)]
       var teams: [JSONValue] = []
@@ -1123,6 +1159,37 @@ struct TeamSyncTests {
       return (try JSONEncoder().encode(["teams": .array(teams)] as JSONValue), lists[0].1)
     }
     return TeamServer(base: TeamWorld.url, fetch: fetch) { _ in .token(person.id) }
+  }
+
+  @Test func onlyTheRestoringTeamWaitsTenMinutesBetweenAutomaticReads() async throws {
+    let setting = Setting()
+    let (active, restoring) = (setting.world, TeamWorld("Maps", number: 3))
+    let phone = try TestPhone(active, setting.tang)
+    let sync = phone.start(Self.server(active, restoring, for: setting.tang))
+    restoring.change { $0.instead["chain/from/0"] = .refusal(409, "restore_replay_mode") }
+    await sync.refresh(open: restoring.id)
+    // An inconclusive manual read must not cancel the original ten-minute wait.
+    restoring.change { $0.once["chain/from/0"] = .nothing }
+    await sync.refresh(open: restoring.id)
+    #expect(await sync.load().first { $0.id == restoring.id }?.reach == .unreached)
+    for minute in 1...10 {
+      active.pass(60)
+      active.change { $0.asked = [] }
+      restoring.change { $0.asked = [] }
+      await sync.refresh(open: restoring.id, timed: true)
+      #expect(active.now.asked.contains { $0.contains("/chain/from/") })
+      #expect(restoring.now.asked.contains { $0.contains("/chain/from/") } == (minute == 10))
+    }
+
+    // A refresh from the user or a change notification goes through right away.
+    restoring.change { $0.instead = [:] }
+    await sync.refresh(open: restoring.id)
+    let back = try #require(await sync.load().first { $0.id == restoring.id })
+    #expect(!back.isRestoring && back.readAt != nil)
+    active.pass(60)
+    restoring.change { $0.asked = [] }
+    await sync.refresh(timed: true)
+    #expect(restoring.now.asked.contains { $0.contains("/chain/from/") })
   }
 
   @Test func aTeamThatIsNotAskedForAnyMoreIsNotOutOfReach() async throws {
@@ -1212,6 +1279,72 @@ struct TeamSyncTests {
     world.remove(tang)
     #expect(try await phone.look(phone.start()).ending?.why == .removed)
     #expect(try phone.keys == nil && phone.vault.read(.device, of: phone.place, as: TeamVault.Device.self) == nil)
+  }
+
+  @Test(arguments: [true, false])
+  func stoppingARefreshBeforeTheListReturnsEndsThatPass(timed: Bool) async throws {
+    let world = TeamWorld()
+    let member = world.join("River")
+    let phone = try TestPhone(world, member)
+    let gate = Gate()
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let answer = try await world.fetch(request)
+      if request.url!.path().hasSuffix("/teams") { await gate.wait() }
+      return answer
+    } access: { _ in
+      .token(member.id)
+    }
+    let sync = phone.start(api)
+    let first = Task { await sync.refresh(timed: timed) }
+    await gate.reached()
+    first.cancel()
+    gate.open()
+    _ = await first.value
+    #expect(world.now.asked == ["GET "])
+
+    world.change { $0.asked = [] }
+    #expect(await sync.refresh() == .read)
+    #expect(world.now.asked.filter { $0 == "GET " }.count == 1)
+    #expect(world.now.asked.contains { $0.contains("/chain/from/") })
+  }
+
+  @Test func aManualRefreshDuringAPollStillReadsTheLatestRecord() async throws {
+    let world = TeamWorld()
+    let member = world.join("River")
+    let phone = try TestPhone(world, member)
+    let gate = Gate()
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let answer = try await world.fetch(request)
+      if request.url!.path().contains("/chain/from/") { await gate.wait() }
+      return answer
+    } access: { _ in
+      .token(member.id)
+    }
+    let sync = phone.start(api)
+    world.change { $0.once["chain/from/0"] = .refusal(409, "restore_replay_mode") }
+    let poll = Task { await sync.refresh(timed: true) }
+    await gate.reached()
+    let manual = Task { await sync.refresh() }
+    gate.open()
+    _ = await poll.value
+    #expect(await manual.value == .read)
+    #expect(world.now.asked.filter { $0.hasSuffix("/chain/from/0") }.count == 2)
+    #expect(await sync.team?.isRestoring == false)
+  }
+
+  @Test func stoppingDuringARecordSkipsTheNextPageAndTheNextTeam() async throws {
+    let setting = Setting()
+    let (first, second) = (setting.world, TeamWorld("Maps", number: 3))
+    let phone = try TestPhone(first, setting.tang)
+    let gate = Gate()
+    let sync = phone.start(Self.server(first, second, for: setting.tang, firstPage: gate))
+    let poll = Task { await sync.refresh(timed: true) }
+    await gate.reached()
+    poll.cancel()
+    gate.open()
+    _ = await poll.value
+    #expect(first.now.asked == ["GET ", "GET /\(first.id)/chain/from/0"])
+    #expect(second.now.asked == ["GET "])
   }
 
   @Test func nothingIsKeptAfterItEnded() async throws {

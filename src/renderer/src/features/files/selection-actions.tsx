@@ -5,8 +5,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { firstLineSelectionRect } from '@shared/selection-anchor'
 import type { FilePassage } from './file-quote'
-import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
+import {
+  PassageActions,
+  type PassageAgent,
+  type PassageAt,
+  type PassageComment,
+} from './passage-actions'
 import { cn } from '@renderer/lib/utils'
+import { shouldShowSelectionActions } from './passage-send'
 
 /** Chromium's `getSelection` on a shadow root, which the DOM types leave out. */
 interface ShadowSelectableRoot extends ShadowRoot {
@@ -17,6 +23,7 @@ export default function SelectionActions({
   path,
   agent,
   canComment,
+  commentDisabledReason = null,
   queued,
   onSelect,
   onComment,
@@ -29,9 +36,11 @@ export default function SelectionActions({
   path: string
   agent: PassageAgent | null
   canComment: boolean
+  /** Shown when an open comment box can no longer send (e.g. host offline or Bot paused). */
+  commentDisabledReason?: string | null
   queued: boolean
   onSelect?: (passage: FilePassage | null) => void
-  onComment: (passage: FilePassage, note: string) => Promise<void>
+  onComment: PassageComment
   onAsk: (passage: FilePassage) => void
   /** The box is as tall as what it holds, instead of filling the stage. */
   flow?: boolean
@@ -47,7 +56,8 @@ export default function SelectionActions({
     width: number
   } | null>(null)
   // While a comment is written its words keep their place, though the focus took the selection.
-  const writing = useRef(false)
+  const [writing, setWriting] = useState(false)
+  const writingRef = useRef(false)
   const onSelectRef = useRef(onSelect)
   const passageOfRef = useRef(passageOf)
   useEffect(() => {
@@ -60,7 +70,7 @@ export default function SelectionActions({
     if (!root) return
     let frame = 0
     const read = () => {
-      if (writing.current) return
+      if (writingRef.current) return
       const selection = selectionIn(root)
       const range = selection?.rangeCount ? selection.getRangeAt(0) : null
       const inside = !!range && !range.collapsed && within(root, range.commonAncestorContainer)
@@ -100,7 +110,7 @@ export default function SelectionActions({
       if (selectionIn(root)?.isCollapsed ?? true) later()
     }
     const scrolled = () => {
-      if (!writing.current) setSelected(null)
+      if (!writingRef.current) setSelected(null)
     }
     // A drag often ends outside a narrow preview.
     document.addEventListener('mouseup', later)
@@ -119,29 +129,40 @@ export default function SelectionActions({
   return (
     <div ref={box} className={cn(flow ? 'relative min-w-0 flex-none' : 'absolute inset-0')}>
       {children}
-      {selected && (canComment || agent) && (
-        <PassageActions
-          key={selected.passage.text}
-          path={path}
-          passage={selected.passage}
-          at={selected.at}
-          width={selected.width}
-          agent={agent}
-          canComment={canComment}
-          queued={queued}
-          onComment={onComment}
-          onAsk={(passage) => {
-            window.getSelection()?.removeAllRanges()
-            setSelected(null)
-            onAsk(passage)
-          }}
-          onWriting={() => (writing.current = true)}
-          onClose={() => {
-            writing.current = false
-            setSelected(null)
-          }}
-        />
-      )}
+      {selected &&
+        shouldShowSelectionActions({
+          hasSelection: true,
+          canComment,
+          hasAgent: Boolean(agent),
+          writing,
+        }) && (
+          <PassageActions
+            key={selected.passage.text}
+            path={path}
+            passage={selected.passage}
+            at={selected.at}
+            width={selected.width}
+            agent={agent}
+            canComment={canComment}
+            commentDisabledReason={commentDisabledReason}
+            queued={queued}
+            onComment={onComment}
+            onAsk={(passage) => {
+              window.getSelection()?.removeAllRanges()
+              setSelected(null)
+              onAsk(passage)
+            }}
+            onWriting={() => {
+              writingRef.current = true
+              setWriting(true)
+            }}
+            onClose={() => {
+              writingRef.current = false
+              setWriting(false)
+              setSelected(null)
+            }}
+          />
+        )}
     </div>
   )
 }

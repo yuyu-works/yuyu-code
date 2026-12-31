@@ -1,6 +1,7 @@
 // What an agent's page changes on its computer, in the shapes the host takes.
 
 import type {
+  HostAgentToggle,
   HostSettings,
   HostSettingsAgentPatch,
   HostSettingsPatch,
@@ -16,16 +17,36 @@ export const ADDABLE_HARNESSES: string[] = [
 
 export const PROMPT_CACHE_TTLS: string[] = ['5m', '1h'];
 
-/**
- * The host's whole list of turned-off agents with one agent changed: the host replaces the list, so
- * every other agent on it must be sent back. Throws when the list could not be read.
- */
-export function disabledAgentsWith(settings: HostSettings | undefined, agentId: string, enabled: boolean): string[] {
+/** Keep the target alongside the full list that older hosts need. */
+export function disabledAgentsWith(settings: HostSettings | undefined, agentId: string, enabled: boolean): HostAgentToggle {
   const current = settings?.disabledAgents;
   if (current === undefined) throw new Error('The host did not send its turned-off agents');
   const next = current.filter((id: string): boolean => id !== agentId);
   if (!enabled) next.push(agentId);
-  return next;
+  return { agentId, list: next };
+}
+
+export function eligibleForDefault(agent: RichAgentStatus | undefined, settings: HostSettings | undefined): boolean {
+  return agent !== undefined && settings?.general.defaultAgent !== undefined && settings.disabledAgents !== undefined &&
+    !settings.disabledAgents.includes(agent.id) && eligibleForSession(agent);
+}
+
+export function eligibleForSession(agent: RichAgentStatus): boolean {
+  return agent.registered !== false && agent.enabled && !agent.hidden &&
+    agent.available && agent.installed && !agent.outdated && !agent.uninstalled &&
+    (agent.state === 'ready' || agent.state === 'available' || agent.state === 'starting') &&
+    !agent.credentialExpired &&
+    agent.signIn !== 'expired' && agent.signIn !== 'required' && agent.subscription?.stoppedAt === undefined &&
+    (!agent.officialDisabled || agent.hasUsableProvider === true);
+}
+
+/** A registration can be signed into a different workspace while a native dialog is up. */
+export function sameHostAccount(before: RichAgentStatus | undefined, after: RichAgentStatus | undefined): boolean {
+  return before !== undefined && after !== undefined && before.registered !== false && after.registered !== false &&
+    before.id === after.id && before.name === after.name && before.configDir === after.configDir &&
+    before.signIn === after.signIn && before.account?.id === after.account?.id &&
+    before.account?.email === after.account?.email && before.account?.label === after.account?.label &&
+    before.account?.signedIn === after.account?.signedIn;
 }
 
 const TOKEN_STEPS: number[] = [100000, 128000, 200000, 256000, 272000, 300000, 400000, 500000, 750000, 1000000];

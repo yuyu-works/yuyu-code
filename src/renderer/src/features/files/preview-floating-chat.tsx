@@ -24,23 +24,23 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { UserContent } from '@shared/thread'
 import { modelWaitKind } from '@shared/turn-phase'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { Markdown } from '@renderer/features/session/markdown'
-import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { BackgroundDots, TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import type { RunningPhase } from '@renderer/features/session/turn-dot-patterns'
 import { replicaTurnPhase } from '@renderer/features/session/turn-phase'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { errorMessage, host, sessionHost } from '@renderer/lib/host'
-import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
+import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
+import { useSendInFlight } from '@renderer/lib/send-once'
 import { agentName } from '@renderer/stores/agents'
 import {
   clearPreviewChatContexts,
@@ -53,7 +53,7 @@ import {
   usePreviewChatStore,
   type PreviewChatContext,
 } from '@renderer/stores/preview-chat'
-import { followMessage } from '@renderer/stores/sent-messages'
+import { fileMessageError, sendMessage, sentMessageKey } from '@renderer/stores/sent-messages'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -113,7 +113,7 @@ function hasBlockingInnerOverlay(target: EventTarget | null): boolean {
     ...document.querySelectorAll<HTMLElement>(INNER_OVERLAY_SELECTOR),
     ...(queryProtectedOverlayLayers(INNER_OVERLAY_SELECTOR) as HTMLElement[]),
   ]
-  return candidates.some((el) => !el.closest('[inert]') && isElementVisible(el))
+  return candidates.some((el) => !isOutOfReach(el) && isElementVisible(el))
 }
 
 /** The reply's latest line, on its own so a streamed frame re-renders this text and not the chat. */
@@ -141,6 +141,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     (s) => s.heightByPanel[panel] ?? DEFAULT_PREVIEW_CHAT_HEIGHT,
   )
   const draft = usePreviewChatStore((s) => s.draftBySession[sessionId] ?? '')
+  const revision = usePreviewChatStore((s) => s.draftRevisionBySession[sessionId])
   const contexts = usePreviewChatStore((s) => s.contextsBySession[sessionId] ?? EMPTY_CONTEXTS)
   const focusTick = usePreviewChatStore((s) => s.focusTickBySession[sessionId] ?? 0)
 
@@ -242,7 +243,16 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   }, [mode, feedItems.length, lastAgentLength, running])
 
   const hasContent = draft.trim().length > 0 || contexts.length > 0
-  const canSubmit = availability.canSend && hasContent && !sending
+  const activeKey = useMemo(() => {
+    if (!hasContent) return null
+    const text = buildPreviewChatMessage(contexts, draft)
+    return text
+      ? sentMessageKey('preview-chat', sessionId, [{ type: 'text', text }], revision)
+      : null
+  }, [contexts, draft, hasContent, revision, sessionId])
+  const inFlight = useSendInFlight(activeKey)
+  const busy = sending || inFlight
+  const canSubmit = availability.canSend && hasContent && !busy
 
   const submit = useCallback(() => {
     if (!canSubmit) return
@@ -250,47 +260,34 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     if (!text) return
     setSending(true)
     setError(null)
-    const content: UserContent[] = [{ type: 'text', text }]
-    const optimistic = availability.canSend && availability.mode === 'send'
-    const sent = () => {
+    const unchanged = () =>
+      usePreviewChatStore.getState().draftRevisionBySession[sessionId] === revision
+    const clearSentDraft = () => {
+      if (!unchanged()) return false
+      setError(null)
       setPreviewChatDraft(sessionId, '')
       clearPreviewChatContexts(sessionId)
-      setPreviewChatMode(panel, 'expanded')
+      return true
     }
-    let message: ReturnType<typeof followMessage> | null = null
-    void sendOnce({
+    void sendMessage({
       place: 'preview-chat',
-      hostId: sessionHost(sessionId),
-      scope: sessionId,
-      sent: text,
-      send: (requestId, again) => {
-        // One sent again may be in the thread already.
-        message = followMessage(sessionId, content, { shown: optimistic && !again })
-        return host('sessions.queue', { sessionId, content, requestId })
-      },
-      onArrived: () => {
-        setError(null)
-        const now = usePreviewChatStore.getState()
-        const left = now.draftBySession[sessionId] ?? ''
-        const chips = now.contextsBySession[sessionId] ?? EMPTY_CONTEXTS
-        if (left !== draft || chips !== contexts) return
-        setPreviewChatDraft(sessionId, '')
-        clearPreviewChatContexts(sessionId)
-      },
+      sessionId,
+      revision,
+      content: [{ type: 'text', text }],
+      optimistic: availability.canSend && availability.mode === 'send',
+      onArrived: clearSentDraft,
     })
       .then(({ itemId }) => {
-        message?.answered(Boolean(itemId))
         if (itemId) toast(t('files:floatingChat.queuedToast'))
-        sent()
+        if (clearSentDraft()) setPreviewChatMode(panel, 'expanded')
       })
       .catch((reason: unknown) => {
-        if (message?.failed(reason) ?? true) setError(sendErrorMessage(reason))
-        else sent()
+        if (unchanged()) setError(fileMessageError(reason))
       })
       .finally(() => {
         setSending(false)
       })
-  }, [availability, canSubmit, contexts, draft, panel, sessionId, t])
+  }, [availability, canSubmit, contexts, draft, panel, revision, sessionId, t])
 
   const stop = useCallback(() => {
     if (pageIsKept(sessionId)) return
@@ -368,7 +365,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   }
 
   const hideShortcut = formatShortcut('Mod+.')
-  const showStop = running && !hasContent && !sending
+  const showStop = running && !hasContent && !busy
 
   if (mode === 'hidden') {
     return (
@@ -447,12 +444,12 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
       type="button"
       className="kfc-send"
       aria-label={t('files:floatingChat.send')}
-      aria-busy={sending || undefined}
+      aria-busy={busy || undefined}
       disabled={!canSubmit}
       data-preview-chat-send=""
       onClick={submit}
     >
-      {sending ? <TurnDots phase="working" /> : <PaneIcon icon={SentIcon} size={14} />}
+      {busy ? <WaitDots className="text-current" /> : <PaneIcon icon={SentIcon} size={14} />}
     </button>
   )
 
@@ -500,7 +497,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
               ref={textareaRef}
               rows={1}
               value={draft}
-              disabled={!availability.canSend || sending}
+              disabled={!availability.canSend || busy}
               placeholder={
                 availability.canSend && availability.mode === 'queue'
                   ? t('files:floatingChat.placeholderQueue')
@@ -655,7 +652,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
             ref={textareaRef}
             rows={1}
             value={draft}
-            disabled={!availability.canSend || sending}
+            disabled={!availability.canSend || busy}
             placeholder={
               availability.canSend && availability.mode === 'queue'
                 ? t('files:floatingChat.placeholderQueue')

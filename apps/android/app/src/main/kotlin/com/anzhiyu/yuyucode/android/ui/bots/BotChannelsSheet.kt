@@ -41,8 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +55,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
+import com.anzhiyu.yuyucode.android.system.copySensitiveText
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
@@ -64,10 +64,10 @@ import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
-import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.model.BotChannelBinding
@@ -198,6 +198,7 @@ fun BotChannelsSheet(
                             binding = binding,
                             defaultBotName = defaultBotName,
                             locale = activeLocale,
+                            clockOffsetMs = hostState.clockOffsetMs,
                             isOnline = isOnline,
                             saving = savingKeys[channel.channelKey] == true,
                             testing = testingKeys[channel.channelKey] == true,
@@ -360,6 +361,7 @@ private fun BotPluginChannelCard(
     binding: BotChannelBinding,
     defaultBotName: String?,
     locale: String,
+    clockOffsetMs: Long,
     isOnline: Boolean,
     saving: Boolean,
     testing: Boolean,
@@ -373,7 +375,7 @@ private fun BotPluginChannelCard(
     onCopiedPairing: () -> Unit,
 ) {
     val colors = Palette.colors
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val title = remember(channel, locale) { channel.localizedTitle(locale) }
     val description = remember(channel, locale) { channel.localizedDescription(locale) }
     val isDefaultForBot = channel.config.defaultBotId == bot.id
@@ -394,10 +396,11 @@ private fun BotPluginChannelCard(
 
     // Live countdown for an active 6-digit pairing code.
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val activePairCode = channel.pairingCode?.takeIf { it.expiresAt > nowMs }
-    LaunchedEffect(channel.pairingCode?.code, channel.pairingCode?.expiresAt) {
-        val code = channel.pairingCode ?: return@LaunchedEffect
-        while (System.currentTimeMillis() < code.expiresAt) {
+    val pairCodeEndsAt = channel.pairingCode?.let { it.expiresAt + clockOffsetMs }
+    val activePairCode = channel.pairingCode?.takeIf { pairCodeEndsAt != null && pairCodeEndsAt > nowMs }
+    LaunchedEffect(channel.pairingCode?.code, pairCodeEndsAt) {
+        val endsAt = pairCodeEndsAt ?: return@LaunchedEffect
+        while (System.currentTimeMillis() < endsAt) {
             nowMs = System.currentTimeMillis()
             delay(1000L)
         }
@@ -421,7 +424,13 @@ private fun BotPluginChannelCard(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Header: title, shortLabel badge, plugin subtitle, live status + host-level switch
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = channel.config.enabled,
+                        enabled = isOnline && !saving,
+                        onCheckedChange = onToggleHostEnabled,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -465,6 +474,7 @@ private fun BotPluginChannelCard(
                     checked = channel.config.enabled,
                     enabled = isOnline && !saving,
                     onCheckedChange = onToggleHostEnabled,
+                    decorative = true,
                 )
             }
 
@@ -554,7 +564,15 @@ private fun BotPluginChannelCard(
 
             // Per-Bot binding switch (`bots.channelBind`)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = binding.enabled,
+                        enabled = isOnline && !saving,
+                        onCheckedChange = { enabled ->
+                            onUpdateBinding(binding.copy(enabled = enabled))
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -580,6 +598,7 @@ private fun BotPluginChannelCard(
                     onCheckedChange = { enabled ->
                         onUpdateBinding(binding.copy(enabled = enabled))
                     },
+                    decorative = true,
                 )
             }
 
@@ -664,8 +683,8 @@ private fun BotPluginChannelCard(
             }
 
             // Active 6-digit pairing code banner
-            if (activePairCode != null) {
-                val remainSec = ((activePairCode.expiresAt - nowMs) / 1000L).coerceAtLeast(0L)
+            if (activePairCode != null && pairCodeEndsAt != null) {
+                val remainSec = ((pairCodeEndsAt - nowMs) / 1000L).coerceAtLeast(0L)
                 val pairCommand = "/pair ${activePairCode.code}"
                 Row(
                     modifier = Modifier
@@ -673,7 +692,7 @@ private fun BotPluginChannelCard(
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.primaryBg)
                         .clickable {
-                            clipboard.setText(AnnotatedString(pairCommand))
+                            copySensitiveText(context, "pairing-code", pairCommand)
                             onCopiedPairing()
                         }
                         .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -749,7 +768,7 @@ private fun BotPluginChannelCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     ) {
                         if (testing) {
-                            DotMatrix(size = 13.dp, color = colors.control, animated = true)
+                            DotMatrix(size = 13.dp, color = colors.ink, animated = true)
                         } else {
                             YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.ink)
                         }
@@ -798,6 +817,6 @@ private fun localizedReplyMode(mode: String): String = when (mode) {
     BotChannelReplyModes.AUTO -> YuyuStrings.t("Auto")
     BotChannelReplyModes.KETTU_ONLY -> YuyuStrings.t("Kettu only")
     BotChannelReplyModes.SUMMARY -> YuyuStrings.t("Summary")
-    BotChannelReplyModes.FULL -> YuyuStrings.t("Full")
+    BotChannelReplyModes.FULL -> YuyuStrings.t("Full (content)")
     else -> mode
 }

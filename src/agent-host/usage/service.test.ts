@@ -527,6 +527,80 @@ describe('usage log scan error handling (#7697)', () => {
   })
 })
 
+describe('queued usage scans', () => {
+  function harness() {
+    const home = tempDir()
+    const reads: AgentId[] = []
+    const readers: LogReader[] = (['claude-code', 'codex'] as const).map((agentId) => ({
+      agentId,
+      locations: () => [],
+      async scan() {
+        reads.push(agentId)
+        return true
+      },
+    }))
+    const pending = new Map<number, PromiseWithResolvers<ScanOutcome>>()
+    const changed = Promise.withResolvers<void>()
+    const handle = startUsageService(path.join(home, 'usage.db'), readers, (reply) => {
+      if (reply.type === 'changed') changed.resolve()
+      if (reply.type === 'result') pending.get(reply.id)?.resolve(reply.value as ScanOutcome)
+      if (reply.type === 'error') pending.get(reply.id)?.reject(new Error(reply.message))
+    })
+    const scan = (id: number, agents: AgentId[]) => {
+      const done = Promise.withResolvers<ScanOutcome>()
+      pending.set(id, done)
+      handle({ id, op: 'scan', agents, envs: {}, home, platform: process.platform })
+      return done.promise
+    }
+    return { handle, scan, reads, changed: changed.promise }
+  }
+
+  it('cancels a scan waiting for settlement without opening a reader', async () => {
+    const { handle, scan, reads } = harness()
+    try {
+      // More than one batch keeps settlement on the queue until the next event loop turn.
+      const rows = Array.from({ length: 41 }, (_, i) =>
+        makeRow({
+          key: `claude:${i}`,
+          sessionId: `session-${i}`,
+          source: 'log',
+          agentId: 'claude-code',
+        }),
+      )
+      handle({ id: 1, op: 'write', rows })
+      handle({ id: 2, op: 'clearRecord' })
+      await Promise.resolve()
+      const queued = scan(3, ['claude-code'])
+      handle({ id: 4, op: 'cancel' })
+      expect(await queued).toEqual({ cancelled: true, results: [] })
+      expect(reads).toEqual([])
+      expect((await scan(5, ['claude-code'])).cancelled).toBe(false)
+      expect(reads).toEqual(['claude-code'])
+    } finally {
+      handle({ id: 6, op: 'close' })
+    }
+  })
+
+  it('skips only cancelled agents in a scan queued behind log removal', async () => {
+    const { handle, scan, reads, changed } = harness()
+    try {
+      handle({ id: 1, op: 'removeLogs', agentId: 'codex' })
+      await changed
+      const queued = scan(2, ['claude-code', 'codex'])
+      handle({ id: 3, op: 'cancel', agents: ['claude-code'] })
+      expect(await queued).toEqual({
+        cancelled: false,
+        results: [{ agentId: 'codex', found: true, error: null }],
+      })
+      expect(reads).toEqual(['codex'])
+      expect((await scan(4, ['claude-code'])).cancelled).toBe(false)
+      expect(reads).toEqual(['codex', 'claude-code'])
+    } finally {
+      handle({ id: 5, op: 'close' })
+    }
+  })
+})
+
 describe('UsageManager scan queue (#8706)', () => {
   /** A manager over a store whose scans finish only when told to. */
   function harness() {

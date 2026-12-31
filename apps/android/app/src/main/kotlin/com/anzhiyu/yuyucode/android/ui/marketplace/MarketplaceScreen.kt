@@ -51,15 +51,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -71,6 +70,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.system.copySensitiveText
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -97,15 +97,15 @@ import com.anzhiyu.yuyucode.kit.client.marketPublished
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
 import com.anzhiyu.yuyucode.kit.client.marketSearch
-import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.mcpChecks
 import com.anzhiyu.yuyucode.kit.client.mcpRetry
 import com.anzhiyu.yuyucode.kit.client.mcpStatus
 import com.anzhiyu.yuyucode.kit.client.mcpToolChanges
 import com.anzhiyu.yuyucode.kit.client.ownPlugins
 import com.anzhiyu.yuyucode.kit.client.plugins
+import com.anzhiyu.yuyucode.kit.client.reloadSkill
 import com.anzhiyu.yuyucode.kit.client.setBuiltInSkillsOff
-import com.anzhiyu.yuyucode.kit.client.setMarketSkills
+import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.client.setPluginEnabled
 import com.anzhiyu.yuyucode.kit.client.setWorkflowEnabled
 import com.anzhiyu.yuyucode.kit.client.workflows
@@ -124,6 +124,7 @@ import com.anzhiyu.yuyucode.kit.model.MarketCatalog
 import com.anzhiyu.yuyucode.kit.model.MarketConnectionChange
 import com.anzhiyu.yuyucode.kit.model.MarketPublished
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketSkills
 import com.anzhiyu.yuyucode.kit.model.McpCheck
 import com.anzhiyu.yuyucode.kit.model.McpCheckChange
@@ -441,26 +442,19 @@ fun MarketplaceScreen(
         navigateFromMarketplace(AppRoute.MarketItem(activeHost.id, entry.itemKind, entry.itemId))
     }
 
+    fun quickInstallSkill(entry: DiscoverEntry, source: SkillSource) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            marketStore.installPageSkill(activeHost, routes, source, entry.key) {
+                activeHostId == activeHost.id && app.hostById(activeHost.id) === activeHost
+            }?.onSuccess { (_, saved) ->
+                modals.snackbarState = saved.installedMessage(entry.title) to { modals.skillAgentsTargetId = saved.id }
+            }
+        }
+    }
+
     fun quickInstallEntry(entry: DiscoverEntry) {
         when (val payload = entry.payload) {
-            is DiscoverPayload.CatalogSkillPayload -> {
-                val sk = payload.skill
-                marketStore.update { it.copy(installingKeys = it.installingKeys + entry.key, error = null) }
-                scope.launch {
-                    runCatching {
-                        activeHost.client.addSkill(SkillSource.Catalog(sk.id))
-                        val nextSettings = runCatching { activeHost.client.marketplace() }
-                            .getOrDefault(marketStore.state.value.settings)
-                        marketStore.update { it.copy(settings = nextSettings) }
-                        modals.snackbarState = YuyuStrings.tf("%@ is installed · all your agents can use it", entry.title) to {
-                            modals.skillAgentsTargetId = sk.id
-                        }
-                    }.onFailure { err ->
-                        marketStore.showFailure(err, YuyuStrings.t("Could not install skill"))
-                    }
-                    marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
-                }
-            }
+            is DiscoverPayload.CatalogSkillPayload -> quickInstallSkill(entry, SkillSource.Catalog(payload.skill.id))
             is DiscoverPayload.RegistryServer -> {
                 val srv = payload.server
                 modals.installFlowStage = McpInstallFlowStage.Configure(
@@ -475,24 +469,7 @@ fun MarketplaceScreen(
             is DiscoverPayload.Community -> {
                 val ci = payload.item
                 when (ci.kind) {
-                    "skill" -> {
-                        marketStore.update { it.copy(installingKeys = it.installingKeys + entry.key, error = null) }
-                        scope.launch {
-                            runCatching {
-                                activeHost.client.addSkill(SkillSource.Yuyu(ci.id))
-                                val nextSettings = runCatching { activeHost.client.marketplace() }
-                                    .getOrDefault(marketStore.state.value.settings)
-                                marketStore.update { it.copy(settings = nextSettings) }
-                                val keptId = CommunityIds.kept(ci.id)
-                                modals.snackbarState = YuyuStrings.tf("%@ is installed · all your agents can use it", entry.title) to {
-                                    modals.skillAgentsTargetId = keptId
-                                }
-                            }.onFailure { err ->
-                                marketStore.showFailure(err, YuyuStrings.t("Could not install skill"))
-                            }
-                            marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
-                        }
-                    }
+                    "skill" -> quickInstallSkill(entry, SkillSource.Yuyu(ci.id))
                     "workflow" -> {
                         marketStore.update { it.copy(installingKeys = it.installingKeys + entry.key, error = null) }
                         scope.launch {
@@ -714,6 +691,14 @@ fun MarketplaceScreen(
         )
     }
 
+    // A section's own list starts at its top, not as far down as Discover was.
+    var shownSection by remember(activeHost.id) { mutableStateOf(expandedDiscoverSection) }
+    LaunchedEffect(activeHost.id, expandedDiscoverSection) {
+        if (shownSection == expandedDiscoverSection) return@LaunchedEffect
+        shownSection = expandedDiscoverSection
+        if (expandedDiscoverSection != null) listState.scrollToItem(0)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -817,14 +802,25 @@ fun MarketplaceScreen(
                         }
                     },
             ) {
+                // Discover's blocks bring their own space, so the rows of one card can touch.
+                val inDiscover = selectedTab == MarketTabKind.Discover
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 84.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 14.dp,
+                        bottom = if (inDiscover) 84.dp - DiscoverBlockGap else 84.dp,
+                    ),
+                    verticalArrangement = if (inDiscover) Arrangement.Top else Arrangement.spacedBy(18.dp),
                 ) {
                     if (!error.isNullOrBlank()) {
-                        item(key = "market_error_banner") { MarketBanner(text = error!!, tone = "danger") }
+                        item(key = "market_error_banner") {
+                            Box(Modifier.padding(bottom = if (inDiscover) DiscoverBlockGap else 0.dp)) {
+                                MarketBanner(text = error!!, tone = "danger")
+                            }
+                        }
                     }
 
                     when (selectedTab) {
@@ -983,58 +979,90 @@ fun MarketplaceScreen(
                                 },
                                 onUpdateAll = {
                                     if (updatingAll || updateCandidates.isEmpty()) return@installedSectionItems
+                                    val initialCandidates = updateCandidates
                                     marketStore.update { it.copy(updatingAll = true, error = null) }
                                     scope.launch {
-                                        if (updateCandidates.any { it is InstalledUpdateCandidate.PluginUpdate } &&
-                                            !activeHost.answers.verifyAllow(allows = true, grantsFullAccess = false)
-                                        ) {
-                                            marketStore.update { it.copy(updatingAll = false) }
-                                            return@launch
-                                        }
-                                        var updatedCount = 0
-                                        runCatching {
-                                            for (cand in updateCandidates) {
-                                                when (cand) {
-                                                    is InstalledUpdateCandidate.PluginUpdate -> {
-                                                        activeHost.client.applyPluginUpdate(cand.plugin.id)
-                                                        updatedCount++
-                                                    }
-                                                    is InstalledUpdateCandidate.SkillUpdate -> {
-                                                        val sk = cand.skill
-                                                        val listingId = CommunityIds.listingOf(sk.id)
-                                                        val src = when {
-                                                            listingId != null -> SkillSource.Yuyu(listingId)
-                                                            sk.source == "catalog" -> SkillSource.Catalog(sk.id)
-                                                            sk.source == "github" && sk.origin.isNotBlank() -> SkillSource.GitHub(sk.origin)
-                                                            else -> null
-                                                        }
-                                                        if (src != null) {
-                                                            activeHost.client.addSkill(src)
-                                                            updatedCount++
-                                                        }
-                                                    }
-                                                    is InstalledUpdateCandidate.CommunityWorkflowUpdate -> {
-                                                        activeHost.client.addCommunityWorkflow(cand.listingId, approve = true)
-                                                        updatedCount++
-                                                    }
-                                                    is InstalledUpdateCandidate.ThemeUpdate -> {
-                                                        val res = themeStore.installMarketplace(
-                                                            listingId = cand.listingId,
-                                                            host = activeHost,
-                                                            update = true,
-                                                            use = false,
-                                                        )
-                                                        if (res.status == "installed") updatedCount++
-                                                    }
-                                                }
+                                        try {
+                                            if (initialCandidates.any { it is InstalledUpdateCandidate.PluginUpdate } &&
+                                                !activeHost.answers.verifyAllow(allows = true, grantsFullAccess = false)
+                                            ) {
+                                                return@launch
                                             }
-                                        }.onFailure { err ->
-                                            marketStore.showFailure(err, YuyuStrings.t("Some updates failed"))
-                                        }
-                                        marketStore.update { it.copy(updatingAll = false) }
-                                        if (updatedCount > 0) {
-                                            app.showToast(YuyuStrings.tf("Updated %lld items", updatedCount))
-                                            reloadCore(refreshRemote = true)
+                                            val result = runMarketUpdateAll(
+                                                candidates = initialCandidates,
+                                                expectedSession = routes,
+                                                checkPluginUpdates = { pluginId ->
+                                                    activeHost.client.checkPluginUpdates(pluginId)
+                                                },
+                                                applyPluginUpdate = { pluginId ->
+                                                    activeHost.client.applyPluginUpdate(pluginId)
+                                                },
+                                                latestState = {
+                                                    val raw = marketStore.state.value
+                                                    val liveRoutes = activeHost.state.value.marketRoutes
+                                                    val activeSession = when {
+                                                        liveRoutes !== routes -> liveRoutes
+                                                        raw.routes != null && raw.routes !== routes -> raw.routes
+                                                        else -> routes
+                                                    }
+                                                    val cur = raw.keptFor(routes)
+                                                    val themes = themeStore.state.value
+                                                    MarketUpdateAllSnapshot(
+                                                        plugins = cur.installedPlugins,
+                                                        skills = cur.settings.skills,
+                                                        skillUpdates = cur.skillUpdates,
+                                                        communityInstalled = cur.communityInstalledState,
+                                                        workflows = cur.workflowList,
+                                                        installedThemes = themes.installed,
+                                                        installingKeys = cur.installingKeys,
+                                                        installingThemeListingId = themes.installingListingId,
+                                                        selectedThemeId = themes.selectedId,
+                                                        session = activeSession,
+                                                    )
+                                                },
+                                                reloadPlugins = { activeHost.client.plugins() },
+                                                onPluginsUpdated = { incoming ->
+                                                    marketStore.updateFor(routes) { cur ->
+                                                        cur.copy(
+                                                            installedPlugins = mergeUpdatedPlugins(
+                                                                cur.installedPlugins,
+                                                                incoming,
+                                                            ),
+                                                        )
+                                                    }
+                                                },
+                                                onPluginUpdated = { updated ->
+                                                    marketStore.updateFor(routes) { cur ->
+                                                        cur.copy(
+                                                            installedPlugins = mergeUpdatedPlugins(
+                                                                cur.installedPlugins,
+                                                                listOf(updated),
+                                                            ),
+                                                        )
+                                                    }
+                                                },
+                                                addSkill = { src -> activeHost.client.addSkill(src) },
+                                                reloadSkill = { skillId -> activeHost.client.reloadSkill(skillId) },
+                                                addCommunityWorkflow = { listingId ->
+                                                    activeHost.client.addCommunityWorkflow(listingId)
+                                                },
+                                                installTheme = { listingId, use ->
+                                                    themeStore.installMarketplace(
+                                                        listingId = listingId,
+                                                        host = activeHost,
+                                                        update = true,
+                                                        use = use,
+                                                    )
+                                                },
+                                            )
+                                            result.summary?.let { summary ->
+                                                app.showToast(formatMarketUpdateAllSummary(summary))
+                                            }
+                                            if (activeHost.state.value.marketRoutes === routes) {
+                                                reloadCore(refreshRemote = true)
+                                            }
+                                        } finally {
+                                            marketStore.update { it.copy(updatingAll = false) }
                                         }
                                     }
                                 },
@@ -1059,10 +1087,10 @@ fun MarketplaceScreen(
                                 onOpenPluginHome = { plugin -> navigateFromMarketplace(AppRoute.PluginHome(activeHost.id, plugin.id)) },
                                 onOpenPluginById = { pluginId -> navigateFromMarketplace(AppRoute.PluginHome(activeHost.id, pluginId)) },
                                 onToggleSkill = { sk, on ->
-                                    val next = settings.skills.map { if (it.id == sk.id) it.copy(on = on) else it }
+                                    val updatedSkill = sk.copy(on = on)
                                     scope.launch {
                                         runCatching {
-                                            val updatedSettings = activeHost.client.setMarketSkills(next)
+                                            val updatedSettings = activeHost.client.editMarketSkills(put = listOf(updatedSkill))
                                             marketStore.update { it.copy(settings = updatedSettings) }
                                         }.onFailure { err -> marketStore.showFailure(err) }
                                     }
@@ -1074,7 +1102,6 @@ fun MarketplaceScreen(
                                         runCatching {
                                             val updatedSettings = activeHost.client.editMarketServers(
                                                 put = listOf(updatedSrv),
-                                                kept = settings.mcp,
                                             )
                                             marketStore.update { it.copy(settings = updatedSettings) }
                                         }.onFailure { err -> marketStore.showFailure(err) }
@@ -1190,7 +1217,7 @@ fun MarketplaceScreen(
             )
             activeHostId = nextHost.id
         },
-        onSettingsUpdated = { nextSettings -> marketStore.update { it.copy(settings = nextSettings) } },
+        onSettingsUpdated = { nextSettings -> marketStore.updateFor(routes) { it.copy(settings = nextSettings) } },
         onPluginInstalled = { installed ->
             marketStore.update { cur ->
                 cur.copy(installedPlugins = cur.installedPlugins.filterNot { it.id == installed.id } + installed)
@@ -1198,7 +1225,7 @@ fun MarketplaceScreen(
         },
         onReloadCore = { scope.launch { reloadCore() } },
         onReloadMcp = { scope.launch { reloadMcpManaged() } },
-        onError = { msg -> marketStore.update { it.copy(error = msg) } },
+        onError = { msg -> marketStore.updateFor(routes) { it.copy(error = msg) } },
         onNavigate = navigateFromMarketplace,
     )
 }
@@ -1410,6 +1437,8 @@ private fun MarketplaceModalHost(
     modals.installFlowStage?.let { stage ->
         val installedDevice = remember(modals, stage.serverId) { stage is McpInstallFlowStage.StartDevice }
         MarketMcpInstallFlowSheet(
+            pageScope = scope,
+            onKeysNeeded = onError,
             installedDeviceReconnect = installedDevice,
             app = app,
             hosts = hosts,
@@ -1442,10 +1471,8 @@ private fun MarketplaceModalHost(
                     modals.skillAgentsTargetId = null
                     scope.launch {
                         runCatching {
-                            val updatedList = settings.skills.map {
-                                if (it.id == skId) it.copy(agents = nextAgents) else it
-                            }
-                            onSettingsUpdated(activeHost.client.setMarketSkills(updatedList))
+                            val updated = currentSkill.copy(agents = nextAgents)
+                            onSettingsUpdated(activeHost.client.editMarketSkills(put = listOf(updated)))
                             app.showToast(YuyuStrings.t("Saved"))
                         }.onFailure { onError(it.message) }
                     }
@@ -1456,6 +1483,9 @@ private fun MarketplaceModalHost(
 
     modals.bundlePlan?.let { (ci, plan) ->
         BundleConfigSheet(
+            app = app,
+            pageScope = scope,
+            onKeysNeeded = onError,
             host = activeHost,
             item = ci,
             plan = plan,
@@ -1464,9 +1494,9 @@ private fun MarketplaceModalHost(
                 modals.bundlePlan = null
                 plan.token?.let { t -> scope.launch { runCatching { activeHost.client.bundleCancel(t) } } }
             },
-            onInstalled = { updated ->
+            onInstalled = onSettingsUpdated,
+            onComplete = {
                 modals.bundlePlan = null
-                onSettingsUpdated(updated)
                 app.showToast(YuyuStrings.tf("%@ installed", ci.name))
                 onReloadCore()
             },
@@ -1491,10 +1521,19 @@ private fun MarketplaceModalHost(
         )
     }
 
+    fun skillAdded(updated: MarketSettings, saved: MarketSkill) {
+        onSettingsUpdated(updated)
+        modals.snackbarState = saved.installedMessage(saved.name) to { modals.skillAgentsTargetId = saved.id }
+    }
+
     modals.addSheetMode?.let { mode ->
         AddMarketItemSheet(
             host = activeHost,
             defaultMode = mode,
+            onSkillAdded = { updated, saved ->
+                modals.addSheetMode = null
+                skillAdded(updated, saved)
+            },
             currentServers = settings.mcp,
             onDismiss = { modals.addSheetMode = null },
             onWorkflowAdded = { entry ->
@@ -1522,10 +1561,9 @@ private fun MarketplaceModalHost(
 
     if (modals.showFolderAddSheet) {
         AddFromFolderSheet(
-            app = app,
             host = activeHost,
             hostName = hostName,
-            onSkillAdded = onReloadCore,
+            onSkillAdded = ::skillAdded,
             onPluginPlanReady = { plan -> modals.pluginPlan = plan },
             onBundlePlanReady = { item, plan -> modals.bundlePlan = item to plan },
             onOpenWorkflowManual = { modals.addSheetMode = "workflow" },
@@ -1582,7 +1620,7 @@ internal fun InstalledDeviceCode(
     onOpen: () -> Unit,
 ) {
     val colors = Palette.colors
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1606,7 +1644,7 @@ internal fun InstalledDeviceCode(
                 .background(colors.subtle)
                 .border(0.5.dp, colors.line, RoundedCornerShape(14.dp))
                 .clickable {
-                    clipboard.setText(AnnotatedString(auth.device.userCode))
+                    copySensitiveText(context, "device-code", auth.device.userCode)
                     app.showToast(YuyuStrings.t("Device code copied"))
                 }
                 .padding(vertical = 18.dp),
@@ -1628,7 +1666,7 @@ internal fun InstalledDeviceCode(
                 style = YuyuButtonStyle.Subtle,
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    clipboard.setText(AnnotatedString(auth.device.userCode))
+                    copySensitiveText(context, "device-code", auth.device.userCode)
                     app.showToast(YuyuStrings.t("Device code copied"))
                 },
             )
@@ -1637,7 +1675,7 @@ internal fun InstalledDeviceCode(
                 icon = YuyuIcon.External,
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    clipboard.setText(AnnotatedString(auth.device.userCode))
+                    copySensitiveText(context, "device-code", auth.device.userCode)
                     onOpen()
                 },
             )

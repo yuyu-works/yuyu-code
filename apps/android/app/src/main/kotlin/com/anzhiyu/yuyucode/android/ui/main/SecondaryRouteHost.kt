@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -20,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -326,6 +328,7 @@ fun SecondaryRouteHost(
                     host = host,
                     projectPath = route.projectPath,
                     filePath = route.filePath,
+                    oldPath = route.oldPath,
                     onBack = onBack,
                 )
             } else {
@@ -335,7 +338,8 @@ fun SecondaryRouteHost(
 
         is AppRoute.Task -> {
             val host = resolveHost(route.ref.hostId)
-            if (host != null) {
+            // A request under way, a question and a place in the page stay with the workflow they are about.
+            if (host != null) key(route.ref) {
                 TaskScreen(
                     app = app,
                     host = host,
@@ -494,12 +498,12 @@ fun SecondaryRouteHost(
         }
 
         is AppRoute.HostSettings -> {
-            val host = resolveHost(route.hostId)
-            if (host != null) {
-                HostSettingsScreen(app = app, host = host, onBack = onBack, onNavigate = onNavigate)
-            } else {
-                HostMissingFallback(onBack = onBack)
-            }
+            HostSettingsScreen(
+                app = app,
+                initialHostId = route.hostId,
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
         }
 
         is AppRoute.ArchivedSessions -> {
@@ -717,14 +721,23 @@ fun SecondaryRouteHost(
             onNavigate = onNavigate,
         )
 
-        is AppRoute.Usage -> UsageTabScreen(
-            app = app,
-            accountAgentId = route.agentId,
-            accountPlanKey = route.planKey,
-            hostIdFilter = route.hostId,
-            onBack = onBack,
-            onNavigate = onNavigate,
-        )
+        is AppRoute.Usage -> {
+            if (!app.canOpenUsage(route)) {
+                HostMissingFallback(onBack = onBack)
+            } else {
+                androidx.compose.runtime.key(route.subscriptionTag) {
+                    UsageTabScreen(
+                        app = app,
+                        accountAgentId = route.agentId,
+                        accountPlanKey = route.planKey,
+                        hostIdFilter = route.hostId,
+                        fromSubscription = route.subscriptionTag != null,
+                        onBack = onBack,
+                        onNavigate = onNavigate,
+                    )
+                }
+            }
+        }
 
         is AppRoute.PlanLimits -> {
             val host = resolveHost(route.hostId)
@@ -1162,7 +1175,7 @@ internal fun SecondaryTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .heightIn(min = 54.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1186,7 +1199,7 @@ internal fun SecondaryTopBar(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(

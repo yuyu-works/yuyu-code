@@ -4,13 +4,15 @@
 
 import {
   diffPlanLines,
+  displayWorkflowUsedTool,
   planDiffStats,
   wordedText,
   workflowAwaitsApproval,
   workflowEntryShownDescription,
   workflowEntryShownName,
   workflowStepDisplayName,
-  workflowToolsUsed,
+  workflowUsedToolKey,
+  workflowUsedTools,
 } from '@yuyu/kit';
 import type {
   PlanDiffLine,
@@ -20,8 +22,10 @@ import type {
   WorkflowFile,
   WorkflowProblem,
   WorkflowStep,
+  WorkflowUsedTool,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -31,7 +35,18 @@ import {
   workflowCopy,
   workflowSourceLabel,
 } from '../theme/WorkflowStrings';
-import { workflowLimitsText, workflowStepReviewText } from '../yuyu/YuyuWorkflowText';
+import {
+  brokenWorkflowChangedText,
+  brokenWorkflowRemoveUnconfirmedText,
+  brokenWorkflowTargetFromEntry,
+  canRemoveBrokenWorkflowEntry,
+  isBrokenWorkflowEntry,
+  removeBrokenWorkflowFile,
+  unreadableWorkflowText,
+  workflowLimitsText,
+  workflowStepReviewText,
+} from '../yuyu/YuyuWorkflowText';
+import type { BrokenWorkflowTarget } from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TurnDots } from '../components/TurnDots';
@@ -43,7 +58,7 @@ type YamlViewMode = 'changes' | 'full';
 
 @Component
 export struct WorkflowDetailPage {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('checkRemoveTarget') store: AppStore;
   @Prop hostId: string = '';
   @Prop workflowId: string = '';
   @Prop topInset: number = 0;
@@ -64,11 +79,20 @@ export struct WorkflowDetailPage {
   @State refreshingSource: boolean = false;
   @State confirmRemove: boolean = false;
   @State removing: boolean = false;
+  @State removeUnsupported: boolean = false;
   @State togglingEnabled: boolean = false;
   @State errorText: string = '';
+  private closed: boolean = false;
+  private removeGuard?: () => boolean;
+  private pendingBrokenTarget?: BrokenWorkflowTarget;
 
   aboutToAppear(): void {
     void this.loadFile();
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.cancelRemove();
   }
 
   private entry(): WorkflowEntry | undefined {
@@ -91,7 +115,7 @@ export struct WorkflowDetailPage {
         this.yamlTab = this.hasApprovedDiff() ? 'changes' : 'full';
       }
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.loadingFile = false;
     }
@@ -129,7 +153,55 @@ export struct WorkflowDetailPage {
 
   private canRemove(): boolean {
     const e = this.entry();
-    return e !== undefined && e.source !== 'official' && this.hostOnline();
+    if (this.closed || e === undefined || !this.hostOnline()) return false;
+    if (isBrokenWorkflowEntry(e)) {
+      return !this.removeUnsupported &&
+        canRemoveBrokenWorkflowEntry(e, this.store.hostById(this.hostId)?.version) &&
+        this.store.workflowFor(this.hostId, e.id)?.workflow === undefined;
+    }
+    return e.source !== 'official';
+  }
+
+  private cancelRemove(): void {
+    this.removeGuard = undefined;
+    this.pendingBrokenTarget = undefined;
+    this.confirmRemove = false;
+  }
+
+  checkRemoveTarget(): void {
+    if (this.confirmRemove && this.removeGuard !== undefined && !this.removeGuard()) {
+      this.cancelRemove();
+    }
+  }
+
+  private openRemoveConfirm(): void {
+    const e = this.entry();
+    if (this.removing || e === undefined || !this.canRemove()) return;
+    if (!isBrokenWorkflowEntry(e)) {
+      this.removeGuard = undefined;
+      this.pendingBrokenTarget = undefined;
+      this.confirmRemove = true;
+      return;
+    }
+    const target = brokenWorkflowTargetFromEntry(e);
+    if (target === undefined) return;
+    const host = this.hostId;
+    const pairing = this.store.hostPairingKey(host);
+    let guard: () => boolean;
+    try {
+      guard = this.store.hostWriteGuard(host);
+    } catch {
+      return;
+    }
+    this.removeGuard = (): boolean => this.hostId === host && this.entry() === e && this.canRemove() &&
+      guard() && this.store.hostPairingKey(host) === pairing;
+    if (!this.removeGuard()) {
+      this.cancelRemove();
+      return;
+    }
+    this.pendingBrokenTarget = target;
+    this.errorText = '';
+    this.confirmRemove = true;
   }
 
   private canCheckUpdate(): boolean {
@@ -144,8 +216,9 @@ export struct WorkflowDetailPage {
     if (pick === undefined) return workflowCopy(this.lang).taskStepsAuto;
     const agName = this.store.agentDisplayName(this.hostId, pick.agentId);
     const parts: string[] = [agName];
-    const modelLabel = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model, false);
-    if (modelLabel !== null) parts.push(modelLabel);
+    if (pick.model !== null && pick.model.length > 0) {
+      parts.push(this.store.modelLineFor(this.hostId, pick.agentId, pick.model));
+    }
     const effortLabel = this.store.formatEffortChoiceLabel(this.hostId, pick.agentId, pick.model, pick.effort);
     if (effortLabel !== null) parts.push(effortLabel);
     return parts.join(' · ');
@@ -163,7 +236,7 @@ export struct WorkflowDetailPage {
       }
       this.showFileModal = false;
     } catch (err) {
-      this.errorText = (err as Error).message;
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.approving = false;
     }
@@ -204,7 +277,7 @@ export struct WorkflowDetailPage {
         this.store.showToast(ms.installedUpToDateToast, '', undefined, 'check');
       }
     } catch (err) {
-      this.errorText = (err as Error).message;
+      this.errorText = friendlyErrorWords(err, this.lang);
       this.store.showToast(ms.installedUpdateCheckFailedToast, '', undefined, 'alert');
     } finally {
       this.refreshingSource = false;
@@ -227,14 +300,60 @@ export struct WorkflowDetailPage {
 
   private async handleRemove(): Promise<void> {
     const e = this.entry();
-    if (e === undefined || this.removing) return;
+    if (e === undefined || this.removing || !this.canRemove()) {
+      this.cancelRemove();
+      return;
+    }
+    if (isBrokenWorkflowEntry(e)) {
+      const current = this.removeGuard;
+      const target = this.pendingBrokenTarget;
+      if (!this.confirmRemove || current === undefined || target === undefined || !current()) {
+        this.cancelRemove();
+        return;
+      }
+      this.confirmRemove = false;
+      this.removing = true;
+      this.errorText = '';
+      try {
+        const result = await removeBrokenWorkflowFile(
+          () => this.store.requireHostClient(this.hostId),
+          target,
+          current,
+          (): string | undefined => this.store.hostById(this.hostId)?.version,
+          (): void => { void this.store.refreshWorkflows(this.hostId); },
+        );
+        if (this.closed) return;
+        if (result.outcome === 'removed') {
+          this.onBack();
+        } else if (result.outcome === 'changed') {
+          if (result.latestFile !== undefined) {
+            this.wfFile = result.latestFile;
+            this.yamlTab = this.hasApprovedDiff() ? 'changes' : 'full';
+          }
+          const message = brokenWorkflowChangedText(this.lang);
+          this.errorText = message;
+          this.store.showToast(message, '', undefined, 'alert');
+        } else if (result.outcome === 'unsupported') {
+          this.removeUnsupported = true;
+          this.errorText = brokenWorkflowRemoveUnconfirmedText(this.lang);
+        } else if (result.outcome === 'failed') {
+          this.errorText = brokenWorkflowRemoveUnconfirmedText(this.lang);
+        }
+      } finally {
+        this.removeGuard = undefined;
+        this.pendingBrokenTarget = undefined;
+        this.removing = false;
+      }
+      return;
+    }
     this.removing = true;
     try {
       await this.store.removeWorkflow(this.hostId, e.id);
-      this.confirmRemove = false;
+      this.cancelRemove();
       this.onBack();
     } catch (err) {
-      this.errorText = (err as Error).message;
+      this.errorText = friendlyErrorWords(err, this.lang);
+    } finally {
       this.removing = false;
     }
   }
@@ -296,7 +415,7 @@ export struct WorkflowDetailPage {
         if (this.entry() === undefined) {
           Column({ space: 12 }) {
             if (this.hostOnline() && this.loadingFile) {
-              TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+              TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
             } else {
               Text(this.hostOnline() ? this.errorText : workflowCopy(this.lang).offline)
                 .fontSize(14)
@@ -399,7 +518,7 @@ export struct WorkflowDetailPage {
         this.wfFile = { entry: updatedEntry, text: this.wfFile.text, approved: this.wfFile.approved };
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.togglingEnabled = false;
     }
@@ -436,10 +555,10 @@ export struct WorkflowDetailPage {
             Text(workflowApprovalLabel(e.approval, this.lang))
               .fontSize(11.5)
               .fontWeight(600)
-              .fontColor(workflowAwaitsApproval(e) ? this.palette.warning : this.palette.ok)
+              .fontColor(workflowAwaitsApproval(e) ? this.palette.att : this.palette.ok)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(8)
-              .backgroundColor(workflowAwaitsApproval(e) ? this.palette.warningTint : this.palette.successTint);
+              .backgroundColor(workflowAwaitsApproval(e) ? this.palette.attTint : this.palette.successTint);
           }
           .alignItems(VerticalAlign.Center);
 
@@ -517,13 +636,13 @@ export struct WorkflowDetailPage {
         if (workflowAwaitsApproval(e)) {
           Column({ space: 8 }) {
             Row({ space: 8 }) {
-              YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.warning });
+              YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.att });
               Text(e.approval === 'changed'
                 ? workflowCopy(this.lang).approvalChangedBannerTitle
                 : workflowCopy(this.lang).approvalNewBannerTitle)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor(this.palette.warning)
+                .fontColor(this.palette.att)
                 .layoutWeight(1);
             }
             .width('100%')
@@ -568,8 +687,8 @@ export struct WorkflowDetailPage {
           .width('100%')
           .padding(14)
           .borderRadius(14)
-          .backgroundColor(this.palette.warningTint)
-          .border({ width: 0.75, color: this.palette.warning })
+          .backgroundColor(this.palette.attTint)
+          .border({ width: 0.75, color: this.palette.attRing })
           .alignItems(HorizontalAlign.Start);
         } else if (this.wfFile?.text !== undefined) {
           Row({ space: 10 }) {
@@ -593,13 +712,20 @@ export struct WorkflowDetailPage {
         }
 
         // Problems section if any
-        if (e.problems.length > 0) {
+        if (e.problems.length > 0 || isBrokenWorkflowEntry(e)) {
           Column({ space: 6 }) {
             Text(workflowCopy(this.lang).workflowProblemsSection)
               .fontSize(12.5)
               .fontWeight(600)
               .fontColor(this.palette.danger)
               .padding({ left: 4 });
+
+            if (isBrokenWorkflowEntry(e)) {
+              Text(unreadableWorkflowText(this.lang))
+                .fontSize(12.5)
+                .fontColor(this.palette.danger)
+                .padding({ left: 4 });
+            }
 
             ForEach(
               e.problems,
@@ -696,7 +822,7 @@ export struct WorkflowDetailPage {
         }
 
         // Tools used section
-        if (e.workflow !== undefined && workflowToolsUsed(e.workflow).length > 0) {
+        if (e.workflow !== undefined && workflowUsedTools(e.workflow).length > 0) {
           Column({ space: 8 }) {
             Text(workflowCopy(this.lang).workflowToolsSection)
               .fontSize(12.5)
@@ -706,9 +832,9 @@ export struct WorkflowDetailPage {
 
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(
-                workflowToolsUsed(e.workflow),
-                (tool: string) => {
-                  Text(tool)
+                workflowUsedTools(e.workflow),
+                (tool: WorkflowUsedTool) => {
+                  Text(displayWorkflowUsedTool(tool, this.lang === 'zh-CN'))
                     .fontSize(12)
                     .fontFamily('monospace')
                     .fontColor(this.palette.ink2)
@@ -718,7 +844,7 @@ export struct WorkflowDetailPage {
                     .backgroundColor(this.palette.card)
                     .border({ width: 0.75, color: this.palette.lineSubtle });
                 },
-                (tool: string): string => tool,
+                (tool: WorkflowUsedTool): string => workflowUsedToolKey(tool, this.lang),
               );
             }
             .width('100%');
@@ -753,21 +879,21 @@ export struct WorkflowDetailPage {
           .padding({ left: 16, right: 16 })
           .borderRadius(12)
           .backgroundColor(this.palette.dangerTint)
-          .onClick((): void => { this.confirmRemove = true; });
+          .onClick((): void => { this.openRemoveConfirm(); });
         }
 
         if (workflowAwaitsApproval(e)) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               if (this.approving) {
-                TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 12 });
+                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
               } else {
-                YuyuIcon({ icon: 'check', iconSize: 15, tint: '#FFFFFF' });
+                YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
               }
               Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .height(40)
@@ -779,11 +905,11 @@ export struct WorkflowDetailPage {
         } else if (this.onStartTask !== undefined && e.problems.length === 0) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'play', iconSize: 14, tint: '#FFFFFF' });
+              YuyuIcon({ icon: 'play', iconSize: 14, tint: this.hostOnline() ? this.palette.onFill : '#FFFFFF' });
               Text(workflowCopy(this.lang).workflowRunNow)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.hostOnline() ? this.palette.onFill : '#FFFFFF');
             }
           }
           .height(40)
@@ -939,14 +1065,14 @@ export struct WorkflowDetailPage {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               if (this.approving) {
-                TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 12 });
+                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
               } else {
-                YuyuIcon({ icon: 'check', iconSize: 15, tint: '#FFFFFF' });
+                YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
               }
               Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .height(40)
@@ -969,7 +1095,7 @@ export struct WorkflowDetailPage {
   @Builder
   private RemoveConfirmModal() {
     Stack({ alignContent: Alignment.Center }) {
-      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.confirmRemove = false; } });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.cancelRemove(); } });
 
       Column({ space: 12 }) {
         Text(workflowCopy(this.lang).workflowDelete)
@@ -988,7 +1114,7 @@ export struct WorkflowDetailPage {
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)
-          .onClick((): void => { this.confirmRemove = false; });
+          .onClick((): void => { this.cancelRemove(); });
 
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).workflowDelete).fontSize(14).fontWeight(600).fontColor('#FFFFFF');

@@ -79,7 +79,7 @@ const forEach = (site) => (list, item, key = (value, index) => `${index}__${JSON
 };
 
 /** A name ArkUI brings: a component when called, a set of constants when read. */
-const builtIn = (name) => new Proxy(function () {}, {
+const builtIn = (name) => name === 'BuildProfile' ? { DEBUG: false } : new Proxy(function () {}, {
   apply: (_, __, args) => add(name, args),
   construct: () => ({}),
   get: (_, key) => `${name}.${String(key)}`,
@@ -112,7 +112,7 @@ function plain(source) {
   const code = blankComments(source);
   const edits = [];
   // A builder's own declaration has the same shape, so it is left out.
-  for (const found of code.matchAll(/(?<!@Builder\s+(?:private\s+|(?:export\s+)?function\s+)?)\b[A-Z]\w*\(/g)) {
+  for (const found of code.matchAll(/(?<!@Builder\s+(?:export\s+)?(?:private\s+|function\s+)?)\b[A-Z]\w*\(/g)) {
     const end = closing(code, found.index + found[0].length - 1);
     const open = end + 1 + /^\s*/.exec(code.slice(end + 1))[0].length;
     if (code[open] === '{') edits.push([open, open, '.$(() => '], [closing(code, open) + 1, closing(code, open) + 1, ')']);
@@ -142,7 +142,7 @@ function plain(source) {
   }
   return (out + source.slice(from))
     .replace(/^import\b[\s\S]*?;$/gm, '')
-    .replace(/^export type \{[^}]*\};$/gm, '')
+    .replace(/^export (?:type )?\{[^}]*\};$/gm, '')
     .replace(/^export /gm, '')
     .replace(/@[A-Z]\w*(?:\([^)]*\))?\s+/g, '')
     .replaceAll('$$this', 'this')
@@ -153,15 +153,28 @@ function plain(source) {
     .replace(/\bthis\.([A-Z]\w*)\((?=[^){])/g, (_, name, site) => `builder(this, '${name}', ${site})(`);
 }
 
+// Fixtures often load the same pages with different dependencies. Share only the source
+// transformation, never the injected scope, component classes or module state.
+const prepared = new Map();
+
+function prepare(source) {
+  const cached = prepared.get(source);
+  if (cached) return cached;
+  const code = stripTypeScriptTypes(plain(source));
+  const declared = [...code.matchAll(/^(?:const|let|(?:async\s+)?function|class) (\w+)/gm)].map(([, name]) => name);
+  const names = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))].filter(name => !declared.includes(name));
+  const page = { code, declared, names };
+  prepared.set(source, page);
+  return page;
+}
+
 /**
  * What an `.ets` file declares, by name. What it imports from the app is given in `parts`, and in `stored` what is in
  * the app's storage for the components on a page.
  */
 export function load(path, parts = {}, stored = {}) {
-  const code = stripTypeScriptTypes(plain(readFileSync(new URL(path, ets), 'utf8')));
-  const declared = [...code.matchAll(/^(?:const|let|(?:async\s+)?function|class) (\w+)/gm)].map(([, name]) => name);
-  const missing = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))]
-    .filter((name) => !declared.includes(name) && !(name in parts) && !(name in globalThis));
+  const { code, declared, names } = prepare(readFileSync(new URL(path, ets), 'utf8'));
+  const missing = names.filter((name) => !(name in parts) && !(name in globalThis));
   const scope = { ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
   if (code.includes('showAppAlert(') && !declared.includes('showAppAlert') && !scope.showAppAlert) {
     const securityLock = parts.securityLock?.snapshot ? parts.securityLock : { snapshot: () => ({ locked: false }) };
@@ -286,8 +299,10 @@ export const sheetsIn = () => readdirSync(ets, { recursive: true }).filter((file
   });
 });
 
-/** The live child, including state initialized by its actual parent and aboutToAppear. */
-export function mountedComponent(page, component) {
+/** The live children, including state initialized by their actual parent and aboutToAppear. */
+export function mountedComponents(page, component) {
   draw(page);
-  return [...mounted.get(page).values()].find(child => child instanceof component.struct);
+  return [...mounted.get(page).values()].filter(child => child instanceof component.struct);
 }
+
+export const mountedComponent = (page, component) => mountedComponents(page, component)[0];

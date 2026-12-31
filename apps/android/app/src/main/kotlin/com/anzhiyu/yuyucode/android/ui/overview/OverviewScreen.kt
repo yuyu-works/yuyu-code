@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -444,14 +445,15 @@ fun OverviewScreen(
         // Another filter is the user's own move, so it starts afresh.
         val stagePause = remember(reviewFilter, effectiveHostFilter) { AnswerPause() }
         val stageShown = tab == OverviewTab.REVIEW && (isWide || phoneStageOpen)
+        val reviewAnswerables = orderedVisibleReview.map { it.answerable(requestSnapshot) }
         stagePause.show(
-            item = selectedItem?.takeIf { stageShown }?.answerable(),
-            waiting = orderedVisibleReview.map { it.key },
+            item = selectedItem?.takeIf { stageShown }?.answerable(requestSnapshot),
+            waiting = reviewAnswerables.map { it.id },
         )
         val pauseView = stagePause.view()
-        // While rows are being picked, one that goes moves the rest under the finger.
+        // While rows are being picked, one that comes on top or goes moves the rest under the finger.
         val rowsPause = remember(reviewFilter, effectiveHostFilter) { AnswerPause() }
-        rowsPause.watch(orderedVisibleReview.map { it.answerable() })
+        rowsPause.watch(reviewAnswerables)
 
         // Full-screen pushed Decision Stage on phones when an item is tapped
         if (!isWide && tab == OverviewTab.REVIEW && phoneStageOpen && selectedItem != null) {
@@ -733,6 +735,7 @@ fun OverviewScreen(
                         }
 
                         OverviewTab.PANORAMA -> OverviewPanoramaView(
+                            app = app,
                             isWide = isWide,
                             scopedHosts = scopedHostPairs,
                             effectiveHostFilter = effectiveHostFilter,
@@ -754,6 +757,7 @@ fun OverviewScreen(
                         )
 
                         OverviewTab.DONE -> OverviewResolvedView(
+                            inbox = app.agentInbox,
                             entries = resolvedEntries,
                             busyItemId = busyReopenId,
                             showHostName = showHostInRows,
@@ -820,8 +824,8 @@ fun OverviewScreen(
 }
 
 /** The item as a page that can answer it sees it. */
-private fun OverviewReviewItem.answerable(): AnswerableItem = when (this) {
-    is OverviewReviewItem.Blocking -> entry.answerable(id = key)
+private fun OverviewReviewItem.answerable(snapshot: com.anzhiyu.yuyucode.android.app.RequestStore.Snapshot): AnswerableItem = when (this) {
+    is OverviewReviewItem.Blocking -> entry.answerable(id = key, snapshot = snapshot)
     is OverviewReviewItem.BotWorktreeDelivery -> AnswerableItem(key) { host.answers.wasGivenHere(request.id) }
     is OverviewReviewItem.InboxMessage -> AnswerableItem(key) { host.answers.wasGivenHere(key) }
 }
@@ -861,7 +865,7 @@ private fun OverviewWorkbenchAppBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .heightIn(min = 54.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -883,7 +887,7 @@ private fun OverviewWorkbenchAppBar(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(

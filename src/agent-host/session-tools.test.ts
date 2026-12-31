@@ -4793,7 +4793,7 @@ describe('list_agents limits', () => {
 
     const old = await listed(limitTools({ oldRemote: true }).t, { limits: true, host: 'box' })
     expect(old.content.agents[0]).not.toHaveProperty('limits')
-    expect(old.content.limits_note).toContain('older Kettu')
+    expect(old.content.limits_note).toContain('older Yuyu Code')
   })
 
   it('follows the sessions a session was started from back to a channel', () => {
@@ -9838,6 +9838,42 @@ describe('unranked harness permission ceiling on local and remote start_session 
     observedAt: 1,
   }
 
+  const kimiModes = ['default', 'auto', 'yolo'].map((id) => ({ id, name: id, description: '' }))
+
+  it.each(['auto', 'yolo'])(
+    'starts Kimi in an offered asking mode above the caller limit (%s)',
+    async (mode) => {
+      const { tools, start } = starting({
+        agent: { id: 'claude-code', name: 'Claude Code' },
+        others: [{ id: 'kimi', name: 'Kimi' }],
+        cached: {
+          kimi: {
+            ...GEMINI_MODES,
+            agentId: 'kimi',
+            config: [
+              {
+                ...GEMINI_MODES.config[0]!,
+                choices: kimiModes.map(({ id, name }) => ({ value: id, name })),
+              },
+            ],
+          },
+        },
+        starterRank: 3,
+        inheritanceScope: 'same-scope',
+      })
+      const response = await tools.call(caller, 'start_session', {
+        agent: 'kimi',
+        mode,
+        prompt: 'Check',
+      })
+      expect(response.isError).toBeUndefined()
+      expect(start).toHaveBeenCalledWith(
+        'starter',
+        expect.objectContaining({ agentId: 'kimi', options: { mode: 'default' } }),
+      )
+    },
+  )
+
   it('blocks restricted and cross-scope local callers from requesting yolo/act/build while allowing same-scope full-access parents', async () => {
     const makeLocal = (
       starterRank: 1 | 2 | 3 | 4,
@@ -9984,6 +10020,17 @@ describe('unranked harness permission ceiling on local and remote start_session 
         listRemoteAgents: vi.fn(async () => ({
           agents: [
             {
+              id: 'kimi' as const,
+              name: 'Kimi',
+              harnessId: 'kimi' as const,
+              harnessName: 'Kimi',
+              status: 'ready' as const,
+              offersFullAccess: false,
+              modes: kimiModes,
+              models: null,
+              efforts: null,
+            },
+            {
               id: 'gemini' as const,
               name: 'Gemini CLI',
               harnessId: 'gemini' as const,
@@ -10071,6 +10118,25 @@ describe('unranked harness permission ceiling on local and remote start_session 
     expect(remoteAct.isError).toBe(true)
     expect(remoteAct.structuredContent).toMatchObject({ code: 'not_allowed' })
     expect(restricted.startRemoteFromTool).not.toHaveBeenCalled()
+
+    for (const mode of ['auto', 'yolo']) {
+      const limited = makeRemote(1, 'same-scope')
+      const result = await limited.tools.call(caller, 'start_session', {
+        host: 'Remote Box',
+        project: 'app',
+        agent: 'kimi',
+        mode,
+        prompt: 'Check',
+      })
+      expect(result.isError).toBeUndefined()
+      expect(limited.startRemoteFromTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: 'kimi',
+          permissionMode: 'ask',
+          options: { mode: 'default' },
+        }),
+      )
+    }
 
     const remotePiRestricted = await restricted.tools.call(caller, 'start_session', {
       host: 'Remote Box',
@@ -13483,6 +13549,211 @@ describe('cross-project artifact visibility hint (#7382)', () => {
     expect(text(remoteRes)).toContain(
       'Note: artifacts are scoped to their project and host, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.',
     )
+  })
+})
+
+describe('list_sessions remote pagination', () => {
+  const target: HostBridgeTarget = {
+    hostId: 'peer',
+    name: 'Build Box',
+    platform: 'linux',
+    online: true,
+    self: false,
+    projects: [{ path: '/repo', name: 'App' }],
+    agents: [],
+    load: null,
+  }
+
+  function row(id: string, updatedAt: number, fields: Partial<SessionSummary> = {}) {
+    return {
+      id,
+      updatedAt,
+      createdAt: 1,
+      agentId: 'codex',
+      projectPath: '/repo',
+      origin: 'user',
+      title: 'Café work',
+      parentId: null,
+      status: 'ready',
+      permissionCount: 0,
+      archivedAt: 1000,
+      ...fields,
+    } satisfies Partial<SessionSummary>
+  }
+
+  async function list(
+    active: ReturnType<typeof row>[],
+    pages: ReturnType<typeof row>[][],
+    input: Record<string, unknown>,
+    legacy: boolean,
+    bot = false,
+  ) {
+    const calls: unknown[] = []
+    const discovery: string[] = []
+    const dispatcher = new SessionDispatcher({
+      userDataPath: '/tmp/unused',
+      platform: 'linux',
+      hostId: () => 'local',
+      hostName: () => 'Local',
+      projects: () => [],
+      agents: () => [],
+      localWorkingSessions: () => 0,
+      sessionTitle: () => 'Starter',
+      recordDelegation: async () => ({ entryId: 'e1' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unused')
+      },
+      log: () => {},
+      bridge: async (call) => {
+        if (call.kind === 'list_targets') {
+          discovery.push(call.hostsOnly ? 'hosts' : (call.detail ?? 'full'))
+          return { ok: true, data: [call.hostsOnly ? { ...target, projects: [] } : target] }
+        }
+        if (call.kind !== 'list_sessions') throw new Error(`Unexpected ${call.kind}`)
+        calls.push({ projectPath: call.projectPath, ...call.page })
+        if (legacy || !call.page) {
+          const data = [...active, ...pages.flat()]
+            .filter((item) => !call.projectPath || item.projectPath === call.projectPath)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+          return { ok: true, data }
+        }
+        const index = call.page.cursor ? Number(call.page.cursor.slice('page-'.length)) : 0
+        const archived = call.page.includeArchived ? pages[index]! : []
+        const more = call.page.includeArchived && index + 1 < pages.length
+        return {
+          ok: true,
+          data: {
+            sessions: [...(index === 0 ? active : []), ...archived],
+            nextCursor: more ? `page-${index + 1}` : null,
+            archiveTailUpdatedAt: archived.at(-1)?.updatedAt ?? null,
+          },
+        }
+      },
+    })
+    const t = new SessionTools({
+      dispatcher,
+      info: () => session('starter', null),
+      botIdOfSession: () => (bot ? 'mine' : null),
+      isOwnerDirectBot: () => bot,
+      botUserSessionLevel: () => 'read',
+    } as unknown as SessionToolsDeps)
+    const out = await t.call(caller, 'list_sessions', { host: 'peer', ...input })
+    expect(out.isError).toBeUndefined()
+    return { out, calls, discovery }
+  }
+
+  it('merges by update time after title, visibility and project filters, stopping at the cutoff', async () => {
+    const active = [
+      row('pinned', 155, { archivedAt: null, pinnedAt: 10 }),
+      row('old', 45, { archivedAt: null }),
+      row('older', 30, { archivedAt: null }),
+    ]
+    const pages = [
+      [
+        row('private', 190, {
+          origin: 'bot_work',
+          bot: { botId: 'mine', role: 'work', visibility: 'bot_private' },
+        }),
+        row('non-contiguous', 180, { title: 'Café and work' }),
+        row('external', 170, { agentId: 'external~muse-012345abcdef' }),
+      ],
+      [
+        row('child', 165, { parentId: 'root', archivedAt: null }),
+        row('subagent', 160, { origin: 'subagent' }),
+        row('other-folder', 150, { projectPath: '/extra', projectOwner: '/repo' }),
+      ],
+      [
+        row('visible', 140, {
+          pinnedAt: null,
+          origin: 'bot_work',
+          bot: { botId: 'mine', role: 'work', visibility: 'project' },
+        }),
+        row('root', 120),
+        row('different-title', 100, { title: 'Unrelated', description: 'Cafe work' }),
+      ],
+      [row('not-needed', 90)],
+    ]
+    const input = { project: 'App', query: ' CAFE WORK ', limit: 3, include_archived: true }
+    const legacy = await list(active, pages, input, true)
+    const current = await list(active, pages, input, false)
+    expect(legacy.calls).toHaveLength(1)
+    expect(current.discovery).toEqual(['hosts', 'projects'])
+    const page = { projectPath: '/repo', includeArchived: true, limit: 3 }
+    expect(current.calls).toEqual([
+      page,
+      { ...page, limit: 200, cursor: 'page-1' },
+      { ...page, limit: 200, cursor: 'page-2' },
+    ])
+    expect(current.out.structuredContent).toEqual(legacy.out.structuredContent)
+    expect(current.out.structuredContent).toMatchObject({
+      sessions: [
+        { id: 'child', parent_id: 'root' },
+        { id: 'pinned', pinned: true },
+        { id: 'visible', pinned: false, archived: true },
+      ],
+    })
+    const [first] = current.out.structuredContent!.sessions as Record<string, unknown>[]
+    expect(first).not.toHaveProperty('pinned')
+    const [header, ...lines] = text(current.out).split('\n')
+    expect(header).toMatch(/newest 3/i)
+    expect(header).not.toMatch(/^\d+ sessions/)
+    expect(text(legacy.out)).toContain('7 sessions on "Build Box"')
+    expect(lines).toEqual(text(legacy.out).split('\n').slice(1))
+  })
+
+  it('asks only for active sessions by default and preserves the untitled fallback', async () => {
+    const active = [row('untitled', 1, { archivedAt: null, title: null })]
+    const pages = [[row('archived', 2, { title: null })]]
+    const input = { query: 'untitled session', project: '*' }
+    const legacy = await list(active, pages, input, true)
+    const current = await list(active, pages, input, false)
+    expect(current.calls).toEqual([{ includeArchived: false, limit: 50 }])
+    expect(current.out).toEqual(legacy.out)
+    expect(current.out.structuredContent).toMatchObject({
+      sessions: [{ id: 'untitled', title: 'Untitled session' }],
+    })
+  })
+
+  it.each(['rare', 'absent'])(
+    'bounds remote archive reads for a small result limit and the title "%s"',
+    async (query) => {
+      const pages = Array.from({ length: 12 }, (_, i) => [row(`other-${i}`, 100 - i)])
+      pages.push([row('found', 20, { title: 'Rare' })])
+      const active = [row('older', 10, { archivedAt: null, title: 'Rare' })]
+      const input = { limit: 1, project: 'App', query, include_archived: true }
+      const legacy = await list(active, pages, input, true)
+      const current = await list(active, pages, input, false)
+      expect(current.out).toEqual(legacy.out)
+      expect(current.calls.length).toBeLessThanOrEqual(4)
+    },
+  )
+
+  it('counts only a Bot’s own work and permitted sessions before stopping', async () => {
+    const pages = [
+      [row('read-only-user-archive', 30, { title: null })],
+      [
+        row('another-bot', 20, {
+          title: null,
+          origin: 'bot_work',
+          bot: { botId: 'other', role: 'work', visibility: 'project' },
+        }),
+      ],
+      [
+        row('own', 10, {
+          title: null,
+          origin: 'bot_work',
+          bot: { botId: 'mine', role: 'work', visibility: 'bot_private' },
+        }),
+      ],
+      [row('not-needed', 1, { title: null })],
+    ]
+    const input = { limit: 1, query: 'untitled', include_archived: true }
+    const legacy = await list([], pages, input, true, true)
+    const current = await list([], pages, input, false, true)
+    expect(current.calls).toHaveLength(3)
+    expect(current.out.structuredContent).toEqual(legacy.out.structuredContent)
+    expect(current.out.structuredContent).toMatchObject({ sessions: [{ id: 'own' }] })
   })
 })
 

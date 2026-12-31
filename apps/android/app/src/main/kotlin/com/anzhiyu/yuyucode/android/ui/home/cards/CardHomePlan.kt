@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.model.HomeListKind
 import com.anzhiyu.yuyucode.kit.model.HomeListPlan
 import com.anzhiyu.yuyucode.kit.model.HomeListState
 import com.anzhiyu.yuyucode.kit.model.HomeListStack
+import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.homeListPlan
 import com.anzhiyu.yuyucode.kit.model.orderHomeCards
 
@@ -41,7 +42,10 @@ internal fun CardHomeSection.plan(limits: HomeListLimits, previous: Map<String, 
     val sort = project?.let { item ->
         if (item.project == null) item.hostState.noProject?.sessionSort else item.project.sessionSort
     }
-    val ordered = orderHomeCards(rows.map { it.item() }, main, previous, sort)
+    val ordered = orderHomeCards(
+        rows.map { it.item() }, main, previous, sort,
+        follows = if (sort == SessionSort.CUSTOM) emptyMap() else runsBelowTheirSource(),
+    )
     return CardList(
         ordered, rows.associateBy { it.key },
         homeListPlan(
@@ -49,6 +53,17 @@ internal fun CardHomeSection.plan(limits: HomeListLimits, previous: Map<String, 
             ordered, max = limits.max, short = limits.short,
         ),
     )
+}
+
+/** The row of each running workflow, with the row of the conversation it came from. */
+private fun CardHomeSection.runsBelowTheirSource(): Map<String, String> {
+    val sources = rows.filter { it.node.session != null }.associate { it.node.parentId to it.key }
+    return buildMap {
+        for (row in rows) {
+            val run = row.node.task?.takeIf { it.isActiveWorkflowTask && !it.isPinned } ?: continue
+            sources[run.from?.sessionId]?.let { put(row.key, it) }
+        }
+    }
 }
 
 @Composable

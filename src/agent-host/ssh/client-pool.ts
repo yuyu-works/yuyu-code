@@ -43,6 +43,7 @@ import {
   isGitOnlySshBanner,
   isSsh2AuthError,
   looksBinary,
+  wrapSshCommandWithCwd,
   parseRemoteOsOutput,
   REMOTE_OS_PROBE_COMMAND,
   SshExecAbortedError,
@@ -146,6 +147,12 @@ async function resolveAuth(
   secrets: SshSecretsPush,
   signal?: AbortSignal,
 ): Promise<ResolvedAuth> {
+  if (server.syncCredentialIssue === 'waiting_credential') {
+    throw new Error(`Waiting for synced SSH credential for server "${server.alias}".`)
+  }
+  if (server.syncCredentialIssue === 'source_conflict') {
+    throw new Error(`SSH credential source conflict for server "${server.alias}".`)
+  }
   if (!server.credentialId) {
     throw new Error(`No credential bound to server "${server.alias}".`)
   }
@@ -1314,9 +1321,7 @@ export class SshClientPool {
       throw error
     }
 
-    const fullCommand = options.cwd
-      ? `cd ${shellSingleQuote(options.cwd)} && (${options.command})`
-      : options.command
+    const fullCommand = wrapSshCommandWithCwd(options.command, options.cwd)
 
     try {
       if (options.signal?.aborted) {
@@ -2087,8 +2092,4 @@ export class SshClientPool {
     streams.delete(stream)
     if (streams.size === 0) this.activeStreams.delete(sessionId)
   }
-}
-
-function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
 }

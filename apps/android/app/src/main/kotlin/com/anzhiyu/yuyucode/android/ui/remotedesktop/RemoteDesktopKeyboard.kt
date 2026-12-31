@@ -272,7 +272,7 @@ private fun ModifierKey(
     KeyCap(
         face = face,
         width = width,
-        fill = if (active) DarkYuyuColors.switchOn else KeyFill,
+        active = active,
         locked = mode == StickyModifierMode.LOCKED,
         modifier = Modifier
             .clickable(role = Role.Button, onClick = onTap)
@@ -295,7 +295,7 @@ private fun Key(
     KeyCap(
         face = face,
         width = width,
-        fill = if (held) DarkYuyuColors.switchOn else KeyFill,
+        active = held,
         locked = false,
         modifier = if (repeats) {
             Modifier
@@ -362,7 +362,8 @@ private suspend fun AwaitPointerEventScope.repeatWhileHeld(
 
 /** Drawn 44 dp high, and reacts to a finger over the whole 48. */
 @Composable
-private fun KeyCap(face: KeyFace, width: Float, fill: Color, locked: Boolean, modifier: Modifier) {
+private fun KeyCap(face: KeyFace, width: Float, active: Boolean, locked: Boolean, modifier: Modifier) {
+    val ink = if (active) DarkYuyuColors.onFill else HudInk
     Box(
         modifier = modifier.size(width.dp, RemoteDesktopMetrics.MIN_TARGET.dp),
         contentAlignment = Alignment.Center,
@@ -372,13 +373,13 @@ private fun KeyCap(face: KeyFace, width: Float, fill: Color, locked: Boolean, mo
                 .fillMaxWidth()
                 .height(RemoteDesktopMetrics.KEY_HEIGHT.dp)
                 .clip(KeyShape)
-                .background(fill),
+                .background(if (active) DarkYuyuColors.control else KeyFill),
             contentAlignment = Alignment.Center,
         ) {
             if (face.icon != null) {
-                YuyuIconView(icon = face.icon, size = 21.dp, tint = HudInk)
+                YuyuIconView(icon = face.icon, size = 21.dp, tint = ink)
             } else {
-                Text(text = face.word, style = YuyuType.buttonSmall, color = HudInk, maxLines = 1, softWrap = false)
+                Text(text = face.word, style = YuyuType.buttonSmall, color = ink, maxLines = 1, softWrap = false)
             }
             if (locked) {
                 Box(
@@ -386,7 +387,7 @@ private fun KeyCap(face: KeyFace, width: Float, fill: Color, locked: Boolean, mo
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 5.dp)
                         .size(16.dp, 3.dp)
-                        .background(Color.White, CircleShape),
+                        .background(ink, CircleShape),
                 )
             }
         }

@@ -35,6 +35,7 @@ import {
   isRankedHarness,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
+  KETTU_ALLOW_READ_ONLY_OPTION_ID,
   modeOptionIdFor,
   permissionModeRank,
 } from '@shared/permission-modes'
@@ -60,7 +61,7 @@ import { useOverviewAnswerObserver } from '@renderer/features/session/entries/an
 import { Entry } from '@renderer/features/session/entries/entry'
 import {
   answeredBy,
-  codeSpans,
+  plainOptionName,
   respondToPermission,
   toolLabel,
 } from '@renderer/features/session/entries/helpers'
@@ -74,10 +75,12 @@ import { WorkChangesNotice } from '@renderer/features/session/entries/work-chang
 import { hasOmittedWorkChanges } from '@renderer/features/session/entries/work-changes-state'
 import { Markdown } from '@renderer/features/session/markdown'
 import { basename, shortDuration } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { sendErrorMessage } from '@renderer/lib/send-once'
+import { messagePreview } from './message-preview'
 import { sendNote } from './send-note'
-import { hostPath } from '@renderer/lib/host-paths'
+import { hostOfSessionKey } from '@shared/session-keys'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { descriptionWords, isGenericRejectAlwaysOption, optionName } from '@renderer/lib/host-words'
 import { formatShortcut } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
@@ -87,7 +90,7 @@ import {
   reloadSession,
   useThreadsStore,
 } from '@renderer/stores/threads'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -152,12 +155,6 @@ function sessionAllowSwitchesToFullAccess(
     )
   }
   return true
-}
-
-function plainOptionName(name: string): string {
-  return codeSpans(name)
-    .map((part) => part.text)
-    .join('')
 }
 
 function buttonActionHint(target: EventTarget | null): 'allowed' | 'denied' | undefined {
@@ -306,10 +303,20 @@ export function HomeBlockingEntryBody({
   const { t: ts } = useTranslation('session')
   const hostName = useHostName()
   const replica = useThreadsStore((s) => s.replicas[item.sessionId])
-  const workReplica = useThreadsStore((s) =>
-    item.entry.kind === 'bot_work_request' ? s.replicas[item.entry.workSessionId] : undefined,
-  )
   const liveEntry = replica?.state?.byId[item.entryId] ?? item.entry
+  // The item may display the destination host. The record's host is the one forwarding it.
+  const sourceHostId = hostOfSession(item.summary)
+  const workHostId =
+    liveEntry.kind === 'bot_work_request'
+      ? resolveRecordTargetHost(sourceHostId, liveEntry.workHostId)
+      : null
+  const workSessionId =
+    liveEntry.kind === 'bot_work_request'
+      ? sessionKeyForHost(liveEntry.workSessionId, workHostId)
+      : null
+  const workReplica = useThreadsStore((s) =>
+    workSessionId ? s.replicas[workSessionId] : undefined,
+  )
   const [noteText, setNoteText] = useState('')
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -317,7 +324,6 @@ export function HomeBlockingEntryBody({
   const overviewAnswer = useOverviewAnswerObserver()
   const folds = useCardRequestFolds()
 
-  const workSessionId = item.entry.kind === 'bot_work_request' ? item.entry.workSessionId : null
   useEffect(() => {
     void focusSession(item.sessionId)
     const stops = [registerLiveViewer(item.sessionId)]
@@ -346,12 +352,17 @@ export function HomeBlockingEntryBody({
     !permission.questions
   const isNativePlan = item.requestKind === 'plan' && permission?.plan !== undefined
 
-  const lastMessage = item.showLastMessage
+  const rawMessage = item.showLastMessage
     ? (lastAgentMessageBefore(replica?.state, item.entryId) ??
       (item.entry.kind === 'bot_work_request'
         ? lastAgentMessageBefore(workReplica?.state, item.entryId)
         : null))
     : null
+
+  const lastMessage = useMemo(
+    () => (rawMessage ? messagePreview(rawMessage, t('inbox.codeBlock')) : ''),
+    [rawMessage, t],
+  )
 
   const remoteHostName = item.hostId !== null ? hostName(item.hostId) : null
   const facts = useMemo(
@@ -487,6 +498,7 @@ export function HomeBlockingEntryBody({
 
     const extraAllowLabelOf = (option: PermissionOption): string => {
       if (option.kind === 'allow_always') {
+        if (option.id === KETTU_ALLOW_READ_ONLY_OPTION_ID) return optionName(option)
         if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) {
           return isSessionFullAccess(option)
             ? t('workbench.stage.allowSessionFullAccess')
@@ -545,11 +557,14 @@ export function HomeBlockingEntryBody({
                   <div className="mb-4">
                     <WorkChangesNotice
                       onOpen={() => {
-                        if (toolLike.kind !== 'bot_work_request') return
-                        const workPath =
-                          useSessionsStore.getState().byId[toolLike.workSessionId]?.projectPath ??
-                          item.projectPath
-                        openSession(toolLike.workSessionId, workPath)
+                        if (!workSessionId || hostOfSessionKey(workSessionId) !== workHostId) return
+                        const work = useSessionsStore.getState().byId[workSessionId]
+                        // A forwarded card can outlive its work session. Never use the sender's
+                        // directory to open a same-named session on another computer.
+                        if (!work && workHostId !== sourceHostId) return
+                        const path = work?.projectPath ?? item.summary.projectPath
+                        if (hostOfPath(path) !== workHostId) return
+                        openSession(workSessionId, path)
                       }}
                     />
                   </div>

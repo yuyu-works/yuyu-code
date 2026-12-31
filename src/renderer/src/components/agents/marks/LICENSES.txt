@@ -75,6 +75,10 @@ license applies to the registry, independently of each agent's license.
 
   Kimchi is an open-source project stewarded by CAST AI Group, Inc. (https://cast.ai).
 
+[paseo] Paseo (features/migration/source-mark.tsx)
+  https://github.com/getpaseo/paseo
+  Copyright (c) 2025-present Mohamed Boudra
+
 [qwen] Qwen Code
   https://github.com/QwenLM/qwen-code
   Copyright 2025 Google LLC
@@ -106,6 +110,14 @@ MIT
 [openclaw] OpenClaw and [trae] TRAE
   https://github.com/lobehub/lobe-icons (@lobehub/icons)
   Copyright (c) 2023 LobeHub
+
+[orca] Orca (features/migration/source-mark.tsx)
+  https://github.com/stablyai/orca
+  Copyright (c) 2026 Lovecast Inc.
+
+[t3] T3 Code (features/migration/source-mark.tsx)
+  https://github.com/pingdotgg/t3code
+  Copyright (c) 2026 T3 Tools Inc.
 
 [codewhale] CodeWhale
   https://github.com/codewhale-hq/Codewhale (brand/mark-gradient.svg)

@@ -17,7 +17,9 @@ import {
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
+import { PLUGIN_PAGE_TRIGGER } from '@shared/plugin-pages'
 import { hasSyncBackendActivation } from '@shared/plugin-sync'
+import { PLUGIN_ACTION_TRIGGER, PLUGIN_VIEW_TRIGGER } from '@shared/plugin-views'
 import type { Engine } from './engine'
 import { PluginEnvironment, PluginScriptError, type EnvironmentLimits } from './environment'
 import type { HostFunctions } from './host-functions'
@@ -25,6 +27,14 @@ import { Turns } from './turns'
 
 /** `stop` is why the host stopped the plugin, which is told however much the plugin has written. */
 export type ManagerLogSource = PluginLogSource | 'stop'
+
+const LOAD_BACKOFF_INITIAL_MS = 5_000
+const LOAD_BACKOFF_MAX_MS = 60_000
+
+export interface ScriptStamp {
+  mtimeMs: number
+  size: number
+}
 
 export interface PluginManagerOptions {
   engine: Engine
@@ -40,6 +50,8 @@ export interface PluginManagerOptions {
   ): Promise<unknown>
   /** The text of a plugin's script. */
   readScript(scriptPath: string): Promise<string>
+  /** File metadata used to clear a cached load failure as soon as the script file changes. */
+  statScript?(scriptPath: string): Promise<ScriptStamp | null>
   log(
     pluginId: string,
     level: LogLevel,
@@ -55,15 +67,30 @@ export interface PluginManagerOptions {
   limits?: Partial<EnvironmentLimits>
 }
 
+interface LoadFailure {
+  error: PluginRequestError
+  retryOnOpen: boolean
+  failures: number
+  retryAt: number
+  scriptPath: string
+  stamp: ScriptStamp | null
+}
+
 interface Entry {
   environment: PluginEnvironment | null
   loading: Promise<PluginEnvironment> | null
   hostCalls: { count: number; chars: number }
+  loadFailure: LoadFailure | null
   /** Bumped by whatever unloads the plugin, so a load that was under way is dropped. */
   generation: number
   crashes: number[]
   reason: PluginCrashReason | null
   disabled: boolean
+}
+
+function sameStamp(a: ScriptStamp | null, b: ScriptStamp | null): boolean {
+  if (a === null || b === null) return a === b
+  return a.mtimeMs === b.mtimeMs && a.size === b.size
 }
 
 function failure(code: PluginRequestError['code'], message: string): PluginRequestError {
@@ -88,6 +115,16 @@ export class PluginManager {
     const entry = this.entry(plugin.id)
     if (entry.disabled) throw this.disabledError()
     if (entry.environment) return
+    if (!entry.loading && entry.loadFailure) {
+      const generation = entry.generation
+      const backedOff = await this.cachedLoadFailure(plugin, entry, trigger)
+      if (entry.generation !== generation) {
+        throw failure('not_active', 'The plugin was unloaded while it loaded')
+      }
+      if (backedOff) throw backedOff
+      if (entry.disabled) throw this.disabledError()
+      if (entry.environment) return
+    }
     if (!entry.loading) {
       const generation = entry.generation
       const loading = this.load(plugin, entry)
@@ -136,6 +173,7 @@ export class PluginManager {
     const entry = this.entries.get(pluginId)
     if (!entry) return
     this.unload(entry)
+    entry.loadFailure = null
     if (forget) this.entries.delete(pluginId)
     this.changed()
   }
@@ -143,7 +181,9 @@ export class PluginManager {
   /** Lets a plugin that crashed too often be woken again and clears its crash history. */
   enable(pluginId: string): void {
     const entry = this.entries.get(pluginId)
-    if (!entry || (!entry.disabled && entry.crashes.length === 0 && entry.reason === null)) return
+    if (!entry) return
+    entry.loadFailure = null
+    if (!entry.disabled && entry.crashes.length === 0 && entry.reason === null) return
     entry.disabled = false
     entry.crashes = []
     entry.reason = null
@@ -163,6 +203,7 @@ export class PluginManager {
       if (!isPluginId(id)) continue
       const entry = this.entry(id)
       this.unload(entry)
+      entry.loadFailure = null
       entry.disabled = true
       entry.reason = reason
     }
@@ -197,6 +238,7 @@ export class PluginManager {
         environment: null,
         loading: null,
         hostCalls: { count: 0, chars: 0 },
+        loadFailure: null,
         generation: 0,
         crashes: [],
         reason: null,
@@ -225,6 +267,82 @@ export class PluginManager {
     entry.environment = null
   }
 
+  private async scriptStamp(scriptPath: string): Promise<ScriptStamp | null> {
+    if (!this.options.statScript) return null
+    try {
+      return await this.options.statScript(scriptPath)
+    } catch {
+      return null
+    }
+  }
+
+  private async cachedLoadFailure(
+    plugin: PluginScript,
+    entry: Entry,
+    trigger: string,
+  ): Promise<PluginRequestError | null> {
+    const failed = entry.loadFailure
+    if (!failed) return null
+    if (failed.scriptPath !== plugin.scriptPath) {
+      entry.loadFailure = null
+      return null
+    }
+    if (this.now() >= failed.retryAt) return null
+    // Reopening a view or running an action can retry a locked file without changing its stamp.
+    // Keep the failure count and backoff for background activations.
+    if (
+      failed.retryOnOpen &&
+      (trigger.startsWith(PLUGIN_PAGE_TRIGGER) ||
+        trigger.startsWith(PLUGIN_VIEW_TRIGGER) ||
+        trigger.startsWith(PLUGIN_ACTION_TRIGGER))
+    ) {
+      return null
+    }
+    if (this.options.statScript) {
+      const current = await this.scriptStamp(plugin.scriptPath)
+      if (entry.loadFailure !== failed) {
+        return entry.loadFailure && this.now() < entry.loadFailure.retryAt
+          ? entry.loadFailure.error
+          : null
+      }
+      if (!sameStamp(current, failed.stamp)) {
+        entry.loadFailure = null
+        return null
+      }
+      if (this.now() >= failed.retryAt) return null
+    }
+    return failed.error
+  }
+
+  private recordLoadFailure(
+    entry: Entry,
+    generation: number,
+    scriptPath: string,
+    stamp: ScriptStamp | null,
+    error: unknown,
+    retryOnOpen = false,
+  ): void {
+    if (entry.generation !== generation || entry.disabled) return
+    if (error instanceof PluginRequestError && error.code === 'crashed') return
+    const requestError =
+      error instanceof PluginRequestError
+        ? error
+        : failure('failed', error instanceof Error ? error.message : String(error))
+    const prior = entry.loadFailure
+    const sameScript =
+      prior !== null && prior.scriptPath === scriptPath && sameStamp(stamp, prior.stamp)
+    const failures = sameScript ? prior.failures + 1 : 1
+    const delay = Math.min(LOAD_BACKOFF_MAX_MS, LOAD_BACKOFF_INITIAL_MS * 2 ** (failures - 1))
+    entry.loadFailure = {
+      error: requestError,
+      retryOnOpen,
+      failures,
+      retryAt: this.now() + delay,
+      scriptPath,
+      stamp,
+    }
+  }
+
   private async load(plugin: PluginScript, entry: Entry): Promise<PluginEnvironment> {
     const { id } = plugin
     const generation = entry.generation
@@ -234,14 +352,25 @@ export class PluginManager {
       source: PluginLogSource = 'plugin',
       context?: string,
     ): void => this.options.log(id, level, text, source, context)
+    const stamp = this.options.statScript ? await this.scriptStamp(plugin.scriptPath) : null
     let source: string
     try {
       source = await this.options.readScript(plugin.scriptPath)
     } catch (error) {
-      throw failure('failed', `The plugin's script cannot be read: ${(error as Error).message}`)
+      const err = failure(
+        'failed',
+        `The plugin's script cannot be read: ${(error as Error).message}`,
+      )
+      const code = (error as NodeJS.ErrnoException)?.code
+      const retryOnOpen =
+        code === 'EBUSY' || code === 'ETXTBSY' || code === 'EINTR' || code === 'EAGAIN'
+      this.recordLoadFailure(entry, generation, plugin.scriptPath, stamp, err, retryOnOpen)
+      throw err
     }
     if (Buffer.byteLength(source) > PLUGIN_SCRIPT_LIMIT_BYTES) {
-      throw failure('too_large', "The plugin's script is too large")
+      const err = failure('too_large', "The plugin's script is too large")
+      this.recordLoadFailure(entry, generation, plugin.scriptPath, stamp, err)
+      throw err
     }
     const functions = this.options.functions
     let environment: PluginEnvironment
@@ -274,12 +403,14 @@ export class PluginManager {
             ? error.message
             : String(error)
       log('error', message, 'host', context)
+      this.recordLoadFailure(entry, generation, plugin.scriptPath, stamp, error)
       throw error
     }
     if (entry.generation !== generation || entry.disabled) {
       environment.dispose()
       throw failure('not_active', 'The plugin was unloaded while it loaded')
     }
+    entry.loadFailure = null
     entry.environment = environment
     log('info', 'Loaded', 'host')
     this.changed()

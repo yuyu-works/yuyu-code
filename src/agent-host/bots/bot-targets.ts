@@ -3,7 +3,6 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Project } from '@shared/agent-host'
 import {
-  BOT_WORKING_STATUSES,
   botProjectBasename,
   checkBotExtraFolderSafety,
   effectiveAuthorizedHosts,
@@ -40,8 +39,14 @@ import {
   grantLevelRank,
   normalizeBotGrants,
 } from '@shared/bot-grants'
-import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
-import { hostReachable, HOSTS_UNANSWERED, staleHost, unreachableText } from '@shared/host-reach'
+import { toHostTargetProject } from '@shared/host-dispatch'
+import {
+  APP_PAUSED,
+  hostReachable,
+  hostsUnansweredText,
+  staleHost,
+  unreachableText,
+} from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { HostError, ProjectRegistrationWriteError, invalidParams, notFound } from '../errors'
 import { tYuyu } from '../i18n'
@@ -51,6 +56,7 @@ import type { BotStorage } from './storage'
 import type { WatchedMap } from './manager-state'
 import type { BotManagerDeps, BotTargetAccessCardDraft } from './manager-deps'
 import { REMOTE_TARGETS_TTL_MS } from './manager-timings'
+import { localTarget, TargetProbes, type TargetOptions } from './target-discovery'
 import { targetPolicy } from './grants'
 import { projectGrantChange, type ResolvedProjectGrant } from './project-registration'
 import { botChangeError } from './agent-checks'
@@ -58,6 +64,9 @@ import { requireBotPatch, saveBotPatch } from './bot-write'
 
 /** Why work waits on: its computer is offline, or gave no answer, which does not say it is. */
 export function stillAway(hostName: string, message: string): HostError {
+  if (message.includes(APP_PAUSED)) {
+    return new HostError('conflict', `${hostName} cannot be asked. ${APP_PAUSED}`)
+  }
   const reason = /timed out/i.test(message)
     ? 'did not answer. It may still be online; try again in a moment.'
     : 'is still offline.'
@@ -116,20 +125,50 @@ export interface BotTargetsHost {
 export class BotTargets {
   /** Cached remote host targets from the latest query. */
   remoteTargetsCache: BotHostTarget[] = []
-  remoteTargetsCacheAt = 0
-  /** Coalesces concurrent raw `list_targets` remote probes so callers with different timeouts share one RPC. */
-  remoteTargetsInFlight: { epoch: number; promise: Promise<BotRemoteAnswer> } | null = null
+  private remoteTargetsCacheAt = 0
+  private projectsOnly = false
+  private readonly probes = new TargetProbes()
   /** Monotonic invalidation epoch bumped on remote host lifecycle/rename events so stale probes never poison freshness. */
-  remoteTargetsEpoch = 0
+  private remoteTargetsEpoch = 0
   /** The epoch in which the last list got no answer; null once one did. */
   private unansweredEpoch: number | null = null
+  /** Whether it got none because macOS paused the app. */
+  private appPaused = false
 
   constructor(private readonly host: BotTargetsHost) {}
 
+  invalidateRemoteTargets(): void {
+    this.remoteTargetsEpoch++
+    this.probes.invalidate()
+    this.remoteTargetsCacheAt = 0
+  }
+
+  /** Waiting work needs just the current connections. Its launch still checks the full target. */
+  async hostsForReconcile(): Promise<BotHostTarget[]> {
+    const epoch = this.remoteTargetsEpoch
+    const answer = await this.host.callRemote({ kind: 'list_targets', detail: 'hosts' })
+    if (!answer.ok || !Array.isArray(answer.data) || epoch !== this.remoteTargetsEpoch) return []
+    return answer.data as BotHostTarget[]
+  }
+
+  /** Grant cards show the projects and their computers by name. */
+  projectTargets(): Promise<BotHostTarget[]> {
+    return this.discoverAllTargets({ detail: 'projects', allowCached: true })
+  }
+
+  /** Grant checks need current paths but neither remote agent catalogs nor session counts. */
+  grantTargets(hostId: string | null, skipWaitingTrigger = false): Promise<BotHostTarget[]> {
+    return this.discoverAllTargets({
+      detail: 'projects',
+      skipRemote: hostId === null,
+      skipWaitingTrigger,
+    })
+  }
+
   private applyRemoteTargets(
     rawRemotes: BotHostTarget[],
-    markFresh = true,
-    options?: { skipWaitingTrigger?: boolean },
+    detail: 'full' | 'projects' = 'full',
+    skipWaitingTrigger = false,
   ): BotHostTarget[] {
     const prevById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
     const remotes = rawRemotes.map((remote) => {
@@ -142,12 +181,13 @@ export class BotTargets {
       return remote
     })
     this.remoteTargetsCache = remotes
-    this.remoteTargetsCacheAt = markFresh ? this.host.now() : 0
+    this.projectsOnly = detail === 'projects'
+    this.remoteTargetsCacheAt = this.host.now()
     if (this.unansweredEpoch !== null) {
       this.unansweredEpoch = null
       this.host.targetsChanged()
     }
-    if (markFresh && !options?.skipWaitingTrigger && !this.host.disposed()) {
+    if (!skipWaitingTrigger && !this.host.disposed()) {
       for (const remote of remotes) {
         if (!hostReachable(remote) || !remote.hostId) continue
         if (this.hasReconcilableWaitingForHost(remote.hostId)) {
@@ -167,8 +207,10 @@ export class BotTargets {
    * Keeps the paired hosts known from before when the bridge does not answer, marked stale, so
    * callers tell a computer that cannot be asked now from one that is offline or not paired.
    */
-  private degradeCachedRemoteTargets(): BotHostTarget[] {
-    this.remoteTargetsCache = this.remoteTargetsCache.map(staleHost)
+  private degradeCachedRemoteTargets(answer: BotRemoteAnswer): BotHostTarget[] {
+    const paused = !answer.ok && answer.paused === true
+    this.appPaused = paused
+    this.remoteTargetsCache = this.remoteTargetsCache.map((host) => staleHost(host, paused))
     this.remoteTargetsCacheAt = 0
     this.unansweredEpoch = this.remoteTargetsEpoch
     return this.remoteTargetsCache
@@ -184,82 +226,34 @@ export class BotTargets {
   /** Why a computer is not among the targets. */
   private missingReason(hostId: string): string {
     return this.unansweredEpoch !== null
-      ? HOSTS_UNANSWERED
+      ? hostsUnansweredText(this.appPaused)
       : `Remote computer "${hostId}" is not a paired host.`
   }
 
   /** Discovers the local Home Host and every paired remote host. */
-  async discoverAllTargets(options?: {
-    skipRemote?: boolean
-    allowCached?: boolean
-    remoteTimeoutMs?: number
-    skipWaitingTrigger?: boolean
-  }): Promise<BotHostTarget[]> {
+  async discoverAllTargets(options?: TargetOptions): Promise<BotHostTarget[]> {
     const { targets } = await this.discoverAllTargetsWithStatus(options)
     return targets
   }
 
-  async discoverAllTargetsWithStatus(options?: {
-    skipRemote?: boolean
-    allowCached?: boolean
-    remoteTimeoutMs?: number
-    skipWaitingTrigger?: boolean
-  }): Promise<{ targets: BotHostTarget[]; remoteOk: boolean }> {
+  async discoverAllTargetsWithStatus(
+    options?: TargetOptions,
+  ): Promise<{ targets: BotHostTarget[]; remoteOk: boolean }> {
     await this.host.load()
-    // Count all listed active sessions on this host so local and remote `load.workingSessions`
-    // share the same definition (starting, running, or awaiting_permission sessions).
-    const selfWorking = this.host.deps.sessions.countWorkingSessions
-      ? this.host.deps.sessions.countWorkingSessions()
-      : [...this.host.requests.values()].filter(
-          (r) => r.targetHostId === null && BOT_WORKING_STATUSES.has(r.status),
-        ).length
-    const rawLocalProjects = this.host.deps.projectsScanned
-      ? await this.host.deps.projectsScanned()
-      : this.host.deps.projects()
-    const selfTarget: BotHostTarget = {
-      hostId: null,
-      name: this.host.deps.hostName().trim() || os.hostname(),
-      platform: this.host.deps.platform,
-      online: true,
-      self: true,
-      projects: rawLocalProjects
-        .filter((p) => !p.missing)
-        .map((p) => toHostTargetProject(p, this.host.deps.platform)),
-      agents: this.host.deps
-        .agents()
-        .filter((a) => !a.disabled && !a.uninstalled)
-        .map((a) => ({
-          id: a.id,
-          name: a.name,
-          ready:
-            (a.state === 'ready' || a.state === 'available') &&
-            resolveToolAgentStatus(a) === 'ready',
-          mcp: a.kettuServer.runs && a.capabilities.mcpHttp !== false,
-        })),
-      load: { cpuPct: null, memPct: null, workingSessions: selfWorking },
-    }
+    const selfTarget = await localTarget(this.host)
     if (options?.skipRemote) {
       return { targets: [selfTarget], remoteOk: true }
     }
     if (
       options?.allowCached &&
+      (!this.projectsOnly || options.detail === 'projects') &&
       this.remoteTargetsCacheAt > 0 &&
       this.host.now() - this.remoteTargetsCacheAt < REMOTE_TARGETS_TTL_MS
     ) {
       return { targets: [selfTarget, ...this.remoteTargetsCache], remoteOk: true }
     }
-    let inFlight = this.remoteTargetsInFlight
-    if (!inFlight) {
-      const epoch = this.remoteTargetsEpoch
-      const promise = this.host.callRemote({ kind: 'list_targets' }).finally(() => {
-        if (this.remoteTargetsInFlight?.promise === promise) {
-          this.remoteTargetsInFlight = null
-        }
-      })
-      inFlight = { epoch, promise }
-      this.remoteTargetsInFlight = inFlight
-    }
-    const { epoch, promise: remoteCall } = inFlight
+    const probe = this.probes.start(this.host, options?.detail)
+    const remoteCall = probe.promise
     let remoteRes: BotRemoteAnswer | null
     if (options?.remoteTimeoutMs && options.remoteTimeoutMs > 0) {
       let timer: ReturnType<typeof setTimeout> | null = null
@@ -272,19 +266,16 @@ export class BotTargets {
       ])
       if (timer) clearTimeout(timer)
       if (remoteRes === null) {
-        // Detach a timed-out probe from future callers so a hung bridge call cannot jam later
-        // probes, while existing concurrent waiters keep awaiting `remoteCall` uninterrupted.
-        if (this.remoteTargetsInFlight?.promise === remoteCall) {
-          this.remoteTargetsInFlight = null
-        }
+        // Detach a timed-out probe for future callers without interrupting current waiters.
+        this.probes.detach(probe)
         // Let the slow remote probe settle in the background and refresh the cache if it succeeds
         // and no invalidation event superseded it meanwhile.
         void remoteCall
           .then((late) => {
-            if (this.remoteTargetsEpoch !== epoch) return
+            if (!this.probes.accept(probe)) return
             if (late.ok && Array.isArray(late.data)) {
-              this.applyRemoteTargets(late.data as BotHostTarget[], true)
-            } else this.degradeCachedRemoteTargets()
+              this.applyRemoteTargets(late.data as BotHostTarget[], probe.detail)
+            } else this.degradeCachedRemoteTargets(late)
           })
           .catch(() => {})
         return { targets: [selfTarget, ...this.remoteTargetsCache], remoteOk: false }
@@ -292,23 +283,26 @@ export class BotTargets {
     } else {
       remoteRes = await remoteCall
     }
+    const current = this.probes.accept(probe)
     if (!remoteRes.ok || !Array.isArray(remoteRes.data)) {
-      const remotes =
-        this.remoteTargetsEpoch === epoch
-          ? this.degradeCachedRemoteTargets()
-          : this.remoteTargetsCache
+      const remotes = current ? this.degradeCachedRemoteTargets(remoteRes) : this.remoteTargetsCache
       return { targets: [selfTarget, ...remotes], remoteOk: false }
     }
-    if (this.remoteTargetsEpoch !== epoch) {
-      const remotes =
-        this.remoteTargetsCache.length > 0
-          ? this.remoteTargetsCache
-          : (remoteRes.data as BotHostTarget[])
-      return { targets: [selfTarget, ...remotes], remoteOk: true }
+    if (!current) {
+      // A newer list can be empty after unpairing. Never bring a removed host back with
+      // an earlier reply, even for callers that were still waiting for the project names.
+      const complete = !this.projectsOnly || options?.detail === 'projects'
+      const remotes = complete ? this.remoteTargetsCache : []
+      return {
+        targets: [selfTarget, ...remotes],
+        remoteOk: complete && this.remoteTargetsCacheAt > 0,
+      }
     }
-    const remotes = this.applyRemoteTargets(remoteRes.data as BotHostTarget[], true, {
-      skipWaitingTrigger: options?.skipWaitingTrigger,
-    })
+    const remotes = this.applyRemoteTargets(
+      remoteRes.data as BotHostTarget[],
+      probe.detail,
+      options?.skipWaitingTrigger,
+    )
     return { targets: [selfTarget, ...remotes], remoteOk: true }
   }
 
@@ -339,7 +333,7 @@ export class BotTargets {
   async listTargetsForBot(
     botId: string,
     sessionId?: string,
-    discoverOptions?: { skipRemote?: boolean; allowCached?: boolean; remoteTimeoutMs?: number },
+    discoverOptions?: TargetOptions,
   ): Promise<{
     bot: Bot
     authorized: BotHostTarget[]
@@ -367,7 +361,7 @@ export class BotTargets {
     targetHostId: string | null
     projectPath: string
   }): Promise<{ bot: Bot; allTargets: BotHostTarget[]; verdict: AuthorizedBotTargetResult }> {
-    const allTargets = await this.discoverAllTargets()
+    const allTargets = await this.grantTargets(params.targetHostId)
     const bot = this.host.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
     const grants = this.host.getTemporaryGrants(bot.id, params.sessionId)
@@ -1156,10 +1150,7 @@ export class BotTargets {
       }
     }
 
-    const localHost = (await this.discoverAllTargets({ allowCached: true })).find(
-      (target) => target.hostId === null,
-    )
-    const hostName = localHost?.name ?? (this.host.deps.hostName().trim() || os.hostname())
+    const hostName = this.host.deps.hostName().trim() || os.hostname()
     const computerGrant = bot.grants.find(
       (grant): grant is Extract<BotGrant, { kind: 'computer' }> =>
         grant.kind === 'computer' && grant.hostId === null,
@@ -1328,10 +1319,7 @@ export class BotTargets {
       return { kind: 'not_registered', missingPaths: notRegistered }
     }
 
-    const localHost = (await this.discoverAllTargets({ allowCached: true })).find(
-      (target) => target.hostId === null,
-    )
-    const hostName = localHost?.name ?? (this.host.deps.hostName().trim() || os.hostname())
+    const hostName = this.host.deps.hostName().trim() || os.hostname()
     const existingPermanent =
       targetPolicy(bot).authorizedHosts?.some((h) => h.hostId === null) ?? false
     const single = matched.length === 1 ? matched[0]! : null
@@ -1385,10 +1373,7 @@ export class BotTargets {
     }
 
     const platform = this.host.deps.platform
-    const localHost = (await this.discoverAllTargets({ allowCached: true })).find(
-      (target) => target.hostId === null,
-    )
-    const hostName = localHost?.name ?? (this.host.deps.hostName().trim() || os.hostname())
+    const hostName = this.host.deps.hostName().trim() || os.hostname()
 
     const registeredByKey = new Map<string, Project>()
     for (const proj of this.host.deps.projects()) {

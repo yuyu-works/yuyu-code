@@ -14,12 +14,15 @@ import type {
   McpDiscoverySourceFull,
   McpImportChoice,
   McpLibraryServer,
+  McpServerSpec,
   McpSpecHeaderOrEnv,
 } from '@yuyu/kit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { friendlyErrorWords, friendlyServiceErrorWords } from '../state/ErrorWords';
 import type { HostWireEvent } from '../state/LiveSessions';
-import { parseMarketWireEvent } from '../state/McpProtocol';
+import { HostCallError } from '../state/HostSessions';
+import { buildMarketplaceSetKeysParams, parseMarketWireEvent } from '../state/McpProtocol';
 import { mcpStrings, McpStrings } from '../theme/McpStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -27,7 +30,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-import { chooseMcpKeySource } from '../yuyu/YuyuMarketText';
+import { chooseMcpKeySource, marketControls } from '../yuyu/YuyuMarketText';
 
 function copyClipboardText(text: string): void {
   try {
@@ -66,15 +69,19 @@ function importSourceLabel(source: McpDiscoverySourceFull): string {
   return /(:\/\/|[?#=\u0000-\u001f\u007f])/.test(label) ? '' : label;
 }
 
-function importEndpoint(row: McpDiscoveryRowFull): string {
+function safeEndpoint(spec: McpServerSpec): string {
   // Arguments and URL paths, queries or userinfo can contain credentials.
-  if (row.spec.type === 'stdio') {
-    const command = row.spec.command ?? '';
-    if (!/^[a-zA-Z0-9_./\\-]+$/.test(command)) return 'stdio';
-    return command.split(/[\\/]/).pop() || 'stdio';
+  if (spec.type === 'stdio') {
+    const command = spec.command ?? '';
+    if (!/^[a-zA-Z0-9_./\\-]+$/.test(command)) return '';
+    return command.split(/[\\/]/).pop() || '';
   }
-  const origin = /^(https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?)(?:[/?#]|$)/i.exec(row.spec.url ?? '');
-  return origin?.[1] ?? row.spec.type;
+  const origin = /^(https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?)(?:[/?#]|$)/i.exec(spec.url ?? '');
+  return origin?.[1] ?? '';
+}
+
+function importEndpoint(row: McpDiscoveryRowFull): string {
+  return safeEndpoint(row.spec) || row.spec.type;
 }
 
 export interface McpImportRow {
@@ -530,7 +537,7 @@ export struct McpAddSheet {
       if (gen !== this.previewGen) return;
       this.previewRows = [];
       this.customNames = [];
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       if (gen === this.previewGen) this.previewing = false;
     }
@@ -561,7 +568,7 @@ export struct McpAddSheet {
       this.onAdded();
       this.onClose();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.submitting = false;
     }
@@ -685,6 +692,13 @@ export struct McpAddSheet {
 
 // MARK: - 3. McpKeysSheet (Configure secret headers/env in computer keychain)
 
+function keyInputs(spec: McpServerSpec): string {
+  const inputs = (spec.type === 'stdio' ? spec.env : spec.headers)
+    .filter((field: McpSpecHeaderOrEnv): boolean => field.input || field.secret === true)
+    .map((field: McpSpecHeaderOrEnv): string => JSON.stringify([field.name, field.secret === true]));
+  return JSON.stringify([spec.type, inputs.sort()]);
+}
+
 interface KeyFieldItem {
   name: string;
   description: string;
@@ -708,9 +722,25 @@ export struct McpKeysSheet {
   @State private saving: boolean = false;
   @State private errorText: string = '';
   onSaved: () => void = () => {};
+  onRefresh: () => void = () => {};
   onClose: () => void = () => {};
+  @State private rejected: boolean = false;
+  private targetVersion?: string;
+  private reviewedEndpoint: string = '';
+  private inputs: string = '';
+  private sameServer?: () => boolean;
 
   aboutToAppear(): void {
+    // A settings refresh can replace the server prop while the same draft is open.
+    const host = this.hostId;
+    const id = this.server.id;
+    const pairing = this.store.hostPairingKey(host);
+    this.sameServer = (): boolean => this.hostId === host && this.server.id === id &&
+      this.store.hostPairingKey(host) === pairing;
+    this.targetVersion = this.server.keyTargetVersion;
+    this.reviewedEndpoint = safeEndpoint(this.server.spec);
+    this.inputs = keyInputs(this.server.spec);
+    this.rejected = false;
     const items: KeyFieldItem[] = [];
     const seen = new Set<string>();
     const addSpecs = (list: McpSpecHeaderOrEnv[]): void => {
@@ -745,8 +775,49 @@ export struct McpKeysSheet {
     return mcpStrings(this.lang);
   }
 
+  aboutToDisappear(): void {
+    this.sameServer = undefined;
+  }
+
+  private needsReview(): boolean {
+    return this.rejected && this.server.keyTargetVersion !== this.targetVersion;
+  }
+
+  private canReview(): boolean {
+    const spec = this.server.spec;
+    const valid = spec.type === 'stdio' ? (spec.command ?? '').trim().length > 0 : !!safeEndpoint(spec);
+    return valid && !!this.sameServer?.() && !!this.server.keyTargetVersion && this.inputs === keyInputs(spec);
+  }
+
+  private reviewTarget(version: string | undefined): () => void {
+    return (): void => {
+      if (this.saving || !this.needsReview() || !this.canReview() || this.server.keyTargetVersion !== version) return;
+      this.targetVersion = version;
+      this.reviewedEndpoint = safeEndpoint(this.server.spec);
+      this.rejected = false;
+      this.errorText = '';
+    };
+  }
+
+  private async writeKeys(values: Record<string, string | null>): Promise<void> {
+    const allowed = this.store.hostWriteGuard(this.hostId);
+    const sameServer = this.sameServer;
+    const current = (): boolean => this.sameServer === sameServer && !!sameServer?.() && allowed();
+    if (!current()) throw new Error(marketControls(this.lang).serverChanged);
+    const params = buildMarketplaceSetKeysParams(this.server.id, values, this.targetVersion);
+    try {
+      await this.store.requestHost(this.hostId, 'marketplace.setKeys', params, undefined, current, 'noReplay');
+    } catch (err) {
+      if (current() && err instanceof HostCallError && err.code === 'invalid_params') {
+        this.rejected = this.targetVersion !== undefined;
+        this.onRefresh();
+      }
+      throw (err instanceof Error ? err : new Error(marketControls(this.lang).serverChanged));
+    }
+  }
+
   private async saveKeys(): Promise<void> {
-    if (this.saving) return;
+    if (this.saving || this.needsReview()) return;
     this.saving = true;
     this.errorText = '';
     try {
@@ -760,25 +831,25 @@ export struct McpKeysSheet {
         }
       }
       if (hasChange) {
-        await this.store.setMcpKeys(this.hostId, this.server.id, values);
+        await this.writeKeys(values);
       }
       this.onSaved();
       this.onClose();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.saving = false;
     }
   }
 
   private async clearKey(name: string): Promise<void> {
-    if (this.saving) return;
+    if (this.saving || this.needsReview()) return;
     this.saving = true;
     this.errorText = '';
     try {
       const values: Record<string, string | null> = {};
       values[name] = null;
-      await this.store.setMcpKeys(this.hostId, this.server.id, values);
+      await this.writeKeys(values);
       const next = this.fields.map((f: KeyFieldItem): KeyFieldItem => ({
         name: f.name,
         description: f.description,
@@ -789,7 +860,7 @@ export struct McpKeysSheet {
       this.fields = next;
       this.onSaved();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.saving = false;
     }
@@ -810,7 +881,28 @@ export struct McpKeysSheet {
       .width('100%')
       .padding({ left: 18, right: 18, top: 16, bottom: 12 });
 
-      if (this.errorText.length > 0) {
+      if (this.needsReview()) {
+        Text(marketControls(this.lang).keyDestinationChanged)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.warning)
+          .padding({ left: 18, right: 18, bottom: 4 })
+          .width('100%');
+        if (!this.canReview() || safeEndpoint(this.server.spec).length > 0) {
+          Text(this.canReview() ? safeEndpoint(this.server.spec) : marketControls(this.lang).serverChanged)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .padding({ left: 18, right: 18, bottom: 8 })
+            .width('100%');
+        }
+        if (this.canReview() && (this.server.spec.type === 'stdio' ||
+          safeEndpoint(this.server.spec).toLowerCase() === this.reviewedEndpoint.toLowerCase())) {
+          Text(marketControls(this.lang).checkKeyDestination)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .padding({ left: 18, right: 18, bottom: 8 })
+            .width('100%');
+        }
+      } else if (this.errorText.length > 0) {
         Text(this.errorText)
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontColor(this.palette.danger)
@@ -834,7 +926,7 @@ export struct McpKeysSheet {
                     .fontSize(scaledFont(12, this.textSizeIndex))
                     .fontColor(this.palette.warning);
                 }
-                if (field.isSet) {
+                if (field.isSet && !this.needsReview()) {
                   Text(this.ms().clearSelection)
                     .fontSize(scaledFont(12, this.textSizeIndex))
                     .fontColor(this.palette.danger)
@@ -898,7 +990,8 @@ export struct McpKeysSheet {
           .backgroundColor(this.palette.subtle)
           .borderRadius(12)
           .onClick((): void => this.onClose());
-        Button(this.saving ? this.ms().saving : this.ms().save)
+        Button(this.needsReview() ? marketControls(this.lang).keyDestinationChecked :
+          (this.saving ? this.ms().saving : this.ms().save))
           .layoutWeight(1)
           .height(42)
           .fontSize(scaledFont(14, this.textSizeIndex))
@@ -906,8 +999,9 @@ export struct McpKeysSheet {
           .fontColor(this.palette.primaryInk)
           .backgroundColor(this.palette.primaryBg)
           .borderRadius(12)
-          .enabled(!this.saving)
-          .onClick((): void => { void this.saveKeys(); });
+          .enabled(!this.saving && (!this.needsReview() || this.canReview()))
+          .onClick(this.needsReview() ? this.reviewTarget(this.server.keyTargetVersion) :
+            (): void => { void this.saveKeys(); });
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 12, bottom: 18 });
@@ -1028,7 +1122,7 @@ export struct McpConnectSheet {
         this.onConnected();
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyServiceErrorWords(err, this.lang, 'mcp');
     } finally {
       this.loading = false;
     }
@@ -1090,7 +1184,7 @@ export struct McpConnectSheet {
         .padding({ top: 12, bottom: 12 });
       } else if (this.loading) {
         Row({ space: 10 }) {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 18 });
           Text(this.ms().waitingForSignIn)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink2);
@@ -1144,7 +1238,7 @@ export struct McpConnectSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               const targetUrl = this.start?.verificationUri ?? '';
@@ -1171,7 +1265,7 @@ export struct McpConnectSheet {
           .width('100%');
 
         Row({ space: 8 }) {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 14 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 14 });
           Text(this.ms().waitingForSignIn)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontColor(this.palette.ink3);
@@ -1196,7 +1290,7 @@ export struct McpConnectSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               void this.beginConnect();
@@ -1209,7 +1303,7 @@ export struct McpConnectSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .enabled(!this.reopening)
               .onClick((): void => {
@@ -1235,7 +1329,7 @@ export struct McpConnectSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .onClick((): void => {
                 this.copySignInLink();
@@ -1249,7 +1343,7 @@ export struct McpConnectSheet {
           .height(40)
           .fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.connected ? '#FFFFFF' : this.palette.ink)
+          .fontColor(this.connected ? this.palette.onFill : this.palette.ink)
           .backgroundColor(this.connected ? this.palette.control : this.palette.subtle)
           .onClick((): void => this.onClose());
       }

@@ -4,7 +4,7 @@ import { UsageFormat } from '../../components/UsageFormat';
 import { usageDayTotals, usageFigures, usageKind, usageValue } from '../../components/UsageStats';
 import { showUsageReading, usageNeverCounted } from '../../state/UsageFeed';
 import type { UsageLimitsPhase } from '../../state/UsageLimitsFeed';
-import { usageLimitsBalanceOnly, usageLimitsFullest, usageLimitsHeading, usageLimitsLength,
+import { planFailure, usageLimitsBalanceOnly, usageLimitsFullest, usageLimitsHeading, usageLimitsLength,
   usageLimitsTightest, usageLimitsWindows } from '../../state/UsageLimitsModel';
 import type { UsageExternalCard, UsageLimitsAgent, UsageLimitsCard, UsageLimitsCards, UsageLimitsFullest,
   UsageLimitsHost, UsageLimitsPlace, UsageLimitsWindow } from '../../state/UsageLimitsModel';
@@ -37,6 +37,42 @@ export interface UsageInput {
   actions: UsageRecordActions[];
   unsupported?: string[];
   missingLimits?: string[];
+}
+
+export interface UsageAgentLink {
+  key: string;
+  hostId: string;
+  hostName: string;
+  agentId?: string;
+  kind: 'agents' | 'signIn' | 'verify';
+}
+
+export function usageAgentLinks(input: UsageInput | null, hostId: string, key: string): UsageAgentLink[] {
+  if (!input) return [];
+  const live = input.hosts.filter(h => h.online && (!hostId || h.id === hostId));
+  if (!key) {
+    if (input.phase !== 'empty' || input.busy || input.failedHosts.length || input.missingLimits?.length ||
+      input.limits.cards.length || input.limits.external?.length || input.limits.unreported.length) return [];
+    const host = live.find(h => input.limitHosts.some(l => l.id === h.id && l.connected));
+    return host ? [{ key, hostId: host.id, hostName: host.name, kind: 'agents' }] : [];
+  }
+  const card = input.limits.cards.find(c => c.key === key);
+  if (!card) return [];
+  // A shared plan can have a valid reading on one computer and need sign-in on another.
+  const links: UsageAgentLink[] = [];
+  for (const place of card.places) {
+    if (!place.connected || !live.some(h => h.id === place.hostId)) continue;
+    const host = input.limitHosts.find(h => h.id === place.hostId && h.connected);
+    const agent = host?.agents.find(a => a.id === place.agentId);
+    if (!agent) continue;
+    const provider = card.provider ? agent.providers?.find(p => agent.id + ':' + p.id === card.id) : undefined;
+    if (card.provider && provider?.usage?.state !== 'error') continue;
+    const kind = card.provider ? planFailure(provider?.usage?.error ?? '') : agent.planAccess;
+    if (kind === 'signIn' || kind === 'verify') {
+      links.push({ key, hostId: place.hostId, hostName: place.hostName, agentId: place.agentId, kind });
+    }
+  }
+  return links;
 }
 
 export interface UsageIssue {
@@ -131,7 +167,7 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   for (const host of state.hosts) {
     const failed = host.error !== null || host.status?.unavailable === true;
     const unsupported = input.unsupported?.includes(host.id);
-    if (!host.online || unsupported || failed || state.late.includes(host.id) || host.readAt === null) {
+    if (!host.online || unsupported || failed || host.cached || state.late.includes(host.id) || host.readAt === null) {
       board.issues.push({ name: host.name, phase: !host.online ? 'offline' : unsupported ? 'unsupported' : failed ? 'failed' : 'reading',
         readAt: host.readAt });
     }
@@ -144,7 +180,7 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   if (state.error !== null || board.issues.some(item => item.phase === 'failed')) board.stats = 'failed';
   if (board.online && hosts.every(host => !host.online || input.unsupported?.includes(host.id))) board.stats = 'unsupported';
   if (board.quota === 'empty' && input.missingLimits?.length) board.quota = 'unsupported';
-  if (!page || page.hostIds?.some(id => !ids.includes(id))) return board;
+  if (!page || (agent && page.provisional) || page.hostIds?.some(id => !ids.includes(id))) return board;
   board.page = page;
   for (const host of input.limitHosts) {
     if (!(page.hostIds ?? ids).includes(host.id)) continue;

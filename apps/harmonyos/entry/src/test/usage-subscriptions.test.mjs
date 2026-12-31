@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as copy from '../main/ets/state/UsageSubscriptionText.ts';
 import { UsageLimitsFeed } from '../main/ets/state/UsageLimitsFeed.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { parseRichAgentStatus } from '../main/ets/state/HostAgentsProtocol.ts';
@@ -22,7 +23,7 @@ function setup(list, enabled = true) {
     if (method === 'agents.list') return list(host);
     if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: now };
     return null;
-  }, frame => frames.push(frame), () => now, enabled === null ? undefined : enabled);
+  }, frame => frames.push(frame), () => now, enabled);
   const last = () => frames.at(-1);
   const cards = () => last().limits.cards;
   const status = (status, id = one.id) => feed.receive(id, { type: 'event', event: { type: 'agent.status', status } });
@@ -167,8 +168,8 @@ test('login and safe quota errors without windows are visible, never-signed-in a
   feed.close();
 });
 
-test('the default gate leaves a date-only agent out of the old list and sends no extra requests', async () => {
-  const { feed, cards, requests } = setup(() => [agent()], null);
+test('with the gate off, a date-only agent stays out of the old list and sends no extra requests', async () => {
+  const { feed, cards, requests } = setup(() => [agent()], false);
   feed.open([one]);
   await feed.refresh();
   assert.deepEqual(cards(), []);
@@ -216,6 +217,43 @@ test('saves recheck membership, skip old, offline and other workspaces, and retr
   moved = true;
   await feed.saveSubscription(key, { renews: false }, write, failed);
   assert.equal(calls.length, 2);
+  feed.close();
+});
+
+test('a failed subscription edit survives offline retries and only reaches the original account on reconnect', async () => {
+  const third = { id: 'three', name: 'Away', online: true };
+  let owner = 'original';
+  const { feed, cards } = setup(host => [agent({
+    id: 'claude-code~' + host, account: { ...account, id: host === third.id ? owner : 'original' },
+  })]);
+  feed.open([one, two, third]);
+  await feed.refresh();
+  const key = cards()[0].key;
+  const change = { day: '2027-01-20' };
+  const writes = [];
+  const write = async (host, id, patch) => { writes.push([host, id, patch]); };
+  const failed = await feed.saveSubscription(key, change, async host => {
+    if (host !== one.id) throw Error('offline');
+  });
+  assert.deepEqual(failed.map(place => place.hostId).sort(), ['three', 'two']);
+  feed.updateHosts([one, two, { ...third, online: false }]);
+  const remaining = await feed.saveSubscription(key, change, write, failed);
+  assert.deepEqual(writes, [['two', 'claude-code~two', change]]);
+  assert.deepEqual(remaining.map(place => place.hostId), ['three']);
+  const offline = await feed.saveSubscription(key, change, write, remaining);
+  assert.deepEqual(offline.map(place => place.hostId), ['three']);
+  assert.equal(writes.length, 1);
+
+  owner = 'different';
+  feed.updateHosts([one, two, third]);
+  await feed.saveSubscription(key, change, write, offline);
+  await tick();
+  assert.equal(writes.length, 1);
+  assert.equal(cards().length, 2);
+  owner = 'original';
+  await feed.refresh();
+  assert.deepEqual(await feed.saveSubscription(key, change, write, offline), []);
+  assert.deepEqual(writes, [['two', 'claude-code~two', change], ['three', 'claude-code~three', change]]);
   feed.close();
 });
 
@@ -277,4 +315,51 @@ test('a link from the agent joins the list read and discards replies after a dis
   first.resolve([agent()]);
   await assert.rejects(waiting);
   feed.close();
+});
+
+for (const [name, data, zh, en] of [
+  ['estimated', agent({ subscription: plan('2027-01-09', 'estimated') }),
+    ['约1月9日续费', '还有 15 天', '约1月9日续费', '还有 15 天。按开通日每月续一次推算，实际以官网为准。'],
+    ['Renews around Jan 9', '15 days left', 'Renews around Jan 9', /15 days left.*estimated/i]],
+  ['exact', agent({ subscription: plan('2027-01-09') }),
+    ['1月9日到期', '还有 15 天', '1月9日到期', '还有 15 天。来自官网的登录信息。'],
+    ['Expires Jan 9', '15 days left', 'Expires Jan 9', /15 days left.*sign-in/]],
+  ['manual', agent({ subscription: plan('2027-01-09', 'user') }),
+    ['1月9日到期', '你填的 · 还有 15 天', '1月9日到期', '还有 15 天。你填的。'],
+    ['Expires Jan 9', 'Entered by you · 15 days left', 'Expires Jan 9', '15 days left. Entered by you.']],
+  ['soon', agent({ subscription: plan('2026-12-28') }),
+    ['3 天后到期', '12月28日', '12月28日到期', '还有 3 天。到期后开不了新会话。'],
+    ['Expires in 3 days', 'Dec 28', 'Expires Dec 28', /3 days left.*New sessions/]],
+  ['stopped', agent({ subscription: { ...plan('2026-12-20'), stoppedAt: now - 86400000 } }),
+    ['已停', '昨天发现的', '12月24日停了', '没续费，或者扣款没成。昨天 12:00 发现的。'],
+    ['Plan stopped', 'Detected yesterday', 'Stopped Dec 24', /payment failed.*yesterday/]],
+  ['login', { loginRequired: true, loginHosts: ['Laptop'] },
+    ['要重新登录', '', '要重新登录', '登录过期了。到 Laptop 上重新登录。'],
+    ['Sign in again', '', 'Sign in again', 'Sign-in expired. Sign in again on Laptop.']],
+  ['undated', agent({ subscription: { renews: false } }),
+    ['填到期日', '登录信息里没有日期', '还没有到期日', '登录信息里没有日期。'],
+    ['Set expiry date', 'No date in sign-in information', 'No expiry date yet', 'No date in sign-in information.']],
+  ['past', agent({ subscription: plan('2026-12-21') }),
+    ['12月21日过了', '还没核对到新日期', '12月21日过了', '还没核对到新日期。'],
+    ['Dec 21 has passed', 'Awaiting confirmation', 'Dec 21 has passed', 'Awaiting confirmation.']],
+  ['missing', {}, ['', '', '', ''], ['', '', '', '']],
+]) {
+  test('subscription row and detail in both languages: ' + name, () => {
+    for (const [language, expected] of [['zh-CN', zh], ['en', en]]) {
+      const { title, detail, heading, note } = copy.subscriptionCopy(data, now, language);
+      [title, detail, heading, note].forEach((value, i) => {
+        if (expected[i] instanceof RegExp) assert.match(value, expected[i]);
+        else assert.equal(value, expected[i]);
+      });
+    }
+  });
+}
+
+test('source, discovery day and remaining time occupy the right subtitle once', () => {
+  const subtitle = subscription => copy.subscriptionCopy({ subscription }, now, 'zh-CN').detail;
+  assert.equal(subtitle({ ...plan('2026-12-28', 'estimated'), renews: false }), '约12月28日');
+  assert.equal(subtitle({ date: { ...plan('2027-01-09').date, asOf: '2026-12-10' } }), '截至12月10日');
+  assert.equal(subtitle(plan('2026-12-22', 'user')), '你填的');
+  assert.equal(subtitle({ stoppedAt: now }), '今天发现的');
+  assert.equal(subtitle({ stoppedAt: now - 5 * 86400000 }), '12月20日发现的');
 });

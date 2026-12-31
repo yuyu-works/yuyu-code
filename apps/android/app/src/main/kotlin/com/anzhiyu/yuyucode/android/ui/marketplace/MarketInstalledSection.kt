@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +57,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.HostFolderBrowserSheet
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
-import com.anzhiyu.yuyucode.kit.client.addSkill
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.bundlePrepareLocal
 import com.anzhiyu.yuyucode.kit.client.importExternalSkill
 import com.anzhiyu.yuyucode.kit.client.importMcp
@@ -603,7 +604,7 @@ private fun AttentionCardRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            MarketWarningInline(text = row.warning)
+            MarketWarningInline(text = row.warning, waits = row.waits)
             Text(
                 text = row.explanation,
                 style = YuyuType.facts.copy(fontSize = 13.sp, lineHeight = 18.sp),
@@ -691,10 +692,10 @@ private fun ExternalDiscoverySummaryRow(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Search, size = 17.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Search, size = 17.dp, tint = colors.iconInk)
         }
         Column(
             modifier = Modifier.weight(1f),
@@ -731,9 +732,8 @@ private fun InstalledPluginCardRow(
 ) {
     val colors = Palette.colors
     val title = plugin.contents.shownTitle(locale)
-    val needsWarning = plugin.state == InstalledYuyuPlugin.State.NEEDS_SETUP ||
-        plugin.state == InstalledYuyuPlugin.State.ERROR ||
-        plugin.held != null
+    val broken = plugin.state == InstalledYuyuPlugin.State.NEEDS_SETUP || plugin.state == InstalledYuyuPlugin.State.ERROR
+    val needsWarning = broken || plugin.held != null
     val warningText = when {
         plugin.state == InstalledYuyuPlugin.State.NEEDS_SETUP -> YuyuStrings.t("Needs setup")
         plugin.state == InstalledYuyuPlugin.State.ERROR -> plugin.status?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Error")
@@ -786,7 +786,7 @@ private fun InstalledPluginCardRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (needsWarning && warningText != null) {
-                MarketWarningInline(text = warningText)
+                MarketWarningInline(text = warningText, waits = !broken)
             } else {
                 Text(
                     text = subText,
@@ -800,6 +800,7 @@ private fun InstalledPluginCardRow(
         YuyuSwitch(
             checked = plugin.enabled,
             onCheckedChange = onToggle,
+            label = title,
         )
     }
 }
@@ -861,6 +862,7 @@ private fun InstalledSkillCardRow(
         YuyuSwitch(
             checked = skill.on,
             onCheckedChange = onToggle,
+            label = skill.name,
         )
     }
 }
@@ -925,7 +927,7 @@ private fun InstalledMcpCardRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (warningText != null) {
-                MarketWarningInline(text = warningText)
+                MarketWarningInline(text = warningText, waits = !needsSignIn && shownCheck !is McpCheck.KeysHeld)
             } else {
                 Text(
                     text = subText,
@@ -939,6 +941,7 @@ private fun InstalledMcpCardRow(
         YuyuSwitch(
             checked = server.on,
             onCheckedChange = onToggle,
+            label = title,
         )
     }
 }
@@ -983,6 +986,7 @@ private fun InstalledWorkflowCardRow(
                     } else {
                         YuyuStrings.t("Needs approval")
                     },
+                    waits = true,
                 )
             } else {
                 Text(
@@ -1001,6 +1005,7 @@ private fun InstalledWorkflowCardRow(
         YuyuSwitch(
             checked = workflow.enabled,
             onCheckedChange = onToggle,
+            label = workflow.name,
         )
     }
 }
@@ -1340,10 +1345,9 @@ internal fun ImportFromAgentsSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddFromFolderSheet(
-    app: AppModel,
     host: HostModel,
     hostName: String,
-    onSkillAdded: () -> Unit,
+    onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     onPluginPlanReady: (PluginPlan) -> Unit,
     onBundlePlanReady: (CommunityItem, BundlePlan) -> Unit,
     onOpenWorkflowManual: () -> Unit,
@@ -1352,6 +1356,9 @@ internal fun AddFromFolderSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val hostUi by host.state.collectAsState()
+    val routes = hostUi.marketRoutes
+    val skillInstall = remember(host, routes) { MarketSkillInstall(host.client) }
     var kind by remember { mutableStateOf("skill") }
     var pathDraft by remember { mutableStateOf("") }
     var skillPreview by remember { mutableStateOf<LocalSkillPreview?>(null) }
@@ -1510,6 +1517,7 @@ internal fun AddFromFolderSheet(
                     enabled = !busy && pathDraft.trim().isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
+                        if (busy) return@MarketPillButton
                         val trimmed = pathDraft.trim()
                         busy = true
                         error = null
@@ -1534,14 +1542,17 @@ internal fun AddFromFolderSheet(
                                         onBundlePlanReady(item, plan)
                                     }
                                     else -> {
-                                        val added = host.client.addSkill(SkillSource.Local(trimmed))
-                                        app.showToast(YuyuStrings.tf("%@ added", added.name))
-                                        onSkillAdded()
+                                        val (updated, saved) = skillInstall.install(SkillSource.Local(trimmed)) {
+                                            host.state.value.marketRoutes === routes
+                                        }
+                                        onSkillAdded(updated, saved)
                                         onDismiss()
                                     }
                                 }
                             }.onFailure { err ->
-                                error = err.message ?: YuyuStrings.t("Could not open path")
+                                if (host.state.value.marketRoutes === routes) {
+                                    error = if (kind == "skill") skillInstallError(err) else err.message ?: YuyuStrings.t("Could not open path")
+                                }
                             }
                             busy = false
                         }

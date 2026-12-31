@@ -603,6 +603,158 @@ async function startBelow(started: Started, runId: string, folder: string) {
   return { besides, elsewhere, deeper, byHand }
 }
 
+it('keeps a run opened during history inspection before the phone reports it shown', async () => {
+  const started = await start({})
+  const { host, window } = started
+  const routineId = await createRoutine(window)
+  const sessionId = await runsOf(started, routineId).run('untouched')
+  const phone = host.connect({ id: 'phone', name: 'Phone' })
+  const internals = host.host.sessions as unknown as {
+    writtenInSince(record: SessionRecord): Promise<boolean>
+  }
+  const check = internals.writtenInSince.bind(internals)
+  let opened: string | undefined
+  vi.spyOn(internals, 'writtenInSince').mockImplementationOnce(async (record) => {
+    await phone.request('sessions.watch', { sessionId })
+    opened = (await phone.request('sessions.open', { sessionId })).session.id
+    return check(record)
+  })
+  await deleteElsewhere(started, routineId)
+  expect(opened).toBe(sessionId)
+  expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+  await phone.request('sessions.show', { sessionIds: [sessionId] })
+})
+
+async function runWithAnotherProject() {
+  const started = await start(CODEX)
+  const { host, window } = started
+  const routineId = await createRoutine(window, FULL_ACCESS)
+  const sessionId = await runsOf(started, routineId).run('untouched')
+  const folder = await realpath(await tempFolder('yuyu-kept-runs-other-'))
+  const below = await startFrom(started, sessionId, folder)
+  await window.request('sessions.show', { sessionIds: [] })
+  const internals = host.host.sessions as unknown as {
+    narrowMode(record: SessionRecord): Promise<void>
+    live: Map<string, { connection: AgentConnection; record: SessionRecord }>
+  }
+  const narrow = internals.narrowMode.bind(internals)
+  const duringRevocation = async (during: () => void | Promise<void>) => {
+    const lowering = vi.spyOn(internals, 'narrowMode').mockImplementationOnce(async (record) => {
+      await during()
+      await narrow(record)
+    })
+    await deleteElsewhere(started, routineId)
+    expect(lowering.mock.calls[0]?.[0].id).toBe(below)
+  }
+  return { host, window, sessionId, duringRevocation, internals }
+}
+
+it.each(['sessions.prompt', 'sessions.queue', 'sessions.setConfigOption'] as const)(
+  'keeps a run on %s alone during revocation',
+  async (method) => {
+    const { host, window, sessionId, duringRevocation } = await runWithAnotherProject()
+    let result: Promise<unknown> | undefined
+    await duringRevocation(() => {
+      const request =
+        method === 'sessions.setConfigOption'
+          ? window.request(method, { sessionId, optionId: 'mode', value: 'plan' })
+          : window.request(method, {
+              sessionId,
+              content: [{ type: 'text', text: 'Continue here' }],
+            })
+      result = request.then(
+        () => 'accepted',
+        (error: unknown) => error,
+      )
+    })
+    expect(await result).toBe('accepted')
+    expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+    await window.open(sessionId)
+    expect(modeOf(window, sessionId)).toBe(method === 'sessions.setConfigOption' ? 'plan' : 'agent')
+  },
+)
+
+it('keeps a run taken over by a mode change that finishes during revocation', async () => {
+  const { host, window, sessionId, duringRevocation, internals } = await runWithAnotherProject()
+  await window.open(sessionId)
+  expect(modeOf(window, sessionId)).toBe('agent-full-access')
+  const { connection, record } = internals.live.get(sessionId)!
+  const change = connection.setConfigOption.bind(connection)
+  const resume = Promise.withResolvers<void>()
+  const changing = vi
+    .spyOn(connection, 'setConfigOption')
+    .mockImplementationOnce(async (...args) => {
+      await resume.promise
+      return change(...args)
+    })
+  const setting = window.request('sessions.setConfigOption', {
+    sessionId,
+    optionId: 'mode',
+    value: 'plan',
+  })
+  try {
+    await vi.waitFor(() => expect(changing).toHaveBeenCalled(), PATIENT)
+    await window.request('sessions.show', { sessionIds: [] })
+    await duringRevocation(async () => {
+      resume.resolve()
+      await setting
+    })
+  } finally {
+    resume.resolve()
+    await setting
+  }
+  expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+  expect(record.permissionPolicy).toBeUndefined()
+  expect(record.routineAllowSubsessions).toBeUndefined()
+  expect(modeOf(window, sessionId)).toBe('plan')
+})
+
+it.each(['open', 'pin'])('keeps a run on %s during revocation', async (action) => {
+  const { host, sessionId, duringRevocation } = await runWithAnotherProject()
+  const phone = host.connect({ id: 'phone', name: 'Phone' })
+  await duringRevocation(async () => {
+    if (action === 'open') {
+      await phone.request('sessions.open', { sessionId })
+      await phone.request('sessions.show', { sessionIds: [sessionId] })
+    } else {
+      await phone.request('sessions.pin', { sessionId, pinned: true })
+    }
+  })
+  expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+})
+
+it('refuses opens, sends and mode changes when deletion starts withdrawing decisions', async () => {
+  const started = await start({})
+  const { host, window } = started
+  const routineId = await createRoutine(window)
+  const sessionId = await runsOf(started, routineId).run('untouched')
+  const { decisions } = host.host.sessions as unknown as {
+    decisions: { withdrawSessionDecisions(id: string): Promise<void> }
+  }
+  const withdraw = decisions.withdrawSessionDecisions.bind(decisions)
+  let result: unknown
+  let sends: PromiseSettledResult<unknown>[] = []
+  vi.spyOn(decisions, 'withdrawSessionDecisions').mockImplementationOnce(async (id) => {
+    result = await host.host.sessions.open(id).catch((error: unknown) => error)
+    const message = { sessionId: id, content: [{ type: 'text' as const, text: 'Too late' }] }
+    sends = await Promise.allSettled([
+      window.request('sessions.prompt', message),
+      window.request('sessions.queue', message),
+      window.request('sessions.setConfigOption', {
+        sessionId: id,
+        optionId: 'mode',
+        value: 'plan',
+      }),
+    ])
+    await withdraw(id)
+  })
+  await deleteElsewhere(started, routineId)
+  expect(result).toMatchObject({ code: 'not_found' })
+  const refused = { status: 'rejected', reason: { code: 'not_found' } }
+  expect(sends).toMatchObject([refused, refused, refused])
+  expect(host.host.sessions.has(sessionId)).toBe(false)
+})
+
 it('takes the access back from all sessions below the runs as well, also of a Bot', async () => {
   const userDataPath = await tempFolder('yuyu-kept-runs-')
   // Sessions of the user start with less than an agent does that nothing is set for.
@@ -975,6 +1127,32 @@ it.each([
   await untilMode('agent')
   expect(outcome).toMatch(/^deleted$|is not stored yet$/)
   expect((await window.request('routines.list', undefined)).routines).toEqual([])
+})
+
+it('keeps a running Grok plan started with ordinary access', async () => {
+  const started = await start({
+    settings: { ...SETTINGS, agents: { grok: { enabled: true } } },
+    fakeAs: ['grok'],
+    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'default' },
+  })
+  const { window, host } = started
+  const routineId = await createRoutine(window, { agentId: 'grok', permissionMode: 'ask' })
+  const sessionId = await runsOf(started, routineId).run('finished')
+  await window.open(sessionId)
+  expect(modeOf(window, sessionId)).toBe('default')
+  await window.request('sessions.setConfigOption', { sessionId, optionId: 'mode', value: 'plan' })
+  await until(window, () => modeOf(window, sessionId) === 'plan')
+  await send(window, sessionId, '/cancel')
+  await untilStatus(window, sessionId, 'running')
+  await deleteElsewhere(started, routineId)
+  expect(host.host.sessions.summary(sessionId)).toMatchObject({
+    origin: 'user',
+    routine: null,
+    status: 'running',
+  })
+  expect(modeOf(window, sessionId)).toBe('plan')
+  await window.request('sessions.cancel', { sessionId })
+  await untilStatus(window, sessionId, 'ready')
 })
 
 it('does not give it back once a plan of Grok ends', async () => {

@@ -47,6 +47,11 @@ export function formatReportSubmitError(err: unknown, language: string, fallback
   return fallback;
 }
 export interface PhoneReportWords {
+  phoneRange: string;
+  computerRange: string;
+  computerClock: string;
+  draftComputer: string;
+  previewAgain: string;
   phoneOnly: string;
   phone: string;
   computer: string;
@@ -78,14 +83,24 @@ export interface PhoneReportWords {
   saveFailed: string;
   retry: string;
   uncertain: string;
+  assistant: string;
+  assistantHint: string;
   feedbackChecked: string;
   receipt: string;
   partial: string;
+  previousPairing: string;
+  keepReference: string;
+  removeReference: string;
   changed: string;
   destination: string;
 }
 
 const EN_REPORT: PhoneReportWords = {
+  phoneRange: 'Phone log time range',
+  computerRange: 'Computer log time range',
+  computerClock: 'The computer uses its own clock when preparing the preview.',
+  draftComputer: 'Choose a computer to draft with',
+  previewAgain: 'The connection or lock state changed. Preview the report again before sending.',
   phoneOnly: 'Phone only',
   phone: 'Phone ZIP',
   computer: 'Computer bundle (not in the phone ZIP)',
@@ -116,15 +131,25 @@ const EN_REPORT: PhoneReportWords = {
   saved: 'Phone ZIP saved',
   saveFailed: 'Could not save the phone ZIP. Check available space and try again.',
   retry: 'Retry phone upload',
-  uncertain: 'The phone report may have arrived. Check My account › Feedback on the website before deciding whether to resend it.',
+  uncertain: 'The phone report may have arrived. Check My account › Feedback on the website before deciding whether to resend it. Unchecking this box does not withdraw earlier consent. For reports already received, you can stop AI processing there.',
+  assistant: 'Allow AI help for this report',
+  assistantHint: 'Third-party AI can use this report’s text, app version and platform to find duplicates, reply and investigate. It can’t read attachments, diagnostic bundles, screenshots or past messages. Technical details may become a public issue without personal information. View replies or stop AI at any time on the website under My account › Feedback. Stopping won’t remove published details.',
   feedbackChecked: 'I checked my feedback list',
   receipt: 'Computer reference',
   partial: 'Computer report received. Resending will upload only the phone ZIP.',
+  previousPairing: 'These logs came from the previous pairing with {host}.',
+  keepReference: 'Keep reference',
+  removeReference: 'Remove reference',
   changed: 'The account or server changed. Reopen the report to start again.',
   destination: 'Send to the Yuyu Code account service',
 };
 
 const ZH_REPORT: PhoneReportWords = {
+  phoneRange: '手机日志时段',
+  computerRange: '电脑日志时段',
+  computerClock: '预览时按电脑当地时间取日志。',
+  draftComputer: '选择帮你起草的电脑',
+  previewAgain: '连接或锁定状态有变，请重新预览后再发送。',
   phoneOnly: '仅手机',
   phone: '手机压缩包',
   computer: '电脑包（不在手机压缩包内）',
@@ -155,10 +180,15 @@ const ZH_REPORT: PhoneReportWords = {
   saved: '已保存手机压缩包',
   saveFailed: '未能保存手机压缩包，请检查剩余空间后重试。',
   retry: '重试发送手机包',
-  uncertain: '没收到手机报告编号，不确定有没有送到。请先到官网的「我的账号 › 反馈」核对，再决定是否重发。',
+  uncertain: '没收到手机报告编号，不确定有没有送到。请先到官网的「我的账号 › 反馈」核对，再决定是否重发。取消勾选不会撤回之前的授权。已收到的报告可以在官网停止 AI 处理。',
+  assistant: '允许 AI 协助处理本次报告',
+  assistantHint: '第三方 AI 可用本次报告的文字、应用版本和平台查重、回复和排查问题。它无法读取附件、诊断包和截图，也不会查看以前的消息。去除个人信息后的技术描述可能会整理成公开议题。可随时在官网「我的账号 › 反馈」查看回复或停止 AI 处理，已公开的内容不会自动删除。',
   feedbackChecked: '已核对反馈列表',
   receipt: '电脑报告编号',
   partial: '电脑包已收到。再次发送时只会上传手机包。',
+  previousPairing: '这份日志来自上一次配对的 {host}。',
+  keepReference: '保留关联',
+  removeReference: '取消关联',
   changed: '账号或服务器已更换，请重新打开报告。',
   destination: '发送到鱼鱼 Code 账号服务',
 };

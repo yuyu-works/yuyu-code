@@ -8,15 +8,18 @@ import {
   readFile,
   readlink,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
   unlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
+import { DISK_FILE_BYTES } from '@shared/artifact-files'
 import {
   FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
@@ -33,6 +36,7 @@ import {
   isDirectoryRenameIntoItself,
   parsePreservableMacosXattrs,
   preserveFileMode,
+  versionOf,
   writeAll,
   type FilesLimits,
   type InPlaceHandle,
@@ -240,6 +244,161 @@ describe('FilesService file operations', () => {
     await rejectsWith(files.delete(root, ['..'], true), 'invalid_params')
     await rejectsWith(files.delete(root, ['link/../..'], true), 'invalid_params')
     expect(await exists(path.join(root, '.git'))).toBe(true)
+  })
+})
+
+describe('FilesService export checks', () => {
+  const bytes = Buffer.from('ours')
+  const time = new Date(1_700_000_000_000)
+  const expected = { mtime: time.getTime(), size: bytes.length, hash: versionOf(bytes) }
+
+  it('checks content before replacing a file even when its stamp stayed the same', async () => {
+    const { root, files } = await setup()
+    const file = path.join(root, 'plan.md')
+    const save = () => files.save(root, 'plan.md', Buffer.from('next'), true, expected)
+    await writeFile(file, 'mine')
+    await utimes(file, time, time)
+    await rejectsWith(save(), 'conflict')
+    expect(await readFile(file, 'utf8')).toBe('mine')
+
+    await writeFile(file, bytes)
+    const touched = new Date(time.getTime() + 10_000)
+    await utimes(file, touched, touched)
+    expect(await save()).toMatchObject((await files.fileStamp(root, 'plan.md'))!)
+    expect(await readFile(file, 'utf8')).toBe('next')
+  })
+
+  it.each(['replace', 'remove'])('waits for the file lock before export %s', async (action) => {
+    const { root, files } = await setup()
+    const relative = 'images/chart.png'
+    const file = path.join(root, relative)
+    await mkdir(path.dirname(file))
+    await writeFile(file, bytes)
+    await utimes(file, time, time)
+    const queued = Promise.withResolvers<void>()
+    const exclusive = files.exclusive.bind(files)
+    files.exclusive = (top, paths, run) => {
+      const result = exclusive(top, paths, run)
+      queued.resolve()
+      return result
+    }
+    let pending!: Promise<unknown>
+    const locked = action === 'replace' ? file : path.dirname(file)
+    await exclusive(root, [locked], async () => {
+      pending =
+        action === 'replace'
+          ? files.save(root, relative, Buffer.from('next'), true, expected)
+          : files.removeIfUnchanged(root, relative, expected)
+      await Promise.race([queued.promise, pending])
+      expect(await readFile(file, 'utf8')).toBe('ours')
+      await writeFile(file, 'mine')
+    })
+    if (action === 'replace') await rejectsWith(pending, 'conflict')
+    else await pending
+    expect(await readFile(file, 'utf8')).toBe('mine')
+  })
+
+  it.each(['replace', 'remove'])(
+    'protects an external edit after the last %s check',
+    async (action) => {
+      const { root, files } = await setup()
+      const file = path.join(root, 'chart.png')
+      await writeFile(file, bytes)
+      await utimes(file, time, time)
+      const check = files['matchesExport'].bind(files)
+      let raced = false
+      files['matchesExport'] = async (...args) => {
+        const matches = await check(...args)
+        if (!raced && matches && (action === 'remove' || (await readdir(root)).length > 1)) {
+          raced = true
+          const editor = path.join(root, 'editor.png')
+          await writeFile(editor, 'mine')
+          await utimes(editor, time, time)
+          await rename(editor, file)
+        }
+        return matches
+      }
+      if (action === 'replace') {
+        await rejectsWith(
+          files.save(root, 'chart.png', Buffer.from('next'), true, expected),
+          'conflict',
+        )
+      } else {
+        await files.removeIfUnchanged(root, 'chart.png', expected)
+      }
+      expect(raced).toBe(true)
+      expect(await readFile(file, 'utf8')).toBe('mine')
+    },
+  )
+
+  it('allows a stable linked parent but protects another folder behind a changed link', async () => {
+    const { root, files } = await setup()
+    const relative = 'images/chart.png'
+    const folder = path.join(root, 'images')
+    const mine = path.join(root, 'mine')
+    const shared = path.join(root, 'shared')
+    await mkdir(mine)
+    await mkdir(shared)
+    await symlink(mine, folder, 'dir')
+    const stamp = await files.save(root, relative, bytes, false)
+    const written = await files.save(root, relative, bytes, true, { ...stamp, hash: expected.hash })
+    await unlink(folder)
+    await symlink(shared, folder, 'dir')
+    const other = path.join(shared, 'chart.png')
+    await writeFile(other, bytes)
+    await utimes(other, time, time)
+    const old = { ...written, ...expected }
+    await rejectsWith(files.save(root, relative, Buffer.from('next'), true, old), 'conflict')
+    await files.removeIfUnchanged(root, relative, old)
+    expect(await readFile(other, 'utf8')).toBe('ours')
+  })
+
+  it('checks a rewritten export up to its recorded size beyond the import limit', async () => {
+    const { root, files } = await setup()
+    const content = Buffer.alloc(DISK_FILE_BYTES + 5, 'x')
+    const written = await files.save(root, 'large.md', content, false)
+    const stamp = { ...written, hash: versionOf(content) }
+    expect(await files.exportStamp(root, 'large.md', DISK_FILE_BYTES)).toEqual({
+      ...written,
+      hash: '',
+    })
+    expect(await files.exportStamp(root, 'large.md', written.size)).toEqual(stamp)
+    expect(await files.exportStamp(root, 'large.md')).toEqual(stamp)
+    await files.save(root, 'large.md', bytes, true, stamp)
+    expect(await readFile(path.join(root, 'large.md'), 'utf8')).toBe('ours')
+    expect(await files.exportStamp(root, 'missing.md')).toBeNull()
+  })
+
+  it('removes only the unchanged file when rolling back a picture', async () => {
+    const { root, files } = await setup()
+    const file = path.join(root, 'chart.png')
+    await writeFile(file, 'mine')
+    await utimes(file, time, time)
+    await files.removeIfUnchanged(root, 'chart.png', expected)
+    expect(await readFile(file, 'utf8')).toBe('mine')
+
+    await writeFile(file, bytes)
+    await utimes(file, time, time)
+    await files.removeIfUnchanged(root, 'chart.png', expected)
+    expect(await exists(file)).toBe(false)
+  })
+
+  it('leaves a link or folder in place of an exported picture alone', async () => {
+    const { root, files } = await setup()
+    const file = path.join(root, 'chart.png')
+    const target = path.join(root, 'other.png')
+    await writeFile(target, bytes)
+    await utimes(target, time, time)
+    await symlink(target, file)
+    await files.removeIfUnchanged(root, 'chart.png', expected)
+    expect(await readlink(file)).toBe(target)
+    expect(await readFile(target)).toEqual(bytes)
+
+    await unlink(file)
+    await mkdir(file)
+    await writeFile(path.join(file, 'keep'), 'mine')
+    await files.removeIfUnchanged(root, 'chart.png', expected)
+    expect(await readFile(path.join(file, 'keep'), 'utf8')).toBe('mine')
   })
 })
 
@@ -1313,15 +1472,15 @@ describe('FilesService read and write size limits', () => {
     expect(isDirectoryReadError(allowedErr)).toBe(true)
   })
 
-  it('serializes concurrent saves against the same base version so the second conflicts', async () => {
-    const { root, files } = await setup()
-    for (let i = 0; i < 3; i++) {
+  it.each([0, 1, 2])(
+    'serializes concurrent saves against the same base version so the second conflicts (file %i)',
+    async (i) => {
+      const { root, files } = await setup()
       const name = `concurrent-${i}.txt`
-      await files.create(root, name, 'file')
-      await files.write(root, name, 'base', null)
+      await writeFile(path.join(root, name), 'base')
       const base = await files.read(root, name, true)
       expect(base.kind).toBe('text')
-      if (base.kind !== 'text') continue
+      if (base.kind !== 'text') return
 
       const outcomes = await Promise.allSettled([
         files.write(root, name, 'window A', base.version),
@@ -1344,11 +1503,12 @@ describe('FilesService read and write size limits', () => {
         expect(after.version).toBe(fulfilled[0]!.value.version)
         expect(after.text).toBe(outcomes[0]!.status === 'fulfilled' ? 'window A' : 'window B')
       }
-    }
+    },
+  )
 
-    // Two concurrent writes targeting the same file via a symlink alias also serialize.
-    await files.create(root, 'real.txt', 'file')
-    await files.write(root, 'real.txt', 'initial', null)
+  it('serializes concurrent saves to the same file through a symlink alias', async () => {
+    const { root, files } = await setup()
+    await writeFile(path.join(root, 'real.txt'), 'initial')
     await symlink(path.join(root, 'real.txt'), path.join(root, 'alias.txt'))
     const base = await files.read(root, 'real.txt', true)
     expect(base.kind).toBe('text')
@@ -3505,6 +3665,40 @@ describe('FilesService move rollback, long-name copy, and long-name atomic write
 
     const entries = await readdir(root)
     expect(entries.some((name) => name.includes('.kettu-tmp'))).toBe(false)
+  })
+
+  it('maps ENAMETOOLONG on create and rename to invalid_params with reason name_too_long and no raw path (#11269)', async () => {
+    const { root, files } = await setup()
+    await writeFile(path.join(root, 'short.txt'), 'hello', 'utf8')
+    const tooLongFile = `${'x'.repeat(300)}.txt`
+    const tooLongDir = 'd'.repeat(300)
+
+    const assertNameTooLong = async (promise: Promise<unknown>) => {
+      let caught: unknown = null
+      try {
+        await promise
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toMatchObject({
+        code: 'invalid_params',
+        data: { reason: 'name_too_long' },
+      })
+      const message = caught instanceof Error ? caught.message : String(caught)
+      expect(message).not.toContain('ENAMETOOLONG')
+      expect(message).not.toContain(root)
+    }
+
+    await assertNameTooLong(files.create(root, tooLongFile, 'file'))
+    await assertNameTooLong(files.create(root, tooLongDir, 'folder'))
+    await assertNameTooLong(files.create(root, `fresh-parent/${tooLongFile}`, 'file'))
+    expect(await exists(path.join(root, 'fresh-parent'))).toBe(false)
+    await assertNameTooLong(files.create(root, `${tooLongDir}/child.txt`, 'file'))
+    await assertNameTooLong(files.rename(root, 'short.txt', tooLongFile))
+    await assertNameTooLong(files.rename(root, 'short.txt', `fresh-rename/${tooLongFile}`))
+    expect(await exists(path.join(root, 'fresh-rename'))).toBe(false)
+    await assertNameTooLong(files.rename(root, 'short.txt', `${tooLongDir}/short.txt`))
+    expect(await readFile(path.join(root, 'short.txt'), 'utf8')).toBe('hello')
   })
 })
 

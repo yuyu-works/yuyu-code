@@ -168,6 +168,11 @@ export interface YuyuPersonalAgentCopy {
   shareReuploadFailed: string;
   shareUploadUnconfirmed: string;
   shareSendUnconfirmed: string;
+  newSessionUnconfirmed: string;
+  newSessionTargetMissing: string;
+  newSessionChoiceMissing: string;
+  newSessionCannotCheck: string;
+  newSessionConfirmed: string;
   shareDraftNotSent: string;
   shareNotSent: string;
   shareSendRejected: string;
@@ -195,6 +200,9 @@ export interface YuyuPersonalAgentCopy {
   shareDraftNeedsComputer: string;
   shareDraftFull: string;
   shareDraftUnread: string;
+  closeDraftBody: string;
+  keepDraft: string;
+  closedChatToast: string;
   draftInvalid: string;
   draftOnOtherComputer: string;
   draftUploading: string;
@@ -414,6 +422,11 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareImportFailed: '草稿未打开，原件已保留。请检查电脑上的附件后重试。',
   shareUploadUnconfirmed: '不知道电脑有没有收到附件。原件已保留，请先在电脑上核对，再决定要不要重新上传。',
   shareSendUnconfirmed: '还不确定电脑有没有收到上次发的内容。请先查看会话列表，再决定是否重发。',
+  newSessionUnconfirmed: '还不确定电脑有没有收到。再点发送时会先向电脑核实，确认没收到才会重发。',
+  newSessionTargetMissing: '暂时无法访问原项目或电脑，草稿已保留。请重新连接，或手动选择其他项目再发。',
+  newSessionChoiceMissing: '原智能体或模型提供商暂不可用。草稿已保留，请等恢复后再核实，或手动改选后发送。',
+  newSessionCannotCheck: '无法核实',
+  newSessionConfirmed: '电脑已收到，请在会话列表中查看。',
   shareDraftNotSent: '这次没发出去，因为草稿没能保存。请检查设备存储空间后重试。',
   shareNotSent: '这次没发出去。{reason}',
   shareSendRejected: '电脑拒绝了这次请求。',
@@ -441,6 +454,9 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareDraftNeedsComputer: '图片和文件要等电脑连上，才能放进草稿',
   shareDraftFull: '一份草稿最多放 20 个文件，这份草稿放不下了',
   shareDraftUnread: '没能读到原来的草稿，请再试一次。',
+  closeDraftBody: '这个对话里还有没发出的草稿。要留下对话，还是丢掉草稿并关闭？',
+  keepDraft: '留下对话',
+  closedChatToast: '已关闭“{title}”',
   draftInvalid: '原来的草稿打不开了，可以重新编辑。',
   draftOnOtherComputer: '另一份草稿的附件在「{host}」上。切换到这台电脑就能查看。',
   draftUploading: '附件正在上传，请等上传完成后再切换电脑。',
@@ -475,7 +491,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareQueueRemove: '移除',
   shareQueueRetry: '再发一次',
   shareQueueSendNow: '立即发出',
-  shareQueueCopyText: '复制文字',
+  shareQueueCopyText: '复制文本',
   shareQueueCopiedToast: '已复制文字',
   shareQueueFull: '等着交出去的分享已经有 {n} 条了，先发出或移除几条再试。',
   shareClaimChanged: '这份分享已按原来的选择提交。改动没有发送，请重新分享。',
@@ -660,6 +676,11 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareImportFailed: 'The draft didn’t open. Your files are still here. Check the attachments on the computer before retrying.',
   shareUploadUnconfirmed: 'The computer may have received the attachment. The original is still here. Check the computer before uploading again.',
   shareSendUnconfirmed: 'The computer may have received your earlier message. Check the session list before sending it again.',
+  newSessionUnconfirmed: 'No receipt yet. Tap Send to check with the computer before retrying. Only missing messages will be sent again.',
+  newSessionTargetMissing: 'The original project or computer is unavailable. Your draft is saved. Reconnect or choose another project to send it there.',
+  newSessionChoiceMissing: 'The original agent or model provider is unavailable. Your draft is saved. Wait to check delivery or choose another agent or provider to send a new request.',
+  newSessionCannotCheck: "Can't check",
+  newSessionConfirmed: 'The computer received your message. Check the session list.',
   shareDraftNotSent: 'This message wasn’t sent because the draft couldn’t be saved. Check your device storage and try again.',
   shareNotSent: 'This message wasn’t sent. {reason}',
   shareSendRejected: 'The computer declined this request.',
@@ -687,6 +708,9 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareDraftNeedsComputer: 'Images and files can go into a draft once this computer is connected.',
   shareDraftFull: 'A draft holds up to 20 files, and this one has no room for these.',
   shareDraftUnread: 'Couldn’t read the existing draft. Please try again.',
+  closeDraftBody: 'Closing this chat discards your unsent draft. Keep the chat or discard the draft?',
+  keepDraft: 'Keep chat',
+  closedChatToast: 'Closed “{title}”',
   draftInvalid: 'The previous draft couldn’t be opened. You can start a new draft.',
   draftOnOtherComputer: 'Switch to {host} to see your other draft and its attachments.',
   draftUploading: 'Wait for the attachments to finish uploading before switching computers.',

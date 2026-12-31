@@ -1,3 +1,4 @@
+import { botActionFailedLead } from '../main/ets/state/BotActionFeedback.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -52,6 +53,84 @@ function wireModeOption(value = 'default', pending = undefined) {
   if (pending !== undefined) option.pending = pending;
   return option;
 }
+
+function kimiModes() {
+  const option = wireModeOption();
+  option.choices[2] = { value: 'yolo', name: 'YOLO' };
+  return option;
+}
+
+test('Kimi keeps host names and marks both auto and yolo as Full access', () => {
+  const { ModeMenuCard, modeIconOf } = load('components/ModeMenuCard.ets', { ...kit, scaledFont: n => n });
+  const menu = Object.assign(new ModeMenuCard.struct(), { option: kimiModes(), botAgentId: 'kimi~work', palette: {} });
+  assert.deepEqual(menu.full().map(choice => choice.value), ['auto', 'yolo']);
+  menu.option.choices[1].name = 'Native Auto';
+  assert.match(textOn(menu), /Native Auto.*YOLO/);
+  assert.equal(modeIconOf('auto', 'Auto', 'kimi'), 'alert');
+  assert.equal(modeIconOf('yolo', 'YOLO', 'kimi~work'), 'alert');
+  assert.equal(kit.shortPermissionModeLabel('auto', 'Auto', 'en', 'Native Auto', 'kimi'), 'Native Auto');
+  assert.equal(kit.shortPermissionModeLabel('yolo', 'YOLO', 'zh-CN', 'YOLO', 'kimi~work'), '完全权限');
+  menu.botAgentId = 'zcode';
+  assert.deepEqual(menu.full().map(choice => choice.value), ['yolo']);
+});
+
+test('Kimi Bot ceilings and work badges use the agent that owns the mode', () => {
+  const mode = kimiModes();
+  for (const value of ['auto', 'yolo']) {
+    mode.value = value;
+    assert.equal(kit.isBotPermissionModeAllowed('kimi~work', value, 'commands'), false);
+    assert.equal(kit.isBotPermissionModeAllowed('kimi~work', value, 'full'), true);
+    assert.equal(kit.isBotPermissionModeAllowed('zcode', value, 'commands'), value === 'auto');
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi', undefined, [mode]), 'full');
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi~work', { level: 'full' }, [mode]), 'full');
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi', { level: 'write' }, [mode]), 'write');
+  }
+});
+
+test('Kimi keeps the host default for every Bot ceiling', () => {
+  const { choices } = kimiModes();
+  for (const level of ['read', 'write', 'commands', 'full']) {
+    assert.equal(kit.BotPermissionMode.defaultMode(choices, level, 'kimi~work'), undefined);
+  }
+  assert.equal(kit.BotPermissionMode.defaultMode(choices, 'commands', 'claude-code'), 'default');
+  assert.equal(kit.BotPermissionMode.defaultMode(choices, 'commands', 'antigravity'), 'auto');
+});
+
+test('a capped Kimi Bot draft keeps auto until the user picks another mode', async () => {
+  const page = modePage('BotChatPage', gate(), {
+    store: { prepareDraftSend: () => true, draftIsUnsure: () => false },
+    liveBot: () => ({ agentId: 'kimi~work' }), canSendFirst: () => true, chatCeiling: () => 'commands',
+    firstDraftId: 'draft', firstDraftCurrent: () => true, pickedMode: 'auto', shownChat: 'h1/bot/main',
+    rawSessionId: () => '', effectiveChatId: () => 'main', modeFooterNote: () => 'Capped',
+  });
+  await page.sendFirstMessage('test');
+  assert.equal(page.sendError, 'Capped');
+  assert.equal(page.pickedMode, 'auto');
+});
+
+test('changes to Kimi auto and yolo prompt for Full access and keep their wire values', async () => {
+  const lock = gate();
+  const { store, calls } = openApp(new Map(), { securityLock: lock });
+  const id = 'h1/s';
+  store.sessions = [{ id, hostId: 'h1', agentId: 'kimi~work', status: 'ready' }];
+  store.activeSessionId = id;
+  store.readySession = id;
+  store.installThread(id, {
+    sessionId: id, entries: [], queuedMessages: [], status: 'ready', config: [kimiModes()],
+  });
+  await store.setConfig(id, 'mode', 'auto');
+  assert.equal(lock.prompts, 1);
+  assert.equal(calls.length, 0);
+  await store.setConfig(id, 'mode', 'yolo');
+  assert.equal(lock.prompts, 2);
+  assert.equal(calls.length, 0);
+  lock.verified = true;
+  await store.setConfig(id, 'mode', 'yolo');
+  await store.setConfig(id, 'mode', 'auto');
+  assert.equal(lock.prompts, 4);
+  assert.deepEqual(calls.map(call => call.params.value), ['yolo', 'auto']);
+  assert.equal(kit.picksFullAccess(kimiModes(), 'auto', 'auto', 'kimi'), false);
+});
 
 function openSessionWithConfig(live, config) {
   const reqs = live.openSession('s-agy');
@@ -581,7 +660,9 @@ test('sensitive approvals verify every Allow, leave Deny alone and stop on cance
   assert.equal(result.status, 'failed');
   assert.equal(app.calls.length, 0);
   store.botWorkRestrictedSessions[id] = true;
-  await assert.rejects(store.resolvePermission(id, 'p', 'one'));
+  const cancelled = await store.resolvePermission(id, 'p', 'one');
+  assert.ok(cancelled.failure?.length > 0);
+  assert.notEqual(cancelled.gone, true);
   delete store.botWorkRestrictedSessions[id];
   assert.equal(verifies, 2);
   assert.equal(app.calls.length, 0);
@@ -616,9 +697,27 @@ function gate() {
   return lock;
 }
 
+function queuedSettings() {
+  const queues = new Map();
+  return {
+    botWriteGuard: () => () => true,
+    async runQueuedBotAction(queue, _key, _lead, _language, send) {
+      const previous = queues.get(queue);
+      const next = previous ? previous.then(send) : send();
+      queues.set(queue, next);
+      try {
+        await next;
+        return true;
+      } finally {
+        if (queues.get(queue) === next) queues.delete(queue);
+      }
+    },
+  };
+}
+
 function modePage(name, lock, props = {}, parts = {}) {
   const deps = {
-    ...kit, ...accessText, securityLock: lock, scaledFont: (size) => size,
+    ...kit, botActionFailedLead, ...accessText, securityLock: lock, scaledFont: (size) => size,
     sessionStrings: () => ({}), botV2Strings: () => ({}), grantLevelShort: (level) => level,
     ...parts,
   };
@@ -636,8 +735,16 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
     const mode = wireModeOption();
     const config = () => [mode];
     const store = {
-      setPreparedConfig: (...args) => sent.push(args), providersForHost: () => [],
-      hostAgentsByHost: {}, draftImageUnsupported: {}, projectFor: () => undefined,
+      setPreparedConfig: async (...args) => {
+        sent.push(args);
+        return true;
+      },
+      providersForHost: () => [],
+      chosenModelWords: () => [],
+      hostAgentsByHost: {}, agentOptionsByHost: {}, botById: () => undefined, draftImageUnsupported: {}, projectFor: () => undefined,
+      hostAccountGuard: (_host, _agent, current) => current,
+      needsSessionAccountPick: () => false, hostConnectionGeneration: () => 1, sessionLoginId: (_, id) => 'login-' + id,
+      hostRichAgent: (_host, id) => ({ id, account: { id: 'login-' + id } }),
     };
     let pick;
     const page = modePage(name, lock, {
@@ -653,9 +760,7 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
     if (name === 'NewSubSessionPage') {
       controls(page);
     } else if (name === 'BotChatPage') {
-      page.build = page.FirstModeMenu;
-      pick = (_, value) => controls(page).find((item) =>
-        item.label.includes(mode.choices.find((c) => c.value === value).name)).press();
+      pick = (_, value) => page.firstModeMenuItems().find((item) => item.key === 'mode-' + value).action();
     } else {
       pick = (id, value) => page.pick(id, value);
     }
@@ -687,6 +792,7 @@ for (const kind of ['resource level', 'default chat level', 'added resource']) {
       store: {
         isHostConnected: () => true, botById: () => bot, agentNameForHost: () => '',
         hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1,
+        ...queuedSettings(),
         updateBot: async (...args) => sent.push(args),
       },
       SectionHeading() {}, AgentMenu() {}, modelChoices: () => [], effortChoices: () => [],
@@ -694,9 +800,9 @@ for (const kind of ['resource level', 'default chat level', 'added resource']) {
     });
     page.build = page.ModelSection;
     async function pick() {
-      if (kind === 'resource level') page.updateGrantLevel(bot, bot.grants[0], 'full');
-      if (kind === 'added resource') page.addGrants(bot, [{ ...folder, path: '/other' }]);
-      if (kind === 'default chat level') controls(page).find((item) => item.label === 'full').press();
+      if (kind === 'resource level') page.updateGrantLevelById(kit.botGrantId(bot.grants[0]), 'full');
+      if (kind === 'added resource') page.addGrants([{ ...folder, path: '/other' }]);
+      if (kind === 'default chat level') page.confirmFullChatLevel();
       await setImmediate();
     }
     await pick();
@@ -867,7 +973,7 @@ test('Allow verification stops if the request, option, answer or connection chan
     modify(app.request, app);
     app.snapshot(2);
     app.finish('success');
-    await assert.rejects(allowing);
+    assert.ok((await allowing).failure.length > 0);
     assert.deepEqual(app.calls, []);
   }
 });
@@ -876,6 +982,7 @@ function sessionApproval(confirmAllow, confirmFullAccess, description) {
   const prompts = [];
   const auth = { outcome: 'success' };
   const app = openApp(new Map(), {
+    botV2Strings: () => ({ botWorkRestrictedBanner: 'Answer in the Bot chat' }),
     isSessionPending, pendingAskReadKey,
     swarmFullSnapshotOf: () => undefined,
     swarmBadgeSummaryOf: () => undefined,
@@ -934,8 +1041,126 @@ test('session approval waits for successful verification in overview and Bot con
   }
 });
 
-function escalatedApproval() {
-  const app = sessionApproval(true, false);
+function localWorkApproval(confirm = false) {
+  const app = sessionApproval(confirm, false);
+  const bot = { role: 'work', botId: 'agent', requestId: 'job' };
+  app.store.sessions = [{ id: app.id, hostId: 'h1', origin: 'bot_work', bot }];
+  const job = { hostId: 'h1', botId: bot.botId, id: bot.requestId, sessionId: 's', status: 'waiting_user' };
+  return { ...app, bot, job };
+}
+
+test('same-host Bot work answers the current card once before the task list arrives', async () => {
+  for (const confirm of [false, true]) {
+    const app = localWorkApproval(confirm);
+    assert.equal(app.store.hasCurrentBotList('h1'), false);
+    const result = await app.answer('once');
+    assert.deepEqual(result, {});
+    assert.equal(app.prompts.length, Number(confirm));
+    assert.deepEqual(app.calls.map(({ method, params }) => [method, params.sessionId, params.requestId, params.optionId]),
+      [['permissions.respond', 's', 'p', 'once']]);
+  }
+});
+
+function localOverviewApproval() {
+  const { store, calls, id } = localWorkApproval(true);
+  delete store.threads[id];
+  const summary = store.sessions[0];
+  Object.assign(summary, { pendingRequestCount: 1, phase: 'needs_you', updatedAt: 100 });
+  const wire = store.clients.get('h1').wire;
+  const read = wire.sessionRequests('s');
+  const entry = { id: 'e', kind: 'tool', toolKind: 'execute', title: 'Run', rawInput: 'git status',
+    permission: { requestId: 'p', options: [{ id: 'once', name: 'Allow once', kind: 'allow_once' }] } };
+  const { sessionRequests } = wire.receive({ type: 'response', id: read.id, result: {
+    entries: [entry], askedAt: { e: 100 }, suggestions: [],
+  } });
+  store.pendingAsksBySession[id] = {
+    resolutionScope: store.overviewResolutionScope('h1'), requests: kit.waitingOpenRequests(sessionRequests.entries),
+    readKey: pendingAskReadKey(summary, store.requestRounds.of(id)),
+  };
+  assert.equal(store.getThread(id).entries.length, 0);
+  return { store, calls, id, summary };
+}
+
+test('same-host Bot work in Overview can answer a sessions.requests card before the task list without opening the thread', async () => {
+  const { store, calls, id } = localOverviewApproval();
+  assert.equal((await store.resolvePermissionOutcome(id, 'p', 'once')).status, 'answered');
+  assert.deepEqual(calls.map(({ method, params }) => [method, params.sessionId, params.requestId]),
+    [['permissions.respond', 's', 'p']]);
+  assert.equal(store.isBotWorkDirectRestricted(id), false);
+});
+
+test('same-host Bot work cannot reuse an Overview card after the summary or pairing changes', async () => {
+  for (const change of ['settled', 'unpaired', 'loading']) {
+    const { store, calls, id, summary } = localOverviewApproval();
+    if (change === 'settled') Object.assign(summary, { pendingRequestCount: 0, phase: 'idle', updatedAt: 200 });
+    if (change === 'unpaired') store.pendingAsksBySession[id].resolutionScope = 'former-pairing';
+    if (change === 'loading') store.pendingAsksBySession[id].loading = true;
+    assert.equal((await store.resolvePermissionOutcome(id, 'p', 'once')).status, 'failed');
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('same-host Bot work keeps the original session if its job arrives before the first write', async () => {
+  const app = localWorkApproval(true);
+  const answer = app.answer('once');
+  app.store.botRequests = [{ ...app.job, escalatedSessionId: 'chat', escalatedEntryId: 'entry' }];
+  assert.deepEqual(await answer, {});
+  assert.deepEqual(app.calls.map(({ params }) => [params.sessionId, params.requestId]), [['s', 'p']]);
+});
+
+test('same-host Bot work needs one live card and cannot ignore conflicting or settled jobs', async () => {
+  for (const change of [
+    app => { app.permission.resolvedOptionId = 'deny'; },
+    app => { app.permission.requestId = 'replacement'; },
+    app => { app.permission.sessionId = 'another'; },
+    app => { app.store.getThread(app.id).entries.push({ id: 'other', kind: 'permission', permission: app.permission }); },
+    app => { app.store.botRequests = [app.job, { ...app.job }]; },
+    app => { app.store.botRequests = [{ ...app.job, targetHostId: 'h2' }]; },
+    app => { app.store.botRequests = [{ ...app.job, sessionId: 'other' }]; },
+    app => { app.store.botRequests = [{ ...app.job, status: 'delivered' }]; },
+    app => { app.store.markBotWorkDirectRestricted(app.id); },
+    app => { app.store.hasCurrentBotList = () => true; },
+  ]) {
+    const app = localWorkApproval();
+    change(app);
+    assert.ok((await app.answer('once')).failure);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+test('same-host Bot work never replays an answer or guesses a fallback before the task list', async () => {
+  const app = localWorkApproval();
+  app.store.bots = [{ id: 'agent', hostId: 'h1', mainSessionId: 'chat' }];
+  const sent = [];
+  app.store.clients.get('h1').call = async (req, _upload, current, mode) => {
+    sent.push([req.params.sessionId, req.params.requestId, mode, current()]);
+    app.permission.resolvedOptionId = 'deny';
+    sent.push(current());
+    throw Object.assign(new Error('restricted'), { code: 'restricted' });
+  };
+  assert.ok((await app.answer('once')).failure);
+  assert.deepEqual(sent, [['s', 'p', 'noReplay', true], false]);
+  assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
+});
+
+test('same-host Bot work rechecks the card and the recipient while verifying without a task list', async () => {
+  for (const change of [
+    app => { app.permission.resolvedOptionId = 'once'; },
+    app => { app.bot.requestId = 'replacement'; },
+    app => { app.store.connections.get('h1').connectionGeneration = 2; },
+    app => { app.store.botRequests = [{ ...app.job, targetHostId: 'h2' }]; },
+  ]) {
+    const app = localWorkApproval(true);
+    const answer = app.answer('once');
+    change(app);
+    assert.ok((await answer).failure);
+    assert.equal(app.prompts.length, 1);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+function escalatedApproval(confirm = true) {
+  const app = sessionApproval(confirm, false);
   const { store } = app;
   const sent = [];
   const link = { connectionGeneration: 1 };
@@ -945,13 +1170,209 @@ function escalatedApproval() {
     wire: store.clients.get('h1').wire,
     async call(req) { sent.push(req.params); return {}; },
   });
-  store.sessions = [{ id: app.id, hostId: 'h1', origin: 'bot_work', bot: { role: 'work', requestId: 'job' } }];
+  store.sessions = [{ id: app.id, hostId: 'h1', origin: 'bot_work', bot: { role: 'work', botId: 'agent', requestId: 'job' } }];
   store.resolveBotHomeHost = () => 'home';
-  const job = { hostId: 'home', id: 'job', sessionId: 's', escalatedSessionId: 'review' };
+  const job = { hostId: 'home', botId: 'agent', id: 'job', targetHostId: 'h1', targetHostName: 'same',
+    sessionId: 's', status: 'waiting_user', escalatedEntryId: 'entry', escalatedSessionId: 'review', updatedAt: 1 };
   store.botRequests = [job];
+  const forwarded = { ...structuredClone(app.permission), sessionId: 'review', requestId: 'home-p' };
+  const card = {
+    id: 'entry', workHostId: 'h1', workSessionId: 's', permission: { ...forwarded, sessionId: 's' },
+    step: { id: 'entry', kind: 'permission', permission: forwarded },
+  };
+  const entries = [{ id: 'entry', kind: 'bot_work_request', botWorkRequest: card }];
+  store.installThread('home/review', { sessionId: 'home/review', status: 'ready', entries });
   assert.equal(store.botWorkApprovalRouteFor(app.id, 'permission').targetHostId, 'home');
-  return { ...app, sent, link, job };
+  return { ...app, sent, link, job, card, entries };
 }
+
+test('Bot work without a job id uses only the unique waiting job on this computer, in either order', async () => {
+  for (const reverse of [false, true]) {
+    const app = escalatedApproval();
+    const { store, job } = app;
+    delete store.sessions[0].bot.requestId;
+    const peer = { ...job, id: 'peer', targetHostId: 'h2', escalatedSessionId: 'other', updatedAt: 10 };
+    const otherBot = { ...job, id: 'another', botId: 'another-bot', escalatedSessionId: 'other', updatedAt: 20 };
+    store.botRequests = [peer, job, otherBot];
+    if (reverse) store.botRequests.reverse();
+    assert.equal(store.botWorkApprovalRouteFor(app.id, 'permission').targetSessionId, 'review');
+    await app.answer('once');
+    assert.deepEqual(app.sent.map((p) => [p.sessionId, p.requestId]), [['review', 'home-p']]);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+test('an escalated answer uses only the matching chat permission, with or without verification', async () => {
+  for (const confirm of [true, false]) {
+    const app = escalatedApproval(confirm);
+    app.permission.elicitation = { kind: 'url', url: 'https://example.test/one' };
+    app.card.step.permission.elicitation = { ...app.permission.elicitation };
+    assert.deepEqual(await app.answer('once'), {});
+    assert.deepEqual(app.sent.map(p => [p.sessionId, p.requestId, p.optionId]), [['review', 'home-p', 'once']]);
+    assert.deepEqual(app.calls, []);
+    assert.equal(app.prompts.length, Number(confirm));
+  }
+});
+
+test('an uncertain escalation leaves the work request open and offers the Bot chat', async () => {
+  for (const change of [
+    app => { app.entries.length = 0; },
+    app => { app.entries.push(structuredClone(app.entries[0])); },
+    app => { app.job.escalatedEntryId = 'other'; },
+    app => { delete app.job.escalatedEntryId; },
+    app => { app.card.workHostId = 'another'; },
+    app => { app.card.workSessionId = 'other'; },
+    app => { app.card.permissionResult = { kind: 'withdrawn' }; },
+    app => { app.card.step.permission.elicitation = { kind: 'url', url: 'https://example.test/two' }; },
+    app => { app.card.step.permission.options[0].label = 'Something else'; },
+    app => { app.card.step.permission.options[0].takesNote = true; },
+  ]) {
+    const app = escalatedApproval(false);
+    change(app);
+    const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
+    assert.equal(outcome.status, 'failed');
+    assert.equal(outcome.failureCode, 'restricted');
+    assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
+    assert.deepEqual([...app.calls, ...app.sent], []);
+  }
+});
+
+test('a new escalation while verifying cannot take the original answer', async () => {
+  const app = escalatedApproval();
+  const answer = app.answer('once');
+  app.card.permission.requestId = app.card.step.permission.requestId = 'new';
+  assert.ok((await answer).failure);
+  assert.deepEqual([...app.calls, ...app.sent], []);
+});
+
+test('the fallback button opens the escalation chat even when the work session omits its job id', () => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', kit);
+  const page = Object.create(SessionDetailPage.struct.prototype);
+  const app = escalatedApproval(false);
+  const opened = [];
+  delete app.store.sessions[0].bot.requestId;
+  app.store.markBotWorkDirectRestricted(app.id);
+  app.store.activeSummary = app.store.sessions[0];
+  app.store.bots = [{ id: 'agent', hostId: 'home', mainSessionId: 'main', chats: [
+    { id: 'main', kind: 'main', sessionId: 'main' }, { id: 'job-chat', kind: 'chat', sessionId: 'review' },
+  ] }];
+  Object.assign(page, { store: app.store, sessionId: app.id, onOpenBotChat: (...args) => opened.push(args) });
+  page.openBotWorkFallbackChat();
+  assert.deepEqual(opened, [['home', 'agent', 'job-chat']]);
+});
+
+test('the full request in an unread Bot chat names the recipient of a link, form or question', async () => {
+  const decoded = (sessionId, row) => {
+    const wire = new LiveSessions('h1', 'Mac');
+    const [, open] = wire.openSession(sessionId);
+    const session = { id: sessionId, agentId: 'codex', status: 'ready', updatedAt: 1 };
+    return wire.receive({ type: 'response', id: open.id, result: { session, entries: [row], seq: 1 } }).thread;
+  };
+  for (const [extra, send] of [
+    [{ elicitation: { kind: 'url', server: 'app', message: 'Continue', url: 'https://example.test/go' } },
+      (app, check) => app.store.resolveLink(app.id, 'p', 'once', 'https://example.test/go', check)],
+    [{ elicitation: { kind: 'form', server: 'app', message: 'Review', fields: [] } },
+      (app, check) => app.store.submitElicitationForm(app.id, 'p', {}, check)],
+    [{ questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] },
+      (app, check) => app.store.submitQuestion(app.id, 'p', [{ question: 0, choices: [0] }], check)],
+  ]) {
+    const app = escalatedApproval();
+    const permission = { requestId: 'p', options: [{ id: 'once', name: 'Allow once', kind: 'allow_once' }], ...extra };
+    const tool = { id: 'work-row', kind: 'tool', title: 'Review', toolKind: 'other', permission };
+    const card = { ...tool, id: 'entry', kind: 'bot_work_request', toolTitle: tool.title, workHostId: 'h1',
+      workSessionId: 's', permission: { ...permission, requestId: 'home-p' }, reason: 'Needs review' };
+    app.store.installThread(app.id, decoded('s', tool));
+    app.store.installThread('home/review', { sessionId: 'home/review', entries: [] });
+    app.store.pendingAsksBySession['home/review'] = {
+      requests: kit.waitingOpenRequests(decoded('review', card).entries),
+    };
+    const checked = [];
+    await assert.rejects(send(app, () => { throw new kit.AnswerNotShown(''); }), kit.AnswerNotShown);
+    assert.deepEqual(app.sent, []);
+    assert.deepEqual(await send(app, id => checked.push(id)), {});
+    assert.deepEqual(checked, ['p']);
+    assert.deepEqual(app.sent.map(p => [p.sessionId, p.requestId]), [['review', 'home-p']]);
+  }
+});
+
+test('an explicit job must still belong to this computer and session even with other candidates', async () => {
+  for (const moved of [false, true]) {
+    const app = escalatedApproval(false);
+    app.store.botRequests.push({ ...app.job, id: 'other', escalatedSessionId: 'wrong', updatedAt: 10 });
+    if (moved) app.job.targetHostId = 'h2';
+    const result = await app.answer('once');
+    assert.equal(Boolean(result.failure), moved);
+    assert.deepEqual(app.sent.map((p) => p.sessionId), moved ? [] : ['review']);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+test('restricted cannot send to a replacement job after the direct attempt, even without verification', async () => {
+  const app = escalatedApproval(false);
+  delete app.store.sessions[0].bot.requestId;
+  delete app.job.escalatedSessionId;
+  app.store.bots = [{ id: 'agent', hostId: 'home', chats: [], mainSessionId: 'review' }];
+  assert.equal(app.store.botWorkApprovalRouteFor(app.id, 'permission').fallbackSessionId, 'review');
+  let tried = false;
+  app.store.clients.get('h1').call = async (req) => {
+    tried = req.params.sessionId === 's' && req.params.requestId === 'p';
+    app.job.id = 'replacement';
+    throw Object.assign(new Error('restricted'), { code: 'restricted' });
+  };
+  assert.ok((await app.answer('once')).failure);
+  assert.equal(tried, true);
+  assert.deepEqual(app.sent, []);
+});
+
+test('an ambiguous, mismatched or settled job never redirects a permission, question or form', async () => {
+  for (const patch of [
+    (s, j) => { delete s.sessions[0].bot.requestId; s.botRequests.push({ ...j, id: 'other' }); },
+    (s, j) => { delete s.sessions[0].bot.requestId; j.targetHostId = 'h2'; },
+    (s, j) => { j.targetHostId = 'h2'; },
+    (s, j) => { j.targetHostId = null; },
+    (s, j) => { j.sessionId = 'other'; },
+    (s, j) => { j.botId = 'other'; },
+    (s, j) => { j.id = 'new'; },
+    (s, j) => { j.status = 'delivered'; },
+    (s, j) => { j.archivedAt = 42; },
+    (s, j) => { j.supersededBy = 'new'; },
+    (s, j) => { j.status = 'approval_timeout'; delete j.escalatedEntryId; },
+  ]) {
+    const app = escalatedApproval(false);
+    patch(app.store, app.job);
+    app.store.bots = [{ id: 'agent', hostId: 'home', mainSessionId: 'wrong-chat' }];
+    assert.ok((await app.answer('once')).failure);
+    assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
+    assert.ok((await app.store.submitQuestion(app.id, 'q', [])).failure);
+    assert.ok((await app.store.submitElicitationForm(app.id, 'form', {})).failure);
+    assert.deepEqual([...app.sent, ...app.calls], []);
+  }
+});
+
+test('the chat withdrawing its forwarded card cannot settle the request in the work session', async () => {
+  const app = escalatedApproval(false);
+  app.store.clients.get('home').call = async () => {
+    throw Object.assign(new Error('Request unavailable'), { code: 'not_found' });
+  };
+  const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
+  assert.equal(outcome.status, 'failed');
+  assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
+});
+
+test('a queued Bot answer cannot follow a replacement job into the same escalation chat', async () => {
+  const app = escalatedApproval(false);
+  delete app.store.sessions[0].bot.requestId;
+  let checked = false;
+  app.store.clients.get('home').call = async (_request, _upload, canSend) => {
+    assert.equal(canSend(), true);
+    app.job.id = 'replacement';
+    assert.equal(canSend(), false);
+    checked = true;
+    throw new Error('Request cancelled');
+  };
+  assert.ok((await app.answer('once')).failure);
+  assert.equal(checked, true);
+});
 
 test('verified Bot approvals stay with the receiving computer, session and connection', async () => {
   const stable = escalatedApproval();
@@ -961,13 +1382,16 @@ test('verified Bot approvals stay with the receiving computer, session and conne
   for (const change of [
     (app) => { app.link.connectionGeneration++; },
     (app) => { app.job.escalatedSessionId = 'another'; },
+    (app) => { app.job.escalatedEntryId = 'changed'; },
+    (app) => { app.job.targetHostId = 'h2'; },
+    (app) => { app.job.status = 'delivered'; },
     (app) => { app.job.escalatedSessionId = ''; },
     (app) => { app.store.clients.delete('home'); },
   ]) {
     const app = escalatedApproval();
     const pending = app.answer('once');
     change(app);
-    await assert.rejects(pending);
+    assert.ok((await pending).failure.length > 0);
     assert.deepEqual([...app.calls, ...app.sent], []);
   }
 });
@@ -975,10 +1399,8 @@ test('verified Bot approvals stay with the receiving computer, session and conne
 test('an older host can forward the approval only to the original fallback connection', async () => {
   for (const reconnect of [false, true]) {
     const app = escalatedApproval();
-    app.store.botWorkApprovalRouteFor = () => ({
-      kind: 'direct', targetHostId: 'h1', targetSessionId: 's',
-      fallbackHostId: 'home', fallbackSessionId: 'review',
-    });
+    delete app.job.escalatedSessionId;
+    app.store.bots = [{ id: 'agent', hostId: 'home', chats: [], mainSessionId: 'review' }];
     app.store.clients.get('h1').call = async () => {
       if (reconnect) app.link.connectionGeneration++;
       throw Object.assign(new Error('restricted'), { code: 'restricted' });
@@ -986,6 +1408,7 @@ test('an older host can forward the approval only to the original fallback conne
     const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
     assert.equal(outcome.status, reconnect ? 'failed' : 'answered');
     assert.equal(app.sent.length, reconnect ? 0 : 1);
+    if (!reconnect) assert.equal(app.sent[0].requestId, 'home-p');
     assert.equal(app.prompts.length, 1);
   }
 });
@@ -1000,7 +1423,7 @@ test('a queued Bot approval rechecks the receiving connection before the first w
     checked = true;
     throw new Error('Request cancelled');
   };
-  await assert.rejects(app.answer('once'));
+  assert.ok((await app.answer('once')).failure.length > 0);
   assert.equal(checked, true);
 });
 
@@ -1012,7 +1435,7 @@ test('a verified session approval still requires the original pending option', a
     const app = sessionApproval(false, true);
     const answer = app.answer(kit.KETTU_ALLOW_SESSION_OPTION_ID);
     change(app.permission);
-    await assert.rejects(answer);
+    assert.ok((await answer).failure.length > 0);
     assert.deepEqual(app.calls, []);
   }
 });
@@ -1092,6 +1515,7 @@ for (const kind of ['mode', 'permission', 'bot_change', 'bot_target_access']) {
     connection.connectionGeneration++;
     app.finish(kind === 'permission' ? 'success' : true);
     if (kind === 'mode') await answer;
+    else if (kind === 'permission') assert.ok((await answer).failure.length > 0);
     else await assert.rejects(answer);
     assert.deepEqual(app.calls, []);
   });
@@ -1202,6 +1626,41 @@ test('a verified permission answer cannot resume even on the same client', async
   assert.equal(app.prompts.length, 1);
 });
 
+test('only the recipient of an unread Bot answer may reconnect, including on fallback', async () => {
+  for (const fallback of [false, true]) {
+    const app = escalatedApproval();
+    const { store, job } = app;
+    if (fallback) {
+      delete job.escalatedSessionId;
+      store.bots = [{ id: 'agent', hostId: 'home', chats: [], mainSessionId: 'review' }];
+      store.clients.get('h1').call = async (_request, _upload, canSend) => {
+        assert.equal(canSend(false), true);
+        throw Object.assign(new Error('restricted'), { code: 'restricted' });
+      };
+    }
+    let guard;
+    store.clients.get('home').call = async (request, _upload, canSend, mode) => {
+      assert.equal(mode, 'resumeBotAnswer');
+      assert.equal(request.params.sessionId, 'review');
+      guard = canSend;
+      return {};
+    };
+    assert.deepEqual(await app.answer('once'), {});
+    assert.equal(guard(false), true);
+    app.link.connectionGeneration++;
+    assert.equal(guard(false), false);
+    assert.equal(guard(true), true);
+    const workLink = store.connections.get('h1');
+    workLink.connectionGeneration = 1;
+    assert.equal(guard(true), false);
+    workLink.connectionGeneration--;
+    assert.equal(guard(true), true);
+    job.escalatedEntryId = 'replacement';
+    assert.equal(guard(true), false);
+    assert.equal(app.prompts.length, 1);
+  }
+});
+
 test('Bot settings require explicit consent and verification for new or upgraded SSH execution only', async () => {
   for (const adding of [true, false]) {
     const lock = gate();
@@ -1214,18 +1673,19 @@ test('Bot settings require explicit consent and verification for new or upgraded
       store: {
         isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home Mac' }),
         sshServersForHost: () => [server], getSshVault: async () => ({ enabled: true, servers: [server] }),
-        hostConnectionGeneration: () => 1,
+        ...queuedSettings(), hostConnectionGeneration: () => 1,
         updateBot: async (...args) => sent.push(args),
       },
       getUIContext: () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) }),
     });
-    const pick = () => adding ? page.addGrants(bot, [{ ...grant, level: 'exec' }]) :
-      page.updateGrantSshLevel(bot, grant, 'exec');
+    const pick = () => adding ? page.addGrants([{ ...grant, level: 'exec' }]) :
+      page.updateGrantSshLevelById(kit.botGrantId(grant), 'exec');
     pick();
     assert.equal(dialogs.length, 1);
     assert.equal(lock.prompts, 0);
     assert.match(dialogs[0].message, /Helper.*Home Mac.*Runner.*bot@runner.test:2200/s);
     dialogs.shift().cancel();
+    await setImmediate();
     assert.equal(sent.length, 0);
     pick();
     dialogs.shift().secondaryButton.action();
@@ -1248,9 +1708,87 @@ test('Bot settings require explicit consent and verification for new or upgraded
     assert.equal(current(), false);
     bot.grants = sent[0][2].grants;
     assert.equal(bot.grants[0].level, 'exec');
-    await page.patchBot({ grants: bot.grants, chatLevel: 'read' });
+    await page.queueBotPatch('chatLevel:read', latest => ({ grants: latest.grants, chatLevel: 'read' }));
+    assert.equal(sent.length, 2);
     assert.equal(dialogs.length, 0);
     assert.equal(lock.prompts, 2);
+  }
+});
+
+test('queued Full access stays bound to the owner and the Bot through the first write', async () => {
+  const lock = { ...gate(), lockCount: 0, verified: true };
+  const account = { id: 'me' };
+  const accountSession = { sessionGeneration: 1, state: { status: 'signedIn', reading: { account } } };
+  const pairing = { key: 'first' };
+  const { store } = openApp(new Map(), {
+    accountSession, securityLock: lock, LiveHost: { pairingKey: () => pairing.key },
+  });
+  const bot = { id: 'bot', name: 'Helper', chatLevel: 'read', grants: [{ ...folder, level: 'read' }] };
+  store.botById = () => bot;
+  store.runQueuedBotAction = queuedSettings().runQueuedBotAction;
+  let current;
+  store.updateBot = async (host, id, changes, guard) => {
+    assert.deepEqual([host, id, changes], ['h1', 'bot', { chatLevel: 'full' }]);
+    current = guard;
+  };
+  const page = modePage('BotSettingsPage', lock, {
+    store, getUIContext: () => ({ showAlertDialog: dialog => dialog.secondaryButton.action() }),
+  });
+  page.confirmFullChatLevel();
+  await setImmediate();
+  assert.equal(lock.prompts, 1);
+  assert.equal(current(), true);
+  for (const [object, key, value] of [
+    [account, 'id', 'other'], [accountSession, 'sessionGeneration', 2], [pairing, 'key', 'second'],
+    [store.connections.get('h1'), 'connectionGeneration', 2], [lock, 'lockCount', 1],
+    [bot, 'name', 'Renamed'], [store.hosts[0], 'name', 'New home'],
+    [bot, 'chatLevel', 'edits'], [bot.grants[0], 'level', 'full'],
+  ]) {
+    const original = object[key];
+    object[key] = value;
+    assert.equal(current(), false, key);
+    object[key] = original;
+    assert.equal(current(), true, key);
+  }
+});
+
+test('leaving SSH confirmation releases the next edit even without a native dismissal event', async () => {
+  for (const change of ['closed', 'botId', 'hostId']) {
+    const lock = gate();
+    lock.verified = true;
+    const grant = { kind: 'ssh', serverId: 'srv', level: 'read' };
+    const server = { id: 'srv', name: 'Runner', username: 'bot', host: 'runner.test', port: 22 };
+    const bot = { id: 'bot', name: 'Helper', grants: [grant] };
+    let dialog;
+    const sent = [];
+    const store = {
+      ...queuedSettings(), isHostConnected: () => true, botById: () => bot,
+      hostById: () => ({ name: 'Home' }), hostConnectionGeneration: () => 1,
+      sshServersForHost: () => [server], getSshVault: async () => ({ servers: [server] }),
+      updateBot: async (...args) => sent.push(args),
+    };
+    const page = modePage('BotSettingsPage', lock, {
+      store, build() {}, getUIContext: () => ({ showAlertDialog: value => { dialog = value; } }),
+    });
+    controls(page);
+    page.updateGrantSshLevelById(kit.botGrantId(grant), 'exec');
+    assert.ok(dialog);
+    const other = modePage('BotSettingsPage', lock, { store });
+    other.removeGrantById(kit.botGrantId(grant));
+    assert.deepEqual(sent, []);
+    bot.grants = [grant, folder];
+    if (change === 'closed') page.aboutToDisappear();
+    else {
+      page[change] = 'other';
+      controls(page);
+    }
+    await setImmediate();
+    assert.equal(sent.length, 1, change);
+    assert.deepEqual(sent[0].slice(0, 3), ['h1', 'bot', { grants: [folder], baseGrants: [grant, folder] }]);
+    dialog.secondaryButton.action();
+    await setImmediate();
+    assert.equal(lock.prompts, 0);
+    assert.equal(sent.length, 1);
   }
 });
 
@@ -1263,11 +1801,14 @@ test('queued removals and downgrades cannot restore a different revoked grant', 
     const page = modePage('BotSettingsPage', lock, {
       store: {
         isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home' }),
-        hostConnectionGeneration: () => 1,
+        ...queuedSettings(), hostConnectionGeneration: () => 1,
         updateBot: async (_host, _id, _change, guard) => { current = guard; },
       },
     });
-    await page.patchBot({ grants: remove ? [grants[0]] : [grants[0], { ...grants[1], level: 'read' }] });
+    const id = kit.botGrantId(grants[1]);
+    if (remove) page.removeGrantById(id);
+    else page.updateGrantSshLevelById(id, 'read');
+    await setImmediate();
     assert.equal(lock.prompts, 0);
     assert.equal(current(), true);
     bot.grants = [{ ...grants[0], level: 'read' }, grants[1]];
@@ -1322,7 +1863,7 @@ test('Bot grant edits wait for the previous receipt before using the next grant 
   const page = modePage('BotSettingsPage', lock, {
     store: {
       isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home' }),
-      hostConnectionGeneration: () => 1,
+      ...queuedSettings(), hostConnectionGeneration: () => 1,
       updateBot: async (_host, _id, change, current) => {
         assert.equal(current(), true);
         writes.push(change.grants);
@@ -1331,15 +1872,207 @@ test('Bot grant edits wait for the previous receipt before using the next grant 
       },
     },
   });
-  page.removeGrant(bot, first);
-  page.removeGrant(bot, second);
-  page.updateGrantLevel(bot, second, 'write');
-  page.addGrants(bot, [{ ...second, path: '/third' }]);
+  page.removeGrantById(kit.botGrantId(first));
+  page.removeGrantById(kit.botGrantId(second));
+  page.updateGrantLevelById(kit.botGrantId(second), 'write');
+  page.addGrants([{ ...second, path: '/third' }]);
   assert.deepEqual(writes, [[second]]);
   pending.resolve();
   await setImmediate();
-  page.removeGrant(bot, second);
+  page.removeGrantById(kit.botGrantId(second));
   await setImmediate();
   assert.deepEqual(writes, [[second], []]);
   assert.equal(lock.prompts, 0);
+});
+
+
+test('#2334: BotSettingsPage.saveIdentity sends only fields modified by the user', async () => {
+  const lock = gate();
+  const sent = [];
+  const toasts = [];
+  const bot = { id: 'bot', name: 'Helper', handle: 'helper', description: 'Original' };
+  const page = modePage('BotSettingsPage', lock, {
+    store: {
+      isHostConnected: () => true,
+      botById: () => bot,
+      showToast: (...args) => toasts.push(args),
+      updateBot: async (...args) => sent.push(args),
+    },
+  }, {
+    sanitizeBotHandleInput: kit.sanitizeBotHandleInput,
+    friendlyErrorWords: (e) => String(e),
+  });
+
+  // Open identity editor, then another device updates handle and description before Save.
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  bot.handle = 'updated_elsewhere';
+  bot.description = 'Updated elsewhere';
+
+  // User only changed nameDraft: handle and description must be omitted.
+  page.nameDraft = 'Helper Two';
+  await page.saveIdentity();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0][2], { name: 'Helper Two' });
+  assert.equal(page.identitySheetOpen, false);
+
+  // Opening again and clicking Save without changes makes no RPC and closes the sheet.
+  bot.name = 'Helper Two';
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  await page.saveIdentity();
+  assert.equal(sent.length, 1);
+  assert.equal(page.identitySheetOpen, false);
+
+  // Clearing handleDraft while changing name omits empty handle so host validation does not fail.
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  page.nameDraft = 'Helper Three';
+  page.handleDraft = '';
+  await page.saveIdentity();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1][2], { name: 'Helper Three' });
+
+  // Explicitly clearing a non-empty description sends only description: ''.
+  bot.name = 'Helper Three';
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  page.descDraft = '   ';
+  await page.saveIdentity();
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent[2][2], { description: '' });
+});
+
+
+test('#2391: BotChatPage effectiveModeValue follows startMode, Bot pins, ceilings, agent switches, and updates Full access confirmation', async () => {
+  const claudeMode = {
+    id: 'mode', name: 'Permission mode', category: 'mode', type: 'select', value: 'default',
+    choices: [
+      { value: 'default', name: 'Ask' },
+      { value: 'acceptEdits', name: 'Accept edits' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'bypassPermissions', name: 'Full access' },
+    ],
+  };
+  const codexMode = {
+    id: 'mode', name: 'Permission mode', category: 'mode', type: 'select', value: 'agent',
+    choices: [
+      { value: 'read-only', name: 'Read only' },
+      { value: 'workspace-write', name: 'Workspace write' },
+      { value: 'agent', name: 'Agent' },
+      { value: 'agent-full-access', name: 'Full access' },
+    ],
+  };
+  const kimiMode = {
+    id: 'mode', name: 'Permission mode', category: 'mode', type: 'select', value: 'default',
+    choices: [
+      { value: 'default', name: 'Default' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'yolo', name: 'YOLO' },
+    ],
+  };
+  const mainChat = { id: 'main', kind: 'main', title: '', archived: false, createdAt: 1, updatedAt: 1 };
+  const outsideGroup = {
+    id: 'grp', kind: 'channel', title: 'Group', archived: false, createdAt: 1, updatedAt: 1,
+    channel: { channelKey: 'plugin:tg:bot', chatId: 'oc_1' },
+  };
+  let bot = {
+    id: 'bot', hostId: 'h1', name: 'Dev', handle: 'dev', agentId: 'claude-code',
+    chatLevel: undefined,
+    channels: { 'plugin:tg:bot': { enabled: true, maxLevel: 'write' } },
+    chats: [mainChat, outsideGroup],
+    defaultChatId: 'main',
+  };
+  const agentOptionsByHost = {
+    h1: [
+      { agentId: 'claude-code', config: [claudeMode], startMode: 'bypassPermissions' },
+      { agentId: 'codex', config: [codexMode], startMode: 'read-only' },
+      { agentId: 'kimi~work', config: [kimiMode] },
+    ],
+  };
+  const lock = gate();
+  const page = modePage('BotChatPage', lock, {
+    store: { botById: () => bot, agentOptionsByHost },
+    currentChatId: 'main',
+    keepFirstOptions: () => {},
+    firstDraftId: 'draft-1',
+  });
+
+  // Unpinned personal chat inherits Claude startMode = bypassPermissions while pickedMode stays empty.
+  assert.equal(page.effectiveModeValue(), 'bypassPermissions');
+  assert.equal(page.pickedMode, '');
+  assert.equal(page.firstModeMenuItems().find((item) => item.selected)?.key, 'mode-bypassPermissions');
+
+  // Switching agent in composer follows Codex startMode = read-only.
+  page.pickedAgentId = 'codex';
+  assert.equal(page.effectiveModeValue(), 'read-only');
+  assert.equal(page.firstModeMenuItems().find((item) => item.selected)?.key, 'mode-read-only');
+
+  // Switching to Kimi preserves host-reported value.
+  page.pickedAgentId = 'kimi~work';
+  assert.equal(page.effectiveModeValue(), 'default');
+
+  // Pinning Bot to read overrides Claude startMode = bypassPermissions AND host-reported bypassPermissions,
+  // so picking Full access from the menu requires lock verification.
+  page.pickedAgentId = '';
+  claudeMode.value = 'bypassPermissions';
+  bot = { ...bot, chatLevel: 'read' };
+  assert.equal(page.effectiveModeValue(), 'default');
+  assert.equal(page.firstModeMenuItems().find((item) => item.selected)?.key, 'mode-default');
+  await page.pickFirstMode(claudeMode.choices[3]);
+  assert.equal(lock.prompts, 1);
+  assert.equal(page.pickedMode, '');
+
+  // Outside group ignores startMode and caps at entry ceiling (claude-code gated write -> default).
+  bot = { ...bot, chatLevel: undefined };
+  page.currentChatId = 'grp';
+  assert.equal(page.effectiveModeValue(), 'default');
+});
+
+test('#2391: BotSettingsPage leaves all four chat-level buttons unselected and shows Follow agent default when chatLevel is unset', async () => {
+  const lock = gate();
+  const sent = [];
+  let pickerProps = null;
+  let bot = { id: 'bot', hostId: 'h1', name: 'Helper', agentId: 'claude-code', chatLevel: undefined, grants: [] };
+  const page = modePage('BotSettingsPage', lock, {
+    store: {
+      isHostConnected: () => true, botById: () => bot, agentNameForHost: () => 'Claude Code',
+      hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1, textSizeIndex: 2,
+      agentOptionsByHost: {},
+      ...queuedSettings(),
+      updateBot: async (...args) => sent.push(args),
+    },
+    SectionHeading() {}, AgentMenu() {}, ModelMenu() {}, EffortMenu() {},
+    modelChoices: () => [], effortChoices: () => [],
+    currentModelWords: () => ({ name: 'Agent default', origin: '' }),
+    getUIContext: () => ({ showAlertDialog: (dialog) => dialog.secondaryButton.action() }),
+  }, {
+    BotGrantLevelPicker: (props) => { pickerProps = props; },
+    ModelNameLine() {},
+    YuyuIcon() {},
+  });
+  page.build = page.ModelSection;
+
+  // Unset chatLevel -> none of the 4 levels selected, Follow agent default shown in EN & ZH.
+  const enText = textOn(page);
+  assert.equal(pickerProps.selected, '');
+  assert.ok(enText.includes('Follow agent default'), `Expected Follow agent default in: ${enText}`);
+
+  page.strings = { language: 'zh-CN' };
+  page.lang = () => 'zh-CN';
+  const zhText = textOn(page);
+  assert.equal(pickerProps.selected, '');
+  assert.ok(zhText.includes('跟随智能体默认'), `Expected 跟随智能体默认 in: ${zhText}`);
+
+  // Tapping Full access when chatLevel is unset still prompts lock verification before updating.
+  pickerProps.onSelect('full');
+  await setImmediate();
+  assert.equal(lock.prompts, 1);
+  assert.equal(sent.length, 0);
+
+  // Pinned chatLevel highlights that level and hides Follow agent default.
+  bot = { ...bot, chatLevel: 'write' };
+  const pinnedText = textOn(page);
+  assert.equal(pickerProps.selected, 'write');
+  assert.ok(!pinnedText.includes('跟随智能体默认'), `Unexpected Follow agent default when pinned: ${pinnedText}`);
 });

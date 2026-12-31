@@ -1,8 +1,15 @@
-// Workflow Suggestion cards and Inline GenUI cards (Tier-1 declarative spec & Tier-2 HTML Web),
-// ported from Kettu for iOS SuggestionCard.swift, WorkflowCards.swift & GenUiCardView.swift.
+// Inline GenUI cards (Tier-1 declarative spec & Tier-2 HTML Web), ported from Kettu for iOS
+// GenUiCardView.swift.
 
 import { pasteboard } from '@kit.BasicServicesKit';
-import { isWorkflowSuggestionWaiting, parseGenUiStateJson, parseMarkdown } from '@yuyu/kit';
+import {
+  createGenUiStateCoordinator,
+  GENUI_HTML_STATE_SAVE_DEBOUNCE_MS,
+  GENUI_STATE_SAVE_DEBOUNCE_MS,
+  genUiStateValues,
+  parseGenUiStateJson,
+  parseMarkdown,
+} from '@yuyu/kit';
 import type {
   GenUiChartPoint,
   GenUiEntry,
@@ -10,22 +17,19 @@ import type {
   GenUiKvItem,
   GenUiNode,
   GenUiOption,
+  GenUiStateCoordinator,
   GenUiStateMap,
   GenUiStateScalar,
+  GenUiStateSession,
   GenUiTabItem,
   GenUiTableColumn,
-  WorkflowSuggestionItem,
-  WorkflowSuggestionProgress,
-  WorkflowSuggestionReply,
-  WorkflowSuggestionStepPreview,
-  WorkflowSuggestionTool,
 } from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
 import { webview } from '@kit.ArkWeb';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-import { workflowCopy } from '../theme/WorkflowStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
@@ -35,283 +39,9 @@ import {
   RequestAgentHeading,
   RequestChoiceMark,
   RequestDoneLine,
-  RequestWaitingFooter,
 } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
-
-// MARK: Workflow Suggestion Card
-
-@Component
-export struct WorkflowSuggestionCard {
-  @Prop card: WorkflowSuggestionItem;
-  @Prop agentName: string = '';
-  @Prop online: boolean = true;
-  @Prop answersInDock: boolean = false;
-  @Prop palette: ThemePalette;
-  @Prop lang: AppLanguage = 'en';
-  @Prop textSizeIndex: number = 2;
-  @Prop isDark: boolean = false;
-  @State private pendingTick: number = 0;
-  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
-    this.pendingTick++;
-  });
-  onAnswer: (cardId: string, reply: WorkflowSuggestionReply) => Promise<void> = async () => {};
-
-  aboutToDisappear(): void {
-    this.pendingActions.dispose();
-  }
-
-  private isBusy(): boolean {
-    const _t = this.pendingTick;
-    void _t;
-    return this.pendingActions.isGroupPending('workflow');
-  }
-
-  private isSpinning(reply: WorkflowSuggestionReply): boolean {
-    const _t = this.pendingTick;
-    void _t;
-    return this.pendingActions.isShowingSpinner(`wf:${reply}`);
-  }
-
-  private async submit(reply: WorkflowSuggestionReply): Promise<void> {
-    if (!this.online) return;
-    await this.pendingActions.run(
-      `wf:${reply}`,
-      async (): Promise<void> => {
-        await this.onAnswer(this.card.id, reply);
-      },
-      {
-        groupKey: 'workflow',
-        onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
-        },
-      },
-    );
-  }
-
-  private settledText(): string {
-    const s = requestStrings(this.lang);
-    const name = this.card.title ?? this.card.workflowName;
-    if (this.card.answer.kind === 'started') return s.workflowStartedLine.replace('{name}', name);
-    if (this.card.answer.kind === 'saved') return s.workflowSavedLine.replace('{name}', name);
-    if (this.card.answer.kind === 'not_saved') return s.workflowNotSavedLine;
-    return s.workflowDeclinedLine;
-  }
-
-  private progressItems(): WorkflowSuggestionProgress[] {
-    return this.card.answer.items ?? [];
-  }
-
-  build() {
-    if (!isWorkflowSuggestionWaiting(this.card)) {
-      RequestDoneLine({
-        icon: this.card.answer.kind === 'started' || this.card.answer.kind === 'saved' ? 'check-circle' : 'x-circle',
-        tone: this.card.answer.kind === 'started' || this.card.answer.kind === 'saved' ? 'ok' : 'muted',
-        text: this.settledText(),
-        deviceName: this.card.device?.name ?? '',
-        palette: this.palette,
-        textSizeIndex: this.textSizeIndex,
-      });
-    } else {
-      Column({ space: 0 }) {
-        Column({ space: 9 }) {
-          RequestAgentHeading({
-            icon: 'flowchart',
-            title: (this.card.purpose === 'save'
-              ? requestStrings(this.lang).workflowSuggestSaveTitle
-              : requestStrings(this.lang).workflowSuggestStartTitle)
-              .replace('{name}', this.card.title ?? this.card.workflowName),
-            badgeText: this.card.steps.length > 0
-              ? requestStrings(this.lang).workflowStepsCount.replace('{n}', String(this.card.steps.length))
-              : '',
-            palette: this.palette,
-            textSizeIndex: this.textSizeIndex,
-            isDark: this.isDark,
-          });
-
-          if (this.card.purpose === 'save' && this.agentName.length > 0) {
-            Text(workflowCopy(this.lang).writtenByAgent.replace('{agent}', this.agentName))
-              .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .width('100%');
-          }
-
-          if (this.card.task.length > 0) {
-            Text(this.card.task)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.ink2)
-              .maxLines(4)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%');
-          }
-
-          // Step preview pills (Flex wrap)
-          if (this.card.steps.length > 0) {
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(this.card.steps, (st: WorkflowSuggestionStepPreview, idx: number) => {
-                Row({ space: 4 }) {
-                  Text(`${idx + 1}.`)
-                    .fontSize(scaledFont(11.5, this.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                  Text(st.title)
-                    .fontSize(scaledFont(12, this.textSizeIndex))
-                    .fontColor(this.palette.ink)
-                    .maxLines(1);
-                }
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .margin({ right: 6, bottom: 6 })
-                .backgroundColor(this.palette.subtle)
-                .borderRadius(8);
-              }, (st: WorkflowSuggestionStepPreview, idx: number): string => `${st.id}-${idx}`);
-            }
-            .width('100%');
-          }
-
-          // Required tools
-          if (this.card.tools.length > 0) {
-            Column({ space: 4 }) {
-              Text(requestStrings(this.lang).workflowToolsLabel)
-                .fontSize(scaledFont(11.5, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink3);
-              Flex({ wrap: FlexWrap.Wrap }) {
-                ForEach(this.card.tools, (t: WorkflowSuggestionTool) => {
-                  Row({ space: 4 }) {
-                    YuyuIcon({ icon: t.kind === 'mcp' ? 'mcp' : 'sparkles', iconSize: 12, tint: this.palette.ink2 });
-                    Text(t.title)
-                      .fontSize(scaledFont(12, this.textSizeIndex))
-                      .fontColor(this.palette.ink2);
-                  }
-                  .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-                  .margin({ right: 6, bottom: 5 })
-                  .backgroundColor(this.palette.subtle)
-                  .borderRadius(8);
-                }, (t: WorkflowSuggestionTool): string => `${t.kind}:${t.ref}`);
-              }
-              .width('100%');
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start);
-          }
-
-          // Start progress items when starting / failed
-          if (this.progressItems().length > 0) {
-            Column({ space: 5 }) {
-              ForEach(this.progressItems(), (p: WorkflowSuggestionProgress, idx: number) => {
-                Row({ space: 6 }) {
-                  if (p.state === 'running') {
-                    TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 13 });
-                  } else {
-                    YuyuIcon({
-                      icon: p.state === 'done' ? 'check-circle' : (p.state === 'failed' ? 'x-circle' : 'circle'),
-                      iconSize: 13,
-                      tint: p.state === 'done' ? this.palette.ok
-                        : (p.state === 'failed' ? this.palette.dangerStrong : this.palette.ink3),
-                    });
-                  }
-                  Column({ space: 1 }) {
-                    Text(p.title)
-                      .fontSize(scaledFont(12.5, this.textSizeIndex))
-                      .fontColor(this.palette.ink);
-                    if (p.error !== undefined && p.error.length > 0) {
-                      Text(p.error)
-                        .fontSize(scaledFont(11.5, this.textSizeIndex))
-                        .fontColor(this.palette.danger);
-                    }
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start);
-                }
-                .width('100%');
-              }, (_p: WorkflowSuggestionProgress, idx: number): string => `wfp-${idx}`);
-            }
-            .width('100%')
-            .padding(10)
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(11);
-          }
-        }
-        .width('100%')
-        .padding(12);
-
-        if (!this.answersInDock) {
-          Divider().color(this.palette.line).strokeWidth(0.5);
-          if (this.card.answer.kind === 'starting') {
-            Row({ space: 8 }) {
-              TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 14 });
-              Text(requestStrings(this.lang).workflowStarting)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontColor(this.palette.ink2);
-            }
-            .width('100%')
-            .padding(12);
-          } else {
-            Row({ space: 8 }) {
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 5 }) {
-                  if (this.isSpinning(this.card.purpose === 'save' ? 'not_save' : 'decline')) {
-                    TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12 });
-                  }
-                  Text(this.card.purpose === 'save'
-                    ? requestStrings(this.lang).workflowDontSaveAction
-                    : requestStrings(this.lang).workflowDoHereAction)
-                    .fontSize(scaledFont(13.5, this.textSizeIndex))
-                    .fontColor(this.palette.ink2);
-                }
-              }
-                .layoutWeight(1)
-                .height(38)
-                .backgroundColor(this.palette.subtle)
-                .borderRadius(10)
-                .enabled(this.online && !this.isBusy())
-                .onClick((): void => {
-                  void this.submit(this.card.purpose === 'save' ? 'not_save' : 'decline');
-                });
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 5 }) {
-                  if (this.isSpinning(this.card.purpose === 'save' ? 'save' : 'start')) {
-                    TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
-                  }
-                  Text(this.card.purpose === 'save'
-                    ? requestStrings(this.lang).workflowSaveAction
-                    : (this.card.answer.kind === 'failed'
-                      ? requestStrings(this.lang).workflowRetryAction
-                      : requestStrings(this.lang).workflowStartAction))
-                    .fontSize(scaledFont(13.5, this.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk);
-                }
-              }
-                .layoutWeight(1)
-                .height(38)
-                .backgroundColor(this.palette.primaryBg)
-                .borderRadius(10)
-                .enabled(this.online && !this.isBusy())
-                .onClick((): void => {
-                  void this.submit(this.card.purpose === 'save' ? 'save' : 'start');
-                });
-            }
-            .width('100%')
-            .padding(10);
-          }
-        } else {
-          Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
-          RequestWaitingFooter({
-            text: this.card.answer.kind === 'starting' ? requestStrings(this.lang).workflowStarting : '',
-            palette: this.palette,
-            lang: this.lang,
-            textSizeIndex: this.textSizeIndex,
-          });
-        }
-      }
-      .width('100%')
-      .backgroundColor(this.palette.card)
-      .borderRadius(16)
-      .border({ width: 0.5, color: this.palette.line });
-    }
-  }
-}
 
 // MARK: Inline GenUI Card (Tier-1 Spec + Tier-2 Sandboxed HTML Web)
 
@@ -468,10 +198,10 @@ if(typeof ResizeObserver!=='undefined'){
 })();</script>`;
   const inject = styleBlock + bridgeScript;
   if (/<head[\s>]/i.test(rawHtml)) {
-    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${inject}`);
+    return rawHtml.replace(/<head[^>]*>/i, (head: string): string => head + inject);
   }
   if (/<html[\s>]/i.test(rawHtml)) {
-    return rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${inject}</head>`);
+    return rawHtml.replace(/<html[^>]*>/i, (html: string): string => html + `<head>${inject}</head>`);
   }
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${inject}</head><body>${rawHtml}</body></html>`;
 }
@@ -485,38 +215,181 @@ function chunkGenUiChildren(children: GenUiNode[], cols: number): GenUiNode[][] 
   return rows;
 }
 
+const genUiDraftCoordinator: GenUiStateCoordinator = createGenUiStateCoordinator();
+
+function genUiDraftKey(sessionId: string, entryId: string): string {
+  return `${sessionId}\n${entryId}`;
+}
+
 @Component
 export struct GenUiCard {
+  store?: AppStore;
+  @Prop hostId: string = '';
+  @Prop @Watch('syncFromEntry') sessionId: string = '';
   @Prop @Watch('syncFromEntry') entry: GenUiEntry;
+  readLiveEntry?: (sessionId: string, entryId: string) => GenUiEntry | undefined;
   onOpenArtifactLink?: (url: string) => void;
-  @Prop online: boolean = true;
+  @Prop @Watch('onOnlineChanged') online: boolean = true;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+  @Prop fieldAnchorPrefix: string = '';
   @State stateJson: string = '{}';
   @State activeTabByNode: Record<string, number> = {};
   @State private pendingTick: number = 0;
+  @State private terminalLocked: boolean = false;
   @State promotedId: string = '';
   @State htmlDynamicHeight: number = 0;
-  private saveTimer: number = -1;
+  private boundKey: string = '';
+  private draftSession: GenUiStateSession | undefined = undefined;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
   private webController: webview.WebviewController = new webview.WebviewController();
   private hostPort: webview.WebMessagePort | null = null;
-  onSaveState: (entryId: string, state: GenUiStateMap) => Promise<void> = async () => {};
-  onSubmitAction: (entryId: string, action: string, state: GenUiStateMap, label?: string, summary?: string) => Promise<void> = async () => {};
-  onDismiss: (entryId: string) => Promise<void> = async () => {};
+  onSaveState: (entryId: string, state: GenUiStateMap) => Promise<boolean | void> = async (): Promise<boolean> => true;
+  onSubmitAction: (entryId: string, action: string, state: GenUiStateMap, label?: string, summary?: string) => Promise<boolean | void> = async (): Promise<boolean> => true;
+  onDismiss: (entryId: string) => Promise<boolean | void> = async (): Promise<boolean> => true;
   onPromote: (entryId: string) => Promise<string | undefined> = async () => undefined;
+  onFieldFocus: (fieldId: string) => void = () => {};
+  onFieldBlur: (fieldId: string) => void = () => {};
+
+  private genUiFieldId(node: GenUiNode): string {
+    if (this.fieldAnchorPrefix.length === 0) return '';
+    const key = node.id ?? node.bind ?? node.label ?? node.type;
+    return `${this.fieldAnchorPrefix}:genui:${key}`;
+  }
+
+  private isHostOnlineNow(): boolean {
+    if (!this.online) return false;
+    const store = this.store;
+    if (store === undefined) return true;
+    const hostId = this.hostId.length > 0 ? this.hostId : this.sessionId.split('/')[0];
+    if (hostId.length === 0) return false;
+    return store.isHostConnected(hostId);
+  }
+
+  private latestEntry(fallbackToProp: boolean): GenUiEntry | undefined {
+    const entryId = this.entry?.id ?? '';
+    if (this.sessionId.length > 0 && entryId.length > 0) {
+      const store = this.store;
+      if (store !== undefined) {
+        const fromThread = store.liveThreadGenUiEntry(this.sessionId, entryId);
+        if (fromThread !== undefined) {
+          return fromThread;
+        }
+      }
+      if (this.readLiveEntry !== undefined) {
+        const live = this.readLiveEntry(this.sessionId, entryId);
+        if (live !== undefined) return live;
+        if (!fallbackToProp) return undefined;
+      }
+    }
+    return fallbackToProp ? this.entry : undefined;
+  }
+
+  private settledEntry(): GenUiEntry {
+    return this.latestEntry(true) ?? this.entry;
+  }
+
+  private canSaveState(): boolean {
+    const current = this.latestEntry(true);
+    return this.online && current !== undefined &&
+      (current.status === 'waiting' || current.status === 'active');
+  }
+
+  private syncLiveEntryForSave(): boolean {
+    const store = this.store;
+    const reader = this.readLiveEntry;
+    if (store === undefined && reader === undefined) return true;
+    const entryId = this.entry?.id ?? '';
+    if (entryId.length === 0 || this.sessionId.length === 0) return false;
+    const live = this.latestEntry(reader === undefined);
+    if (live === undefined) return false;
+    this.draftSession?.syncRemote(parseGenUiStateJson(live.stateJson), live.status);
+    if (live.status !== 'waiting' && live.status !== 'active') return false;
+    if (reader !== undefined) {
+      const bound = reader(this.sessionId, entryId);
+      if (bound === undefined) return false;
+      if (bound.status !== 'waiting' && bound.status !== 'active') {
+        this.draftSession?.syncRemote(parseGenUiStateJson(bound.stateJson), bound.status);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private openDraftSession(): void {
+    const entryId = this.entry?.id ?? '';
+    const nextKey = entryId.length > 0 ? genUiDraftKey(this.sessionId, entryId) : '';
+    this.boundKey = nextKey;
+    this.promotedId = this.entry?.artifactId ?? '';
+    if (nextKey.length === 0) {
+      this.draftSession = undefined;
+      this.terminalLocked = false;
+      this.stateJson = this.entry?.stateJson ?? '{}';
+      return;
+    }
+    const current = this.latestEntry(true) ?? this.entry;
+    const delayMs = this.entry.mode === 'html'
+      ? GENUI_HTML_STATE_SAVE_DEBOUNCE_MS
+      : GENUI_STATE_SAVE_DEBOUNCE_MS;
+    const session = genUiDraftCoordinator.open({
+      key: nextKey,
+      initialState: parseGenUiStateJson(current.stateJson),
+      status: current.status,
+      delayMs,
+      online: this.isHostOnlineNow(),
+      save: (state: GenUiStateMap): Promise<boolean | void> => this.onSaveState(entryId, state),
+      canSave: (): boolean => this.isHostOnlineNow() && this.canSaveState() && this.syncLiveEntryForSave(),
+      onChange: (draft: GenUiStateMap): void => {
+        const nextJson = JSON.stringify(draft);
+        if (nextJson !== this.stateJson) {
+          this.stateJson = nextJson;
+        }
+      },
+    });
+    this.draftSession = session;
+    this.terminalLocked = session.isTerminalSettled();
+    this.stateJson = JSON.stringify(session.currentDraft());
+    session.attach();
+  }
+
+  private scheduleSave(delayMs: number): void {
+    const session = this.draftSession;
+    if (session === undefined) return;
+    session.setOnline(this.isHostOnlineNow());
+    const next = session.replaceState(parseGenUiStateJson(this.stateJson), delayMs);
+    if (next !== null) {
+      this.stateJson = JSON.stringify(next);
+    }
+  }
+
+  onOnlineChanged(): void {
+    const session = this.draftSession;
+    if (session === undefined) return;
+    const nowOnline = this.isHostOnlineNow();
+    if (nowOnline) {
+      this.syncLiveEntryForSave();
+    }
+    session.setOnline(nowOnline);
+  }
 
   aboutToAppear(): void {
-    this.stateJson = this.entry.stateJson;
-    this.promotedId = this.entry.artifactId ?? '';
+    this.openDraftSession();
   }
 
   aboutToDisappear(): void {
-    clearTimeout(this.saveTimer);
+    const session = this.draftSession;
+    if (session !== undefined) {
+      const nowOnline = this.isHostOnlineNow();
+      session.setOnline(nowOnline);
+      const canFlush = nowOnline && this.canSaveState() && this.syncLiveEntryForSave();
+      session.dispose(canFlush);
+      this.draftSession = undefined;
+    }
+    this.boundKey = '';
     this.pendingActions.dispose();
     if (this.hostPort !== null) {
       try { this.hostPort.close(); } catch { /* ignore */ }
@@ -537,8 +410,26 @@ export struct GenUiCard {
   }
 
   syncFromEntry(): void {
-    if (this.entry.status !== 'waiting' && this.entry.status !== 'active') {
-      this.stateJson = this.entry.stateJson;
+    const entryId = this.entry?.id ?? '';
+    const nextKey = entryId.length > 0 ? genUiDraftKey(this.sessionId, entryId) : '';
+    if (nextKey !== this.boundKey) {
+      if (this.draftSession !== undefined) {
+        this.draftSession.dispose(false);
+        this.draftSession = undefined;
+      }
+      this.openDraftSession();
+      return;
+    }
+    const session = this.draftSession;
+    if (session !== undefined) {
+      const current = this.latestEntry(true) ?? this.entry;
+      session.syncRemote(parseGenUiStateJson(current.stateJson), current.status);
+      const nextJson = JSON.stringify(session.currentDraft());
+      if (nextJson !== this.stateJson) {
+        this.stateJson = nextJson;
+      }
+      this.terminalLocked = session.isTerminalSettled();
+      session.setOnline(this.isHostOnlineNow());
     }
     if (this.entry.artifactId !== undefined && this.entry.artifactId.length > 0) {
       this.promotedId = this.entry.artifactId;
@@ -570,6 +461,7 @@ export struct GenUiCard {
     } catch {
       return;
     }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     if (parsed.type === 'resize' && typeof parsed.height === 'number' && Number.isFinite(parsed.height)) {
       const clamped = Math.max(160, Math.min(600, Math.ceil(parsed.height)));
       if (clamped !== this.htmlDynamicHeight) {
@@ -577,20 +469,16 @@ export struct GenUiCard {
       }
       return;
     }
-    if (parsed.type === 'saveState' && parsed.state !== undefined && typeof parsed.state === 'object') {
-      this.stateJson = JSON.stringify(parsed.state);
-      clearTimeout(this.saveTimer);
-      if (this.online && !this.isSettled()) {
-        this.saveTimer = setTimeout((): void => {
-          void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
-        }, 300);
-      }
+    if (parsed.type !== 'saveState' && parsed.type !== 'submit' && parsed.type !== 'dismiss') return;
+    if (parsed.type !== 'dismiss' && parsed.state !== undefined) {
+      if (parsed.state === null || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) return;
+      this.stateJson = JSON.stringify(genUiStateValues(parsed.state));
+    }
+    if (parsed.type === 'saveState' && parsed.state !== undefined) {
+      this.scheduleSave(300);
       return;
     }
     if (parsed.type === 'submit') {
-      if (parsed.state !== undefined && typeof parsed.state === 'object') {
-        this.stateJson = JSON.stringify(parsed.state);
-      }
       const act = typeof parsed.action === 'string' && parsed.action.length > 0 ? parsed.action : 'submit';
       void this.triggerSubmit(act, parsed.label, parsed.summary);
       return;
@@ -604,7 +492,7 @@ export struct GenUiCard {
     return buildGenUiHtmlDocument(
       this.entry.html ?? '',
       this.stateJson,
-      !this.online || this.isSettled(),
+      !this.online || this.isLocked(),
       this.palette,
       this.isDark,
     );
@@ -664,7 +552,7 @@ export struct GenUiCard {
   }
 
   private openDatePickerFor(node: GenUiNode): void {
-    if (!this.online || this.isSettled() || node.disabled === true || node.bind === undefined) return;
+    if (!this.online || this.isLocked() || node.disabled === true || node.bind === undefined) return;
     const bindKey = node.bind;
     const selected = parseIsoDate(this.readString(bindKey)) ?? new Date();
     const start = parseIsoDate(node.minDate) ?? new Date(1970, 0, 1);
@@ -739,29 +627,48 @@ export struct GenUiCard {
   }
 
   private writeKey(key: string, value: GenUiStateScalar): void {
+    if (this.isLocked()) return;
+    const session = this.draftSession;
+    if (session !== undefined) {
+      session.setOnline(this.isHostOnlineNow());
+      const next = session.editField(key, value);
+      if (next !== null) {
+        this.stateJson = JSON.stringify(next);
+      }
+      return;
+    }
     const next = this.stateMap();
     next[key] = value;
     this.stateJson = JSON.stringify(next);
-    clearTimeout(this.saveTimer);
-    if (this.online && (this.entry.status === 'waiting' || this.entry.status === 'active')) {
-      this.saveTimer = setTimeout((): void => {
-        void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
-      }, 350);
-    }
   }
 
   private isSettled(): boolean {
-    return this.entry.status === 'submitted' || this.entry.status === 'dismissed' ||
-      this.entry.status === 'expired' || this.entry.status === 'error';
+    const status = this.settledEntry().status;
+    return status === 'submitted' || status === 'dismissed' ||
+      status === 'expired' || status === 'error';
+  }
+
+  private isLocked(): boolean {
+    return this.isSettled() || this.terminalLocked;
   }
 
   private async triggerSubmit(action: string, label?: string, summary?: string): Promise<void> {
-    if (!this.online || this.isSettled()) return;
-    clearTimeout(this.saveTimer);
-    await this.pendingActions.run(
+    if (!this.online || this.isLocked() || this.pendingActions.isGroupPending('genui')) return;
+    const session = this.draftSession;
+    session?.beginTerminalAction();
+    let succeeded = false;
+    let ended = false;
+    const res = await this.pendingActions.run(
       `genui:submit:${action}`,
       async (): Promise<void> => {
-        await this.onSubmitAction(this.entry.id, action, this.stateMap(), label, summary);
+        const result = await this.onSubmitAction(this.entry.id, action, this.stateMap(), label, summary);
+        succeeded = result !== false;
+        if (succeeded) {
+          this.terminalLocked = true;
+          if (ended) {
+            session?.endTerminalAction(true);
+          }
+        }
       },
       {
         groupKey: 'genui',
@@ -770,14 +677,32 @@ export struct GenUiCard {
         },
       },
     );
+    if (res.status !== 'deduped') {
+      ended = true;
+      if (succeeded) {
+        this.terminalLocked = true;
+      }
+      session?.endTerminalAction(succeeded);
+    }
   }
 
   private async triggerDismiss(): Promise<void> {
-    if (!this.online || this.isSettled()) return;
-    await this.pendingActions.run(
+    if (!this.online || this.isLocked() || this.pendingActions.isGroupPending('genui')) return;
+    const session = this.draftSession;
+    session?.beginTerminalAction();
+    let succeeded = false;
+    let ended = false;
+    const res = await this.pendingActions.run(
       'genui:dismiss',
       async (): Promise<void> => {
-        await this.onDismiss(this.entry.id);
+        const result = await this.onDismiss(this.entry.id);
+        succeeded = result !== false;
+        if (succeeded) {
+          this.terminalLocked = true;
+          if (ended) {
+            session?.endTerminalAction(true);
+          }
+        }
       },
       {
         groupKey: 'genui',
@@ -786,6 +711,13 @@ export struct GenUiCard {
         },
       },
     );
+    if (res.status !== 'deduped') {
+      ended = true;
+      if (succeeded) {
+        this.terminalLocked = true;
+      }
+      session?.endTerminalAction(succeeded);
+    }
   }
 
   private async triggerPromote(): Promise<void> {
@@ -806,9 +738,21 @@ export struct GenUiCard {
   }
 
   private resetState(): void {
-    if (this.isSettled()) return;
-    this.stateJson = this.entry.initialStateJson;
-    void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
+    if (this.isLocked()) return;
+    const initial = parseGenUiStateJson(this.entry.initialStateJson);
+    const session = this.draftSession;
+    if (session !== undefined) {
+      session.setOnline(this.isHostOnlineNow());
+      const next = session.resetState(initial);
+      if (next !== null) {
+        this.stateJson = JSON.stringify(next);
+      }
+      return;
+    }
+    this.stateJson = JSON.stringify(initial);
+    if (this.online) {
+      void this.onSaveState(this.entry.id, initial);
+    }
   }
 
   private displayTitle(): string {
@@ -817,15 +761,16 @@ export struct GenUiCard {
 
   private settledLineText(): string {
     const s = requestStrings(this.lang);
+    const current = this.settledEntry();
     const title = this.displayTitle();
-    if (this.entry.status === 'dismissed') return `${title} · ${s.genUiDismissed}`;
-    if (this.entry.status === 'expired') return `${title} · ${s.genUiExpired}`;
-    if (this.entry.status === 'error') {
-      return this.entry.error !== undefined && this.entry.error.length > 0
-        ? `${title} · ${this.entry.error}`
+    if (current.status === 'dismissed') return `${title} · ${s.genUiDismissed}`;
+    if (current.status === 'expired') return `${title} · ${s.genUiExpired}`;
+    if (current.status === 'error') {
+      return current.error !== undefined && current.error.length > 0
+        ? `${title} · ${current.error}`
         : `${title} · ${s.genUiError}`;
     }
-    const summary = this.entry.submission?.summary ?? this.entry.submission?.label ?? '';
+    const summary = current.submission?.summary ?? current.submission?.label ?? '';
     return summary.length > 0 ? `${title} · ${summary}` : `${title} · ${s.genUiSubmitted}`;
   }
 
@@ -996,7 +941,7 @@ export struct GenUiCard {
                   .backgroundColor(this.chartColor(pt, idx))
                   .borderRadius(3)
                   .onClick((): void => {
-                    if (node.bindSelected !== undefined && this.online && !this.isSettled()) {
+                    if (node.bindSelected !== undefined && this.online && !this.isLocked()) {
                       this.writeKey(node.bindSelected, pt.label);
                     }
                   });
@@ -1031,7 +976,7 @@ export struct GenUiCard {
                 .backgroundColor(node.bindSelected !== undefined && this.readString(node.bindSelected) === pt.label
                   ? this.palette.controlTint : Color.Transparent)
                 .onClick((): void => {
-                  if (node.bindSelected !== undefined && this.online && !this.isSettled()) {
+                  if (node.bindSelected !== undefined && this.online && !this.isLocked()) {
                     this.writeKey(node.bindSelected, pt.label);
                   }
                 });
@@ -1079,7 +1024,7 @@ export struct GenUiCard {
                 .backgroundColor(node.bindSelected !== undefined && this.readString(node.bindSelected) === pt.label
                   ? this.palette.controlTint : Color.Transparent)
                 .onClick((): void => {
-                  if (node.bindSelected !== undefined && this.online && !this.isSettled()) {
+                  if (node.bindSelected !== undefined && this.online && !this.isLocked()) {
                     this.writeKey(node.bindSelected, pt.label);
                   }
                 });
@@ -1128,7 +1073,7 @@ export struct GenUiCard {
               .backgroundColor(node.bindSelected !== undefined && this.readString(node.bindSelected) === pt.label
                 ? this.palette.controlTint : Color.Transparent)
               .onClick((): void => {
-                if (node.bindSelected !== undefined && this.online && !this.isSettled()) {
+                if (node.bindSelected !== undefined && this.online && !this.isLocked()) {
                   this.writeKey(node.bindSelected, pt.label);
                 }
               });
@@ -1250,7 +1195,7 @@ export struct GenUiCard {
         .padding({ left: 11, right: 11, top: 9, bottom: 9 })
         .backgroundColor(this.palette.subtle)
         .borderRadius(10)
-        .opacity(this.online && !this.isSettled() && node.disabled !== true ? 1 : 0.55)
+        .opacity(this.online && !this.isLocked() && node.disabled !== true ? 1 : 0.55)
         .onClick((): void => this.openDatePickerFor(node));
       }
       .width('100%')
@@ -1268,13 +1213,26 @@ export struct GenUiCard {
             text: this.readString(node.bind, node.value ?? ''),
             placeholder: node.placeholder ?? '',
           })
+            .id(this.genUiFieldId(node))
             .placeholderColor(this.palette.faint)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .constraintSize({ minHeight: 56, maxHeight: 140 })
-            .enabled(this.online && !this.isSettled() && node.disabled !== true)
+            .enabled(this.online && !this.isLocked() && node.disabled !== true)
+            .onFocus((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldFocus(id);
+            })
+            .onBlur((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldBlur(id);
+            })
+            .onDisAppear((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldBlur(id);
+            })
             .onChange((val: string): void => {
               if (node.bind !== undefined) this.writeKey(node.bind, val);
             });
@@ -1283,13 +1241,26 @@ export struct GenUiCard {
             text: this.readString(node.bind, node.value ?? ''),
             placeholder: node.placeholder ?? '',
           })
+            .id(this.genUiFieldId(node))
             .placeholderColor(this.palette.faint)
             .type(node.type === 'number_input' ? InputType.NUMBER_DECIMAL : InputType.Normal)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .enabled(this.online && !this.isSettled() && node.disabled !== true)
+            .enabled(this.online && !this.isLocked() && node.disabled !== true)
+            .onFocus((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldFocus(id);
+            })
+            .onBlur((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldBlur(id);
+            })
+            .onDisAppear((): void => {
+              const id = this.genUiFieldId(node);
+              if (id.length > 0) this.onFieldBlur(id);
+            })
             .onChange((val: string): void => {
               if (node.bind !== undefined) {
                 if (node.type === 'number_input') {
@@ -1316,13 +1287,26 @@ export struct GenUiCard {
           text: this.readString(node.bind, node.value ?? ''),
           placeholder: node.placeholder ?? '',
         })
+          .id(this.genUiFieldId(node))
           .placeholderColor(this.palette.faint)
           .fontSize(scaledFont(13.5, this.textSizeIndex))
           .fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle)
           .borderRadius(10)
           .constraintSize({ minHeight: 56, maxHeight: 140 })
-          .enabled(this.online && !this.isSettled() && node.disabled !== true)
+          .enabled(this.online && !this.isLocked() && node.disabled !== true)
+          .onFocus((): void => {
+            const id = this.genUiFieldId(node);
+            if (id.length > 0) this.onFieldFocus(id);
+          })
+          .onBlur((): void => {
+            const id = this.genUiFieldId(node);
+            if (id.length > 0) this.onFieldBlur(id);
+          })
+          .onDisAppear((): void => {
+            const id = this.genUiFieldId(node);
+            if (id.length > 0) this.onFieldBlur(id);
+          })
           .onChange((val: string): void => {
             if (node.bind !== undefined) this.writeKey(node.bind, val);
           });
@@ -1337,7 +1321,7 @@ export struct GenUiCard {
           .layoutWeight(1);
         Toggle({ type: ToggleType.Switch, isOn: this.readBool(node.bind) })
           .selectedColor(this.palette.switchOn)
-          .enabled(this.online && !this.isSettled() && node.disabled !== true)
+          .enabled(this.online && !this.isLocked() && node.disabled !== true)
           .onChange((isOn: boolean): void => {
             if (node.bind !== undefined) this.writeKey(node.bind, isOn);
           });
@@ -1367,7 +1351,7 @@ export struct GenUiCard {
                 .backgroundColor(this.readString(node.bind) === opt.value ? this.palette.card : Color.Transparent)
                 .borderRadius(8)
                 .onClick((): void => {
-                  if (!this.online || this.isSettled() || node.disabled === true || node.bind === undefined) return;
+                  if (!this.online || this.isLocked() || node.disabled === true || node.bind === undefined) return;
                   this.writeKey(node.bind, opt.value);
                 });
             }, (opt: GenUiOption): string => `${pathKey}.seg.${opt.value}`);
@@ -1419,7 +1403,7 @@ export struct GenUiCard {
             : this.readString(node.bind) === opt.value)
             ? this.palette.controlTint : Color.Transparent)
           .onClick((): void => {
-            if (!this.online || this.isSettled() || node.disabled === true || node.bind === undefined) return;
+            if (!this.online || this.isLocked() || node.disabled === true || node.bind === undefined) return;
             if (node.type === 'multiselect' || node.type === 'checkbox_group') {
               const cur = this.readList(node.bind);
               const next = cur.includes(opt.value)
@@ -1454,7 +1438,7 @@ export struct GenUiCard {
           step: node.step ?? 1,
         })
           .selectedColor(this.palette.control)
-          .enabled(this.online && !this.isSettled() && node.disabled !== true)
+          .enabled(this.online && !this.isLocked() && node.disabled !== true)
           .onChange((val: number): void => {
             if (node.bind !== undefined) this.writeKey(node.bind, val);
           });
@@ -1503,7 +1487,7 @@ export struct GenUiCard {
         .borderRadius(10)
         .padding({ left: 14, right: 14 })
         .enabled((node.behavior === 'copy' || node.behavior === 'reset' || this.online) &&
-          !this.isBusy() && !this.isSettled() && node.disabled !== true)
+          !this.isBusy() && !this.isLocked() && node.disabled !== true)
         .onClick((): void => {
           this.handleGenUiAction(
             node.actionId ?? node.action ?? 'submit',
@@ -1532,14 +1516,14 @@ export struct GenUiCard {
   build() {
     if (this.isSettled()) {
       RequestDoneLine({
-        icon: this.entry.status === 'submitted'
+        icon: this.settledEntry().status === 'submitted'
           ? 'check-circle'
-          : (this.entry.status === 'error' ? 'alert-circle' : 'x-circle'),
-        tone: this.entry.status === 'submitted'
+          : (this.settledEntry().status === 'error' ? 'alert-circle' : 'x-circle'),
+        tone: this.settledEntry().status === 'submitted'
           ? 'ok'
-          : (this.entry.status === 'error' ? 'danger' : 'muted'),
+          : (this.settledEntry().status === 'error' ? 'danger' : 'muted'),
         text: this.settledLineText(),
-        deviceName: this.entry.device?.name ?? '',
+        deviceName: this.settledEntry().device?.name ?? '',
         palette: this.palette,
         textSizeIndex: this.textSizeIndex,
       });
@@ -1647,7 +1631,7 @@ export struct GenUiCard {
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(9)
                 .padding({ left: 10, right: 10 })
-                .enabled(this.online && !this.isBusy())
+                .enabled(this.online && !this.isBusy() && !this.isLocked())
                 .onClick((): void => { void this.triggerDismiss(); });
             }
             if (this.entry.mode === 'spec') {
@@ -1658,7 +1642,7 @@ export struct GenUiCard {
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(9)
                 .padding({ left: 10, right: 10 })
-                .enabled(!this.isBusy())
+                .enabled(!this.isBusy() && !this.isLocked())
                 .onClick((): void => this.resetState());
             } else if (this.promotedId.length === 0) {
               Button({ type: ButtonType.Normal }) {
@@ -1711,7 +1695,7 @@ export struct GenUiCard {
                     : (act.variant === 'secondary' || act.variant === 'ghost' ? this.palette.subtle : this.palette.primaryBg))
                   .borderRadius(9)
                   .padding({ left: 12, right: 12 })
-                  .enabled((act.behavior === 'copy' || act.behavior === 'reset' || this.online) && !this.isBusy())
+                  .enabled((act.behavior === 'copy' || act.behavior === 'reset' || this.online) && !this.isBusy() && !this.isLocked())
                   .onClick((): void => {
                     this.handleGenUiAction(
                       act.actionId ?? act.action ?? act.id ?? 'submit',
@@ -1739,7 +1723,7 @@ export struct GenUiCard {
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(9)
                 .padding({ left: 14, right: 14 })
-                .enabled(this.online && !this.isBusy())
+                .enabled(this.online && !this.isBusy() && !this.isLocked())
                 .onClick((): void => { void this.triggerSubmit('submit', requestStrings(this.lang).genUiSubmitAction); });
             }
           }

@@ -28,6 +28,8 @@ struct BotChatView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @Environment(\.tabletWorkbench) private var tabletWorkbench
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @AppStorage(TextSizeChoice.replyKey) private var replyTextSize = TextSizeChoice.followsInterface
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   @State private var currentChatId: String
@@ -39,11 +41,15 @@ struct BotChatView: View {
   @State private var messageInstead = false
   @State private var firstDraft = ""
   @State private var firstVoice = VoiceInputController()
+  /// Share IDs whose text has already been placed into `firstDraft`.
+  @State private var firstAppliedShares: Set<UUID> = []
   /// The chat `firstDraft` and `firstAttachments` were written for, which they are kept under.
   @State private var firstDraftTarget: BotFirstMessageTarget?
+  @State private var firstWriter: FirstDraftWriter?
   @State private var firstAttachments: DraftAttachments?
-  /// The send of `firstDraft` that got no answer, kept with it as long as it holds something.
   @State private var firstPending: PendingSend?
+  /// The names of the attachments each chat's first message took, while it is on its way.
+  @State private var outNames: [BotFirstMessageTarget: [String]] = [:]
   /// The same for a starter card, which leaves the draft alone.
   @State private var starterPending: PendingSend?
   @State private var firstChoosingPhotos = false
@@ -64,13 +70,13 @@ struct BotChatView: View {
   @State private var pendingModel: PendingBotModel?
   @State private var showPausedCalls = false
   @State private var chatsPage: BotChatsPage?
+  @State private var chatActions = BotChatActions()
   @State private var header = BotHeaderState()
   /// The room an empty chat has between its header and the composer.
   @State private var emptyHeight: CGFloat = 0
   @State private var showQuickDispatch = false
   @State private var didApplyQuote = false
   @State private var didApplyReveal = false
-  @State private var chatActions = BotChatActions()
 
   init(
     host: HostModel,
@@ -113,10 +119,18 @@ struct BotChatView: View {
   /// Long pastes above this threshold attach as a "Pasted text" file, matching ComposerArea.
   private static let pastedTextChars = 10_000
 
+  private var removal: HostBot? {
+    let target = BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: currentChatId)
+    guard let item = BotChatChanges.shared.removing[target], item.host === host,
+      item.bot.createdAt == host.bot(botId)?.createdAt
+    else { return nil }
+    return item
+  }
+
   private var bot: BotView? { host.bot(botId) }
 
   private var chatResolution: BotChatResolution? {
-    guard let bot else { return nil }
+    guard let bot = removal?.bot ?? bot else { return nil }
     return BotChatResolution.resolve(
       bot: bot,
       hostId: host.id,
@@ -140,6 +154,7 @@ struct BotChatView: View {
 
   private var sendingFirst: Bool {
     firstSendState.isSending(for: currentFirstMessageTarget)
+      || BotChatChanges.shared.sending[currentFirstMessageTarget] != nil
   }
 
   private var sendError: String? {
@@ -229,22 +244,19 @@ struct BotChatView: View {
     !dockWaitingWorkItems.isEmpty && !messageInstead
   }
 
-  private var page: some View {
+  private var chatPage: some View {
     Group {
       if let bot {
         let headerCtx = makeHeaderContext(bot: bot)
         Group {
           if let sessionId = resolvedSessionId {
             let session = host.session(sessionId)
-            let source = host.removingEmptyMainChats.contains(botId) ? nil : firstDraftSource(for: session)
             SessionScreen(
               model: session,
               botHeader: headerCtx,
               botApprovalDock: shouldShowApprovalDock ? AnyView(approvalDock) : nil
             )
-            .task(id: source) {
-              if let source { await adoptFirstDraft(from: source, in: session) }
-            }
+            .task(id: sessionId) { moveDraftIntoSessionIfEmpty(sessionId) }
             .id("\(host.id)/\(sessionId)")
             .onAppear {
               applyQuoteIfNeeded(sessionId: sessionId)
@@ -259,7 +271,7 @@ struct BotChatView: View {
               header.setAtTop(atTop)
             }
           } else {
-            emptyChatView(bot)
+            emptyChatView(bot).disabled(removal != nil)
           }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -272,8 +284,7 @@ struct BotChatView: View {
               OfflineBotSharesBanner(
                 shares: queued,
                 host: host,
-                canSendNow: { _ in host.state.isConnected },
-                onRetry: { app.flushOfflineBotShares(for: host.id, retrying: $0) },
+                onRetry: { app.retryOfflineBotShare($0) },
                 onCancel: { app.cancelOfflineBotShare($0) }
               )
               .padding(.horizontal, 14)
@@ -300,47 +311,45 @@ struct BotChatView: View {
         .background(Palette.app)
       }
     }
-    .coversVoiceInput(
-      showPausedCalls || chatsPage != nil || showQuickDispatch || choosingFirstModel || chatActions.prompting
-        || firstChoosingPhotos || firstTakingPhoto || firstChoosingFiles
-    )
-    .drawer(isPresented: $showPausedCalls) {
-      if let bot { BotPausedCallsDrawer(bot: bot) }
-    }
-    .navigationDestination(item: $chatsPage) { page in
-      BotChatsDrawer(
-        host: host, botId: botId, page: page,
-        start: {
-          chatsPage = nil
-          if let bot { startNewChat(bot) }
-        }
-      ) {
-        chatsPage = nil
-        switchToChat($0)
-      }
-    }
-    .drawer(isPresented: $showQuickDispatch) {
-      if let bot { BotJobDrawer(host: host, bot: bot) }
-    }
-    .modifier(BotChatAlerts(actions: chatActions))
-    .onReceive(NotificationCenter.default.publisher(for: .botChatRemoved)) { note in
-      guard let target = note.object as? BotFirstMessageTarget,
-        target.hostId == host.id, target.botId == botId,
-        target.chatId == currentChatId || target == firstDraftTarget
-      else { return }
-      if firstDraftTarget == target { firstDraftTarget = nil }
-      switchToChat(bot?.defaultChat?.id ?? "main")
-    }
   }
 
-  private var trackedPage: some View {
-    page
+  private var chatDialogs: some View {
+    chatPage
+      .coversVoiceInput(
+        showPausedCalls || chatsPage != nil || showQuickDispatch || choosingFirstModel || chatActions.prompting
+          || firstChoosingPhotos || firstTakingPhoto || firstChoosingFiles
+      )
+      .drawer(isPresented: $showPausedCalls) {
+        if let bot { BotPausedCallsDrawer(bot: bot) }
+      }
+      .overlay(alignment: .topTrailing) {
+        // Under the chats button, where these hang as cards beside a split layout.
+        Color.clear.frame(width: 44, height: 1)
+          .padding(.trailing, 12)
+          .drawer(item: $chatsPage) { page in
+            BotChatsDrawer(
+              host: host, botId: botId, page: page, current: shownChatId,
+              start: { if let bot { startNewChat(bot) } }
+            ) { pickChat($0) }
+          }
+      }
+      .drawer(isPresented: $showQuickDispatch) {
+        if let bot { BotJobDrawer(host: host, bot: bot) }
+      }
+      .modifier(BotChatAlerts(actions: chatActions))
+  }
+
+  private var chatInbox: some View {
+    chatDialogs
       .task(id: asks.key(askSources)) {
         await asks.refresh(askSources)
       }
       .onAppear {
-        if firstDraftTarget == nil { restoreFirstDraft(for: currentFirstMessageTarget) }
-        takeSharedDrafts()
+        if firstDraftTarget == nil || firstWriter?.isCurrent != true {
+          restoreFirstDraft(for: currentFirstMessageTarget)
+        } else {
+          applyEmptyBotShares()
+        }
         if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
           firstDraft = firstDraft.isEmpty ? draftQuote : "\(draftQuote)\n\n\(firstDraft)"
           let endOffset = (draftQuote as NSString).length
@@ -350,29 +359,50 @@ struct BotChatView: View {
           firstFocused = true
         }
       }
-      .onChange(of: app.pendingBotDrafts) { takeSharedDrafts() }
-      .onChange(of: app.lock.canProcessShares) { takeSharedDrafts() }
-      .onChange(of: host.id, initial: true) { oldId, newId in
-        if oldId != newId {
-          switchToChat(chatId)
+      .onChange(of: app.sharedInboxRevision) { _, _ in
+        if firstWriter?.isCurrent == false, app.lock.canProcessShares, app.host(host.id) === host {
+          restoreFirstDraft(for: currentFirstMessageTarget)
+        } else {
+          applyEmptyBotShares()
         }
       }
+      .onChange(of: app.lock.canProcessShares) { _, ready in
+        if ready { resumeFirstDraft() }
+      }
+      .onChange(of: app.account.signedInId.value) { _, _ in
+        chatsPage = nil
+        chatActions = BotChatActions()
+        if app.lock.canProcessShares { restoreFirstDraft(for: currentFirstMessageTarget) }
+      }
+      .onChange(of: host.botsLoadedLive) { _, ready in
+        if ready { resumeFirstDraft() }
+      }
+      .onChange(of: ObjectIdentifier(host)) { _, _ in
+        chatsPage = nil
+        chatActions = BotChatActions()
+        switchToChat(chatId)
+      }
+  }
+
+  private var currentChatPage: some View {
+    chatInbox
       .trackBotChatFindLifecycle(host: host, sessionId: resolvedSessionId)
       .onChange(of: resolvedSessionId, initial: true) { _, sid in
+        if sid == nil, firstDraftTarget == nil {
+          restoreFirstDraft(for: currentFirstMessageTarget)
+        }
         if let sid, !sid.isEmpty {
           if bot?.chat(id: currentChatId)?.sessionId?.isEmpty == false {
             seenPopulatedChatId = currentChatId
           }
           applyRevealIfNeeded(sessionId: sid)
-        } else if firstDraftTarget == nil {
-          restoreFirstDraft(for: currentFirstMessageTarget)
+          moveDraftIntoSessionIfEmpty(sid)
         }
       }
       .trackBotVisibility(host: host, botId: botId, chatSessionId: resolvedSessionId)
-  }
-
-  var body: some View {
-    trackedPage
+      .modifier(
+        ShowsBotChat(chat: ShownBotChat(hostId: host.id, botId: botId, sessionId: resolvedSessionId))
+      )
       .onChange(of: dockWaitingWorkItems.map(\.id)) { old, new in
         if new.contains(where: { !old.contains($0) }) || new.isEmpty {
           messageInstead = false
@@ -385,25 +415,42 @@ struct BotChatView: View {
         if shown { choosingFirstModel = false }
       }
       .onChange(of: botId) {
+        chatsPage = nil
+        chatActions = BotChatActions()
         switchToChat(chatId)
       }
+      .onChange(of: app.botChatGone) { _, gone in
+        guard let gone, gone.chat.hostId == host.id, gone.chat.botId == botId,
+          gone.chat.chatId == chat?.id || gone.chat.chatId == currentChatId
+        else { return }
+        if firstDraftTarget == gone.chat, bot?.chat(id: gone.chat.chatId) == nil { firstDraftTarget = nil }
+        switchToChat(gone.next)
+      }
+      .onChange(of: app.botChatAsked) { _, asked in
+        guard let asked, asked.chat.hostId == host.id, asked.chat.botId == botId,
+          asked.chat.chatId != currentChatId, asked.chat.chatId != chatResolution?.effectiveChatId
+        else { return }
+        switchToChat(asked.chat.chatId)
+      }
       .onChange(of: chatId) { previous, next in
-        // A Bot route follows the main chat. Changing that chat from Home must not take
-        // the other column away from a different conversation picked in the switcher.
-        if currentChatId != previous, app.paths[.home]?.last == .bot(BotRef(hostId: host.id, botId: botId)) {
+        // A route following the default can change while the other column is showing a
+        // different chat. Explicit picks arrive independently through botChatAsked.
+        if app.paths[.home]?.last == .bot(BotRef(hostId: host.id, botId: botId)),
+          currentChatId != previous || removal != nil
+        {
           return
         }
         if currentChatId != next { switchToChat(next) }
       }
       .onChange(of: currentFirstMessageTarget) { _, next in
+        guard next == currentFirstMessageTarget else { return }
         firstSendState.syncTarget(to: next)
-        if resolvedSessionId != nil || firstDraftTarget == nil || host.removingEmptyMainChats.contains(botId) {
-          restoreFirstDraft(for: next)
-        } else {
-          moveFirstDraft(to: next)
-        }
-        takeSharedDrafts()
+        moveFirstDraft(to: next)
       }
+  }
+
+  var body: some View {
+    currentChatPage
       .modifier(FirstDraftKeeper(text: firstDraft, attachments: activeFirstAttachments, keep: keepFirstDraft))
       .task(id: FirstSendCheck(pending: firstPending, connected: host.state.isConnected)) {
         await checkFirstSend()
@@ -428,73 +475,18 @@ struct BotChatView: View {
       }
   }
 
-  /// The same transition runs when a live chat gets a session and when it first opens with one.
-  private func firstDraftSource(for session: SessionModel) -> BotFirstMessageTarget? {
-    guard app.lock.canProcessShares, session.canAdoptFirstDraft, !sendingFirst, firstPending == nil,
-      resolvedSessionId == session.id, session.host === host, !host.wasRemoved
-    else { return nil }
-    return currentFirstMessageTarget
-  }
-
-  private func adoptFirstDraft(from target: BotFirstMessageTarget, in session: SessionModel) async {
-    let store = app.draftStore
-    var source = target
-    if store.draft(source.draftKey, on: source.hostId) == nil {
-      // A share received before the first Bot snapshot used the placeholder "main".
-      guard isDefaultChat, target.chatId != "main", bot?.chat(id: "main") == nil else { return }
-      source = BotFirstMessageTarget(hostId: target.hostId, botId: target.botId, chatId: "main")
-    }
-    guard let saved = store.draft(source.draftKey, on: source.hostId), saved.pending == nil else { return }
-    await store.flushAndWait()
-    guard !Task.isCancelled, app.draftStore === store, firstDraftSource(for: session) == target,
-      source == target || (isDefaultChat && bot?.chat(id: "main") == nil),
-      session.adoptFirstDraft(from: source, store: store)
-    else { return }
-    if firstDraftTarget == source {
-      firstDraftTarget = nil
-      firstAttachments?.sent()
-      firstAttachments = nil
-      firstDraft = ""
-    }
-    await session.attachments.confirmRestored()
-  }
-
-  private func takeSharedDrafts() {
-    guard currentFirstMessageTarget.chatId == (bot?.defaultChat?.id ?? "main") else { return }
-    let session = resolvedSessionId.map { host.session($0) }
-    guard let attachments = session?.attachments ?? activeFirstAttachments,
-      session != nil || firstDraftTarget == currentFirstMessageTarget
-    else { return }
-    for (text, files) in app.takeBotDrafts(hostId: host.id, botId: botId, room: attachments.room) {
-      if let session {
-        session.addShared(text, files: files)
-      } else {
-        if let id = files.first?.shareId, attachments.items.contains(where: { $0.sharedFile?.shareId == id }) {
-          continue
-        }
-        if !text.isEmpty {
-          firstDraft = firstDraft.isEmpty ? text : "\(firstDraft)\n\n\(text)"
-          firstCaret = (firstDraft as NSString).length
-          firstMoveCaret = firstCaret
-          firstFocused = true
-        }
-        attachments.addShared(files)
-        keepFirstDraft()
-      }
-    }
-  }
-
   private func keepFirstDraft() {
-    guard let target = firstDraftTarget else { return }
-    if firstDraft.isEmpty, firstAttachments?.isEmpty ?? true {
-      guard !firstSendState.isSending(for: target) else { return }
-      firstPending = nil
+    guard let target = firstDraftTarget, let writer = firstWriter, writer.target == target,
+      writer.isCurrent, let attachments = activeFirstAttachments
+    else { return }
+    if firstDraft.isEmpty, attachments.isEmpty, attachments.surfaces.isEmpty {
+      firstAppliedShares = []
     }
-    app.draftStore.save(
+    writer.save(
       SessionDraft(
-        text: firstDraft, items: firstAttachments?.saved.items ?? [], pending: firstPending,
-        sharedFiles: firstAttachments?.sharedFiles ?? []),
-      for: target.draftKey, on: target.hostId)
+        text: firstDraft, items: attachments.saved.items, surfaces: attachments.saved.surfaces,
+        appliedShares: firstAppliedShares.isEmpty ? nil : Array(firstAppliedShares),
+        sharedFiles: attachments.sharedFiles))
   }
 
   /// What is written for an empty chat now, by the fingerprint a send of it has.
@@ -505,62 +497,156 @@ struct BotChatView: View {
       surfaces: (firstAttachments?.surfaces ?? []).map(\.token))
   }
 
-  /// Asks the computer whether a first message without an answer arrived. The draft then goes if it
-  /// still is what was sent, and stays as it is otherwise.
+  /// Reconcile only the original request. An identical message typed after it is a separate edit.
   private func checkFirstSend() async {
-    guard let pending = firstPending, pending.unsure else { return }
-    let arrived = await pending.confirm(
-      with: host.client, isCurrent: { firstPending?.requestId == pending.requestId })
-    guard arrived else { return }
-    let untouched = firstMessage == pending.message
-    firstPending = nil
+    guard let pending = firstPending, pending.unsure, let writer = firstWriter,
+      writer.isCurrent, writer.target == currentFirstMessageTarget, pending.scope == writer.target.botId,
+      !sendingFirst
+    else { return }
+    func current() -> Bool {
+      firstWriter === writer && writer.isCurrent && writer.target == currentFirstMessageTarget
+        && firstPending == pending && !sendingFirst
+    }
+    let arrived = await pending.confirm(with: host.client, isCurrent: current)
+    guard arrived, !Task.isCancelled, current() else { return }
+    keepFirstDraft()
+    let original = writer.draft.firstMessage
+    let untouched = (writer.showingFirst || original == nil) && firstMessage == pending.message
+    guard let saved = app.draftStore.finishFirstSend(pending, for: writer.target) else { return }
+    writer.update(saved)
+    firstPending = saved.pending
     if untouched {
       firstDraft = ""
+      firstAppliedShares = []
       firstCaret = 0
       firstMoveCaret = nil
       firstAttachments?.sent()
+    } else if let original {
+      let taken = DraftAttachments.Taken(saved: original.items, surfaces: original.surfaces, host: host)
+      activeFirstAttachments?.finishShares(taken.uploadedShares)
     }
-    keepFirstDraft()
+    if let sid = resolvedSessionId { moveDraftIntoSessionIfEmpty(sid) }
   }
 
   /// Puts what was written for an empty chat and not sent back in its box.
   private func restoreFirstDraft(for target: BotFirstMessageTarget) {
-    let stored = app.draftStore.draft(target.draftKey, on: target.hostId)
-    // Only the session composer should resume these uploads. An uncertain send still needs its receipt check.
-    if resolvedSessionId != nil, stored?.pending == nil {
-      firstDraftTarget = nil
-      firstAttachments = nil
-      firstDraft = ""
-      firstPending = nil
-      starterPending = nil
-      return
-    }
+    // A fallback, a changed host or an account reload can also replace the writer.
+    firstVoice.leavePage()
+    let saved = app.draftStore.draft(target.draftKey, on: target.hostId)
     let attachments = DraftAttachments(host: host, kept: true)
-    let saved = stored.map { attachments.restore($0) }
+    firstWriter?.active = false
+    let writer = FirstDraftWriter(target: target, attachments: attachments, initial: saved, app: app, host: host)
+    let editor = writer.editor
+    attachments.restore(editor)
+    attachments.namesOut = outNames[target] ?? []
     firstDraftTarget = target
-    firstDraft = saved?.text ?? ""
+    firstDraft = editor.text
+    firstAppliedShares = Set(editor.appliedShares ?? [])
     firstAttachments = attachments
-    firstPending = saved?.pending
+    firstPending = BotChatChanges.shared.sending[target]?.awaitingReply == saved?.pending ? nil : saved?.pending
     starterPending = nil
     firstCaret = (firstDraft as NSString).length
     firstMoveCaret = saved == nil ? nil : firstCaret
+    firstWriter = writer
+    applyEmptyBotShares()
+    if let sid = resolvedSessionId { moveDraftIntoSessionIfEmpty(sid) }
   }
 
-  /// The computer may only now have said which chat this is. What was written goes along, unless
-  /// that chat has a draft of its own.
-  private func moveFirstDraft(to target: BotFirstMessageTarget) {
-    guard let current = firstDraftTarget, current != target else { return }
-    guard current.hostId == target.hostId, current.botId == target.botId, current.chatId == "main",
-      isDefaultChat, bot?.chat(id: "main") == nil, firstPending == nil,
-      app.draftStore.draft(current.draftKey, on: current.hostId)?.pending == nil,
-      app.draftStore.draft(target.draftKey, on: target.hostId) == nil
-    else {
-      restoreFirstDraft(for: target)
-      return
+  /// SharedInbox checks the identity, live list and destination before offering any drafts.
+  private func applyEmptyBotShares() {
+    guard app.lock.canProcessShares, host.botsLoadedLive, resolvedSessionId == nil,
+      let target = firstDraftTarget, target == currentFirstMessageTarget,
+      target.hostId == host.id, target.botId == botId, target.chatId == bot?.defaultChat?.id,
+      let writer = firstWriter, writer.target == target, writer.isCurrent,
+      outNames[target] == nil, !sendingFirst, firstPending == nil, removal == nil,
+      !host.removingEmptyMainChats.contains(botId),
+      let attachments = activeFirstAttachments, let store = attachments.shareStore
+    else { return }
+    let entries = app.draftSharesForEmptyBot(host: host, botId: botId, chatId: target.chatId)
+    var placed: [PendingShare] = []
+    for entry in entries {
+      guard entry.share.effectiveAction == .draft,
+        case .bot(let computer, let destination, _) = entry.share.destination,
+        computer == target.hostId, destination == target.botId
+      else { continue }
+      let plan = PendingSharePlanner.plan(
+        entry: entry, appliedShareIds: firstAppliedShares,
+        uploadedShareKeys: attachments.uploadedShareKeys, attachedShareKeys: attachments.shareKeys,
+        existingAttachmentCount: attachments.items.count)
+      if plan.addText {
+        firstAppliedShares.insert(entry.id)
+        firstDraft = firstDraft.isEmpty ? entry.share.text : firstDraft + "\n\n" + entry.share.text
+        firstCaret = (firstDraft as NSString).length
+        firstMoveCaret = firstCaret
+      }
+      if plan.addText || plan.markTextAlreadyPlaced { placed.append(entry.share) }
+      attachments.addShared((plan.filesToAttach + plan.overflowFiles).map { SharedFile(entry, $0) })
     }
-    app.draftStore.removeMovedDraft(current.draftKey, on: current.hostId)
-    firstDraftTarget = target
+    guard !placed.isEmpty else { return }
     keepFirstDraft()
+    Task { [weak writer, weak attachments, placed] in
+      guard let writer, let attachments, await writer.persist(attachments),
+        firstWriter === writer, firstDraftTarget == target, resolvedSessionId == nil
+      else { return }
+      let current = app.draftSharesForEmptyBot(host: host, botId: botId, chatId: target.chatId)
+      for share in placed where writer.draft.appliedShares?.contains(share.id) == true {
+        if current.contains(where: { $0.share == share }) { store.markTextPlaced(share.id) }
+      }
+    }
+  }
+
+  /// A change of chat never carries the previous target's draft along with it.
+  private func moveFirstDraft(to target: BotFirstMessageTarget) {
+    guard firstDraftTarget != target else { return }
+    restoreFirstDraft(for: target)
+  }
+
+  private func resumeFirstDraft() {
+    if let sid = resolvedSessionId {
+      moveDraftIntoSessionIfEmpty(sid)
+    } else {
+      applyEmptyBotShares()
+    }
+  }
+
+  /// Only the same chat can adopt an unsent first draft. A missing literal "main" may
+  /// belong to a closed slot, so never use it as a fallback for an unrelated default.
+  private func moveDraftIntoSessionIfEmpty(_ sid: String) {
+    if resolvedSessionId == sid { firstVoice.leavePage() }
+    guard !sid.isEmpty, let writer = firstWriter, let attachments = activeFirstAttachments,
+      !writer.draft.isEmpty
+    else { return }
+    let model = host.session(sid)
+    let store = app.draftStore
+    let draft = writer.draft
+    let target = writer.target
+    let connection = host.welcomeGeneration
+    func canMove() -> Bool {
+      guard host.welcomeGeneration == connection, writer.isCurrent, firstWriter === writer, writer.draft == draft,
+        target == firstDraftTarget, target == currentFirstMessageTarget,
+        !sendingFirst, firstPending == nil, outNames[target] == nil,
+        app.lock.canProcessShares, host.botsLoadedLive, !host.removingEmptyMainChats.contains(botId),
+        removal == nil, !Task.isCancelled, model.host === host, resolvedSessionId == sid,
+        host.bot(botId)?.chat(id: target.chatId)?.sessionId == sid,
+        attachments === activeFirstAttachments, attachments.isReady,
+        draft.pending == nil, draft.held.isEmpty, draft.text == firstDraft,
+        draft.items == attachments.saved.items, draft.surfaces == attachments.saved.surfaces
+      else { return false }
+      return model.canAdoptFirstDraft && store.canReceiveDraft(sid, on: host.id)
+    }
+    guard canMove() else { return }
+    Task {
+      guard await store.flushAndWait(), canMove(), store.draft(target.draftKey, on: host.id) == draft,
+        model.adoptFirstDraft(from: target, store: store)
+      else { return }
+      writer.active = false
+      firstDraftTarget = nil
+      firstWriter = nil
+      firstAttachments = nil
+      firstDraft = ""
+      firstAppliedShares = []
+      await model.attachments.confirmRestored()
+    }
   }
 
   private func resolvedTarget(for nextChatId: String, allowDefaultFallback: Bool) -> BotFirstMessageTarget {
@@ -578,7 +664,13 @@ struct BotChatView: View {
     return BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: resolvedChatId)
   }
 
+  private func pickChat(_ chatId: String) {
+    tabletWorkbench?.chatSelection.picked()
+    switchToChat(chatId)
+  }
+
   private func switchToChat(_ nextChatId: String) {
+    firstVoice.leavePage()
     currentChatId = nextChatId
     let nextSeenPopulated = bot?.chat(id: nextChatId)?.sessionId?.isEmpty == false ? nextChatId : nil
     seenPopulatedChatId = nextSeenPopulated
@@ -593,33 +685,46 @@ struct BotChatView: View {
     firstKeyboard.reconcileNow()
   }
 
+  private var creatingChat: Bool {
+    let key = BotNewChatTarget(hostId: host.id, botId: botId)
+    return firstSendState.isCreatingChat(for: key) || BotChatChanges.shared.creating.contains(key)
+  }
+
   private func startNewChat(_ bot: BotView) {
-    guard host.state.isConnected else { return }
+    let context = BotChatContext(HostBot(host: host, bot: bot))
     let target = BotNewChatTarget(hostId: host.id, botId: bot.id)
-    guard let token = firstSendState.beginNewChat(for: target) else { return }
-    let requestHost = host
+    guard context.live != nil, !creatingChat, let token = firstSendState.beginNewChat(for: target) else { return }
     Task {
       do {
-        let result = try await requestHost.newBotChat(target.botId)
-        guard firstSendState.completeNewChat(token) else { return }
-        switchToChat(result.chatId)
+        let id = try await context.newChat(in: app)
+        guard firstSendState.completeNewChat(token), let id, context.live != nil else { return }
+        if id != shownChatId { switchToChat(id) }
       } catch {
         guard firstSendState.failNewChat(token) else { return }
-        requestHost.actionError = requestHost.words(for: error)
+        host.actionError = host.words(for: error)
       }
     }
   }
 
   private func headline(_ bot: BotView) -> BotStateLine {
-    if isDefaultChat || !host.state.isConnected {
+    guard host.state.isConnected else {
       return BotDisplay.stateLine(for: bot, on: host, computers: app.hosts.count)
+    }
+    if isDefaultChat {
+      let state = BotDisplay.stateLine(for: bot, on: host, computers: app.hosts.count)
+      let summaryTitle = chat?.sessionId.flatMap { host.summary($0)?.title }
+      guard let renamed = chat?.resolvedTitle(summaryTitle: summaryTitle, isDefault: true) else {
+        return state
+      }
+      let text = state.text.isEmpty ? renamed : "\(renamed) · \(state.text)"
+      return BotStateLine(text: text, working: state.working, warm: state.warm)
     }
     return BotStateLine(text: chat.map { displayTitle(for: $0, bot: bot) } ?? String(localized: "New chat"))
   }
 
   /// The chats that are not this one and have something the user has not seen or must answer.
   private func hasNewElsewhere(_ bot: BotView) -> Bool {
-    let shown = chatResolution?.effectiveChatId ?? currentChatId
+    let shown = shownChatId
     return bot.allChats.contains { other in
       guard !other.archived, other.id != shown, let id = other.sessionId else { return false }
       let attention = host.summary(id)?.attention
@@ -636,7 +741,7 @@ struct BotChatView: View {
     if let tabletWorkbench, tabletWorkbench.canDock, !tabletWorkbench.slides {
       tabletWorkbench.toggle()
     } else {
-      app.open(.botAbout(BotRef(hostId: host.id, botId: bot.id)))
+      app.open(.botAbout(BotRef(hostId: host.id, botId: bot.id), chatSessionId: resolvedSessionId))
     }
   }
 
@@ -648,8 +753,7 @@ struct BotChatView: View {
       chatCeiling: bot.chatCeiling(for: chat),
       isOutsideGroup: chat?.isOutsideGroup == true,
       hasNewElsewhere: hasNewElsewhere(bot),
-      creatingChat: firstSendState.isCreatingChat(for: BotNewChatTarget(hostId: host.id, botId: bot.id)),
-      newChat: { startNewChat(bot) },
+      creatingChat: creatingChat, newChat: { startNewChat(bot) },
       chats: { chatItems(bot, list: $0) },
       onOpenAbout: { openAbout(bot) },
       onQuickDispatch: { showQuickDispatch = true },
@@ -662,8 +766,8 @@ struct BotChatView: View {
 
   private func chatItems(_ bot: BotView, list: BotChatList) -> [PopItem] {
     BotChatsMenu.items(
-      bot, list: list, on: host, current: chatResolution?.effectiveChatId ?? currentChatId, pick: { switchToChat($0) },
-      new: { startNewChat(bot) }, show: { chatsPage = $0 }, this: thisChatItems(bot))
+      bot, list: list, on: host, current: shownChatId, pick: { pickChat($0) }, new: { startNewChat(bot) },
+      show: { chatsPage = $0 }, this: thisChatItems(bot), creating: creatingChat)
   }
 
   private func findInChatSessionId(_ bot: BotView) -> String? {
@@ -676,6 +780,8 @@ struct BotChatView: View {
     )
   }
 
+  private var shownChatId: String { chatResolution?.effectiveChatId ?? currentChatId }
+
   /// What can be done with the chat on screen.
   private func thisChatItems(_ bot: BotView) -> [PopItem] {
     var items: [PopItem] = []
@@ -687,8 +793,18 @@ struct BotChatView: View {
           }
         })
     }
+    if let sessionId = resolvedSessionId {
+      let model = host.session(sessionId)
+      if model.offersBotSideChat {
+        items.append(.row(String(localized: "Side chat"), icon: .sideChat) { model.sideChatOpen = true })
+      }
+      items.append(
+        .row(String(localized: "Copy session ID"), icon: .copy) {
+          app.copySessionID(host.summary(sessionId)?.copyableID ?? sessionId)
+        })
+    }
     if let chat {
-      let target = BotChatTarget(item: HostBot(host: host, bot: bot), chat: chat)
+      let target = BotChatTarget(item: HostBot(host: host, bot: bot), chat: chat, sessionId: resolvedSessionId)
       items += chatActions.items(for: target, in: app)
     }
     return items
@@ -713,8 +829,10 @@ struct BotChatView: View {
   }
 
   private var queuedOfflineSharesForBot: [PendingShare] {
-    guard host.supportsPersonalAgent else { return [] }
+    guard app.lock.canProcessShares, host.supportsPersonalAgent, app.host(host.id) === host else { return [] }
     return app.pendingOfflineBotShares.filter { share in
+      guard share.effectiveAction == .sendNow else { return false }
+      if let owner = share.accountId, !owner.isEmpty, owner != app.account.signedInId.value { return false }
       guard case .bot(let destHostId, let destBotId, _) = share.destination else { return false }
       return destHostId == host.id && destBotId == botId
     }
@@ -786,6 +904,7 @@ struct BotChatView: View {
     return ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         if isDefaultChat {
+          let _ = dynamicTypeSize
           Group {
             if isPersonal {
               VStack(alignment: .leading, spacing: 8) {
@@ -794,7 +913,7 @@ struct BotChatView: View {
                   "Drop anything here — chats, screenshots, or files. I’ll hand it to the right Bot or do it myself.",
                   tableName: "Yuyu"
                 )
-                .font(Font(ReplyType.font()))
+                .font(Font(ReplyType.font(sizeChoice: replyTextSize)))
                 .foregroundStyle(Palette.prose)
                 .lineSpacing(5)
               }
@@ -802,7 +921,7 @@ struct BotChatView: View {
               Text(
                 "Hi, I’m \(bot.name). I split work into jobs, hand each to a session, and report back here. What should I take care of first?"
               )
-              .font(Font(ReplyType.font()))
+              .font(Font(ReplyType.font(sizeChoice: replyTextSize)))
               .foregroundStyle(Palette.prose)
               .lineSpacing(5)
             }
@@ -1142,6 +1261,45 @@ struct BotChatView: View {
     return true
   }
 
+  private func startFirstVoice(engine: VoiceInputEngine? = nil) {
+    guard let writer = firstWriter, writer.isCurrent, writer.target == firstDraftTarget,
+      writer.target == currentFirstMessageTarget, resolvedSessionId == nil
+    else { return }
+    let recording = VoiceDraftRecording(
+      target: .bot(writer.target),
+      current: {
+        guard firstWriter === writer, writer.isCurrent, firstDraftTarget == writer.target, resolvedSessionId == nil
+        else { return nil }
+        return .bot(currentFirstMessageTarget)
+      },
+      keep: { [offset = firstCaret] words in
+        guard writer.isCurrent else { return }
+        if firstWriter === writer, firstDraftTarget == writer.target, currentFirstMessageTarget == writer.target {
+          insertFirstVoice(words)
+        } else {
+          var original = writer.editor
+          original.text = VoiceTranscriptInsertion.insert(words, into: original.text, caretUTF16Offset: offset).text
+          writer.save(original)
+        }
+      })
+    firstVoice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
+    if firstVoice.recording === recording {
+      BotChatChanges.shared.recordings.track(recording) { [weak voice = firstVoice] attempt in
+        guard let voice, voice.recording === attempt else { return }
+        voice.leavePage()
+      }
+    }
+  }
+
+  private func insertFirstVoice(_ text: String) {
+    let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
+    firstDraft = inserted.text
+    firstCaret = inserted.caretUTF16Offset
+    firstMoveCaret = inserted.caretUTF16Offset
+    // A chat change replaces the editor before SwiftUI can observe the text change.
+    keepFirstDraft()
+  }
+
   private func firstMessageComposer(
     _ bot: BotView,
     header: BotChatHeaderContext,
@@ -1166,17 +1324,7 @@ struct BotChatView: View {
     let decodedActiveModel = activeModelValue.flatMap {
       AgentProviderRouting.decodeProviderModelChoice($0)
     }
-    let activeProviderName = decodedActiveModel.flatMap {
-      host.provider(id: $0.providerId)?.name
-    }
-    let activeModelOverride =
-      decodedActiveModel != nil
-      ? host.formatModelChoiceLabel(
-        agentId: agentId,
-        model: activeModelValue,
-        includeProvider: false
-      )
-      : nil
+    let provider = decodedActiveModel.map { SessionProviderView(providerId: $0.providerId, model: $0.modelId) }
 
     // No row under the box: the header already says where the Bot is and what it does.
     return ComposerTray(dimmed: !connected, folded: true) {
@@ -1192,7 +1340,7 @@ struct BotChatView: View {
           VoiceErrorBanner(
             issue: issue,
             onFallbackToSystem: {
-              firstVoice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+              startFirstVoice(engine: .system)
             },
             onOpenVoiceSettings: {
               firstVoice.dismissError()
@@ -1202,28 +1350,21 @@ struct BotChatView: View {
           )
           .padding(.horizontal, 6)
         }
-        if firstVoice.phase.isActive {
+        if firstVoice.phase.isActive, let recording = firstVoice.recording {
           let hasAnyText =
             !firstVoice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: firstVoice,
             canSendDirectly: connected && attachmentsReady && !sendingFirst && hasAnyText,
-            onCancel: { firstVoice.cancel() },
+            onCancel: { firstVoice.cancel(recording) },
             onDoneToDraft: {
-              Task { @MainActor in
-                let text = await firstVoice.finish()
-                guard !text.isEmpty else { return }
-                let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
-                firstDraft = inserted.text
-                firstCaret = inserted.caretUTF16Offset
-                firstMoveCaret = inserted.caretUTF16Offset
+              firstVoice.finishDraft(recording) { text in
+                insertFirstVoice(text)
                 firstFocused = true
               }
             },
             onDirectSend: {
-              Task { @MainActor in
-                let text = await firstVoice.finish()
-                guard !text.isEmpty else { return }
+              firstVoice.finishDraft(recording) { text in
                 let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
                 firstDraft = inserted.text
                 firstCaret = inserted.caretUTF16Offset
@@ -1286,7 +1427,7 @@ struct BotChatView: View {
             .opacity(connected ? 1 : 0.38)
 
             if let modeOption {
-              ModeButton(mode: modeOption) { firstModeItems(for: bot, header: header) }
+              ModeButton(mode: modeOption, agentId: agentId) { firstModeItems(for: bot, header: header) }
                 .layoutPriority(1)
                 .disabled(!connected)
                 .opacity(connected ? 1 : 0.38)
@@ -1294,17 +1435,12 @@ struct BotChatView: View {
 
             Spacer(minLength: 0)
 
+            let chip = ModelChipLabel(
+              host: host, agentId: agentId, options: options, provider: provider, online: connected)
             Button {
               choosingFirstModel = true
             } label: {
-              ModelChipLabel(
-                agentId: agentId,
-                options: options,
-                fallback: host.agentName(agentId),
-                online: connected,
-                providerName: activeProviderName,
-                modelOverride: activeModelOverride
-              )
+              chip
             }
             .buttonStyle(ComposerChipStyle(open: choosingFirstModel, inset: 10))
             .drawer(isPresented: $choosingFirstModel) {
@@ -1318,18 +1454,11 @@ struct BotChatView: View {
             }
             .disabled(!connected)
             .opacity(connected ? 1 : 0.38)
-            .accessibilityLabel(
-              ComposerOptions.modelLabel(
-                options,
-                fallback: host.agentName(agentId),
-                providerName: activeProviderName,
-                modelOverride: activeModelOverride
-              )
-            )
+            .accessibilityLabel(chip.words)
 
             VoiceMicButton(enabled: connected && !sendingFirst, compactHitArea: true) {
               firstFocused = false
-              firstVoice.start(appLanguage: app.language, isSample: app.isSample)
+              startFirstVoice()
             }
             .layoutPriority(3)
 
@@ -1352,18 +1481,7 @@ struct BotChatView: View {
         }
       }
       .voiceInput(firstVoice, keyboard: firstKeyboard)
-      .onAppear {
-        firstVoice.onAutoFinish = { text in
-          let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
-          firstDraft = inserted.text
-          firstCaret = inserted.caretUTF16Offset
-          firstMoveCaret = inserted.caretUTF16Offset
-        }
-      }
-      .onDisappear {
-        firstVoice.onAutoFinish = nil
-        firstVoice.cancel()
-      }
+      .onDisappear { firstVoice.leavePage() }
     } row: {
       EmptyView()
     }
@@ -1376,7 +1494,7 @@ struct BotChatView: View {
     let agentId = firstAgentId(for: bot)
     let capped = header.isOutsideGroup && ceiling != .full
     return ModeMenu.items(
-      mode,
+      mode, agentId: agentId,
       isDisabled: ceiling == .full
         ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
       limits: capped
@@ -1412,19 +1530,17 @@ struct BotChatView: View {
       }
     }
     if let modeOption = entry.config.first(where: { $0.category == .mode && !$0.isBoolean }) {
-      let choices = modeOption.choices ?? []
-      let ceiling = bot.chatCeiling(for: chat)
-      let pickedMode: String? = {
-        if let m = active.mode, !m.isEmpty,
-          choices.contains(where: { $0.value == m }),
-          BotPermissionMode.isAllowed(agentId: active.agentId, mode: m, ceiling: ceiling)
-        {
-          return m
-        }
-        return BotPermissionMode.defaultMode(choices: choices, level: bot.effectiveChatLevel(for: chat))
-      }()
-      if let pickedMode {
-        picks[modeOption.id] = .string(pickedMode)
+      let resolvedMode = BotPermissionMode.resolveEmptyMode(
+        agentId: active.agentId,
+        bot: bot,
+        chat: chat,
+        choices: modeOption.choices ?? [],
+        explicitMode: active.mode,
+        agentStartMode: entry.startMode,
+        fallbackValue: modeOption.stringValue
+      )
+      if let resolvedMode {
+        picks[modeOption.id] = .string(resolvedMode)
       }
     }
     return entry.startConfig(picks: picks).filter { option in
@@ -1483,7 +1599,11 @@ struct BotChatView: View {
 
   private func sendFirstMessage(bot: BotView, text: String, includeAttachments: Bool = true) {
     let target = BotFirstMessageTarget(hostId: host.id, botId: bot.id, chatId: chat?.id ?? currentChatId)
-    guard !firstSendState.isSending(for: target) else { return }
+    guard let writer = firstWriter, writer.target == target, writer.isCurrent, app.lock.canProcessShares,
+      outNames[target] == nil, !sendingFirst, BotChatChanges.shared.removing[target] == nil,
+      host.botsLoadedLive, host.bot(bot.id)?.createdAt == bot.createdAt,
+      !includeAttachments || (writer.draft.held.isEmpty && activeFirstAttachments?.isReady == true)
+    else { return }
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = activeFirstAttachments
     guard !includeAttachments || attachments?.isReady != false else { return }
@@ -1505,6 +1625,7 @@ struct BotChatView: View {
       ? nil
       : (trimmed.isEmpty ? [] : [.text(trimmed)]) + attachmentBlocks
     let previousDraft = firstDraft
+    let previousShares = firstAppliedShares
     let chosenStart = pendingModel.map {
       BotChatStart(agentId: $0.agentId, model: $0.model, effort: $0.effort, mode: $0.mode)
     }
@@ -1514,7 +1635,19 @@ struct BotChatView: View {
         text: trimmed, attachments: taken.records, surfaces: saved.surfaces.map(\.token)),
       options: PendingSend.fingerprint(chosenStart))
     starterPending = nil
+    let store = app.draftStore
     if includeAttachments {
+      let message = SessionDraft(
+        text: previousDraft, items: taken.saved.items, surfaces: taken.saved.surfaces,
+        appliedShares: Array(previousShares))
+      guard writer.beginSend(made, message: message) else {
+        attachments?.putBack(taken)
+        firstSendState.failSend(token, message: String(localized: "Message not sent"))
+        return
+      }
+      outNames[target] = taken.attachmentRecords.map(\.name)
+      attachments?.namesOut = outNames[target] ?? []
+      firstAppliedShares = []
       firstPending = nil
       firstDraft = ""
       firstCaret = 0
@@ -1523,124 +1656,98 @@ struct BotChatView: View {
       firstSlashPopover = SlashPopoverState()
       firstCompletedSlash = nil
     }
+    BotChatChanges.shared.sending[target] = made
     // `bots.sendMain` keeps no ids of messages, so it is only for hosts that list no chats.
     let isMainRoute = isDefaultChat && target.chatId == "main" && bot.chats?.contains { $0.id == "main" } != true
     let requestHost = host
-    let store = app.draftStore
-    if includeAttachments {
-      store.save(
-        SessionDraft(
-          text: previousDraft, items: saved.items, surfaces: saved.surfaces, pending: made.awaitingReply),
-        for: target.draftKey, on: target.hostId, immediate: true)
-    }
+    let connection = host.welcomeGeneration
     Task {
-      @MainActor func stillOwned() -> Bool {
-        guard requestHost.ownsBotSend(token.shareGate) else {
-          firstSendState.failSend(token, message: nil)
-          return false
-        }
-        return true
+      defer {
+        BotChatChanges.shared.sending[target] = nil
+        if includeAttachments { forgetNamesOut(of: target) }
+        if writer.sameOwner && firstDraftTarget == target { resumeFirstDraft() }
       }
       do {
+        guard writer.sameOwner, app.lock.canProcessShares, requestHost.welcomeGeneration == connection,
+          requestHost.botsLoadedLive
+        else { throw CancellationError() }
         if includeAttachments {
-          await store.flushAndWait()
-          guard stillOwned(), app.draftStore === store, requestHost.app === app, !requestHost.wasRemoved else { return }
+          guard await store.flushFirstSend(made, for: target),
+            writer.sameOwner, app.lock.canProcessShares, requestHost.welcomeGeneration == connection,
+            requestHost.botsLoadedLive, writer.stillAwaiting(made)
+          else { throw CancellationError() }
         }
-        let result = try await ShareRequestGate.$current.withValue(token.shareGate) {
+        let result: BotSendMainResult = try await ShareRequestGate.$current.withValue(token.shareGate) {
+          if let gate = token.shareGate, !app.ownsShareRequest(gate) { throw CancellationError() }
           if isMainRoute {
             return try await requestHost.sendBotMain(
               botId: target.botId, text: trimmed, content: content, start: chosenStart)
+          } else {
+            return try await requestHost.sendBotChat(
+              botId: target.botId, chatId: target.chatId, text: trimmed, content: content, start: chosenStart,
+              requestId: made.requestId)
           }
-          return try await requestHost.sendBotChat(
-            botId: target.botId, chatId: target.chatId, text: trimmed, content: content, start: chosenStart,
-            requestId: made.requestId)
         }
-        // Settle only the original draft, even if the direct connection outlived its sign-in.
-        if includeAttachments { store.finishFirstSend(made, for: target) }
-        guard stillOwned() else { return }
-        firstSendState.completeSend(token, sessionId: result.sessionId)
+        guard writer.sameOwner else { return }
+        let shown = firstSendState.completeSend(token, sessionId: result.sessionId)
+        if includeAttachments {
+          let current = editorForReply(made, target: target)
+          guard let saved = store.finishFirstSend(made, for: target) else { return }
+          attachments?.finishShares(taken.uploadedShares)
+          if let current {
+            current.update(saved)
+            firstPending = saved.pending
+          }
+        } else if shown, firstWriter === writer {
+          keepFirstDraft()
+        }
       } catch {
-        guard stillOwned() else { return }
+        guard writer.sameOwner else { return }
         let pending = made.failed(with: error)
         let unsure = PendingSend.mayHaveArrived(error) || pending != nil && !requestHost.state.isConnected
-        // While its send is kept, the page says so by itself, until the computer tells.
-        let shown = firstSendState.failSend(token, message: unsure ? nil : requestHost.words(for: error))
+        let reason = error is CancellationError ? String(localized: "Message not sent") : requestHost.words(for: error)
+        let shown = firstSendState.failSend(token, message: unsure ? nil : reason)
         guard includeAttachments else {
           if shown { starterPending = pending }
           return
         }
-        // Kept first, since the chat may have been left while the message was on its way.
-        let key = target.draftKey
-        guard app.draftStore === store else { return }
-        let current = store.draft(key, on: target.hostId)
-        let free = current == nil || current?.pending?.requestId == made.requestId
-        if free {
-          store.save(
-            SessionDraft(
-              text: previousDraft, items: saved.items, surfaces: saved.surfaces, pending: pending),
-            for: key,
-            on: target.hostId, immediate: true)
+        let current = editorForReply(made, target: target)
+        if let pending {
+          guard let current, current.stillAwaiting(pending) else { return }
+          firstPending = pending
+          guard activeFirstAttachments?.isEmpty == true else { return }
+          current.showUnansweredIfEmpty()
+          guard current.showingFirst else { return }
+        } else {
+          guard let saved = store.finishFirstSend(made, for: target, rejected: true), let current else { return }
+          current.update(saved)
+          firstPending = saved.pending
         }
-        if shown {
-          if firstDraft.isEmpty {
-            firstDraft = previousDraft
-            firstPending = pending
-            let restoredEnd = (previousDraft as NSString).length
-            firstCaret = restoredEnd
-            firstMoveCaret = restoredEnd
-          }
-          if attachments === activeFirstAttachments { attachments?.putBack(taken) }
-        } else if !free {
-          if !taken.records.isEmpty { requestHost.removeAttachments(taken.records) }
-        } else if firstDraftTarget == target {
-          restoreFirstDraft(for: target)
-        }
+        firstAppliedShares.formUnion(previousShares)
+        let merged = SessionDraft.text(previousDraft, aheadOf: firstDraft)
+        // The caret stays where the user is writing.
+        let caret = firstCaret + (merged as NSString).length - (firstDraft as NSString).length
+        firstDraft = merged
+        firstCaret = caret
+        firstMoveCaret = caret
+        activeFirstAttachments?.putBack(taken)
       }
     }
   }
-}
 
-/// When the computer is asked about a first message without an answer: once there is one, and again
-/// each time the computer is back.
-private struct FirstSendCheck: Hashable {
-  let pending: PendingSend?
-  let connected: Bool
-}
-
-/// Keeps an empty chat's draft as it changes, and asks the computer whether it still holds the
-/// attachments of one put back.
-private struct FirstDraftKeeper: ViewModifier {
-  let text: String
-  let attachments: DraftAttachments?
-  let keep: () -> Void
-
-  func body(content: Content) -> some View {
-    content
-      .onChange(of: text) { keep() }
-      .onChange(of: attachments?.saved.items) { keep() }
-      .onChange(of: attachments?.sharedFiles) { keep() }
-      .task(id: attachments.map(ObjectIdentifier.init)) { await attachments?.confirmRestored() }
+  /// Capture unreported edits even if switching back restored a different editor.
+  private func editorForReply(_ send: PendingSend, target: BotFirstMessageTarget) -> FirstDraftWriter? {
+    guard target == firstDraftTarget, target == currentFirstMessageTarget, let writer = firstWriter,
+      writer.target == target, writer.isCurrent, writer.draft.pending == send.awaitingReply
+    else { return nil }
+    keepFirstDraft()
+    return writer
   }
-}
 
-// MARK: - 共享 Bot 对话头部上下文与停靠栏组件
-
-/// What a Bot's chat hands to the session screen and its composer.
-struct BotChatHeaderContext {
-  let bot: BotView
-  let host: HostModel
-  let head: BotHeaderState
-  var chatCeiling: BotGrantLevel = .full
-  var isOutsideGroup = false
-  var hasNewElsewhere = false
-  let creatingChat: Bool
-  let newChat: () -> Void
-  /// The chats button's menu.
-  let chats: (BotChatList) -> [PopItem]
-  let onOpenAbout: () -> Void
-  let onQuickDispatch: () -> Void
-  let onOpenProjects: () -> Void
-  let onOpenEntries: () -> Void
+  private func forgetNamesOut(of target: BotFirstMessageTarget) {
+    outNames[target] = nil
+    if firstDraftTarget == target { activeFirstAttachments?.namesOut = [] }
+  }
 }
 
 /// One thing to ask a Bot for, on a card over the composer (`.sug span`).
@@ -1733,6 +1840,14 @@ struct BotWorkApprovalDock: View {
   /// 只读打开底层工作会话查看进度。
   let onOpenSession: (HostModel, String) -> Void
   let onReplyInstead: () -> Void
+  /// The job the user last turned to, by its `answersId`.
+  @State private var chosenId: String?
+
+  /// A job with its request, once it is read: Approve then stands where Review did.
+  private func answersId(_ item: WaitingBotWork) -> String {
+    let ask = item.approvalSessionId.flatMap { asks.ask(item.homeHost, $0, entryId: item.approvalEntryId) }
+    return "\(item.id)\t\(ask?.id ?? "")"
+  }
 
   private var currentIndex: Int {
     guard let selectedId, let idx = items.firstIndex(where: { $0.id == selectedId }) else { return 0 }
@@ -1783,6 +1898,7 @@ struct BotWorkApprovalDock: View {
             DockPager(index: currentIndex, count: items.count) { delta in
               let next = (currentIndex + delta + items.count) % items.count
               selectedId = items[next].id
+              chosenId = answersId(items[next])
             }
           }
         }
@@ -1900,7 +2016,10 @@ struct BotWorkApprovalDock: View {
       .overlay(shape.strokeBorder(Palette.attRing, lineWidth: 1))
       .yuyuProtectedSurface()
       .animation(.easeOut(duration: 0.2), value: failure)
-      .holdsAnswers(item.id, chosen: selectedId, answeredHere: { asks.answeredHere(itemId: $0) }) {
+      .holdsAnswers(
+        answersId(item), chosen: chosenId,
+        answeredHere: { asks.answeredHere(itemId: $0, now: [answersId(item)]) }
+      ) {
         ask?.spoken(folder: item.summary?.projectPath) ?? item.title
       }
     }
@@ -1911,44 +2030,5 @@ struct BotWorkApprovalDock: View {
     if !item.hostName.isEmpty { parts.append(item.hostName) }
     if !item.projectName.isEmpty { parts.append(item.projectName) }
     return parts.joined(separator: " · ")
-  }
-}
-
-/// Closes in-session find whenever a Bot chat switches chats, Bots, computers, or leaves the screen.
-private struct BotChatFindLifecycleModifier: ViewModifier {
-  let host: HostModel
-  let sessionId: String?
-
-  @Environment(AppModel.self) private var app
-  @State private var lifecycle = BotChatFindLifecycle()
-
-  private var activeTarget: RunningNowSessionKey? {
-    guard let sessionId, !sessionId.isEmpty else { return nil }
-    return RunningNowSessionKey(hostId: host.id, sessionId: sessionId)
-  }
-
-  func body(content: Content) -> some View {
-    content
-      .onAppear {
-        closeFind(on: lifecycle.update(hostId: host.id, sessionId: sessionId))
-      }
-      .onChange(of: activeTarget, initial: true) { _, next in
-        closeFind(on: lifecycle.update(hostId: next?.hostId ?? host.id, sessionId: next?.sessionId))
-      }
-      .onDisappear {
-        closeFind(on: lifecycle.leave())
-      }
-  }
-
-  private func closeFind(on target: RunningNowSessionKey?) {
-    guard let target else { return }
-    let targetHost = target.hostId == host.id ? host : app.host(target.hostId)
-    targetHost?.session(target.sessionId).finding = false
-  }
-}
-
-private extension View {
-  func trackBotChatFindLifecycle(host: HostModel, sessionId: String?) -> some View {
-    modifier(BotChatFindLifecycleModifier(host: host, sessionId: sessionId))
   }
 }

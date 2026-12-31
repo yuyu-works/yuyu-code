@@ -130,6 +130,20 @@ function interfaceFace(): string {
   return names.slice(0, chinese > 0 ? chinese : 1).join(', ') || 'system-ui'
 }
 
+/**
+ * Returns the 0-based sort column offset relative to `range.startColumn` for Univer's
+ * `FRange.sort`, falling back to `0` (first column of the selection) when `activeCell` is absent
+ * or lies outside `range`.
+ */
+export function sortColumnOffset(
+  range: { startColumn: number; endColumn: number },
+  activeCell?: { startColumn: number } | null,
+): number {
+  const column = activeCell?.startColumn
+  if (column === undefined || column < range.startColumn || column > range.endColumn) return 0
+  return column - range.startColumn
+}
+
 export class Grid {
   readonly face = interfaceFace()
   private book: FWorkbook | null = null
@@ -346,8 +360,9 @@ export class Grid {
 
   /** Switches Univer's UI locale in place, loading the locale pack on demand. */
   async setLocale(locale: Locale): Promise<void> {
-    if (this.disposed || this.locale === locale) return
+    if (this.disposed) return
     const seq = ++this.localeSeq
+    if (this.locale === locale) return
     const target = univerLocale(locale)
     if (!this.loadedLocales.has(target)) {
       const pack = await loadLocalePack(locale)
@@ -457,6 +472,47 @@ export class Grid {
         },
       ]
     })
+  }
+
+  /** The A1 address of the visible cell containing iframe point `(x, y)`, or null if none. */
+  cellAt(x: number, y: number): string | null {
+    const sheet = this.sheet()
+    if (!sheet) return null
+    const scroll = this.scrollOf(sheet)
+    const frozenRows = Math.max(0, sheet.getFrozenRows())
+    const frozenCols = Math.max(0, sheet.getFrozenColumns())
+    const maxRows = Math.min(SHEET_LIMITS.rows, Math.max(80, sheet.getMaxRows()))
+    const maxCols = Math.min(SHEET_LIMITS.columns, Math.max(30, sheet.getMaxColumns()))
+    const startRow = scroll?.sheetViewStartRow ?? 0
+    const startCol = scroll?.sheetViewStartColumn ?? 0
+    const rows: number[] = []
+    for (let r = 0; r < Math.min(frozenRows, maxRows); r++) rows.push(r)
+    for (let r = Math.max(frozenRows, startRow); r < Math.min(maxRows, startRow + 60); r++) {
+      rows.push(r)
+    }
+    const cols: number[] = []
+    for (let c = 0; c < Math.min(frozenCols, maxCols); c++) cols.push(c)
+    for (let c = Math.max(frozenCols, startCol); c < Math.min(maxCols, startCol + 30); c++) {
+      cols.push(c)
+    }
+    let hitRow = -1
+    for (const r of rows) {
+      const rect = this.cellRect(sheet, r, cols[0] ?? 0)
+      if (!rect) continue
+      if (y >= rect.top && y <= rect.bottom) {
+        hitRow = r
+        break
+      }
+      if (r >= frozenRows && rect.top > y) break
+    }
+    if (hitRow < 0) return null
+    for (const c of cols) {
+      const rect = this.cellRect(sheet, hitRow, c)
+      if (!rect) continue
+      if (x >= rect.left && x <= rect.right) return cellName({ row: hitRow, col: c })
+      if (c >= frozenCols && rect.left > x) break
+    }
+    return null
   }
 
   /**
@@ -876,9 +932,10 @@ export class Grid {
         return
       case 'sort-asc':
       case 'sort-desc': {
+        const area = range.getRange()
         const cell = this.book?.getActiveCell()?.getRange()
         range.sort({
-          column: cell?.startColumn ?? range.getColumn(),
+          column: sortColumnOffset(area, cell),
           ascending: format === 'sort-asc',
         })
         return

@@ -9,19 +9,24 @@ import type {
   BotToolItem,
   BotToolKind,
 } from './BotModels';
-import { managedSshServerEndpoint } from './BotModelsV2';
+import { normalizeBotProjectPath } from './BotModels';
+import { botTargetAccessReceipt, managedSshServerEndpoint } from './BotModelsV2';
 import type { BotLimits } from './BotLimits';
 import type {
   BotGrant,
+  BotGrantLevel,
   BotHandoffAsk,
   BotReplyFileProblem,
+  BotTargetAccessEntry,
   BotTargetAccessOutcome,
+  BotTargetAccessProjectItem,
   ChannelFileKind,
   ManagedSshServer,
 } from './BotModelsV2';
 import { formatEffortChoiceLabel, formatModelChoiceLabel } from './AgentProviderModels';
 import type { HostSummary, Project } from './DomainModels';
 import { visibleInlineText } from './PermissionTarget';
+import { displayYuyuMcpToolName, displayYuyuServerName } from '../yuyu/YuyuBrand';
 import type { ProjectMcpAnswer } from './ThreadRequestModels';
 
 export const REPLY_FILES_FOLD_LIMIT: number = 4;
@@ -230,6 +235,105 @@ export function handoffSettledText(
   return zh ? `未转交给 ${who}` : `Not handed to ${who}`;
 }
 
+export function botTargetAccessAllowedUnknownText(target: string, language: string): string {
+  return isZhLang(language) ? `已允许：${target}` : `Allowed: ${target}`;
+}
+
+function botTargetPathLeaf(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter((part: string): boolean => part.length > 0);
+  return parts.length > 0 ? parts[parts.length - 1] : filePath;
+}
+
+function botGrantLevelReceiptName(level: BotGrantLevel, language: string): string {
+  const zh = isZhLang(language);
+  switch (level) {
+    case 'read': return zh ? '只读' : 'Read only';
+    case 'write': return zh ? '读写文件' : 'Read-write files';
+    case 'commands': return zh ? '读写 + 命令' : 'Read-write + commands';
+    case 'full': return zh ? '完全访问' : 'Full access';
+  }
+}
+
+function botTargetAccessReceiptTargetName(
+  entry: BotTargetAccessEntry,
+  outcome: BotTargetAccessOutcome,
+  language: string,
+): string {
+  const zh = isZhLang(language);
+  let raw: string;
+  if (outcome.projectMode === 'all_projects') {
+    const host = entry.hostName.trim();
+    const whole = zh ? '整台电脑' : 'the whole computer';
+    raw = host.length > 0 ? `${host} · ${whole}` : whole;
+  } else if (outcome.projectPaths !== undefined && outcome.projectPaths.length > 0) {
+    const requestedKey = entry.requestedProjectPath !== undefined
+      ? normalizeBotProjectPath(entry.requestedProjectPath, entry.platform)
+      : undefined;
+    const names: string[] = outcome.projectPaths.map((p: string): string => {
+      const key = normalizeBotProjectPath(p, entry.platform);
+      const matched = entry.availableProjects.find(
+        (proj: BotTargetAccessProjectItem): boolean =>
+          normalizeBotProjectPath(proj.path, entry.platform) === key,
+      );
+      if (matched !== undefined && matched.name.trim().length > 0) return matched.name.trim();
+      if (entry.requestedProjectName !== undefined && entry.requestedProjectName.trim().length > 0 &&
+        (entry.requestedProjectPath === p || requestedKey === key)) {
+        return entry.requestedProjectName.trim();
+      }
+      return botTargetPathLeaf(p);
+    });
+    raw = names.join(', ');
+  } else if (entry.requestedProjectName !== undefined && entry.requestedProjectName.trim().length > 0) {
+    raw = entry.requestedProjectName.trim();
+  } else if (entry.requestedProjectPath !== undefined && entry.requestedProjectPath.trim().length > 0) {
+    raw = botTargetPathLeaf(entry.requestedProjectPath);
+  } else {
+    raw = entry.hostName;
+  }
+  return visibleInlineText(raw);
+}
+
+/** Exact desktop wording when `registrationIncomplete === true` on an allowed `bot_target_access` outcome. */
+export function botTargetAccessRegistrationReceiptText(
+  entry: BotTargetAccessEntry,
+  outcome: BotTargetAccessOutcome,
+  language: string,
+): string | undefined {
+  if (outcome.kind !== 'allowed' || outcome.registrationIncomplete !== true) return undefined;
+  const zh = isZhLang(language);
+  const name = botTargetAccessReceiptTargetName(entry, outcome, language);
+  const status = outcome.registrationStatus;
+  if (status !== undefined) {
+    if (status.archived === true) {
+      return zh
+        ? `“${name}”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。`
+        : `“${name}” is archived. To show it in the sidebar, restore it from Archived projects in Settings.`;
+    }
+    if (status.availableLevel !== null) {
+      const level = botGrantLevelReceiptName(status.availableLevel, language);
+      return zh
+        ? `未能确认项目已添加。Bot 仍可访问“${name}”（${level}），请重试添加项目。`
+        : `Couldn’t confirm project registration. The Bot can still access ${name} (${level}). Try adding the project again.`;
+    }
+    return zh
+      ? `未能确认项目已添加。Bot 暂时无法访问“${name}”，请重试添加项目。`
+      : `Couldn’t confirm project registration. The Bot can’t access ${name} yet. Try adding the project again.`;
+  }
+  const receipt = botTargetAccessReceipt(entry, outcome);
+  const level = receipt.level !== undefined
+    ? botGrantLevelReceiptName(receipt.level, language)
+    : (zh ? '档位未知，请到那台电脑上看' : 'Access level unknown. Check on that computer.');
+  return zh
+    ? `已保存“${name}”的授权记录（${level}）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。`
+    : `The grant for ${name} (${level}) was saved. Project registration and current folder access are unconfirmed.`;
+}
+
+export function botOutsideUncappedModeFooter(language: string): string {
+  return isZhLang(language)
+    ? '作用于 Bot 在其空间内的当前对话；派发到项目的工作会话仍受「设置 › 授权」约束。'
+    : 'Applies to this Bot’s chat in its own space; work sessions dispatched to projects stay within Settings › Access.';
+}
+
 export function botToolTitle(item: BotToolItem): string {
   const title = item.title?.trim() ?? '';
   return title.length > 0 ? title : item.name;
@@ -259,6 +363,8 @@ export interface BotChangeGrantLine {
   key: string;
   kind: 'added' | 'removed' | 'changed' | 'create';
   label: string;
+  /** Unbranded grant label for list keys (server / tool for MCP, resolved name for other grants). */
+  rawLabel?: string;
   beforeLevel: string;
   afterLevel: string;
   grant: BotGrant;
@@ -392,6 +498,21 @@ function toolIdentityKey(item: BotToolItem): string {
   return `${item.kind}:${item.id}`;
 }
 
+function rawGrantLineLabel(g: BotGrant, displayLabel: string): string {
+  if (g.kind === 'mcp_tool') {
+    const server = visibleInlineText(g.server.trim());
+    const tool = visibleInlineText(g.tool.trim());
+    return server.length > 0 ? `${server} / ${tool}` : tool;
+  }
+  return displayLabel;
+}
+
+/** List key for a Bot change grant row using raw grant text and UI language (never branded display text). */
+export function botChangeGrantLineKey(line: BotChangeGrantLine, language: string, prefix: string = ''): string {
+  const raw = line.rawLabel ?? rawGrantLineLabel(line.grant, line.label);
+  return `${prefix}${JSON.stringify([line.key, raw, language])}`;
+}
+
 export function analyzeBotChange(
   entry: BotChangeEntry,
   language: string,
@@ -413,6 +534,7 @@ export function analyzeBotChange(
         key: `del-${i}-${grantIdentityKey(g)}`,
         kind: 'create',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: '',
         afterLevel: grantLevelSummary(g, language),
         grant: g,
@@ -473,6 +595,7 @@ export function analyzeBotChange(
         key: `cr-${i}-${grantIdentityKey(g)}`,
         kind: 'create',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: '',
         afterLevel: grantLevelSummary(g, language),
         grant: g,
@@ -580,6 +703,7 @@ export function analyzeBotChange(
         key: `add-${i}-${key}`,
         kind: 'added',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: '',
         afterLevel: grantLevelSummary(g, language),
         grant: g,
@@ -590,6 +714,7 @@ export function analyzeBotChange(
         key: `chg-${i}-${key}`,
         kind: 'changed',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: grantLevelSummary(prev, language),
         afterLevel: grantLevelSummary(g, language),
         grant: g,
@@ -605,6 +730,7 @@ export function analyzeBotChange(
         key: `rem-${i}-${key}`,
         kind: 'removed',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: grantLevelSummary(g, language),
         afterLevel: '',
         grant: g,
@@ -804,8 +930,9 @@ export function botGrantDisplayLabel(
   wholeComputerLabel?: string,
 ): string {
   if (g.kind === 'mcp_tool') {
-    const server = visibleInlineText(g.server.trim());
-    const tool = visibleInlineText(g.tool.trim());
+    const rawServer = g.server.trim();
+    const server = visibleInlineText(displayYuyuServerName(rawServer, isZhLang(language)));
+    const tool = visibleInlineText(displayYuyuMcpToolName(rawServer, g.tool.trim()));
     return server.length > 0 ? `${server} / ${tool}` : tool;
   }
   if (g.kind === 'ssh') return visibleInlineText(resolveGrantSshName(store, homeHostId, g.serverId, language));
@@ -833,8 +960,9 @@ export function botChangeDefaultGrantLabel(
   language: string = 'en',
 ): string {
   if (g.kind === 'mcp_tool') {
-    const server = visibleInlineText(g.server.trim());
-    const tool = visibleInlineText(g.tool.trim());
+    const rawServer = g.server.trim();
+    const server = visibleInlineText(displayYuyuServerName(rawServer, isZhLang(language)));
+    const tool = visibleInlineText(displayYuyuMcpToolName(rawServer, g.tool.trim()));
     return server.length > 0 ? `${server} / ${tool}` : tool;
   }
   if (g.kind === 'ssh') {

@@ -22,8 +22,8 @@ import { checkUsageRecord, exportUsageFile, recordAvailable, recordFailure, reco
   spendConfirmedReset, usageDidNotRun, UsageRecordsSheet, usageRequest } from './YuyuUsageActions';
 import type { UsageLogChoice, UsageTarget } from './YuyuUsageActions';
 import { usageWords } from './YuyuUsageText';
-import { planSummary, usageCalendar } from './YuyuUsageModel';
-import type { UsageFocus, UsageInput, UsageRecordActions } from './YuyuUsageModel';
+import { focusFor, planSummary, usageAgentLinks, usageCalendar } from './YuyuUsageModel';
+import type { UsageAgentLink, UsageFocus, UsageInput, UsageRecordActions } from './YuyuUsageModel';
 import { YuyuUsagePage } from './YuyuUsagePage';
 
 interface ActiveRead { hostId: string; cancel: () => void; }
@@ -35,6 +35,8 @@ export struct YuyuUsageRoute {
   @ObjectLink @Watch('syncHosts') store: AppStore;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('syncHosts') account: AccountViewState = initialAccountState();
   @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop usageAgentId: string = '';
+  @Prop providerCardId: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -44,6 +46,7 @@ export struct YuyuUsageRoute {
   @Prop bottomInset: number = 0;
   onLeave: () => void = () => {};
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
+  onOpenAgent: (hostId: string, agentId?: string) => void = () => {};
 
   @State private target: UsageTarget | null = null;
   @State private sheetOpen: boolean = false;
@@ -78,7 +81,20 @@ export struct YuyuUsageRoute {
       if (!this.feed?.receive(id, raw)) this.limits?.receive(id, raw);
     });
     this.selected = this.hostId;
+    if (this.usageAgentId) {
+      // The account key can contain an email. Keep it off the navigation stack and
+      // use an empty selection until a fresh list confirms the account and its places.
+      const card = this.store.usageLimits.cards.find(item => this.matchesAccountLink(item));
+      this.focus = { account: card?.key ?? '', places: [], window: null };
+    }
     this.start();
+  }
+
+  private matchesAccountLink(card: UsageLimitsCard): boolean {
+    if (card.provider !== (this.providerCardId.length > 0) || (card.provider && card.id !== this.providerCardId)) {
+      return false;
+    }
+    return card.places.some(place => place.hostId === this.hostId && place.agentId === this.usageAgentId);
   }
 
   aboutToDisappear(): void {
@@ -192,6 +208,7 @@ export struct YuyuUsageRoute {
       this.select(this.hostId);
       return;
     }
+    this.feed?.setForeground(this.store.inForeground !== false);
     if (this.target && !this.sameTarget(this.target)) this.dismiss();
     const hosts = this.store.hosts.map((h): UsageHost =>
       ({ id: h.id, name: h.name, online: this.store.hostOnline(h.id) }));
@@ -252,7 +269,11 @@ export struct YuyuUsageRoute {
         failedHosts: Array.from(new Set(state.failedHosts.concat(failures))),
         missingLimits: this.hosts.filter(h => this.missing.has(h.id)).map(h => h.name),
         phase: failures.length && state.phase === 'empty' ? 'failed' : state.phase };
-    });
+      if (this.focus && !this.focus.places.length && this.usageAgentId) {
+        const card = state.limits.cards.find(item => item.key === this.focus?.account && this.matchesAccountLink(item));
+        if (card) this.showFocus(focusFor(card, null));
+      }
+    }, Date.now, undefined, true); // Offer per-agent actions independently of subscription dates.
     this.startStats();
     this.input = null;
     this.syncHosts();
@@ -296,7 +317,8 @@ export struct YuyuUsageRoute {
     }, (): UsageCalendar => {
       const calendar = new UsageCalendar(i18n.getCalendar(this.language).getFirstDayOfWeek() - 1, i18n.getTimeZone().getID());
       return usageCalendar(calendar, this.focus);
-    });
+    }, Date.now, this.store.deviceCache ?? undefined, this.focus !== null);
+    this.feed.setForeground(this.store.inForeground !== false);
     const previous = this.input?.usage;
     if (previous) {
       this.feed.setScope(previous.scope);
@@ -313,6 +335,13 @@ export struct YuyuUsageRoute {
 
   private active(): boolean {
     return this.stopConnections !== undefined && this.owner === this.ownerKey();
+  }
+
+  private openAgent(link: UsageAgentLink): void {
+    if (!this.active() || !this.current(link.hostId, this.epoch) ||
+      !usageAgentLinks(this.input, this.selected, link.key).some(item => item.hostId === link.hostId &&
+        item.agentId === link.agentId && item.kind === link.kind)) return;
+    this.onOpenAgent(link.hostId, link.agentId);
   }
 
   private display(mode: PlanLimitDisplayMode): void {
@@ -526,6 +555,7 @@ export struct YuyuUsageRoute {
         onFocusChange: (focus: UsageFocus | null): void => this.showFocus(focus),
         onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.display(mode),
         onOpenCard: this.onOpenCard,
+        onOpenAgent: (link: UsageAgentLink): void => this.openAgent(link),
         onSpendReset: (card: UsageLimitsCard): void => this.present(card.resets?.hostId ?? '', 'reset', card),
         onOpenRecords: (id: string, kind: 'logs' | 'clear'): void => this.present(id, kind),
         exporting: this.exporting, onExport: (file: UsageFile): void => { void this.share(file); },

@@ -275,13 +275,20 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
                 val expected = routine.unseen.ended
                 if (fresh == null) fresh = expected
                 marked = pages.scanAndMarkSeen(id, page, expected, onPrefetched = { blue += it }) {
-                    host.client.markSeen(id)
+                    try {
+                        host.client.markSeen(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        app.showToast(e.message?.takeIf { it.isNotBlank() } ?: t("Failed to load"))
+                        throw e
+                    }
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: t("Failed to load")
+            error = e.message?.takeIf { it.isNotBlank() } ?: t("Failed to load")
         } finally {
             loading = false
         }
@@ -364,6 +371,12 @@ internal fun routineRepairDraft(name: String, prompt: String, failure: String): 
 internal fun RoutineRun.failure(): String = error?.message?.takeIf { it.isNotBlank() }
     ?: reason?.takeIf { it.isNotBlank() } ?: t(if (status == RunStatus.TimedOut) "Timed out" else "Failed (routine)")
 
+internal fun RoutineRun.failureDetail(): String? {
+    val why = failure()
+    return (error?.detail?.takeIf { it.isNotBlank() } ?: output)
+        ?.takeIf { it.isNotBlank() && it != why }
+}
+
 internal fun RunTrigger.resultLabel(): String? = when (this) {
     RunTrigger.Manual -> t("By hand")
     RunTrigger.CatchUp -> t("Catch-up")
@@ -403,8 +416,9 @@ internal fun LazyListScope.routineResults(
             val special = actions.card == RoutineRunActions.Card.REPLY_ONLY || run.id == history.latestFailure
             val expanded = results.expanded(run, history)
             val showFullBody = expanded && !special && !run.status.isActive
-            val long = showFullBody && (run.output?.length ?: 0) > CHUNK
-            val openLink = if (showFullBody) open else null
+            val earlierFailure = showFullBody && run.status.isFailed
+            val long = showFullBody && !run.status.isFailed && (run.output?.length ?: 0) > CHUNK
+            val openLink = if (showFullBody && !earlierFailure) open else null
             val bottomPadding = if (openLink != null) 4.dp else 14.dp
             item("run:${run.id}") {
                 val colors = Palette.colors
@@ -464,9 +478,13 @@ internal fun LazyListScope.routineResults(
                         } else if (!long) {
                             val body = remember(run, clock.zh) { run.bodyText() }
                             ResultText(if (expanded) body else body.take(CHUNK), if (expanded) Int.MAX_VALUE else 4)
+                            if (earlierFailure) {
+                                run.failureDetail()?.let { ResultText(it.take(CHUNK), 8) }
+                            }
                         }
                     }
                     if (!long) ResultLinks(results, run, online, openLink, navigate)
+                    if (earlierFailure) FailedRunActions(host, routine, run, online, open, navigate, colors.subtle)
                 }
             }
             // Lay out long replies a screenful at a time, including the auto-expanded first success.
@@ -504,10 +522,11 @@ internal fun LazyListScope.routineResults(
                 }
             }
             if (results.older != null && !results.loading) {
+                val olderTint = if (online) Palette.colors.ink2 else Palette.colors.faint
                 Row(Modifier.heightIn(min = 48.dp).clickable(enabled = online, role = Role.Button, onClick = onMore)
                     .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("Earlier runs"), color = Palette.colors.ink2, style = YuyuType.facts)
-                    YuyuIconView(YuyuIcon.ChevronDown, size = 16.dp, tint = Palette.colors.ink2)
+                    Text(t("Earlier runs"), color = olderTint, style = YuyuType.facts)
+                    YuyuIconView(YuyuIcon.ChevronDown, size = 16.dp, tint = olderTint)
                 }
             }
             if (history.total > 0) Text(history.summary(), style = YuyuType.facts, color = Palette.colors.ink3)
@@ -574,27 +593,60 @@ private fun ResultLinks(
     if (run.changedFiles.isNotEmpty()) {
         Text(tf("^[%lld file](inflect: true) changed", run.changedFiles.size), style = YuyuType.facts, color = colors.ink3)
     }
+    val interactive = online
     run.sessionId?.let { results.artifacts[it] }.orEmpty().forEach { artifact ->
         Row(
             Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(min = 48.dp).clip(routineShape(16.dp))
-                .background(colors.subtle).clickable(enabled = online, role = Role.Button) {
+                .background(colors.subtle).clickable(enabled = interactive, role = Role.Button) {
                     navigate(AppRoute.Artifact(results.host.id, artifact.id, sourceHostId = results.host.id,
                         sourceSessionId = run.sessionId, sourceTitle = artifact.title, sourceArtifactType = artifact.type))
                 }.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            YuyuIconView(YuyuIcon.File, size = 18.dp, tint = colors.ink2)
-            Text(artifact.title.ifBlank { t("Artifact") }, Modifier.weight(1f), style = YuyuType.body, color = colors.ink)
-            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = colors.ink3)
+            YuyuIconView(YuyuIcon.File, size = 18.dp, tint = if (interactive) colors.ink2 else colors.ink3)
+            Text(
+                artifact.title.ifBlank { t("Artifact") },
+                Modifier.weight(1f),
+                style = YuyuType.body,
+                color = if (interactive) colors.ink else colors.ink3,
+            )
+            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = if (interactive) colors.ink3 else colors.faint)
         }
     }
     if (open != null) {
-        Row(Modifier.heightIn(min = 48.dp).clickable(enabled = online, role = Role.Button, onClick = open),
+        val linkTint = if (interactive) colors.control else colors.ink3
+        Row(Modifier.heightIn(min = 48.dp).clickable(enabled = interactive, role = Role.Button, onClick = open),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(t("Open this run"), color = colors.control, style = YuyuType.body)
-            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = colors.control)
+            Text(t("Open this run"), color = linkTint, style = YuyuType.body)
+            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = linkTint)
         }
     }
+}
+
+@Composable
+private fun FailedRunActions(
+    host: HostModel, routine: Routine, run: RoutineRun, online: Boolean,
+    open: (() -> Unit)?, navigate: (AppRoute) -> Unit, secondaryFill: Color = Palette.colors.card,
+) {
+    val why = run.failure()
+    val fix = tf("Ask %@ to fix it", host.state.value.agentName(routine.agentId))
+    val repair: () -> Unit = {
+        if (host.isOnline) {
+            val draft = routineRepairDraft(
+                routine.name, routine.prompt, listOfNotNull(why, run.error?.detail).joinToString("\n"),
+            )
+            navigate(AppRoute.NewSession(NewSessionTarget(
+                hostId = host.id, projectPath = routine.projectPath, noProject = routine.projectPath == null,
+                agentId = routine.agentId, draft = draft,
+            )))
+        }
+    }
+    RoutineCardActions(
+        if (open == null) fix else t("Open this run"), open ?: repair,
+        if (open != null) fix else null, repair, enabled = online, buttonHeight = 44.dp,
+        firstStyle = if (open == null) RoutineActionStyle.PRIMARY else RoutineActionStyle.SECONDARY,
+        secondaryFill = secondaryFill,
+    )
 }
 
 @Composable
@@ -612,25 +664,8 @@ internal fun AttentionResult(
         ResultHeading(run, time, results.blue(run), duration?.let { formatDurationMs(it, clock.zh) }, label, colors.danger)
         val why = run.failure()
         Text(why, color = colors.ink, style = YuyuType.body.copy(fontWeight = FontWeight.SemiBold))
-        val details = run.error?.detail?.takeIf { it.isNotBlank() } ?: run.output
-        if (!details.isNullOrBlank() && details != why) ResultText(details.take(CHUNK), 8)
-        val fix = tf("Ask %@ to fix it", host.state.value.agentName(routine.agentId))
-        val repair: () -> Unit = {
-            if (host.isOnline) {
-                val draft = routineRepairDraft(
-                    routine.name, routine.prompt, listOfNotNull(why, run.error?.detail).joinToString("\n"),
-                )
-                navigate(AppRoute.NewSession(NewSessionTarget(
-                    hostId = host.id, projectPath = routine.projectPath, noProject = routine.projectPath == null,
-                    agentId = routine.agentId, draft = draft,
-                )))
-            }
-        }
-        RoutineCardActions(
-            if (open == null) fix else t("Open this run"), open ?: repair,
-            if (open != null) fix else null, repair, enabled = online, buttonHeight = 44.dp,
-            firstStyle = if (open == null) RoutineActionStyle.PRIMARY else RoutineActionStyle.SECONDARY,
-        )
+        run.failureDetail()?.let { ResultText(it.take(CHUNK), 8) }
+        FailedRunActions(host, routine, run, online, open, navigate)
         return
     }
 

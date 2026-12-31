@@ -8,7 +8,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { scaledFont } from '../theme/Typography';
-import { soundChoiceText, soundPreviewText, soundScenarioText } from '../yuyu/YuyuSoundText';
+import { notificationAccessWords, soundChoiceText, soundPreviewText, soundScenarioText } from '../yuyu/YuyuSoundText';
 import { YuyuIcon } from './YuyuIcon';
 
 @Component
@@ -18,6 +18,32 @@ export struct NotificationSoundRows {
   @Prop textSizeIndex: number = 2;
   /** Counts the choices made here, so the rows show them. */
   @State changes: number = 0;
+
+  @Prop allowReset: boolean = false;
+  guard: () => () => boolean = () => (): boolean => false;
+  @State private confirming: boolean = false;
+  @State private failure: 'none' | 'expired' | 'failed' = 'none';
+  private current: () => boolean = (): boolean => false;
+
+  aboutToDisappear(): void {
+    this.confirming = false;
+    this.current = (): boolean => false;
+  }
+
+  private custom(): boolean {
+    return this.changes >= 0 && NOTIFICATION_SOUND_SCENARIOS.some(s => notificationController.soundChoice(s) !== 'auto');
+  }
+
+  private restore(): void {
+    if (!this.allowReset || !this.confirming) return;
+    this.confirming = false;
+    if (!this.current()) {
+      this.failure = 'expired';
+      return;
+    }
+    this.failure = notificationController.resetSoundChoices() ? 'none' : 'failed';
+    this.changes++;
+  }
 
   private plan(scenario: NotificationSoundScenario): NotificationSoundPlan {
     return notificationSoundPlan(notificationController.soundChoice(scenario), themeSoundPlayer.hasSound(scenario));
@@ -36,6 +62,8 @@ export struct NotificationSoundRows {
   }
 
   private choose(scenario: NotificationSoundScenario, choice: NotificationSoundChoice): void {
+    this.confirming = false;
+    this.failure = 'none';
     notificationController.setSoundChoice(scenario, choice);
     this.changes++;
     notificationController.previewSound(scenario);
@@ -123,6 +151,37 @@ export struct NotificationSoundRows {
         .padding({ left: 14, right: 14, top: 11, bottom: 11 })
         .alignItems(VerticalAlign.Center);
       }, (scenario: NotificationSoundScenario): string => scenario);
+      if (this.allowReset && this.custom()) {
+        Divider().color(this.palette.lineSubtle).strokeWidth(0.5)
+        if (this.confirming) {
+          Text(notificationAccessWords(this.language).resetQuestion)
+            .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink)
+            .padding({ top: 12, left: 14, right: 14 })
+          Row({ space: 10 }) {
+            Button(notificationAccessWords(this.language).cancel)
+              .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+              .onClick((): void => { this.confirming = false; })
+            Button(notificationAccessWords(this.language).confirm)
+              .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+              .onClick((): void => this.restore())
+          }.padding(10)
+        } else {
+          Button(notificationAccessWords(this.language).reset)
+            .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.control)
+            .backgroundColor(Color.Transparent).constraintSize({ minHeight: 44 })
+            .onClick((): void => {
+              this.current = this.guard();
+              this.confirming = this.current();
+              this.failure = this.confirming ? 'none' : 'expired';
+            })
+        }
+        if (this.failure === 'expired') {
+          Text(this.language === 'zh-CN' ? '本次确认已失效，请重新确认。' :
+            'This confirmation expired. Please confirm again.').fontColor(this.palette.dangerStrong)
+        } else if (this.failure === 'failed') {
+          Text(notificationAccessWords(this.language).resetFailed).fontColor(this.palette.dangerStrong)
+        }
+      }
     }
     .width('100%');
   }

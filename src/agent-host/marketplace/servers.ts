@@ -6,6 +6,7 @@
 
 import {
   runOf,
+  serverFor,
   specInputs,
   type HeldMarketKeys,
   type MarketKeyState,
@@ -220,6 +221,7 @@ function filled(
   server: MarketServer,
   keys: ServerKeys | undefined,
   shell?: { env: Env; platform: Platform },
+  missing?: (name: string) => never,
 ): { values: { name: string; value: string }[]; secret: boolean } | null {
   if (heldBack(server, keys)) return null
   const { spec } = server
@@ -229,14 +231,15 @@ function filled(
   for (const item of values) {
     if (!('input' in item)) {
       const resolved = resolveMcpValue(server, item.value, keys, shell)
-      if (resolved.missing || resolved.missingSecret) return null
+      const absent = resolved.missing ?? resolved.missingSecret
+      if (absent) return missing?.(absent) ?? null
       out.push({ name: item.name, value: resolved.value })
       if (resolved.value !== item.value) secret = true
       continue
     }
     const value = keys?.get(item.name)?.value
     if (value === undefined) {
-      if (item.required) return null
+      if (item.required) return missing?.(item.name) ?? null
       continue
     }
     out.push({ name: item.name, value: `${item.prefix ?? ''}${value}` })
@@ -376,14 +379,18 @@ export function serverHeaders(
   server: MarketServer,
   keys: MarketKeys,
   shell?: { env: Env; platform: Platform },
+  missing?: (name: string, source?: 'plugin') => never,
 ): Record<string, string> | string {
   if (server.spec.type !== 'http') return {}
   const own = keys.get(server.id)
   const held = heldBack(server, own)
   if (held) return held
   const waits = missingSecrets(server, own)
-  if (waits.length > 0) throw new Error(waitingText(server, waits))
-  const values = filled(server, own, shell)
+  if (waits.length > 0) {
+    missing?.(waits.join(', '), 'plugin')
+    throw new Error(waitingText(server, waits))
+  }
+  const values = filled(server, own, shell, missing)
   if (!values) return `${server.name} is missing a required value`
   return Object.fromEntries(values.values.map((value) => [value.name, value.value]))
 }
@@ -759,4 +766,37 @@ export function libraryServers(
   if (router && allowed.length > 0) router.allow(allowed)
   if (router?.gate && gated.length > 0) router.gate(gated)
   return out
+}
+
+export function changedServers(
+  servers: readonly MarketServer[],
+  keys: MarketKeys,
+  now: readonly MarketServer[],
+  current: MarketKeys,
+) {
+  // A process runs with the keys and the command it started with, so a change stops it.
+  const before = new Map(servers.map((server) => [server.id, server]))
+  const changed = new Set(
+    now
+      .filter((server) => {
+        const was = before.get(server.id)
+        const runs = (item: MarketServer, all: MarketKeys) => {
+          const own = all.get(item.id)
+          const values = [...(own ?? [])].map(([name, { value }]) => [name, value])
+          return JSON.stringify([item.name, item.spec, item.run, values, heldKeys(item, own)])
+        }
+        return !was || runs(was, keys) !== runs(server, current)
+      })
+      .map((server) => server.id),
+  )
+  return { before, changed }
+}
+
+// Projects do not change what an agent is handed in general, only which sessions get it.
+export function serverProjects(list: readonly MarketServer[], agentId: AgentId): string {
+  return JSON.stringify(
+    list
+      .filter((server) => serverFor(server, agentId))
+      .map((server) => [server.projects, (server.toolsOff?.length ?? 0) > 0]),
+  )
 }

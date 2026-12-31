@@ -22,6 +22,7 @@ import {
   type FileHandle,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { VERSION_BYTES } from '@shared/artifact-files'
 import {
   FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
@@ -45,7 +46,9 @@ import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { HostError, invalidParams, notFound } from './errors'
+import { exportConflict, inspectExport, retireExport, type ExportStamp } from './files/export'
 import {
+  atomicWriteTempPathFor,
   readBytes,
   readBytesAt,
   replaceFile,
@@ -525,7 +528,7 @@ const isTaken = (error: unknown): boolean =>
 export type UploadSource = { bytes: ArrayBuffer } | { path: string }
 
 /** Makes a new entry at a path where nothing may be, and leaves nothing there when it fails. */
-type MakeAt = (at: string) => Promise<void>
+type MakeAt<T = void> = (at: string) => Promise<T>
 
 type PreparedScanFile =
   | { kind: 'skip' }
@@ -1474,7 +1477,7 @@ export class FilesService {
           const currentInfo = await this.entryStat(real, source)
           const there = await lstat(destination).catch((error: unknown) => {
             if (isGone(error)) return null
-            throw error
+            throw this.nameTooLongError(error)
           })
           // Only a change of case finds the entry itself there; another name of a hard link does not.
           const itself =
@@ -1489,7 +1492,7 @@ export class FilesService {
       )
     } catch (error) {
       await this.removeEmptyFolders(created)
-      throw error
+      throw this.nameTooLongError(error)
     }
   }
 
@@ -1646,7 +1649,7 @@ export class FilesService {
               const done = moved[i]!
               await rename(done.to, done.from).catch(() => {})
             }
-            throw error
+            throw this.nameTooLongError(error)
           }
           return moved.map((m) => m.target)
         },
@@ -1779,7 +1782,8 @@ export class FilesService {
     const name = nameOf(relative)
     if ('bytes' in source) {
       const bytes = new Uint8Array(source.bytes)
-      return this.putFile(parent, name, relative, replace, (at) => writeNew(at, bytes))
+      await this.putFile(parent, name, relative, replace, (at) => writeNew(at, bytes))
+      return
     }
     const from = source.path
     const info = await stat(from).catch((error: unknown) => {
@@ -1827,38 +1831,104 @@ export class FilesService {
     }
   }
 
-  /**
-   * Writes `bytes` to the file at `relativePath`, making the folders above it, which must lead to
-   * folders in the project; `replace` puts it in place of a file there, else that is `conflict`.
-   * When `expectedStamp` is given, replacement proceeds only if the existing file still matches
-   * that modified time and size immediately before renaming over it; otherwise it throws
-   * `conflict` and leaves the existing file untouched.
-   */
+  /** yuyu: The hash of a project export, or an empty hash when it exceeds the bound. */
+  async exportStamp(
+    root: string,
+    relativePath: string,
+    limit = VERSION_BYTES,
+  ): Promise<ExportStamp | null> {
+    const relative = this.editable(relativePath)
+    try {
+      const target = await this.entry(root, relative)
+      const { info, hash } = await inspectExport(target, relative, limit)
+      if ((await this.entry(root, relative)) !== target) throw exportConflict(relative)
+      return { mtime: info.mtimeMs, size: info.size, hash, parent: this.paths.dirname(target) }
+    } catch (error) {
+      if (isGone(error) || (error instanceof HostError && error.code === 'not_found')) return null
+      throw error
+    }
+  }
+
+  /** Writes a project file under the Files pane's path and ancestor locks. */
   async save(
     root: string,
     relativePath: string,
     bytes: Uint8Array,
     replace: boolean,
-    expectedStamp?: { mtime: number; size: number },
-  ): Promise<void> {
+    expectedStamp?: { mtime: number; size: number; hash?: string; parent?: string },
+  ): Promise<{ mtime: number; size: number; parent: string }> {
     const relative = this.editable(relativePath)
     const parent = await this.makeFolders(root, folderOf(relative))
-    return this.putFile(
-      parent,
-      nameOf(relative),
-      relative,
-      replace,
-      (at) => writeNew(at, bytes),
-      expectedStamp
-        ? async () => {
-            const current = await this.fileStamp(root, relative)
-            return (
-              current !== null &&
-              current.size === expectedStamp.size &&
-              current.mtime === expectedStamp.mtime
-            )
-          }
-        : undefined,
+    const target = this.paths.join(parent, nameOf(relative))
+    const sameParent = async () => (await this.entry(root, relative)) === target
+    return this.exclusive(await this.realRoot(root), [target], async () => {
+      if (
+        (expectedStamp?.parent !== undefined && expectedStamp.parent !== parent) ||
+        !(await sameParent())
+      ) {
+        throw exportConflict(relative)
+      }
+      // Cloud drives may change the modification time without changing the contents.
+      const expected =
+        expectedStamp?.hash !== undefined
+          ? { size: expectedStamp.size, hash: expectedStamp.hash }
+          : undefined
+      const check = async () => {
+        if (expected) return this.matchesExport(root, relative, target, expected)
+        const current = await this.fileStamp(root, relative)
+        return current?.size === expectedStamp?.size && current?.mtime === expectedStamp?.mtime
+      }
+      const stamp = await this.putFile(
+        parent,
+        nameOf(relative),
+        relative,
+        replace,
+        (at) => writeNew(at, bytes, { verifyBeforeUnlink: true }),
+        expectedStamp ? check : undefined,
+        expected
+          ? (temp) => retireExport(target, relative, this.deps.platform, expected, sameParent, temp)
+          : undefined,
+      )
+      return { ...stamp, parent }
+    })
+  }
+
+  /** yuyu: Roll back a new picture only while it is still the same regular file. */
+  async removeIfUnchanged(
+    root: string,
+    relativePath: string,
+    expected: Omit<ExportStamp, 'parent'> & { parent?: string },
+  ): Promise<void> {
+    const relative = this.editable(relativePath)
+    const target = await this.entry(root, relative)
+    await this.exclusive(await this.realRoot(root), [target], async () => {
+      if (expected.parent !== undefined && expected.parent !== this.paths.dirname(target)) return
+      if (!(await this.matchesExport(root, relative, target, expected))) return
+      try {
+        await retireExport(target, relative, this.deps.platform, expected, async () => {
+          return (await this.entry(root, relative)) === target
+        })
+      } catch (error) {
+        if (!(error instanceof HostError && error.code === 'conflict')) throw error
+      }
+    })
+  }
+
+  private async matchesExport(
+    root: string,
+    relative: string,
+    target: string,
+    expected: { mtime?: number; size: number; hash: string },
+  ): Promise<boolean> {
+    const now = await this.exportStamp(root, relative, expected.size).catch((error: unknown) => {
+      if (error instanceof HostError && error.code === 'invalid_params') return null
+      throw error
+    })
+    return (
+      now?.parent === this.paths.dirname(target) &&
+      now.size === expected.size &&
+      now.hash === expected.hash &&
+      (expected.mtime === undefined || now.mtime === expected.mtime)
     )
   }
 
@@ -1867,14 +1937,15 @@ export class FilesService {
    * made beside it under a name of its own and renamed over what is there, so a link there is
    * replaced itself.
    */
-  private async putFile(
+  private async putFile<T>(
     parent: string,
     name: string,
     relative: string,
     replace: boolean,
-    make: MakeAt,
+    make: MakeAt<T>,
     checkExpected?: () => Promise<boolean>,
-  ): Promise<void> {
+    commit?: (temp: string) => Promise<void>,
+  ): Promise<T> {
     const target = this.paths.join(parent, name)
     if (!checkExpected) {
       try {
@@ -1888,26 +1959,22 @@ export class FilesService {
     }
     const there = await lstat(target).catch(() => null)
     if (there?.isDirectory()) throw invalidParams(t('files.folderInTheWay', { path: relative }))
-    if (checkExpected && !(await checkExpected())) {
-      throw new HostError(
-        'conflict',
-        `${relative} changed outside ${PRODUCT_NAME} since it was opened`,
-      )
-    }
-    const temp = this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
-    await make(temp)
+    const changed = () =>
+      new HostError('conflict', `${relative} changed outside ${PRODUCT_NAME} since it was opened`)
+    if (checkExpected && !(await checkExpected())) throw changed()
+    const temp = commit
+      ? atomicWriteTempPathFor(target, this.deps.platform)
+      : this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
+    const result = await make(temp)
     try {
-      if (checkExpected && !(await checkExpected())) {
-        throw new HostError(
-          'conflict',
-          `${relative} changed outside ${PRODUCT_NAME} since it was opened`,
-        )
-      }
-      await rename(temp, target)
+      if (checkExpected && !(await checkExpected())) throw changed()
+      if (commit) await commit(temp)
+      else await rename(temp, target)
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {})
       throw error
     }
+    return result
   }
 
   /**
@@ -2530,7 +2597,7 @@ export class FilesService {
         resolved = await realpath(next)
       } catch (error) {
         if (isGone(error)) return
-        throw error
+        throw this.nameTooLongError(error)
       }
       if (!this.within(top, resolved)) {
         throw invalidParams(t('files.outsideProject', { path: relative }))
@@ -2619,7 +2686,7 @@ export class FilesService {
       return { dir: real, created }
     } catch (error) {
       await this.removeEmptyFolders(created)
-      throw error
+      throw this.nameTooLongError(error)
     }
   }
 
@@ -2662,6 +2729,13 @@ export class FilesService {
   private taken(error: unknown, relative: string): Error {
     if ((error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST') {
       return new HostError('conflict', t('files.alreadyExists', { path: relative }))
+    }
+    return this.nameTooLongError(error)
+  }
+
+  private nameTooLongError(error: unknown): Error {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENAMETOOLONG') {
+      return invalidParams(t('files.nameTooLong'), { reason: 'name_too_long' })
     }
     return error instanceof Error ? error : new Error(String(error))
   }
@@ -2717,6 +2791,6 @@ export class FilesService {
     if (code === 'EISDIR') {
       return invalidParams(t('files.notFile', { path: subject }), { reason: 'is_directory' })
     }
-    return error instanceof Error ? error : new Error(String(error))
+    return this.nameTooLongError(error)
   }
 }

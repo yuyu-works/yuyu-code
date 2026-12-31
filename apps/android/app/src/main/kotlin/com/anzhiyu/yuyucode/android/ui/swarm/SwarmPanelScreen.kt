@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,12 +29,19 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.ModelMenus
+import com.anzhiyu.yuyucode.android.app.RunsOn
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.names
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.kit.model.SubagentNames
+import com.anzhiyu.yuyucode.kit.model.SubagentRan
+import com.anzhiyu.yuyucode.kit.model.SwarmLaneTask
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneTaskStatus
+import com.anzhiyu.yuyucode.kit.model.SwarmMember
 import com.anzhiyu.yuyucode.kit.model.computeSwarmTimelineSpan
 import com.anzhiyu.yuyucode.kit.model.deriveSwarmBoardMessages
 import com.anzhiyu.yuyucode.kit.model.deriveSwarmLanes
@@ -42,6 +50,46 @@ import java.util.Locale
 private const val DONE_FREEZE_PAD_MS: Long = 2L * 60_000L
 private val WIDE_PANEL_BREAKPOINT = 700.dp
 private val WIDE_BOARD_MAX_WIDTH = 880.dp
+
+internal fun SwarmApprovalOpenRequest.target(tasks: List<SwarmLaneTask>): SwarmLaneTask? {
+    val waiting = tasks.filter { it.status == SwarmLaneTaskStatus.WAITING && it.approval?.sessionId == sessionId }
+    if (!entryId.isNullOrBlank() && entryId != "pending") {
+        return waiting.firstOrNull { it.approval?.entryId == entryId }
+    }
+    return waiting.firstOrNull { it.approval?.entryId != "pending" } ?: waiting.firstOrNull()
+}
+
+/** The key of a member in a map of them: its name in any case. */
+internal fun swarmMemberKey(name: String): String = name.trim().lowercase(Locale.ROOT)
+
+/** What each member runs on, named by the menus of the Coordinator's session; empty until those are read. */
+@Composable
+private fun rememberMemberModels(
+    host: HostModel,
+    sessionId: String,
+    coordinatorId: String?,
+    members: List<SwarmMember>?,
+): Map<String, SubagentNames> {
+    val hostState by host.state.collectAsState()
+    val open by host.sessionModel(sessionId).state.collectAsState()
+    // The Coordinator can change its model provider while the panel is open beside it.
+    val coordinator = open.sessionView.takeIf { sessionId == coordinatorId }
+    var menus by remember(host, coordinatorId) {
+        mutableStateOf(coordinatorId?.let(host.subagentReads::openMenus))
+    }
+    LaunchedEffect(host, coordinatorId, coordinator?.provider, coordinator?.config) {
+        if (coordinatorId == null) return@LaunchedEffect
+        val agentId = hostState.session(coordinatorId)?.agentId.orEmpty()
+        menus = runCatching { host.subagentReads.menusFrom(coordinatorId, agentId) }.getOrDefault(ModelMenus(agentId))
+    }
+    return remember(members, menus, hostState.agents, hostState.providers, hostState.agentProviders) {
+        val read = menus ?: return@remember emptyMap()
+        members.orEmpty().associate { member ->
+            val ran = SubagentRan(member.model?.trim()?.ifEmpty { null })
+            swarmMemberKey(member.name) to hostState.names(RunsOn(read, ran))
+        }
+    }
+}
 
 /**
  * Unified Swarm panel: member swim lanes on top, shared collaboration message board below.
@@ -120,36 +168,22 @@ fun SwarmPanelScreen(
         snapshot?.let { deriveSwarmBoardMessages(it, ctx.approvals) } ?: emptyList()
     }
 
-    val modelByMember = remember(snapshot) {
-        snapshot?.members
-            ?.mapNotNull { member ->
-                val model = member.model?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                member.name.trim().lowercase(Locale.ROOT) to model
-            }
-            ?.toMap()
-            ?: emptyMap()
-    }
+    val modelByMember = rememberMemberModels(host, sessionRef.sessionId, ctx.coordinatorSessionId, snapshot?.members)
 
     // Consume one-shot approval open requests emitted by the thread's `Open` button.
     val openReq = SwarmUiCoordinator.approvalOpenRequest
-    LaunchedEffect(openReq?.nonce, lanes?.tasks) {
-        if (openReq == null || lanes == null) return@LaunchedEffect
+    LaunchedEffect(openReq?.nonce, lanes?.tasks, ctx.loading, swarmId, ctx.coordinatorSessionId) {
+        if (openReq == null) return@LaunchedEffect
         val matchesSwarm = openReq.swarmId == swarmId || openReq.swarmId == ctx.coordinatorSessionId
         if (!matchesSwarm) return@LaunchedEffect
 
-        val target = lanes.tasks.firstOrNull { task ->
-            task.status == SwarmLaneTaskStatus.WAITING &&
-                task.approval?.sessionId == openReq.sessionId &&
-                (openReq.entryId == null || task.approval?.entryId == openReq.entryId)
-        } ?: lanes.tasks.firstOrNull { task ->
-            task.status == SwarmLaneTaskStatus.WAITING && task.approval?.sessionId == openReq.sessionId
-        } ?: lanes.tasks.firstOrNull { task ->
-            task.status == SwarmLaneTaskStatus.WAITING
-        }
-
-        if (target != null) {
-            activeTaskId = target.id
-        }
+        val tasks = lanes?.tasks.orEmpty()
+        val target = openReq.target(tasks)
+        if (target == null && (ctx.loading || tasks.any {
+                it.approval?.sessionId == openReq.sessionId && it.approval?.entryId == "pending"
+            })
+        ) return@LaunchedEffect
+        activeTaskId = target?.id
         SwarmUiCoordinator.clearApprovalOpen(openReq.nonce)
     }
 
@@ -233,6 +267,7 @@ fun SwarmPanelScreen(
                         SwarmLanesCard(
                             title = panelTitle,
                             lanes = lanes,
+                            modelByMember = modelByMember,
                             spanMs = spanMs,
                             focusedAgentId = focusedAgentId,
                             activeTaskId = activeTaskId,

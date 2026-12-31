@@ -157,6 +157,8 @@ export interface SwarmPendingApproval {
   entryId: string;
   requestId: string | null;
   title: string;
+  /** Unbranded original title or activity text used for list keys; never drawn. */
+  rawTitle?: string;
   /** Raw text binds the expanded state and decides whether the whole request fits. */
   ask?: string;
   shownAsk?: string;
@@ -182,6 +184,8 @@ export interface SwarmLaneTask {
   id: string;
   agentId: string;
   title: string;
+  /** Unbranded original title or activity text used for list keys; never drawn. */
+  rawTitle?: string;
   status: SwarmLaneTaskStatus;
   start: number;
   end?: number;
@@ -276,6 +280,7 @@ interface InternalTask {
   agentId: string;
   agentKey: string;
   title: string;
+  rawTitle?: string;
   status: SwarmLaneTaskStatus;
   start: number;
   end?: number;
@@ -1432,12 +1437,8 @@ export function deriveSwarmLanes(
       prevOwnTs = ts;
     }
 
-    const memberApprovals = approvalsByMember.get(memberKey);
-    const activeApproval = memberApprovals !== undefined && memberApprovals.length > 0
-      ? memberApprovals[0]
-      : undefined;
-
-    if (activeApproval !== undefined) {
+    const memberApprovals = approvalsByMember.get(memberKey) ?? [];
+    for (const activeApproval of memberApprovals) {
       const requestedAt = Number.isFinite(activeApproval.requestedAt)
         ? activeApproval.requestedAt
         : now - UNPROMPTED_FALLBACK_MS;
@@ -1445,14 +1446,16 @@ export function deriveSwarmLanes(
         const stallEnd = Math.max(openStall.task.start, Math.min(now, requestedAt));
         openStall.task.end = stallEnd;
         lastBlockEnd = stallEnd;
+        openStall = null;
       }
       const rawStart = lastBlockEnd !== null ? Math.max(lastBlockEnd, requestedAt) : requestedAt;
       const start = Math.min(now, rawStart);
       const waitTask: InternalTask = {
-        id: `ask-${activeApproval.sessionId}-${activeApproval.entryId}`,
+        id: `ask-${swarmApprovalId(activeApproval)}`,
         agentId: member.name,
         agentKey: memberKey,
         title: activeApproval.title.length > 0 ? activeApproval.title : member.name,
+        rawTitle: activeApproval.rawTitle,
         status: 'waiting',
         start,
         approval: activeApproval,
@@ -1461,6 +1464,8 @@ export function deriveSwarmLanes(
         waitTask.ask = activeApproval.ask;
       }
       tasks.push(waitTask);
+    }
+    if (memberApprovals.length > 0) {
       needsYouCount++;
     } else if (member.state === 'working') {
       const trigger = findTrigger(prevOwnSeq, null);
@@ -1596,6 +1601,7 @@ export function deriveSwarmLanes(
       status: internal.status,
       start: internal.start,
     };
+    if (internal.rawTitle !== undefined) out.rawTitle = internal.rawTitle;
     if (internal.end !== undefined) out.end = internal.end;
     if (internal.handoffTo !== undefined) out.handoffTo = internal.handoffTo;
     if (internal.ask !== undefined) out.ask = internal.ask;
@@ -1748,4 +1754,35 @@ export function deriveSwarmBoardMessages(
     out.push(msg);
   }
   return out;
+}
+
+/** A member can have several requests, and session and entry IDs can both contain hyphens. */
+export function swarmApprovalId(approval: SwarmPendingApproval): string {
+  return JSON.stringify([approval.sessionId, approval.entryId, approval.requestId]);
+}
+
+/** List key for a Swarm pending approval row using raw title and UI language. */
+export function swarmApprovalRowKey(approval: SwarmPendingApproval, language: string): string {
+  const rawTitle = approval.rawTitle ?? approval.title;
+  return JSON.stringify([approval.sessionId, approval.entryId, approval.requestId ?? '', rawTitle, language]);
+}
+
+/** List key for the opened Swarm lane popover using raw title and UI language. */
+export function swarmLanePopoverKey(
+  task: SwarmLaneTask,
+  askKey: string,
+  deciding: boolean,
+  language: string,
+): string {
+  const rawTitle = task.rawTitle ?? task.approval?.rawTitle ?? task.title;
+  return JSON.stringify([
+    askKey,
+    task.approval?.sessionId ?? '',
+    task.approval?.entryId ?? '',
+    task.approval?.requestId ?? '',
+    task.status,
+    rawTitle,
+    deciding ? 1 : 0,
+    language,
+  ]);
 }

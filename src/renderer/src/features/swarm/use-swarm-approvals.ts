@@ -11,7 +11,6 @@ import {
   type BotWorkRequestEntry,
   type PermissionOption,
   type ThreadEntry,
-  type ThreadState,
   type ToolEntry,
   type ToolKind,
 } from '@shared/thread'
@@ -20,8 +19,10 @@ import { toast } from '@renderer/components/ui/toast'
 import {
   entryToInboxItem,
   isEntryWaiting,
+  isReplicaFresh,
   isTruncatedRawInput,
   permissionRiskOf,
+  reconcileWaitingEntries,
 } from '@renderer/features/overview/inbox-model'
 import {
   hasMarkedHidden,
@@ -40,6 +41,7 @@ import {
   toolLabel,
 } from '@renderer/features/session/entries/helpers'
 import { errorMessage, host } from '@renderer/lib/host'
+import { toolTitle } from '@renderer/lib/host-words'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -152,7 +154,7 @@ function extractEntryApproval(
   ) {
     const label = toolLabel(entry, binding.summary.projectPath)
     const title =
-      labelText(label).trim() || inbox?.title.trim() || entry.title.trim() || fallbackTitle
+      labelText(label).trim() || inbox?.title.trim() || toolTitle(entry).trim() || fallbackTitle
     const allow = pickAllowOption(entry, binding.summary.projectPath)
     const reject = pickRejectOption(entry.permission.options)
     return {
@@ -176,7 +178,15 @@ function extractEntryApproval(
     !entry.permission.elicitation &&
     !entry.permission.questions
   ) {
-    const title = inbox?.title.trim() || entry.toolTitle.trim() || fallbackTitle
+    const title =
+      inbox?.title.trim() ||
+      toolTitle({
+        title: entry.toolTitle,
+        titleTemplate: entry.toolTitleTemplate,
+        toolKind: entry.toolKind,
+        rawInput: entry.rawInput,
+      }).trim() ||
+      fallbackTitle
     const allow = pickAllowOption(entry, binding.summary.projectPath)
     const reject = pickRejectOption(entry.permission.options)
     return {
@@ -204,17 +214,7 @@ function extractEntryApproval(
   }
 }
 
-function waitingEntriesFromThread(state: ThreadState | null | undefined): ThreadEntry[] {
-  if (!state) return []
-  const out: ThreadEntry[] = []
-  for (const id of state.order) {
-    const entry = state.byId[id]
-    if (entry && isEntryWaiting(entry)) out.push(entry)
-  }
-  return out
-}
-
-function fetchMemberRequests(sessionId: string, signature: string): void {
+function fetchMemberRequests(sessionId: string, signature: string, version: number): void {
   if (inFlightRequests.get(sessionId) === signature) return
   inFlightRequests.set(sessionId, signature)
   void host('sessions.requests', { sessionId })
@@ -225,6 +225,7 @@ function fetchMemberRequests(sessionId: string, signature: string): void {
       for (const suggestion of suggestions) receive(suggestion)
       useInboxRequestsStore.getState().setBucket(sessionId, {
         signature,
+        version,
         entries: result.entries,
         askedAt: result.askedAt ?? {},
         suggestions,
@@ -236,6 +237,7 @@ function fetchMemberRequests(sessionId: string, signature: string): void {
       if (inFlightRequests.get(sessionId) !== signature) return
       useInboxRequestsStore.getState().setBucket(sessionId, {
         signature,
+        version,
         entries: [],
         askedAt: {},
         suggestions: [],
@@ -342,10 +344,22 @@ export function useSwarmApprovals(
       return waitingIdsKey.split('\0').map((id) => s.versions[id] ?? 0)
     }),
   )
-  const threadStates = useThreadsStore(
+  const threadReplicaStates = useThreadsStore(
     useShallow((s) => {
       if (!waitingIdsKey) return []
       return waitingIdsKey.split('\0').map((id) => s.replicas[id]?.state ?? null)
+    }),
+  )
+  const threadReplicaFresh = useThreadsStore(
+    useShallow((s) => {
+      if (!waitingIdsKey) return []
+      return waitingIdsKey.split('\0').map((id) => isReplicaFresh(s.replicas[id]))
+    }),
+  )
+  const threadReplicaUnverified = useThreadsStore(
+    useShallow((s) => {
+      if (!waitingIdsKey) return []
+      return waitingIdsKey.split('\0').map((id) => s.replicas[id]?.unverifiedWaiting ?? null)
     }),
   )
 
@@ -357,7 +371,7 @@ export function useSwarmApprovals(
       const version = versions[i] ?? 0
       const signature = `swarm:${binding.permissionCount}:${version}`
       if (bucket && bucket.signature === signature && bucket.loaded) continue
-      fetchMemberRequests(binding.sessionId, signature)
+      fetchMemberRequests(binding.sessionId, signature, version)
     }
   }, [waitingBindings, buckets, versions])
 
@@ -368,10 +382,13 @@ export function useSwarmApprovals(
     for (let i = 0; i < waitingBindings.length; i++) {
       const binding = waitingBindings[i]!
       const bucket = buckets[i]
-      const threadState = threadStates[i]
-      const fromThread = waitingEntriesFromThread(threadState)
-      const entries =
-        fromThread.length > 0 ? fromThread : (bucket?.entries.filter(isEntryWaiting) ?? [])
+      const entries = reconcileWaitingEntries(
+        bucket,
+        threadReplicaStates[i],
+        threadReplicaFresh[i] ?? false,
+        versions[i] ?? 0,
+        threadReplicaUnverified[i],
+      )
       const askedAt = bucket?.askedAt ?? {}
 
       let added = 0
@@ -396,7 +413,15 @@ export function useSwarmApprovals(
       }
     }
     return out
-  }, [waitingBindings, buckets, threadStates, fallbackTitle])
+  }, [
+    waitingBindings,
+    buckets,
+    versions,
+    threadReplicaStates,
+    threadReplicaFresh,
+    threadReplicaUnverified,
+    fallbackTitle,
+  ])
 
   const memberTurnStartedAt = useMemo(() => {
     const map: Record<string, number> = {}

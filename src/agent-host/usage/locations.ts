@@ -111,7 +111,9 @@ export async function deduplicateReaderLocations(
       sharedWith.set(agentId, owners[0]!)
       continue
     }
-    for (const key of keys) {
+    // Codex lists its own sessions and archive first. Extra paths must never claim
+    // a later account's home, even if they include both of its log folders.
+    for (const key of harness === 'codex' ? keys.slice(0, 2) : keys) {
       if (!claimed.has(key)) claimed.set(key, agentId)
     }
   }

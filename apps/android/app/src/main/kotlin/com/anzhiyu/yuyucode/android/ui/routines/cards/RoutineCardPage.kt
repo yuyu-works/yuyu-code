@@ -361,7 +361,7 @@ internal fun RoutineCardPage(
 }
 
 @Composable
-private fun RoutinePageContent(
+internal fun RoutinePageContent(
     page: RoutinePageState, state: HostUiState, clock: RoutineClock, online: Boolean,
     back: () -> Unit, navigate: (AppRoute) -> Unit,
 ) {
@@ -384,8 +384,9 @@ private fun RoutinePageContent(
     val editable = online && !page.busy && page.loadError == null
     val showRun = routine != null && routine.activeRun?.status?.isActive != true &&
         runs.none { it.status.isActive }
-    Box(Modifier.fillMaxSize().background(colors.desk), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
+    val separateButton = showRun && LocalDensity.current.fontScale >= 1.3f
+    val details: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier.widthIn(max = 760.dp).fillMaxSize()) {
             PageBar(page, scrolled, editable, online, back, navigate)
             PullToRefresh(topPadding = 0.dp, onRefresh = {
                 page.reload()
@@ -393,13 +394,14 @@ private fun RoutinePageContent(
             }) {
                 LazyColumn(
                     state = list, modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = safe + if (showRun) 100.dp else 24.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp,
+                        bottom = if (separateButton) 12.dp else safe + if (showRun) 100.dp else 24.dp),
                 ) {
                     if (routine == null) {
                         item("loading") {
                             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 val error = page.loadError ?: if (!online) tf("%@ is offline", state.name) else null
-                                if (error == null) DotMatrix(size = 22.dp, color = colors.control)
+                                if (error == null) DotMatrix(size = 22.dp, color = colors.ink3)
                                 else {
                                     Text(error, style = YuyuType.body, color = colors.ink2)
                                     TextButton(enabled = online, onClick = { scope.launch { page.reload() } }) { Text(t("Reload")) }
@@ -431,7 +433,7 @@ private fun RoutinePageContent(
                     item("next") {
                         NextCard(routine, clock, state.clockOffsetMs, editable) { page.save(routine, RoutineChange.Enabled(it)) }
                         if (!online) Text(tf("%@ is offline · Read-only until reconnected", state.name),
-                            Modifier.padding(8.dp), style = YuyuType.facts, color = colors.att)
+                            Modifier.padding(8.dp), style = YuyuType.facts, color = colors.warning)
                         listOfNotNull(page.loadError, page.saveError).forEach {
                             Text(it, Modifier.padding(8.dp), style = YuyuType.facts, color = colors.danger)
                         }
@@ -449,20 +451,32 @@ private fun RoutinePageContent(
                 }
             }
         }
-        if (showRun) {
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(colors.desk.copy(alpha = 0f), colors.desk)))
-                .padding(top = 24.dp, bottom = maxOf(34.dp, safe)), contentAlignment = Alignment.Center) {
-                Row(Modifier.heightIn(min = 50.dp).clip(CircleShape).background(colors.card)
-                    .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(enabled = editable && !page.starting, role = Role.Button, onClick = page::runNow)
-                    .padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val tint = if (editable) colors.control else colors.ink3
-                    YuyuIconView(YuyuIcon.Play, size = 18.dp, tint = tint)
-                    Text(t(if (page.starting) "Starting…" else "Run now"), color = tint, style = YuyuType.button)
-                }
+    }
+    val runButton: @Composable (Modifier) -> Unit = { modifier ->
+        Box(modifier.fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(colors.desk.copy(alpha = 0f), colors.desk)))
+            .padding(top = if (separateButton) 8.dp else 24.dp, bottom = maxOf(34.dp, safe)),
+            contentAlignment = Alignment.Center) {
+            Row(Modifier.heightIn(min = 50.dp).clip(CircleShape).background(colors.card)
+                .border(0.5.dp, colors.line, CircleShape)
+                .clickable(enabled = editable && !page.starting, role = Role.Button, onClick = page::runNow)
+                .padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val tint = if (editable) colors.control else colors.ink3
+                YuyuIconView(YuyuIcon.Play, size = 18.dp, tint = tint)
+                Text(t(if (page.starting) "Starting…" else "Run now"), color = tint, style = YuyuType.button)
             }
+        }
+    }
+    Box(Modifier.fillMaxSize().background(colors.desk), contentAlignment = Alignment.TopCenter) {
+        if (separateButton) {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                details(Modifier.weight(1f))
+                runButton(Modifier)
+            }
+        } else {
+            details(Modifier)
+            if (showRun) runButton(Modifier.align(Alignment.BottomCenter))
         }
         RoutineEditors(page, state, clock, online)
     }
@@ -483,7 +497,7 @@ private fun PageBar(
         YuyuGlassIconButton(YuyuIcon.Back, t("Back"), back, visualSize = 44.dp)
         Text(if (scrolled) routine?.name.orEmpty() else "", Modifier.weight(1f), style = YuyuType.navTitle,
             textAlign = TextAlign.Center, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (page.busy) DotMatrix(size = 14.dp, color = colors.control)
+        if (page.busy) DotMatrix(size = 14.dp, color = colors.ink3)
         Box {
             YuyuGlassIconButton(YuyuIcon.More, t("More"), {
                 menu = RoutineRunActions(page.routine?.activeRun)
@@ -592,7 +606,7 @@ private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enable
                 }
             }
             Text(label, style = YuyuType.navTitle.copy(fontSize = 30.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum"),
-                color = if (paused) colors.att else colors.ink)
+                color = if (paused) colors.warning else colors.ink)
             Text(note, style = YuyuType.facts.copy(fontSize = 14.5.sp), color = colors.ink2)
         }
         if (!done) RoutineDetailSwitch(t("Enabled"), routine.enabled, enabled, toggle)

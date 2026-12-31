@@ -28,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
 import com.anzhiyu.yuyucode.kit.model.OlderPage
 import com.anzhiyu.yuyucode.kit.model.OpenRequests
+import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.ProjectMcpEntry
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
@@ -414,9 +415,21 @@ class HostClient(
         val summarize: Boolean = false,
     )
 
-    suspend fun retry(sessionId: String, switchAgent: RetrySwitchAgent? = null) {
-        send("sessions.retry", buildJsonObject {
+    data class RetryTarget(val noticeId: String, val turnId: String)
+
+    suspend fun retry(
+        sessionId: String,
+        switchAgent: RetrySwitchAgent? = null,
+        failure: RetryTarget? = null,
+    ): Boolean {
+        val result = request("sessions.retry", buildJsonObject {
             put("sessionId", sessionId)
+            if (failure != null) {
+                put("failure", buildJsonObject {
+                    put("noticeId", failure.noticeId)
+                    put("turnId", failure.turnId)
+                })
+            }
             if (switchAgent != null) {
                 put("switchAgent", buildJsonObject {
                     put("agentId", switchAgent.agentId)
@@ -426,6 +439,7 @@ class HostClient(
                 })
             }
         })
+        return result != JsonPrimitive("skipped")
     }
 
     suspend fun setConfigOption(sessionId: String, optionId: String, value: ConfigValue) {
@@ -453,10 +467,30 @@ class HostClient(
         })
     }
 
-    suspend fun pin(sessionId: String, pinned: Boolean) {
+    /**
+     * Pins or unpins a session (`sessions.pin`).
+     * Without [sidebarPins], `"sidebar"` is never sent and scratch sessions cannot use `"project"`.
+     */
+    suspend fun pin(
+        sessionId: String,
+        pinned: Boolean,
+        scope: PinScope? = null,
+        sidebarPins: Boolean = true,
+        scratch: Boolean = false,
+    ) {
+        if (pinned && !sidebarPins) {
+            if (scope == PinScope.SIDEBAR) {
+                throw HostRpcException("unsupported", "Host does not support global sidebar pins")
+            }
+            if (scope == PinScope.PROJECT && scratch) {
+                throw HostRpcException("unsupported", "Host does not support pinning No project sessions in place")
+            }
+        }
+        val wireScope = if (pinned) scope else null
         send("sessions.pin", buildJsonObject {
             put("sessionId", sessionId)
             put("pinned", pinned)
+            if (wireScope != null) put("scope", wireScope.rawValue)
         })
     }
 

@@ -10,6 +10,7 @@ import {
   DELIVERABLE_TITLE_CHARS,
   DELIVERABLE_URL_CHARS,
   MAX_STEP_DELIVERABLES,
+  MAX_TASK_STEPS,
   PICK_REASON_CHARS,
   REPORT_NOTE_CHARS,
   QUESTION_CHARS,
@@ -387,6 +388,8 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'directly from the user prompt and step hint. Omit model and effort (or pass null) to ' +
       'inherit the main session model and effort when offered by the chosen agent, or fall back to ' +
       'its configured/default model; only pass model or effort to override them for that step. ' +
+      'Keep reviewers independent of the work they review. On a read-only step, an agent ' +
+      'without a read-only sandbox needs user approval for each command. ' +
       'Give a one-line reason for each. Kettu checks that each pick can run, never whether it is ' +
       'a good one; a refused pick says why.',
     inputSchema: {
@@ -485,6 +488,8 @@ export interface WorkflowToolsDeps {
   tasks?: {
     list(): TaskSummary[]
     get(taskId: string): TaskView
+    /** Settles any overdue duration circuit breakers before reading task snapshots. */
+    syncBreakers?(): Promise<void>
     /**
      * Authoritative caller isolation check for workflow tasks. When omitted, defaults to tasks
      * originated from `caller.sessionId` or matching `caller.project`.
@@ -1129,7 +1134,10 @@ export class WorkflowTools {
       Partial<Omit<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'>>
     type InspectableWorkflow = Pick<Workflow, 'name' | 'description' | 'when' | 'locales'> &
       Partial<
-        Pick<Workflow, 'shortName' | 'sendBackLimit' | 'maxRounds' | 'maxDurationMinutes'>
+        Pick<
+          Workflow,
+          'shortName' | 'sendBackLimit' | 'parallel' | 'maxRounds' | 'maxDurationMinutes'
+        >
       > & {
         steps: InspectableStep[]
       }
@@ -1196,6 +1204,7 @@ export class WorkflowTools {
         ...(params.version !== undefined ? { version: params.version } : {}),
         limits: {
           send_back: workflow.sendBackLimit ?? null,
+          parallel: workflow.parallel ?? MAX_TASK_STEPS,
           max_rounds: workflow.maxRounds ?? null,
           max_duration_minutes: workflow.maxDurationMinutes ?? null,
         },
@@ -1299,6 +1308,7 @@ export class WorkflowTools {
         'Workflow task inspection is unavailable in this session.',
       )
     }
+    await this.deps.tasks.syncBreakers?.()
     const o = objectOf(input ?? {}, ['status', 'workflow_id', 'include_archived', 'limit'])
     let statusFilter: TaskStatusFilter = 'all'
     if (o.status !== undefined && o.status !== null) {
@@ -1464,6 +1474,7 @@ export class WorkflowTools {
         'Workflow task inspection is unavailable in this session.',
       )
     }
+    await this.deps.tasks.syncBreakers?.()
     const o = objectOf(input, ['task_id'])
     const taskId = text(o, 'task_id', ID_CHARS, true)!.trim()
     let view: TaskView
@@ -1585,6 +1596,7 @@ export class WorkflowTools {
       queued_rounds: queuedRounds,
       waiting_steps: waitingSteps,
       needs: view.needs,
+      ...(view.circuitBreaker ? { circuit_breaker: view.circuitBreaker } : {}),
       deliverables: view.deliverables ?? [],
       related_active_tasks: relatedActiveTasks,
     }
@@ -1610,6 +1622,11 @@ export class WorkflowTools {
         return `- ${step.name} (${step.id}: ${meta.join(', ')})`
       }),
     ]
+    if (view.circuitBreaker?.tripped) {
+      lines.push(
+        `Circuit breaker tripped: ${view.circuitBreaker.tripped.kind} (limit: ${view.circuitBreaker.tripped.limit}).`,
+      )
+    }
     if (queuedRounds.length > 0 || waitingSteps.length > 0) {
       lines.push(
         `Queued/waiting: ${queuedRounds.length} queued round(s), ${waitingSteps.length} waiting step(s).`,

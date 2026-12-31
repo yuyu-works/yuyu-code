@@ -23,6 +23,7 @@ export struct EditFromHereSheet {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  @Prop clockOffset: number = 0;
   onConfirm: () => void = () => {};
   onCancel: () => void = () => {};
 
@@ -60,7 +61,7 @@ export struct EditFromHereSheet {
     if (this.cache === undefined || kept === null || kept <= 0) return '';
     const expiry = resolveCacheExpiry(this.agentId, this.cache, this.modelName.length > 0 ? this.modelName : null, null);
     if (expiry === null) return '';
-    const phase = cachePhase(expiry, Date.now());
+    const phase = cachePhase(expiry, Date.now() - this.clockOffset);
     if (phase === null) return '';
     if (phase === 'warm' || phase === 'ending') return copy.editFromHereCacheWarm;
     return copy.editFromHereCacheExpired.replace('{tokens}', UsageFormat.count(kept, this.language));
@@ -96,16 +97,16 @@ export struct EditFromHereSheet {
 
       Column({ space: 9 }) {
         if (this.facts.running) {
-          this.FactRow('stop', sessionStrings(this.language).editFromHereStopsTurn, this.palette.att);
+          this.FactRow('stop', sessionStrings(this.language).editFromHereStopsTurn, this.palette.ink3);
         }
         if (this.facts.tasks > 0) {
-          this.FactRow('activity', this.tasksText(), this.palette.att);
+          this.FactRow('activity', this.tasksText(), this.palette.ink3);
         }
         if (this.facts.files > 0) {
           this.FactRow(
             'file-edit',
             this.filesText(),
-            this.facts.filesBack ? this.palette.att : this.palette.ink3,
+            this.palette.ink3,
           );
         }
         if (this.facts.commands) {
@@ -129,7 +130,7 @@ export struct EditFromHereSheet {
 
       if (this.busy) {
         Row({ space: 10 }) {
-          TurnDots({ color: this.palette.control, dotGridSize: 16, phase: 'edit' });
+          TurnDots({ color: this.palette.ink3, dotGridSize: 16, phase: 'edit' });
           Text(sessionStrings(this.language).editFromHereConfirm)
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontColor(this.palette.ink2);

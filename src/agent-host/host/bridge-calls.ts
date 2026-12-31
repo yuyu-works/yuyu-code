@@ -6,6 +6,7 @@ import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { HostToMain } from '@shared/host-control'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
+import { unansweredCall } from '@shared/host-reach'
 import type { LogFn } from '../storage'
 import {
   HOST_BRIDGE_CALL_TIMEOUT_MS,
@@ -30,6 +31,8 @@ export interface BridgeCallsHost {
   lateBotTargets(data: unknown): void
   /** The sessions' list of computers, which came after its limit; `hostsOnly` as asked. */
   lateTargets(data: unknown, hostsOnly: boolean): void
+  /** Whether macOS paused the parent, which is then why it does not answer. */
+  mainPaused(): boolean
 }
 
 /** Lists that timed out, by call, until the parent answers one or a newer one. */
@@ -94,7 +97,7 @@ export class BridgeCalls {
     return new Promise<BotRemoteAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.botCalls.delete(callId)) return
-        if (call.kind === 'list_targets') this.lateBotLists.add(callId, true)
+        if (call.kind === 'list_targets' && !call.detail) this.lateBotLists.add(callId, true)
         if (call.kind === 'dispatch_session' && call.bot.requestId) {
           const now = Date.now()
           for (const [id, entry] of this.lateDispatches) {
@@ -107,15 +110,18 @@ export class BridgeCalls {
             expiresAt: now + LATE_REMOTE_DISPATCH_TTL_MS,
           })
         }
+        const paused = this.host.mainPaused()
+        const message = `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`
         resolve({
           ok: false,
           code: 'timeout',
-          message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+          message: unansweredCall(message, paused),
+          ...(paused ? { paused } : {}),
         })
       }, timeoutMs)
       timer.unref?.()
       this.botCalls.set(callId, {
-        list: call.kind === 'list_targets',
+        list: call.kind === 'list_targets' && !call.detail,
         resolve: (answer) => {
           clearTimeout(timer)
           resolve(answer)
@@ -165,19 +171,22 @@ export class BridgeCalls {
     return new Promise<HostBridgeAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.hostCalls.delete(callId)) return
-        if (call.kind === 'list_targets') {
+        if (call.kind === 'list_targets' && !call.detail) {
           this.lateHostLists.add(callId, { hostsOnly: call.hostsOnly === true })
         }
+        const paused = this.host.mainPaused()
+        const message = `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`
         resolve({
           ok: false,
           code: 'offline',
-          message: `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+          message: unansweredCall(message, paused),
           remoteCode: 'timeout',
+          ...(paused ? { paused } : {}),
         })
       }, timeoutMs)
       timer.unref?.()
       this.hostCalls.set(callId, {
-        list: call.kind === 'list_targets',
+        list: call.kind === 'list_targets' && !call.detail,
         resolve: (answer) => {
           clearTimeout(timer)
           resolve(answer)

@@ -59,6 +59,10 @@ const MATH_ENVIRONMENTS: Set<string> = new Set<string>([
   'array', 'subarray', 'CD',
 ]);
 
+const NON_AMPERSAND_ENVIRONMENTS: Set<string> = new Set<string>([
+  'equation', 'equation*', 'subarray',
+]);
+
 const ENV_WITH_EXTRA_ARG: Set<string> = new Set<string>([
   'array', 'alignedat', 'alignat', 'alignat*', 'subarray',
 ]);
@@ -83,7 +87,7 @@ const TEXT_ARG_COMMANDS: Set<string> = new Set<string>([
 
 const PLAIN_TEXT_ARG_COMMANDS: Set<string> = new Set<string>([
   'text', 'textrm', 'textbf', 'textit', 'textsf', 'texttt', 'textnormal',
-  'mbox', 'hbox', 'tag',
+  'hbox', 'tag',
 ]);
 
 const STRUCTURAL_MATH_COMMANDS_LIST: string[] = [
@@ -175,9 +179,15 @@ const EXTRA_KATEX_COMMANDS_LIST: string[] = [
   'rightleftharpoons', 'leftrightharpoons', 'xrightarrow', 'xleftarrow', 'xleftrightarrow',
   'genfrac', 'atop', 'over', 'above', 'brace', 'brack', 'iiiint', 'idotsint', 'oiiint', 'intop', 'smallint',
   'overleftrightarrow', 'underleftarrow', 'underrightarrow', 'underleftrightarrow', 'mathring',
-  'sideset', 'hline', 'hdashline', 'cr', 'newline', 'kern', 'mkern', 'mskip', 'smash', 'mathclap',
+  'hline', 'hdashline', 'cr', 'newline', 'kern', 'mkern', 'mskip', 'smash', 'mathclap',
   'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge',
   'strut', 'mathstrut', 'vcenter', 'raisebox', 'rule', 'colorbox', 'fcolorbox', 'negmedspace', 'negthickspace',
+  'lbrace', 'rbrace', 'lbrack', 'rbrack',
+  'colon', 'leqslant', 'geqslant', 'nless', 'lesssim', 'gtrsim', 'nsubseteq', 'nmid',
+  'xhookrightarrow', 'xRightarrow', 'xmapsto', 'leadsto', 'twoheadrightarrow',
+  'llap', 'rlap', 'mathllap', 'sout', 'overbracket', 'underbracket', 'widecheck',
+  'boxplus', 'ltimes', 'rtimes', 'varpropto', 'diagup', 'blacktriangle', 'lozenge', 'hslash',
+  'R', 'N', 'Z', 'varlimsup', 'bigtriangledown', 'amalg', 'intercal', 'backprime', 'thicksim', 'nRightarrow',
 ];
 
 const KNOWN_KATEX_COMMANDS: Set<string> = new Set<string>(
@@ -185,7 +195,7 @@ const KNOWN_KATEX_COMMANDS: Set<string> = new Set<string>(
     .concat(OTHER_MATH_COMMANDS_LIST)
     .concat([
       'text', 'textrm', 'textbf', 'textit', 'textsf', 'texttt', 'textnormal',
-      'mbox', 'hbox', 'color', 'textcolor',
+      'hbox', 'color', 'textcolor',
     ])
     .concat(EXTRA_KATEX_COMMANDS_LIST),
 );
@@ -200,11 +210,46 @@ const ONE_ARG_COMMANDS: Set<string> = new Set<string>([
   'overbrace', 'underbrace', 'boxed', 'cancel', 'bcancel', 'xcancel', 'substack',
   'phantom', 'vphantom', 'hphantom',
   'mathrm', 'mathbf', 'mathsf', 'mathtt', 'mathit', 'mathcal', 'mathbb', 'mathfrak', 'mathscr',
-  'boldsymbol', 'bm', 'operatorname',
+  'bold', 'Bbb', 'frak', 'boldsymbol', 'bm', 'operatorname',
+]);
+
+const BARE_SCRIPT_ONE_ARG_COMMANDS: Set<string> = new Set<string>([
+  'mathrm', 'mathbf', 'mathsf', 'mathtt', 'mathit', 'mathcal', 'mathbb', 'mathfrak', 'mathscr',
+  'bold', 'Bbb', 'frak', 'dddot',
+]);
+
+const BARE_SCRIPT_TWO_ARG_COMMANDS: Set<string> = new Set<string>([
+  'frac', 'dfrac', 'tfrac', 'cfrac', 'binom', 'dbinom', 'tbinom',
+]);
+
+const BARE_SCRIPT_TEXT_COMMANDS: Set<string> = new Set<string>([
+  'text', 'textrm', 'textbf', 'textit', 'textsf', 'texttt', 'textnormal',
+]);
+
+const NON_BARE_SCRIPT_COMMANDS: Set<string> = new Set<string>([
+  'acute', 'grave', 'breve', 'check', 'mathring',
+  'overleftrightarrow', 'underleftarrow', 'underrightarrow', 'underleftrightarrow',
+  'mathord', 'mathop', 'mathbin', 'mathrel', 'mathopen', 'mathclose', 'mathpunct', 'mathinner',
+  'smash', 'mathclap', 'llap', 'rlap', 'mathllap', 'sout', 'overbracket', 'underbracket', 'widecheck', 'varlimsup',
+  'vcenter', 'colorbox', 'fcolorbox', 'raisebox', 'rule',
+  'hspace', 'kern', 'mkern', 'mskip', 'genfrac',
+  'xrightarrow', 'xleftarrow', 'xleftrightarrow', 'xhookrightarrow', 'xRightarrow', 'xmapsto',
+  'rm', 'bf', 'it', 'sf', 'tt', 'cal', 'scr',
+  'displaystyle', 'textstyle', 'scriptstyle', 'scriptscriptstyle',
+  'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge',
+  'big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr', 'Biggl', 'Biggr',
+  'bigm', 'Bigm', 'biggm', 'Biggm', 'middle', 'hline', 'hdashline', 'cr', 'newline', 'notag', 'nonumber',
+  'qquad', 'quad', 'enspace', 'thickspace', 'medspace', 'thinspace', 'negthinspace', 'negmedspace', 'negthickspace',
+  'choose', 'atop', 'over', 'above', 'brace', 'brack',
+]);
+
+const OPT_BRACKET_ARG_COMMANDS: Set<string> = new Set<string>([
+  'sqrt', 'smash', 'xrightarrow', 'xleftarrow', 'xleftrightarrow', 'xhookrightarrow', 'xRightarrow', 'xmapsto',
 ]);
 
 const DELIMITER_COMMANDS: Set<string> = new Set<string>([
   'langle', 'rangle', 'lfloor', 'rfloor', 'lceil', 'rceil',
+  'lbrace', 'rbrace', 'lbrack', 'rbrack',
   'lvert', 'rvert', 'lVert', 'rVert', 'vert', 'Vert',
   'uparrow', 'downarrow', 'updownarrow', 'Uparrow', 'Downarrow', 'Updownarrow',
   'backslash', 'lgroup', 'rgroup', 'lmoustache', 'rmoustache',
@@ -281,6 +326,7 @@ function hasCjkOrFullwidth(text: string): boolean {
       (cp >= 0x3400 && cp <= 0x4dbf) ||
       (cp >= 0xf900 && cp <= 0xfaff) ||
       (cp >= 0x20000 && cp <= 0x2fa1f) ||
+      (cp >= 0x30000 && cp <= 0x3347f) ||
       (cp >= 0x3040 && cp <= 0x309f) ||
       (cp >= 0x30a0 && cp <= 0x30ff) ||
       (cp >= 0x31f0 && cp <= 0x31ff) ||
@@ -290,12 +336,14 @@ function hasCjkOrFullwidth(text: string): boolean {
       (cp >= 0x2018 && cp <= 0x201f) ||
       cp === 0x3001 ||
       cp === 0x3002 ||
+      cp === 0x3005 ||
+      cp === 0x3007 ||
       (cp >= 0x3008 && cp <= 0x3011) ||
       (cp >= 0x3014 && cp <= 0x301b) ||
       (cp >= 0xff01 && cp <= 0xff0f) ||
       (cp >= 0xff1a && cp <= 0xff20) ||
       (cp >= 0xff3b && cp <= 0xff40) ||
-      (cp >= 0xff5b && cp <= 0xff65)
+      (cp >= 0xff5b && cp <= 0xff9f)
     ) {
       return true;
     }
@@ -303,16 +351,47 @@ function hasCjkOrFullwidth(text: string): boolean {
   return false;
 }
 
+function codePointStep(text: string, index: number): number {
+  if (index >= text.length) return 0;
+  return (text.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
+}
+
+function skipPercentComment(text: string, start: number, end: number): number {
+  let i = start + 1;
+  while (i < end && text[i] !== '\n') i += 1;
+  if (i < end && text[i] === '\n') i += 1;
+  return i;
+}
+
+function skipWsAndComments(text: string, start: number): number {
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i += 1;
+    } else if (ch === '%') {
+      i = skipPercentComment(text, i, text.length);
+    } else {
+      break;
+    }
+  }
+  return i;
+}
+
 function hasUnescapedHash(text: string, start: number, end: number): boolean {
   let i = start;
   while (i < end) {
     const ch = text[i];
     if (ch === '\\') {
-      i += 2;
+      i += i + 1 < end ? 1 + codePointStep(text, i + 1) : 1;
       continue;
     }
-    if (ch === '#') return true;
-    i += 1;
+    if (ch === '%') {
+      i = skipPercentComment(text, i, end);
+      continue;
+    }
+    if (ch === '#' || ch === '&') return true;
+    i += codePointStep(text, i);
   }
   return false;
 }
@@ -320,45 +399,63 @@ function hasUnescapedHash(text: string, start: number, end: number): boolean {
 function skipBalancedBraces(text: string, start: number): number {
   if (start >= text.length || text[start] !== '{') return -1;
   let depth = 0;
-  for (let i = start; i < text.length; i++) {
+  let i = start;
+  while (i < text.length) {
     const ch = text[i];
     if (ch === '\\') {
-      i += 1;
+      i += i + 1 < text.length ? 1 + codePointStep(text, i + 1) : 1;
+      continue;
+    }
+    if (ch === '%') {
+      i = skipPercentComment(text, i, text.length);
       continue;
     }
     if (ch === '{') {
       depth += 1;
+      i += 1;
     } else if (ch === '}') {
       depth -= 1;
       if (depth === 0) return i + 1;
+      i += 1;
+    } else {
+      i += codePointStep(text, i);
     }
   }
   return -1;
 }
 
 function skipOptionalBracketArg(text: string, start: number): number {
-  let i = start;
-  while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n' || text[i] === '\r')) i++;
+  const i = skipWsAndComments(text, start);
   if (i >= text.length || text[i] !== '[') return start;
-  let depth = 0;
-  for (let j = i; j < text.length; j++) {
+  let braceDepth = 0;
+  let j = i + 1;
+  while (j < text.length) {
     const ch = text[j];
     if (ch === '\\') {
-      j += 1;
+      j += j + 1 < text.length ? 1 + codePointStep(text, j + 1) : 1;
       continue;
     }
-    if (ch === '[') depth += 1;
-    else if (ch === ']') {
-      depth -= 1;
-      if (depth === 0) return j + 1;
+    if (ch === '%') {
+      j = skipPercentComment(text, j, text.length);
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+      j += 1;
+    } else if (ch === '}') {
+      if (braceDepth > 0) braceDepth -= 1;
+      j += 1;
+    } else if (ch === ']' && braceDepth === 0) {
+      return j + 1;
+    } else {
+      j += codePointStep(text, j);
     }
   }
   return -1;
 }
 
 function readTexArgEnd(text: string, start: number): number {
-  let i = start;
-  while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n' || text[i] === '\r')) i++;
+  const i = skipWsAndComments(text, start);
   if (i >= text.length) return -1;
   const ch = text[i];
   if (ch === '}' || ch === '&') return -1;
@@ -372,14 +469,13 @@ function readTexArgEnd(text: string, start: number): number {
       while (j < text.length && isAsciiLetter(text.charCodeAt(j))) j++;
       return j;
     }
-    return i + 2;
+    return i + 1 + codePointStep(text, i + 1);
   }
-  return i + 1;
+  return i + codePointStep(text, i);
 }
 
 function readDelimiterEnd(text: string, start: number): number {
-  let i = start;
-  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+  const i = skipWsAndComments(text, start);
   if (i >= text.length) return -1;
   const ch = text[i];
   if (ch === '(' || ch === ')' || ch === '[' || ch === ']' || ch === '.' || ch === '|' || ch === '/' || ch === '<' || ch === '>') {
@@ -409,7 +505,7 @@ function stripTexForProseCheck(tex: string): string {
       while (j < tex.length && isAsciiLetter(tex.charCodeAt(j))) j += 1;
       if (j === i + 1) {
         out += ' ';
-        i += Math.min(2, tex.length - i);
+        i += i + 1 < tex.length ? 1 + codePointStep(tex, i + 1) : 1;
         continue;
       }
       const cmd = tex.slice(i + 1, j);
@@ -448,8 +544,9 @@ function stripTexForProseCheck(tex: string): string {
         }
       }
     }
-    out += ch;
-    i += 1;
+    const step = codePointStep(tex, i);
+    out += tex.slice(i, i + step);
+    i += step;
   }
   return out;
 }
@@ -476,6 +573,51 @@ function inspectEnvironments(tex: string): 'none' | 'matched' | 'invalid' {
   return matched > 0 ? 'matched' : 'none';
 }
 
+interface EnvFrame {
+  allowsAmp: boolean;
+  braceDepth: number;
+  leftRightDepth: number;
+  optArgDepth: number;
+}
+
+interface ScriptFrame {
+  hasSup: boolean;
+  hasSub: boolean;
+  primeRun: boolean;
+  pendingScriptArgs: number;
+  inBareScriptCmd: boolean;
+  isScriptGroup: boolean;
+}
+
+function resetScript(frame: ScriptFrame): void {
+  frame.hasSup = false;
+  frame.hasSub = false;
+  frame.primeRun = false;
+  frame.inBareScriptCmd = false;
+}
+
+function finishAtom(frame: ScriptFrame): void {
+  if (frame.pendingScriptArgs > 0) {
+    frame.pendingScriptArgs -= 1;
+    if (frame.pendingScriptArgs === 0) frame.inBareScriptCmd = false;
+  } else {
+    resetScript(frame);
+  }
+}
+
+function isAllowedBareScriptEscape(ch: string): boolean {
+  return (
+    ch === ' ' ||
+    ch === '{' ||
+    ch === '}' ||
+    ch === '&' ||
+    ch === '%' ||
+    ch === '#' ||
+    ch === '_' ||
+    ch === '|'
+  );
+}
+
 /**
  * Synchronous structural validator for bare display TeX when KaTeX is not loaded synchronously:
  * checks brace balance, `\left`/`\right` balance, environment matching, required argument counts
@@ -488,110 +630,207 @@ export function validateBareDisplayTex(tex: string): boolean {
 
   let braceDepth = 0;
   const leftRightBraceDepths: number[] = [];
+  const optArgEnds: number[] = [];
+  const envStack: EnvFrame[] = [];
+  const scriptStack: ScriptFrame[] = [
+    { hasSup: false, hasSub: false, primeRun: false, pendingScriptArgs: 0, inBareScriptCmd: false, isScriptGroup: false },
+  ];
   let i = 0;
   while (i < trimmed.length) {
     const ch = trimmed[i];
+    const frame = scriptStack[scriptStack.length - 1];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      frame.primeRun = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '%') {
+      frame.primeRun = false;
+      i = skipPercentComment(trimmed, i, trimmed.length);
+      continue;
+    }
     if (ch === '{') {
+      const isScriptGroup = frame.pendingScriptArgs > 0;
+      finishAtom(frame);
+      scriptStack.push({ hasSup: false, hasSub: false, primeRun: false, pendingScriptArgs: 0, inBareScriptCmd: false, isScriptGroup });
       braceDepth += 1;
       i += 1;
       continue;
     }
     if (ch === '}') {
+      if (frame.pendingScriptArgs > 0) return false;
       if (leftRightBraceDepths.length > 0 && leftRightBraceDepths[leftRightBraceDepths.length - 1] === braceDepth) {
         return false;
       }
       braceDepth -= 1;
       if (braceDepth < 0) return false;
+      const popped = scriptStack.pop();
+      if (popped !== undefined && !popped.isScriptGroup && scriptStack.length > 0) {
+        resetScript(scriptStack[scriptStack.length - 1]);
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === ']' && optArgEnds.length > 0 && optArgEnds[optArgEnds.length - 1] === i) {
+      optArgEnds.pop();
+      finishAtom(frame);
       i += 1;
       continue;
     }
     if (ch === '#') return false;
+    if (ch === '&') {
+      if (frame.pendingScriptArgs > 0 || envStack.length === 0) return false;
+      const envTop = envStack[envStack.length - 1];
+      if (
+        !envTop.allowsAmp ||
+        envTop.braceDepth !== braceDepth ||
+        envTop.leftRightDepth !== leftRightBraceDepths.length ||
+        envTop.optArgDepth !== optArgEnds.length
+      ) {
+        return false;
+      }
+      resetScript(frame);
+      i += 1;
+      continue;
+    }
+    if (ch === '^' || ch === '_') {
+      if (frame.pendingScriptArgs > 0) return false;
+      if (ch === '^') {
+        if (frame.hasSup && !frame.primeRun) return false;
+        frame.hasSup = true;
+      } else {
+        if (frame.hasSub) return false;
+        frame.hasSub = true;
+      }
+      frame.primeRun = false;
+      frame.pendingScriptArgs = 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '\'') {
+      if (frame.pendingScriptArgs > 0 || (frame.hasSup && !frame.primeRun)) return false;
+      frame.hasSup = true;
+      frame.primeRun = true;
+      i += 1;
+      continue;
+    }
     if (ch === '\\') {
       if (i + 1 >= trimmed.length) return false;
       if (!isAsciiLetter(trimmed.charCodeAt(i + 1))) {
-        i += 2;
+        if (frame.pendingScriptArgs > 0 && !isAllowedBareScriptEscape(trimmed[i + 1])) return false;
+        finishAtom(frame);
+        i += 1 + codePointStep(trimmed, i + 1);
         continue;
       }
       let j = i + 1;
       while (j < trimmed.length && isAsciiLetter(trimmed.charCodeAt(j))) j += 1;
       const cmd = trimmed.slice(i + 1, j);
       if (DISALLOWED_LATEX_COMMANDS.has(cmd) || !KNOWN_KATEX_COMMANDS.has(cmd)) return false;
+      const wasScriptArg = frame.pendingScriptArgs > 0;
       i = j;
 
+      if (cmd === 'limits' || cmd === 'nolimits') {
+        if (wasScriptArg) return false;
+        frame.primeRun = false;
+        continue;
+      }
       if (cmd === 'left') {
+        if (wasScriptArg) return false;
         const delimEnd = readDelimiterEnd(trimmed, i);
         if (delimEnd === -1) return false;
         leftRightBraceDepths.push(braceDepth);
+        resetScript(frame);
         i = delimEnd;
         continue;
       }
       if (cmd === 'right') {
+        if (wasScriptArg) return false;
         const delimEnd = readDelimiterEnd(trimmed, i);
         if (delimEnd === -1) return false;
         if (leftRightBraceDepths.length === 0 || leftRightBraceDepths[leftRightBraceDepths.length - 1] !== braceDepth) {
           return false;
         }
         leftRightBraceDepths.pop();
+        resetScript(frame);
         i = delimEnd;
         continue;
       }
       if (cmd === 'begin' || cmd === 'end') {
-        while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i += 1;
+        if (wasScriptArg) return false;
+        i = skipWsAndComments(trimmed, i);
         const closeEnv = skipBalancedBraces(trimmed, i);
         if (closeEnv === -1) return false;
         const envName = trimmed.slice(i + 1, closeEnv - 1).trim();
         if (!MATH_ENVIRONMENTS.has(envName)) return false;
         i = closeEnv;
-        if (cmd === 'begin' && ENV_WITH_EXTRA_ARG.has(envName)) {
-          while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i += 1;
-          const closeExtra = skipBalancedBraces(trimmed, i);
-          if (closeExtra === -1) return false;
-          i = closeExtra;
+        if (cmd === 'begin') {
+          if (ENV_WITH_EXTRA_ARG.has(envName)) {
+            i = skipWsAndComments(trimmed, i);
+            const closeExtra = skipBalancedBraces(trimmed, i);
+            if (closeExtra === -1) return false;
+            i = closeExtra;
+          }
+          envStack.push({
+            allowsAmp: !NON_AMPERSAND_ENVIRONMENTS.has(envName),
+            braceDepth,
+            leftRightDepth: leftRightBraceDepths.length,
+            optArgDepth: optArgEnds.length,
+          });
+        } else {
+          const envTop = envStack.pop();
+          if (
+            envTop === undefined ||
+            envTop.braceDepth !== braceDepth ||
+            envTop.leftRightDepth !== leftRightBraceDepths.length ||
+            envTop.optArgDepth !== optArgEnds.length
+          ) {
+            return false;
+          }
         }
+        resetScript(frame);
         continue;
       }
       if (PLAIN_TEXT_ARG_COMMANDS.has(cmd)) {
+        if (wasScriptArg && (frame.inBareScriptCmd || !BARE_SCRIPT_TEXT_COMMANDS.has(cmd))) return false;
         if (cmd === 'tag' && i < trimmed.length && trimmed[i] === '*') i += 1;
-        let scan = i;
-        while (scan < trimmed.length && (trimmed[scan] === ' ' || trimmed[scan] === '\t')) scan += 1;
+        const scan = skipWsAndComments(trimmed, i);
         if (scan < trimmed.length && trimmed[scan] === '{') {
           const closeArg = skipBalancedBraces(trimmed, scan);
           if (closeArg === -1) return false;
           if (hasUnescapedHash(trimmed, scan + 1, closeArg - 1)) return false;
           i = closeArg;
+          finishAtom(frame);
           continue;
         }
         if (scan >= trimmed.length || trimmed[scan] === '#') return false;
         const argEnd = readTexArgEnd(trimmed, scan);
         if (argEnd === -1) return false;
         i = argEnd;
+        finishAtom(frame);
         continue;
       }
       if (cmd === 'color') {
-        let scan = i;
-        while (scan < trimmed.length && (trimmed[scan] === ' ' || trimmed[scan] === '\t')) scan += 1;
+        if (wasScriptArg) return false;
+        const scan = skipWsAndComments(trimmed, i);
         const colorEnd = skipBalancedBraces(trimmed, scan);
         if (colorEnd === -1) return false;
         i = colorEnd;
+        resetScript(frame);
         continue;
       }
       if (cmd === 'textcolor') {
-        let scan = i;
-        while (scan < trimmed.length && (trimmed[scan] === ' ' || trimmed[scan] === '\t')) scan += 1;
+        if (wasScriptArg) return false;
+        const scan = skipWsAndComments(trimmed, i);
         const colorEnd = skipBalancedBraces(trimmed, scan);
         if (colorEnd === -1) return false;
-        let bodyStart = colorEnd;
-        while (
-          bodyStart < trimmed.length &&
-          (trimmed[bodyStart] === ' ' || trimmed[bodyStart] === '\t' || trimmed[bodyStart] === '\n' || trimmed[bodyStart] === '\r')
-        ) {
-          bodyStart += 1;
-        }
+        const bodyStart = skipWsAndComments(trimmed, colorEnd);
         if (skipBalancedBraces(trimmed, bodyStart) === -1) return false;
         i = bodyStart;
+        resetScript(frame);
         continue;
       }
       if (TWO_ARG_COMMANDS.has(cmd)) {
+        if (wasScriptArg && (frame.inBareScriptCmd || !BARE_SCRIPT_TWO_ARG_COMMANDS.has(cmd))) return false;
         let scan = i;
         if (cmd === 'stackrel') {
           scan = skipOptionalBracketArg(trimmed, scan);
@@ -601,25 +840,58 @@ export function validateBareDisplayTex(tex: string): boolean {
         if (firstEnd === -1) return false;
         const secondEnd = readTexArgEnd(trimmed, firstEnd);
         if (secondEnd === -1) return false;
+        if (wasScriptArg) {
+          frame.pendingScriptArgs += 1;
+          frame.inBareScriptCmd = true;
+        } else {
+          resetScript(frame);
+        }
         continue;
       }
       if (ONE_ARG_COMMANDS.has(cmd)) {
+        if (wasScriptArg && (frame.inBareScriptCmd || !BARE_SCRIPT_ONE_ARG_COMMANDS.has(cmd))) return false;
         if (cmd === 'operatorname' && i < trimmed.length && trimmed[i] === '*') i += 1;
         let scan = i;
         if (cmd === 'sqrt') {
-          scan = skipOptionalBracketArg(trimmed, scan);
-          if (scan === -1) return false;
+          const optStart = skipWsAndComments(trimmed, scan);
+          if (optStart < trimmed.length && trimmed[optStart] === '[') {
+            scan = skipOptionalBracketArg(trimmed, optStart);
+            if (scan === -1) return false;
+            optArgEnds.push(scan - 1);
+          }
         }
         const argEnd = readTexArgEnd(trimmed, scan);
         if (argEnd === -1) return false;
+        if (wasScriptArg) {
+          frame.inBareScriptCmd = true;
+        } else {
+          resetScript(frame);
+        }
         continue;
       }
+      if (wasScriptArg && NON_BARE_SCRIPT_COMMANDS.has(cmd)) return false;
+      if (OPT_BRACKET_ARG_COMMANDS.has(cmd)) {
+        const optStart = skipWsAndComments(trimmed, i);
+        if (optStart < trimmed.length && trimmed[optStart] === '[') {
+          const optEnd = skipOptionalBracketArg(trimmed, optStart);
+          if (optEnd === -1) return false;
+          optArgEnds.push(optEnd - 1);
+        }
+      }
+      finishAtom(frame);
       continue;
     }
-    i += 1;
+    finishAtom(frame);
+    i += codePointStep(trimmed, i);
   }
 
-  return braceDepth === 0 && leftRightBraceDepths.length === 0;
+  return (
+    braceDepth === 0 &&
+    leftRightBraceDepths.length === 0 &&
+    optArgEnds.length === 0 &&
+    envStack.length === 0 &&
+    scriptStack[0].pendingScriptArgs === 0
+  );
 }
 
 /**

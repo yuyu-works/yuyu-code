@@ -1,8 +1,8 @@
 // Plugin install and update consent dialogs: high-risk permissions show alarming red copy and stay
 // inside the protected surface that themes cannot override.
 
-import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, render, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { InstalledYuyuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
 import { parseTemplate } from '@shared/theme-components/template'
 import { McpHeldKeys } from '@renderer/features/marketplace/mcp-held-keys'
@@ -117,6 +117,8 @@ describe('plugin consent high-risk warnings and protected surface', () => {
     render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
     const root = protectedRoot()
     const row = lineFor(root, 'tracker')
+    const group = row.closest('.mx-sheet-sec')!
+    expect(group.querySelector(':scope > h3')?.textContent?.trim()).toBeTruthy()
     expect(row.dataset.risk).toBe('high')
     expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
     expect(root.querySelector('.mx-sheet-foot__note')?.textContent).toContain('outside')
@@ -517,7 +519,7 @@ describe('plugin consent high-risk warnings and protected surface', () => {
   })
 })
 
-describe('plugin consent and update dialogs held Enter guard', () => {
+describe('plugin consent and update dialog actions', () => {
   const LONG_CMD = `bash -lc "${'echo step && '.repeat(20)}rm -rf /tmp/demo"`
 
   function mockPluginRpc() {
@@ -684,28 +686,83 @@ describe('plugin consent and update dialogs held Enter guard', () => {
     expect(row.textContent).toContain(`${previousUrl} → ${runs}`)
     expect(row.dataset.risk).toBe('high')
     expect(row.textContent).toContain('saved secrets')
+    expect(within(row).queryByRole('button', { name: /Copy original/ })).toBeNull()
   })
 
-  it('marks hidden characters in stdio MCP server commands on install and update dialogs', () => {
-    const sneakyCmd = 'npx mcp-server ‮--evil'
+  function watchCopy() {
+    const rpc = mockPluginRpc()
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    onTestFinished(() => {
+      write.mockRestore()
+      rpc.restore()
+    })
+    return { write, calls: rpc.calls }
+  }
+
+  const hiddenCopy = 'Copy original (includes hidden characters)'
+
+  it('copies original commands on install and for missing dependencies without approving', () => {
+    const { write, calls } = watchCopy()
+    const runs = 'demo \u202e--option'
+    const dependency = 'helper [U+200B]\u200b\r\nnext'
+    const what = 'Read([U+200B])'
     const plan: PluginPlan = {
       token: 'tok-mcp-hidden',
       source: { kind: 'kettu', id: 'demo-plugin' },
       replaces: null,
       blocked: null,
       contents: baseContents({
-        servers: [{ name: 'sneaky', type: 'stdio', runs: sneakyCmd }],
+        servers: [
+          { name: 'local', type: 'stdio', runs, variables: ['MODE'] },
+          { name: 'plain', type: 'stdio', runs: 'demo --plain' },
+        ],
+        allows: [{ item: 'skill', name: 'review', kind: 'tool', what, high: false }],
       }),
     }
+    plan.requires = [
+      {
+        plugin: 'helper',
+        state: 'missing',
+        title: null,
+        pluginId: null,
+        plan: {
+          ...plan,
+          token: 'tok-helper',
+          source: { kind: 'kettu', id: 'helper' },
+          contents: baseContents({
+            name: 'helper',
+            servers: [{ name: 'helper', type: 'stdio', runs: dependency }],
+          }),
+        },
+      },
+    ]
     render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
-    expect(protectedRoot().textContent).toContain('[U+202E]')
-    cleanup()
-    for (const el of document.documentElement.querySelectorAll(
-      '[data-kettu-protected="overlay"]',
-    )) {
-      el.remove()
+    const root = protectedRoot()
+    const local = lineFor(root, 'local')
+    const helper = lineFor(root, 'helper')
+    expect(local.textContent).toContain('Runs demo [U+202E]--option')
+    expect(helper.textContent).toContain('helper [U+200B][U+200B]↵next')
+    expect(write).not.toHaveBeenCalled()
+    const copy = within(local).getByRole<HTMLButtonElement>('button', { name: hiddenCopy })
+    expect(copy.textContent).toBe(hiddenCopy)
+    expect(copy.getAttribute('aria-describedby')).toBe(local.querySelector('code')?.id)
+    expect(copy.tabIndex).toBe(0)
+    act(() => copy.focus())
+    expect(root.activeElement).toBe(copy)
+    pressButtonEnter(copy, false)
+    act(() => within(helper).getByRole('button', { name: hiddenCopy }).click())
+    for (const title of ['plain', what]) {
+      const plain = within(lineFor(root, title)).getByRole('button', { name: 'Copy original' })
+      act(() => plain.click())
     }
+    expect(write.mock.calls).toEqual([[runs], [dependency], ['demo --plain'], [what]])
+    expect(calls).toEqual([])
+  })
 
+  it('copies original update commands and folded allowances without expanding or approving', () => {
+    const { write, calls } = watchCopy()
+    const runs = 'demo \u202e--new'
+    const what = `review ${'a'.repeat(180)}\u200btail`
     const plugin: InstalledYuyuPlugin = {
       id: 'demo-plugin',
       source: { kind: 'kettu', id: 'demo-plugin' },
@@ -725,11 +782,27 @@ describe('plugin consent and update dialogs held Enter guard', () => {
         script: false,
         permissions: [],
         declared: [],
-        servers: [{ name: 'sneaky', type: 'stdio', runs: sneakyCmd, change: 'added' }],
+        servers: [{ name: 'local', type: 'stdio', runs, change: 'added' }],
+        allows: [{ item: 'command', name: 'review', kind: 'runs', what, high: true }],
         foundAt: 2,
       },
     }
     render(<PluginUpdateDialog open plugin={plugin} onOpenChange={() => {}} />)
-    expect(protectedRoot().textContent).toContain('[U+202E]')
+    const root = protectedRoot()
+    const local = lineFor(root, 'local')
+    const row = lineFor(root, 'review')
+    expect(local.textContent).toContain('[U+202E]')
+    expect(row.textContent).not.toContain('tail')
+    expect(write).not.toHaveBeenCalled()
+    act(() => within(local).getByRole('button', { name: hiddenCopy }).click())
+    const copy = within(row).getByRole('button', { name: hiddenCopy })
+    act(() => copy.click())
+    expect(row.textContent).not.toContain('tail')
+    act(() => within(row).getByRole('button', { name: 'Show all' }).click())
+    expect(row.textContent).toContain('[U+200B]tail')
+    expect(write.mock.calls).toEqual([[runs], [what]])
+    act(() => copy.click())
+    expect(write.mock.calls).toEqual([[runs], [what], [what]])
+    expect(calls).toEqual([])
   })
 })

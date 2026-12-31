@@ -134,7 +134,8 @@ export struct MarketplaceInstallSheet {
   @State private reopeningOnHost: boolean = false;
   @State private copiedSignInLink: boolean = false;
   @State private copiedTryPrompt: boolean = false;
-  @State private deviceNowMs: number = Date.now();
+  /** Now by the clock of the computer, which set the end of the code. */
+  @State private deviceNowMs: number = 0;
 
   // Plugin consent state
   private batch: PluginInstallBatch | null = null;
@@ -240,9 +241,9 @@ export struct MarketplaceInstallSheet {
 
   private startDeviceCountdown(): void {
     this.clearDeviceTimer();
-    this.deviceNowMs = Date.now();
+    this.deviceNowMs = this.store.hostClockNow(this.selectedHostId);
     this.deviceTimerId = setInterval((): void => {
-      this.deviceNowMs = Date.now();
+      this.deviceNowMs = this.store.hostClockNow(this.selectedHostId);
     }, 30000);
   }
 
@@ -463,6 +464,10 @@ export struct MarketplaceInstallSheet {
     this.stage = 'form';
     try {
       if (login?.loginId) await this.store.cancelConnectMcp(change.hostId, login.loginId).catch((): void => {});
+      if (change.previous === null && change.verified && this.store.hasMcpInstall(change)) {
+        const name = this.displayTitle();
+        this.store.showToast(this.lang === 'zh-CN' ? `已添加 ${name}，还没登录` : `Added ${name}. Not signed in yet.`);
+      }
       await this.store.rollbackDiscoverMcpServer(change);
       if (gen !== this.prepareGen) return;
       this.change = null;
@@ -594,6 +599,7 @@ export struct MarketplaceInstallSheet {
 
   private async loadBundlePlan(): Promise<void> {
     const gen = ++this.prepareGen;
+    const hId = this.selectedHostId;
     this.stage = 'loading';
     this.errorText = '';
     if (!this.targetGuards.has(this.selectedHostId)) {
@@ -605,17 +611,16 @@ export struct MarketplaceInstallSheet {
       return;
     }
     if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
-      void this.store.cancelBundle(this.selectedHostId, this.bundlePlan.token).catch((): void => {});
+      void this.store.cancelBundle(hId, this.bundlePlan.token).catch((): void => {});
       this.bundlePlan = null;
     }
     try {
-      const host = this.selectedHostId;
-      this.bundleHost = host;
+      this.bundleHost = hId;
       this.bundleUsed = false;
-      const plan = await this.store.prepareBundle(host, this.item.id);
+      const plan = await this.store.prepareBundle(hId, this.item.id);
       if (gen !== this.prepareGen) {
-        if (plan !== null && plan.token !== null && this.targetCurrent(host)) {
-          void this.store.cancelBundle(host, plan.token).catch((): void => {});
+        if (plan !== null && plan.token !== null && this.targetCurrent(hId)) {
+          void this.store.cancelBundle(hId, plan.token).catch((): void => {});
         }
         return;
       }
@@ -663,7 +668,16 @@ export struct MarketplaceInstallSheet {
       return;
     }
     this.cleanupPendingWork();
+    this.clearDeviceTimer();
+    this.installedServerId = '';
+    this.pendingInputs = {};
+    this.earlyResults.clear();
+    this.connectInfo = null;
+    this.hostOpenUnavailable = false;
+    this.copiedSignInLink = false;
+    this.errorText = '';
     this.selectedHostId = hostId;
+    this.initMcpInputDefaults();
     this.hostPickerExpanded = false;
     this.initAgentSelection();
     if (this.mode === 'plugin_consent') {
@@ -1345,13 +1359,13 @@ export struct MarketplaceInstallSheet {
                   .layoutWeight(1);
                 Stack({ alignContent: Alignment.Center }) {
                   if (this.selectedAgentIds.indexOf(ag.id) >= 0) {
-                    YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                    YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
                   }
                 }
                 .width(20)
                 .height(20)
                 .borderRadius(6)
-                .backgroundColor(this.selectedAgentIds.indexOf(ag.id) >= 0 ? this.palette.switchOn : Color.Transparent)
+                .backgroundColor(this.selectedAgentIds.indexOf(ag.id) >= 0 ? this.palette.control : Color.Transparent)
                 .border({
                   width: this.selectedAgentIds.indexOf(ag.id) >= 0 ? 0 : 1.5,
                   color: this.palette.lineStrong,
@@ -1428,7 +1442,7 @@ export struct MarketplaceInstallSheet {
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start);
-          }, (field: DiscoverMcpInputField): string => field.name);
+          }, (field: DiscoverMcpInputField): string => JSON.stringify([this.selectedHostId, field.name]));
         }
         .width('100%')
         .padding(16)
@@ -1529,7 +1543,7 @@ export struct MarketplaceInstallSheet {
       // Permissions card
       Column({ space: 8 }) {
         Row({ space: 8 }) {
-          YuyuIcon({ icon: 'shield-check', iconSize: 16, tint: this.palette.control });
+          YuyuIcon({ icon: 'shield-check', iconSize: 16, tint: this.palette.iconInk });
           Text(this.ms().installSheetPluginPermissions)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
@@ -1560,10 +1574,10 @@ export struct MarketplaceInstallSheet {
         if (plan.warnings.length > 0) {
           ForEach(plan.warnings, (warn: string) => {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.att });
+              YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
               Text(warn)
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
-                .fontColor(this.palette.att)
+                .fontColor(this.palette.warning)
                 .layoutWeight(1);
             }
             .width('100%');
@@ -1665,7 +1679,7 @@ export struct MarketplaceInstallSheet {
 
   private pluginPermRiskColor(perm: PluginPermission): string {
     if (perm.risk === 'high') return this.palette.dangerStrong;
-    if (perm.risk === 'caution') return this.palette.att;
+    if (perm.risk === 'caution') return this.palette.warning;
     return this.palette.ink2;
   }
 
@@ -1816,7 +1830,7 @@ export struct MarketplaceInstallSheet {
               .width('100%')
               .alignItems(HorizontalAlign.Start);
             }
-          }, (inp: BundleInputField): string => inp.key);
+          }, (inp: BundleInputField): string => JSON.stringify([this.selectedHostId, inp.key]));
         }
         .width('100%')
         .padding(16)
@@ -1854,7 +1868,7 @@ export struct MarketplaceInstallSheet {
 
       if (this.stage === 'loading') {
         Column({ space: 12 }) {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
           Text(this.displayTitle())
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontColor(this.palette.ink3);
@@ -1872,7 +1886,7 @@ export struct MarketplaceInstallSheet {
             tileSize: 64,
             palette: this.palette,
           });
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
           Text(this.ms().installSheetWaitingTitle.replace('{host}', this.currentHostName()))
             .fontSize(scaledFont(19, this.textSizeIndex))
             .fontWeight(FontWeight.Bold)
@@ -1901,7 +1915,7 @@ export struct MarketplaceInstallSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .enabled(!this.reopeningOnHost)
               .onClick((): void => {
@@ -1927,7 +1941,7 @@ export struct MarketplaceInstallSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.copiedSignInLink ? '#FFFFFF' : this.palette.onFill)
               .backgroundColor(this.copiedSignInLink ? this.palette.success : this.palette.control)
               .onClick((): void => {
                 this.copySignInLink();
@@ -1989,7 +2003,7 @@ export struct MarketplaceInstallSheet {
               }
             });
           }
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
           if (this.deviceExpiryText().length > 0) {
             Text(this.deviceExpiryText())
               .fontSize(scaledFont(12.5, this.textSizeIndex))
@@ -2010,7 +2024,7 @@ export struct MarketplaceInstallSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .onClick((): void => {
                 const code = this.connectInfo?.userCode ?? '';
@@ -2134,7 +2148,7 @@ export struct MarketplaceInstallSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               const targetHost = this.selectedHostId;
@@ -2239,7 +2253,7 @@ export struct MarketplaceInstallSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.canSubmitForm() ? this.palette.onFill : '#FFFFFF')
             .backgroundColor(this.canSubmitForm() ? this.palette.control : this.palette.disabled)
             .enabled(this.canSubmitForm())
             .onClick((): void => {

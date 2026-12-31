@@ -67,6 +67,7 @@ import { DEVICE_ID } from '@shared/remote/device'
 import { parseRelayHistory, type SavedRelayHistory } from '@shared/remote/relay-rest'
 import type { Transport } from '@shared/remote/transport'
 import { RelayStats, parseRelayStats, type RelayStatsState } from '@shared/remote/relay-report'
+import { relayRemaining } from '@shared/remote/relay-time'
 import { JsonFile, type LogFn } from '../agent-host/storage'
 import { jsonOf, relayRequest } from './relay-net'
 
@@ -464,7 +465,9 @@ export class RemoteRegions {
     }
     const id = this.source.regionByUrl(url)?.id
     const own = id === undefined ? undefined : this.options.nodeTokens?.()[id]
-    return own && own.expiresAt > this.now() ? own.token : null
+    if (!own) return null
+    const tick = Number(process.hrtime.bigint()) / 1e6
+    return relayRemaining(own, this.now(), tick) > 0 ? own.token : null
   }
 
   /** The relay at `url` has no token, or did not take it: asks for new ones when that may help. */
@@ -517,6 +520,19 @@ export class RemoteRegions {
           (a.region.id < b.region.id ? -1 : a.region.id > b.region.id ? 1 : 0),
       )
       .map(({ region }) => region)
+  }
+
+  /** A local hint only. A new connection still revalidates the signed list. */
+  rdAvailable(): RdRelayGrant | null {
+    if (this.source.rdSuspended) return null
+    const session = this.rdSession()
+    if (session) {
+      for (const region of this.source.rdRegions(session)) {
+        const grant = this.rdCurrent(region.id)
+        if (grant) return grant
+      }
+    }
+    return null
   }
 
   /** Recheck the original node, even if a different one would win a new dial. */
@@ -1305,11 +1321,19 @@ export class RemoteRegions {
   async preferred(deviceId: string, value: unknown): Promise<void> {
     const message = parseRelayPrefer(value)
     if (!message) return
-    const list = await this.source.verify(message.list)
-    if (!list) {
-      this.options.log('warn', `Device ${deviceId} sent a region list that does not verify`)
+    const verified = await this.source.verifyDetailed(message.list)
+    if (!verified.ok) {
+      if (verified.reason === 'stale') {
+        this.options.log(
+          'info',
+          `Device ${deviceId} sent a stale region list (serial ${verified.serial} < ${verified.current}); ignoring`,
+        )
+      } else {
+        this.options.log('warn', `Device ${deviceId} sent a region list that does not verify`)
+      }
       return
     }
+    const { list } = verified
     const regions = message.regions
       .map((id) => list.regions.find((region) => region.id === id))
       .filter((region): region is ListedRegion => region?.state === 'active')

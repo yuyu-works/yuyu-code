@@ -121,12 +121,20 @@ struct RoutineCardResults: View {
       if let at = RoutineHistory.time(run) {
         Text(verbatim: RoutineFormat.clock(at)).monospacedDigit()
       }
-      if run.reason == "plan_limit", run.count > 1 {
+      if run.reason == "plan_limit", let percent = run.pausePercent.map(UsageFormat.wholePercent) {
+        if run.count > 1 {
+          Text("Skipped \(run.count) times · Plan use reached \(percent)", tableName: "Yuyu")
+        } else {
+          Text("Paused · plan use reached \(percent)", tableName: "Yuyu")
+        }
+      } else if run.reason == "plan_limit", run.count > 1 {
         Text("Skipped \(run.count) times, near the plan limit", tableName: "Yuyu")
       } else if run.reason == "plan_limit" {
         Text("Skipped, near the plan limit.")
-      } else if run.count > 1 {
+      } else if run.count > 1, run.reason == nil || run.reason == "overlap" {
         Text("Skipped \(run.count) times · The last run was still working")
+      } else if run.count > 1 {
+        Text("\(run.count) times · \(RoutineFormat.outcome(run))")
       } else {
         Text(verbatim: RoutineFormat.outcome(run))
       }
@@ -480,6 +488,7 @@ private struct RoutineWaitingResult<Header: View>: View {
             second: .init(title: quick.allow.title) { answer(quick.allow, wait: wait) }, height: 44
           )
           .disabled(checking)
+          .holdsAnswers(ofCards: [quick.answersId], asks: asks)
           .padding(.top, 8)
         } else {
           details { summary(ask) }

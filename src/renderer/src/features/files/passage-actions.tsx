@@ -10,7 +10,7 @@ import { Comment01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { CommentDraft } from '@renderer/features/artifacts/comment-pop'
+import { CommentDraft, type CommentReceipt } from '@renderer/features/artifacts/comment-pop'
 import { lineRef, type FilePassage } from './file-quote'
 import { nameOf } from './paths'
 
@@ -19,6 +19,12 @@ export interface PassageAgent {
   name: string
   mark: ReactNode
 }
+
+export type PassageComment = (
+  passage: FilePassage,
+  note: string,
+  receipt: CommentReceipt,
+) => Promise<void>
 
 /** Where the selected words lie, relative to the box the actions are laid out in. */
 export interface PassageAt {
@@ -44,6 +50,7 @@ export function PassageActions({
   width,
   agent,
   canComment,
+  commentDisabledReason = null,
   queued,
   onComment,
   onAsk,
@@ -57,8 +64,10 @@ export function PassageActions({
   width: number
   agent: PassageAgent | null
   canComment: boolean
+  /** Shown inside an open comment box when commenting becomes unavailable. */
+  commentDisabledReason?: string | null
   queued: boolean
-  onComment: (passage: FilePassage, note: string) => Promise<void>
+  onComment: PassageComment
   onAsk: (passage: FilePassage) => void
   /** The comment card opened, which holds the passage until `onClose`. */
   onWriting: () => void
@@ -115,9 +124,12 @@ export function PassageActions({
           }}
           at={null}
           inline
+          sends
+          canSave={canComment}
+          disabledReason={canComment ? null : commentDisabledReason}
           waiting={queued ? t('files:note.queuedHint') : null}
           onCancel={close}
-          onSave={(body) => onComment(passage, body)}
+          onSave={(body, receipt) => onComment(passage, body, receipt)}
           onSaved={() => {
             window.getSelection()?.removeAllRanges()
             close()

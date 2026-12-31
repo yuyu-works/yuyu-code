@@ -1,5 +1,5 @@
 import { asset } from '@kit.AssetStoreKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, systemDateTime } from '@kit.BasicServicesKit';
 import {
   CancelSignal, currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, encodeBase64Url, DelegatedDaemon,
   EffectiveRelayPolicy, FrameTransport, HostConnection, hostHasPersonalAgentFeature, HostLink,
@@ -392,7 +392,8 @@ export class LiveHost {
       const key = await currentCryptoPrimitives().generateX25519KeyPair();
       const connection = this.createConnection(generation);
       this.reviewWarning = warn;
-      const active = (): boolean => this.generation === generation && this.busy && current();
+      const active = (): boolean => this.generation === generation && this.busy && current() &&
+        (connection.origin === undefined || connection.isOwnRelay || this.options.isOfficialRelayAllowed?.() !== false);
       const host = await connection.pair(payload, key, async (): Promise<void> => {
         if (!active()) throw new Error('Pairing cancelled');
         const id = await LiveHost.beginPairingReview();
@@ -445,6 +446,7 @@ export class LiveHost {
       this.checkActive(generation);
       let known = JSON.stringify(host);
       const options: LiveHostOptions = {
+        uploadNow: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
         appVersion: this.options.appVersion,
         osVersion: this.options.osVersion,
         device: this.options.device,
@@ -486,6 +488,7 @@ export class LiveHost {
       const peers = new LibDataChannelPeerSystem((): ReadonlyArray<string> => relayRegions.stunServers());
       const link = new HostLink(regionPinningDialer(), options, {
         onReceive: (raw: string): void => this.callbacks.onReceive(raw),
+        onAnswering: (requestId: number): void => this.callbacks.onAnswering?.(requestId),
         onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
         onConnected: (next: PairedHost, resumed: boolean, deviceId: string): void => {
           this.callbacks.onConnected(next, resumed, deviceId);

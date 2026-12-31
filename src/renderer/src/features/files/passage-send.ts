@@ -5,27 +5,43 @@ import { useTranslation } from 'react-i18next'
 import { toast } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
 import { fileQuote, type FilePassage } from './file-quote'
-import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
+import {
+  sendFileSelectionNote,
+  useNoteSendAvailability,
+  type NoteDisabledReason,
+} from './file-note-send'
 import { quoteInComposer, type ComposerDestination } from './mention-lines'
+import type { PassageComment } from './passage-actions'
+
+const NOTE_DISABLED_KEY = {
+  'no-session': 'note.disabled.noSession',
+  subagent: 'note.disabled.subagent',
+  starting: 'note.disabled.starting',
+  'held-outside': 'note.disabled.heldOutside',
+  unavailable: 'note.disabled.unavailable',
+} as const satisfies Record<NoteDisabledReason, string>
 
 /** Sends comments on the file `path` to `sessionId`, and whether it takes them now. */
 export function usePassageComment(sessionId: string | null, path: string) {
   const { t } = useTranslation('files')
   const availability = useNoteSendAvailability(sessionId)
+  const onComment: PassageComment = async (passage, note, receipt) => {
+    if (!sessionId) throw new Error(t('note.disabled.noSession'))
+    const result = await sendFileSelectionNote({
+      sessionId,
+      path,
+      passage,
+      note,
+      optimistic: availability.canSend && availability.mode === 'send',
+      ...receipt,
+    })
+    if (result.outcome === 'queued') toast(t('note.queuedToast'))
+  }
   return {
     canComment: availability.canSend,
     queued: availability.canSend && availability.mode === 'queue',
-    onComment: async (passage: FilePassage, note: string): Promise<void> => {
-      if (!sessionId) throw new Error(t('note.disabled.noSession'))
-      const result = await sendFileSelectionNote({
-        sessionId,
-        path,
-        passage,
-        note,
-        optimistic: availability.canSend && availability.mode === 'send',
-      })
-      if (result.outcome === 'queued') toast(t('note.queuedToast'))
-    },
+    disabledReason: availability.canSend ? null : t(NOTE_DISABLED_KEY[availability.reason]),
+    onComment,
   }
 }
 
@@ -38,4 +54,14 @@ export function askAboutPassage(
   const missed = quoteInComposer(target, fileQuote(path, passage))
   if (missed === 'no-composer') toast(i18n.t('files:tree.noComposer'))
   else if (missed === 'full') toast(i18n.t('composer:attachments.limit'))
+}
+
+/** Whether the selection toolbar or an open comment box stays mounted. */
+export function shouldShowSelectionActions(state: {
+  hasSelection: boolean
+  canComment: boolean
+  hasAgent: boolean
+  writing: boolean
+}): boolean {
+  return state.hasSelection && (state.canComment || state.hasAgent || state.writing)
 }

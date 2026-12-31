@@ -61,7 +61,26 @@ struct HomeBotLine: Identifiable, Equatable {
 
   /// The main chat's own title, once it has one.
   @MainActor private static func chatTitle(_ bot: BotView, _ host: HostModel) -> String? {
-    bot.mainSessionId.flatMap { host.summary($0)?.title }
+    if let chat = bot.defaultChat {
+      let summaryTitle = (chat.sessionId ?? bot.mainSessionId).flatMap { host.summary($0)?.title }
+      if let manual = chat.resolvedTitle(summaryTitle: summaryTitle, isDefault: true) { return manual }
+      if let summary = summaryTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+        return summary
+      }
+    }
+    return bot.mainSessionId
+      .flatMap { host.summary($0)?.title?.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .flatMap { $0.isEmpty ? nil : $0 }
+  }
+}
+
+extension HostBot {
+  /// A board snapshot can outlive a pairing or the Bot it showed.
+  @MainActor func currentHomeBot(in app: AppModel) -> BotView? {
+    guard app.host(host.id) === host, !host.wasRemoved, let current = host.bot(bot.id),
+      current.createdAt == bot.createdAt
+    else { return nil }
+    return current
   }
 }
 
@@ -80,19 +99,21 @@ struct HomeBotRow: View {
   var place: String?
   var selected = false
   @Environment(AppModel.self) private var app
+  @Environment(\.tabletWorkbench) private var tabletWorkbench
   @State private var starting = false
 
   private var bot: BotView { item.bot }
   private var host: HostModel { item.host }
 
   var body: some View {
-    let chats = line.preview.rows.count
+    let chats = bot.openChatCount
     let activity =
       line.running.total == 0 && line.state == .runs
       ? HomeCardStatus.joined([Text("Working"), Text(verbatim: line.text)])
       : HomeCardStatus.activity(running: line.running.total, waiting: line.waiting)
     let detail = HomeCardStatus.joined([activity, Text("\(chats) chats total", tableName: "Yuyu")])
     Button {
+      guard item.currentHomeBot(in: app) != nil else { return }
       if chats > 0 || line.dispatch.count > 0 {
         toggle()
       } else {
@@ -113,7 +134,7 @@ struct HomeBotRow: View {
     .accessibilityAction(named: Text("Main chat")) { app.open(BotRef(hostId: host.id, botId: bot.id)) }
     .homeRowAdd(
       Text("Start a new chat in \(bot.name)", tableName: "Yuyu"),
-      enabled: host.state.isConnected && !starting, action: startChat
+      enabled: canStartChat, action: startChat
     )
     .homeTitleSurface(selected: selected, dim: host.isOffline, open: open)
     .homeCardPreview(enabled: !open)
@@ -128,15 +149,21 @@ struct HomeBotRow: View {
     }
   }
 
+  private var canStartChat: Bool {
+    !starting && host.state.isConnected && item.currentHomeBot(in: app) != nil
+  }
+
   private func startChat() {
-    guard !starting, host.state.isConnected else { return }
+    guard canStartChat else { return }
     starting = true
+    let selection = tabletWorkbench?.chatSelection.capture()
     let nextTap = ContinuousClock.now + .milliseconds(400)
     Task {
-      await item.startNewChat(in: app)
+      defer { starting = false }
+      guard host.state.isConnected, item.currentHomeBot(in: app) != nil else { return }
+      await item.startNewChat(in: app, isCurrent: selection)
       // A fast computer can reply between the taps of a double-tap.
       try? await Task.sleep(until: nextTap, clock: .continuous)
-      starting = false
     }
   }
 
@@ -161,7 +188,7 @@ struct HomeBotMenu: View {
   var body: some View {
     let bot = item.bot
     let host = item.host
-    let live = host.state.isConnected
+    let live = host.state.isConnected && item.currentHomeBot(in: app) != nil
     Section {
       Button(action: newChat) {
         Label("New chat", image: .newSession)
@@ -173,17 +200,18 @@ struct HomeBotMenu: View {
         Label("Tasks", image: .plan)
       }
       Button {
-        app.open(.botAbout(BotRef(hostId: host.id, botId: bot.id)))
+        app.open(.botAbout(BotRef(hostId: host.id, botId: bot.id), chatSessionId: nil))
       } label: {
         Label(String(localized: "About Bot %@", defaultValue: "About \(bot.name)"), image: .info)
       }
     }
     Section {
-      if !item.isPersonal {
+      PinSystemMenuItem(target: PinPickerTarget(subject: .bot(host, bot)), disabled: !live)
+      if !host.supportsSidebarPins && !item.isPersonal {
         Button {
           HomeBotOrder.lead(item, among: app.hosts)
         } label: {
-          Label("Move to top", image: .pin)
+          Label("Move to top", image: .arrowUp)
         }
       }
       if host.supportsPersonalAgent {

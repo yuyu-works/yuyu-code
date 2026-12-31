@@ -10,7 +10,7 @@ extension PlanLimit {
     case "30d": return String(localized: "This month")
     case "1y": return String(localized: "This year")
     case "1d": return String(localized: "Today")
-    default: return widgetBriefLabel
+    default: return localizedLengthWindowName ?? widgetBriefLabel
     }
   }
 
@@ -325,6 +325,14 @@ extension Int {
     let (scaled, unit): (Double, String) =
       value >= 1e9
       ? (value / 1e9, "B") : value >= 1e6 ? (value / 1e6, "M") : value >= 1e3 ? (value / 1e3, "K") : (value, "")
+    let chosen = TokenUnitStore.shared.unit
+    // Three digits and a decimal do not fit the small card, so those stay whole.
+    if chosen == .kmb, scaled < 100 || scaled >= 1000 {
+      // The same text as everywhere else, its letter apart.
+      let text = chosen.text(value) { _ in "" }
+      let letter = text.last.flatMap { $0.isLetter ? String($0) : nil } ?? ""
+      return (String(text.dropLast(letter.count)), letter)
+    }
     let number = scaled.formatted(.number.precision(.fractionLength(scaled < 10 && !unit.isEmpty ? 1 : 0)))
     return (number, unit)
   }
@@ -388,7 +396,7 @@ struct SpendSmallCard: View {
         Text("Today").cardText(.state, size: 13.5)
         HStack(alignment: .firstTextBaseline, spacing: 4) {
           (Text(verbatim: today.number) + Text(verbatim: today.unit).font(.system(size: 18, weight: .semibold)))
-            .monospacedDigit().cardText(.big).lineLimit(1)
+            .monospacedDigit().cardText(.big).lineLimit(1).minimumScaleFactor(0.7)
           Text("tokens").cardText(.small)
         }
         .frame(height: 36)

@@ -2,79 +2,18 @@
 // the guide's topics; they say Yuyu Code there as tools/list does. So does what an agent reads
 // about the artifact types.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { builtinToolName } from '@shared/yuyu/tool-labels'
 import { GUIDE_TOOL } from '../guide/guide'
-import { FIND_TOOL, findTools, GATEWAY_TOOL, type ToolListing } from '../tool-gateway'
-import { ArtifactService, type ArtifactServiceDeps } from './service'
+import { call, everythingOn, registeredToolNames } from '../testing/gateway'
+import { FIND_TOOL, findTools, GATEWAY_TOOL } from '../tool-gateway'
+import type { ArtifactService } from './service'
 import { ArtifactTypes } from './types/registry'
 
 // Kettu as a word of its own, as brandText replaces it: not kettu://, KETTU_*, X-Kettu-Key or
 // call_kettu_tool, which the code still uses.
 const KETTU = /(?<![\w/\\@#.-])Kettu(?![\w/\\]|-[A-Z])/
-
-const services: ArtifactService[] = []
-
-afterEach(async () => {
-  await Promise.all(services.splice(0).map((service) => service.stop()))
-})
-
-/**
- * A service with every part on but SSH, whose tools are listed once the user sets up a server, and
- * plugins, whose tools come from the user: no tool runs here, so the parts need nothing more.
- */
-async function everythingOn(): Promise<ArtifactService> {
-  const deps = {
-    log: () => {},
-    plan: {},
-    suggest: { note: () => true },
-    sessions: {},
-    memory: { service: { enabled: true } },
-    market: { on: true },
-    computer: { call: () => Promise.reject(new Error('not in this test')) },
-    workflow: { library: { suggest: true }, isStep: () => false },
-    genui: {},
-    inbox: {},
-    fileAccess: {},
-    skills: { of: () => [] },
-    extensions: {},
-    settings: {},
-    routines: {},
-    mcp: {},
-    bots: {},
-    decision: {},
-  } as unknown as ArtifactServiceDeps
-  const service = new ArtifactService(deps)
-  services.push(service)
-  await service.start()
-  return service
-}
-
-/** What the service answers session s1's agent, given every tool or the short list. */
-async function call(
-  service: ArtifactService,
-  method: string,
-  params: unknown,
-  listing: ToolListing = 'all',
-): Promise<{ tools?: Tool[] } & CallToolResult> {
-  const [server] = service.servers('s1', '/repo', listing, true, true)
-  if (!server || server.type !== 'http') throw new Error('No server')
-  const response = await fetch(server.url, {
-    method: 'POST',
-    headers: {
-      ...Object.fromEntries(server.headers.map((header) => [header.name, header.value])),
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-    },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  })
-  const body = (await response.json()) as {
-    result?: { tools?: Tool[] } & CallToolResult
-    error?: { message: string }
-  }
-  if (!body.result) throw new Error(body.error?.message ?? 'No result')
-  return body.result
-}
 
 const viaGateway = (service: ArtifactService, args: unknown): ReturnType<typeof call> =>
   call(service, 'tools/call', { name: GATEWAY_TOOL, arguments: args }, 'core')
@@ -187,6 +126,23 @@ describe('what an agent reads about an artifact type', () => {
       for (const text of [type.title, type.summary, type.guidance, ...pages]) {
         expect(text, type.name).not.toMatch(KETTU)
       }
+    }
+  })
+})
+
+describe('built-in tool display aliases (#2227 rule 6)', () => {
+  it('never collides with registered built-in tool names after builtinToolName', async () => {
+    const allNames = await registeredToolNames()
+    expect(allNames.length).toBeGreaterThan(50)
+    expect(allNames).not.toContain('read_guide')
+    expect(allNames).not.toContain('call_tool')
+
+    const byDisplay = new Map<string, string>()
+    for (const raw of allNames) {
+      const shown = builtinToolName(raw)
+      const existing = byDisplay.get(shown)
+      expect(existing, `display name collision: ${raw} and ${existing} -> ${shown}`).toBeUndefined()
+      byDisplay.set(shown, raw)
     }
   })
 })

@@ -256,6 +256,7 @@ export class DualAcpConnection implements AgentConnection {
     options?: { maxBytes?: number; beforeOffset?: number },
   ) => Promise<import('@shared/agent-host').TaskLogResult>
   nextModeOf?: AgentConnection['nextModeOf']
+  modeBeforePlan?: AgentConnection['modeBeforePlan']
   canForkRewind?: (sessionId: string, cwd: string) => Promise<boolean>
   rewindSession?: (
     sessionId: string,
@@ -383,6 +384,9 @@ export class DualAcpConnection implements AgentConnection {
       : undefined
     this.nextModeOf = delegate.nextModeOf
       ? (sessionId) => delegate.nextModeOf!(sessionId)
+      : undefined
+    this.modeBeforePlan = delegate.modeBeforePlan
+      ? (sessionId) => delegate.modeBeforePlan!(sessionId)
       : undefined
     this.canForkRewind = delegate.canForkRewind
       ? (sessionId, cwd) => delegate.canForkRewind!(sessionId, cwd)
@@ -717,6 +721,16 @@ export class DualAcpConnection implements AgentConnection {
 
   reopen(sessionId: string): void {
     this.delegate?.reopen(sessionId)
+  }
+
+  get kettuMcpDisabled(): boolean {
+    return this.delegate?.kettuMcpDisabled === true
+  }
+
+  refreshKettuMcpDisabled(): Promise<boolean> {
+    return this.delegate?.refreshKettuMcpDisabled
+      ? this.delegate.refreshKettuMcpDisabled()
+      : Promise.resolve(this.kettuMcpDisabled)
   }
 
   rootOf(id: string): string {

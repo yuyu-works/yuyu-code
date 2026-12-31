@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir } from 'node:fs/promises'
+import { lstat, mkdir, realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { SessionSummary } from '@shared/agent-host'
 import { template, type NoticeTemplates } from '@shared/message-templates'
@@ -22,14 +22,14 @@ import {
   type WorktreeKeptRepository,
   type WorktreeSavedCommits,
 } from '@shared/git'
-import { pathKey, samePath } from '../paths'
+import { isInside, pathKey, samePath } from '../paths'
 import type { HiddenRuntime } from '../reports'
 import type {
   RemoveWorktreeResult,
   WorktreeBranchRemoval,
   WorktreeInspection,
 } from '../worktrees/api'
-import { worktreeHeld } from '../worktrees/held-work'
+import { isWorktreeExternallyGone, worktreeHeld } from '../worktrees/held-work'
 import type { PrepareState, WorktreeManager } from '../worktrees/manager'
 import { BranchNaming } from '../worktrees/naming'
 import type { JsonFileSaveOptions, SessionRecord, WorktreeRecord } from '../storage'
@@ -55,6 +55,21 @@ import { restrictedSession } from './notices'
 import { WorktreeWentOnError } from './turn-errors'
 import { canSend } from './agent-tasks'
 import { removedWhileStarting } from './start-cancelled'
+import { timeCreateStep } from './create-timing'
+
+const LINKED_WORKTREE_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
+
+export function buildWorktreeCreateRequest(
+  requested: { base?: string; branch?: string; repositories?: string[] },
+  text: string,
+): Parameters<WorktreeManager['create']>[1] {
+  return {
+    ...(requested.base === undefined ? {} : { base: requested.base }),
+    ...(requested.branch === undefined ? {} : { branch: requested.branch }),
+    ...(requested.repositories === undefined ? {} : { repositories: requested.repositories }),
+    text,
+  }
+}
 
 /** What it needs of the session manager. */
 export interface SessionWorktreesHost {
@@ -339,13 +354,17 @@ export class SessionWorktrees {
 
   /**
    * Validates an explicit `sessions.create({ worktree: { path } })` request against existing
-   * Kettu-managed worktree users: accepts only when `worktreeUsers(path)` is non-empty, belongs to
-   * the same project, and the worktree is neither removed, missing, nor failed.
+   * Kettu-managed worktree users, or falls back to a mutually verified linked Git worktree of the
+   * same project when `allowExternal` permits it.
    */
   async resolveRequestedExistingWorktree(
     projectPath: string,
     rawPath: string,
+    options?: { allowExternal?: boolean; externalDeniedReason?: string },
   ): Promise<WorktreeRecord> {
+    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawPath)) {
+      throw invalidParams('worktree.path must not contain ".." traversal segments')
+    }
     const { platform } = this.host.deps
     let users = this.worktreeUsers(rawPath).filter((user) => !this.host.live.get(user.id)?.prepared)
     if (users.length === 0) {
@@ -357,6 +376,11 @@ export class SessionWorktrees {
       }
     }
     if (users.length === 0) {
+      if (options?.allowExternal === false) {
+        throw new HostError('forbidden', options.externalDeniedReason ?? t('worktree.notOfProject'))
+      }
+      const linked = await this.resolveExternalLinkedWorktree(projectPath, rawPath)
+      if (linked) return linked
       throw notFound(t('session.worktreeNotFound'))
     }
     const targetOwner = this.host.projectOwnerOf(projectPath) ?? projectPath
@@ -401,6 +425,78 @@ export class SessionWorktrees {
       throw notFound(t('session.worktreeMissing'))
     }
     return cloneWorktreeRecord(source)
+  }
+
+  /**
+   * Resolves a linked Git worktree that has no Kettu session yet after verifying:
+   * - no `..` traversal or symlink (leaf or ancestor),
+   * - directory exists and is registered with mutual `.git` <-> `gitdir` pointers in Git metadata,
+   * - the owning main repository is `projectPath` (or strictly inside it, never another repo or
+   *   parent monorepo above `projectPath`).
+   */
+  private async resolveExternalLinkedWorktree(
+    projectPath: string,
+    rawPath: string,
+  ): Promise<WorktreeRecord | null> {
+    const manager = this.host.deps.worktrees
+    if (!manager || typeof manager.resolveLinkedWorktree !== 'function') return null
+    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawPath)) {
+      throw invalidParams('worktree.path must not contain ".." traversal segments')
+    }
+    const { platform } = this.host.deps
+    const p = platform === 'win32' ? path.win32 : path.posix
+    let info
+    try {
+      info = await lstat(rawPath)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null
+      throw invalidParams('Worktree folder cannot be inspected')
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw invalidParams('External worktree path must be a real directory, not a symbolic link')
+    }
+    const normalizedRaw = p.resolve(rawPath)
+    const real = await fsRealpath(rawPath).catch(() => null)
+    if (!real) return null
+    if (!samePath(real, normalizedRaw, platform)) {
+      throw invalidParams('External worktree path must not pass through a symbolic link')
+    }
+    const resolution = await manager.resolveLinkedWorktree(real)
+    if (resolution.kind === 'not_linked_worktree') return null
+    if (resolution.kind === 'invalid') {
+      throw invalidParams(resolution.reason)
+    }
+    if (resolution.bareMain) {
+      throw invalidParams(t('worktree.notOfProject'))
+    }
+    if (!samePath(real, resolution.worktreePath, platform)) {
+      throw invalidParams(t('worktree.notOfProject'))
+    }
+    const canonicalProject = await fsRealpath(projectPath).catch(async () =>
+      this.host.deps.projects.resolveDirectory(projectPath).catch(() => projectPath),
+    )
+    const belongsToProject =
+      samePath(resolution.mainRepoPath, canonicalProject, platform) ||
+      isInside(resolution.mainRepoPath, canonicalProject, platform)
+    if (!belongsToProject) {
+      throw invalidParams(t('worktree.notOfProject'))
+    }
+    const baseOid = resolution.baseOid ?? resolution.headOid ?? ''
+    const branch = resolution.branch ?? (resolution.headOid ? resolution.headOid.slice(0, 8) : '')
+    if (branch === '' || !LINKED_WORKTREE_OID_RE.test(baseOid)) {
+      throw invalidParams(t('worktree.repoUnborn', { path: resolution.worktreePath }))
+    }
+    return {
+      path: resolution.worktreePath,
+      branch,
+      base: resolution.base,
+      baseOid,
+      externalWorktree: true,
+      ...(samePath(resolution.mainRepoPath, canonicalProject, platform)
+        ? {}
+        : { repo: resolution.mainRepoPath }),
+    }
   }
 
   /**
@@ -480,10 +576,11 @@ export class SessionWorktrees {
       ...(base !== undefined ? { base } : {}),
       ...(repositories && repositories.length > 0 ? { repositories } : {}),
     }
-    const worktree =
+    const worktree = await timeCreateStep('worktree', () =>
       typeof manager.createDefault === 'function'
-        ? await manager.createDefault(projectPath, request)
-        : await manager.create(projectPath, request)
+        ? manager.createDefault(projectPath, request)
+        : manager.create(projectPath, request),
+    )
     return worktree ?? undefined
   }
 
@@ -505,7 +602,7 @@ export class SessionWorktrees {
   ): Promise<WorktreeRecord> {
     const manager = this.host.deps.worktrees
     if (!manager) throw invalidParams(t('session.worktreeNeedsRepo'))
-    const worktree = await manager.create(projectPath, request)
+    const worktree = await timeCreateStep('worktree', () => manager.create(projectPath, request))
     if (
       message &&
       !request.branch?.trim() &&
@@ -1118,6 +1215,43 @@ export class SessionWorktrees {
     return this.host.worktreeSummary(this.host.recordOf(sessionId).worktree!)
   }
 
+  /**
+   * Non-destructively verifies whether a worktree's folder(s) are already absent from disk and,
+   * only after confirming absence (while the repository root remains reachable), optionally runs
+   * `beforeInspect` (e.g. `git fetch`) and checks `isWorktreeExternallyGone`.
+   */
+  async checkExternallyRemoved(
+    sessionId: string,
+    record: SessionRecord,
+    worktree: WorktreeRecord,
+    beforeInspect?: () => Promise<void>,
+  ): Promise<{ gone: true; branchExists: boolean } | { gone: false }> {
+    if (!(await pathConfirmedMissing(worktree.path))) return { gone: false }
+    if (worktree.repositories?.length) {
+      for (const entry of worktree.repositories) {
+        if (!(await pathConfirmedMissing(entry.path))) return { gone: false }
+      }
+      for (const entry of worktree.repositories) {
+        if (await pathConfirmedMissing(entry.repo)) return { gone: false }
+      }
+    } else if (await pathConfirmedMissing(record.projectPath)) {
+      return { gone: false }
+    }
+    if (beforeInspect) {
+      await beforeInspect().catch(() => {})
+    }
+    let state: WorktreeInspection & { others: string[] }
+    try {
+      state = await this.inspectWorktree(sessionId)
+    } catch {
+      return { gone: false }
+    }
+    if (state.outOfReach || state.others.length > 0 || !isWorktreeExternallyGone(state)) {
+      return { gone: false }
+    }
+    return { gone: true, branchExists: state.branchExists }
+  }
+
   /** The top-level session of a sub-session's tree. */
   private topOf(record: SessionRecord): SessionRecord {
     let top = record
@@ -1127,5 +1261,15 @@ export class SessionWorktrees {
       top = parent
     }
     return top
+  }
+}
+
+async function pathConfirmedMissing(targetPath: string): Promise<boolean> {
+  try {
+    await stat(targetPath)
+    return false
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    return code === 'ENOENT' || code === 'ENOTDIR'
   }
 }

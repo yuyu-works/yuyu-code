@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -62,21 +63,27 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
+import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
+import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
+import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.kit.client.artifactComments
 import com.anzhiyu.yuyucode.kit.client.comment
-import com.anzhiyu.yuyucode.kit.client.markSent
-import com.anzhiyu.yuyucode.kit.client.reply
 import com.anzhiyu.yuyucode.kit.client.resolve
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
-import com.anzhiyu.yuyucode.kit.model.ArtifactComments
 import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import com.anzhiyu.yuyucode.kit.model.BlockedReason
+import com.anzhiyu.yuyucode.kit.model.CircuitBreakerKind
 import com.anzhiyu.yuyucode.kit.model.CommentAnchor
 import com.anzhiyu.yuyucode.kit.model.CommentThread
 import com.anzhiyu.yuyucode.kit.model.DiffLine
@@ -89,14 +96,13 @@ import com.anzhiyu.yuyucode.kit.model.StuckReason
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
-import com.anzhiyu.yuyucode.kit.model.UserContent
+import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowOutcome
-import com.anzhiyu.yuyucode.kit.model.WorkflowStep
 import java.text.DateFormat
 import java.util.Date
 
 // ============================================================================
-// Task Review Dock, Wait Pill, Ended Bar, Version Compare & Comments Sheets
+// Task Review Dock, Wait Pill, Version Compare & Comments Sheets
 // (1:1 parity with iOS TaskDock.swift / TaskDocumentScreen.swift & g7-flow)
 // ============================================================================
 
@@ -126,6 +132,7 @@ internal fun taskNeedKey(need: TaskNeed): String = when (need) {
     is TaskNeed.Blocked -> "blocked/${need.stepId}"
     is TaskNeed.Stuck -> "stuck/${need.stepId}/${need.roundId}"
     is TaskNeed.EndMerge -> "merge/${need.stepId}"
+    is TaskNeed.CircuitBreaker -> "circuit_breaker/${need.stepId}/${need.reason.rawValue}"
     TaskNeed.Unknown -> "unknown"
 }
 
@@ -162,12 +169,17 @@ internal fun taskNeedTitle(
         view.workflow.stepName(need.stepId, localeKey),
     )
     is TaskNeed.Asking -> {
-        val round = view.rounds.firstOrNull { it.id == need.roundId }
-        YuyuStrings.tf(
-            "%@ in %@ is asking you",
-            taskAgentName(round, agents),
-            view.workflow.stepName(need.stepId, localeKey),
-        )
+        val stepName = view.workflow.stepName(need.stepId, localeKey)
+        if (!need.question.isNullOrBlank()) {
+            YuyuStrings.tf("Waiting for you · %@ (step)", stepName)
+        } else {
+            val round = view.rounds.firstOrNull { it.id == need.roundId }
+            YuyuStrings.tf(
+                "%@ in %@ is asking you",
+                taskAgentName(round, agents),
+                stepName,
+            )
+        }
     }
     is TaskNeed.Blocked -> YuyuStrings.tf(
         "%@ can't start",
@@ -178,6 +190,11 @@ internal fun taskNeedTitle(
         view.workflow.stepName(need.stepId, localeKey),
     )
     is TaskNeed.EndMerge -> YuyuStrings.t("The task's branch didn't merge at the end")
+    is TaskNeed.CircuitBreaker -> when (need.reason) {
+        CircuitBreakerKind.MAX_ROUNDS -> YuyuStrings.t("Paused by global round limit")
+        CircuitBreakerKind.MAX_DURATION -> YuyuStrings.t("Paused by global duration limit")
+        CircuitBreakerKind.UNKNOWN -> YuyuStrings.t("Task paused by circuit breaker")
+    }
     TaskNeed.Unknown -> ""
 }
 
@@ -187,6 +204,7 @@ internal fun taskNeedTitle(
  */
 @Composable
 internal fun TaskWaitPill(
+    need: TaskNeed,
     title: String,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
@@ -203,12 +221,7 @@ internal fun TaskWaitPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(colors.att),
-        )
+        TaskNeedIcon(need, size = 15.dp)
         Text(
             text = title,
             style = YuyuType.body.copy(fontSize = 14.5.sp),
@@ -218,6 +231,22 @@ internal fun TaskWaitPill(
             modifier = Modifier.weight(1f, fill = false),
         )
         YuyuIconView(icon = YuyuIcon.ChevronUp, size = 13.dp, tint = colors.ink3)
+    }
+}
+
+/** What kind of answer a step waits for, red where something went wrong. */
+@Composable
+private fun TaskNeedIcon(need: TaskNeed, size: Dp) {
+    val colors = Palette.colors
+    when (need) {
+        is TaskNeed.Review -> YuyuIconView(icon = YuyuIcon.FileView, size = size, tint = colors.att)
+        is TaskNeed.Person -> YuyuIconView(icon = YuyuIcon.User, size = size, tint = colors.att)
+        is TaskNeed.Asking -> YuyuIconView(icon = YuyuIcon.Help, size = size, tint = colors.att)
+        is TaskNeed.Blocked -> YuyuIconView(icon = YuyuIcon.Clock, size = size, tint = colors.limitWarn)
+        is TaskNeed.Stuck -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = size, tint = colors.dangerStrong)
+        is TaskNeed.EndMerge -> YuyuIconView(icon = YuyuIcon.Merge, size = size, tint = colors.dangerStrong)
+        is TaskNeed.CircuitBreaker -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = size, tint = colors.warning)
+        TaskNeed.Unknown -> Unit
     }
 }
 
@@ -236,19 +265,33 @@ internal fun TaskReviewDock(
     busy: Boolean,
     shownKey: String?,
     onShownKeyChange: (String) -> Unit,
+    pause: AnswerPause = remember(view.id) { AnswerPause() },
     onFold: (() -> Unit)? = null,
     onOpenDocument: (roundId: String) -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
+    onOpenRemoteSession: ((hostId: String?, sessionId: String) -> Unit)? = null,
     onPickStep: (stepId: String) -> Unit,
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
     onRetryStep: (stepId: String, note: String) -> Unit,
+    canExtendCircuitBreaker: Boolean = false,
+    onExtendCircuitBreaker: ((addRounds: Int?, addDurationMinutes: Int?, unlimited: Boolean, note: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val needs = remember(view.status, view.needs) { activeTaskNeeds(view) }
     val need = shownTaskNeed(needs, shownKey) ?: return
     val shownIndex = needs.indexOf(need)
     val needKey = remember(need) { taskNeedKey(need) }
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    pause.show(
+        item = AnswerableItem(id = needKey, group = view.id, mayFollowAnswer = false),
+        waiting = needs.map(::taskNeedKey),
+        keyboardUp = imeBottomPx > 0,
+    )
+    pause.settle(moving = pause.whileWriting && imeBottomPx > 0, place = imeBottomPx)
+    val pauseView = pause.view()
+    AnnounceItemByItself(pauseView, taskNeedTitle(need, view, agents, localeKey))
 
     // Keep the step on screen by its key, so a list that changes elsewhere never swaps it.
     LaunchedEffect(needKey) { onShownKeyChange(needKey) }
@@ -284,9 +327,8 @@ internal fun TaskReviewDock(
     }
 
     val shape = RoundedCornerShape(24.dp)
-    val density = LocalDensity.current
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+    val imeBottomDp = with(density) { imeBottomPx.toDp().value }
     val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(220f)
     val preferredMaxHeight = minOf(
         com.anzhiyu.yuyucode.android.ui.requests.resolveRequestDockMaxHeightDp(screenHeightDp),
@@ -338,21 +380,7 @@ internal fun TaskReviewDock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    when (need) {
-                        is TaskNeed.Review -> Box(
-                            modifier = Modifier
-                                .padding(horizontal = 3.dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(colors.att),
-                        )
-                        is TaskNeed.Person -> YuyuIconView(icon = YuyuIcon.User, size = 17.dp, tint = colors.att)
-                        is TaskNeed.Asking -> YuyuIconView(icon = YuyuIcon.Help, size = 17.dp, tint = colors.att)
-                        is TaskNeed.Blocked -> YuyuIconView(icon = YuyuIcon.Clock, size = 17.dp, tint = colors.att)
-                        is TaskNeed.Stuck -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = 17.dp, tint = colors.dangerStrong)
-                        is TaskNeed.EndMerge -> YuyuIconView(icon = YuyuIcon.Merge, size = 17.dp, tint = colors.dangerStrong)
-                        TaskNeed.Unknown -> Unit
-                    }
+                    TaskNeedIcon(need, size = 17.dp)
 
                     Text(
                         text = taskNeedTitle(need, view, agents, localeKey),
@@ -476,10 +504,9 @@ internal fun TaskReviewDock(
                                 TaskDockNoteInput(
                                     value = note,
                                     onValueChange = { note = it },
-                                    placeholder = YuyuStrings.tf(
-                                        "What %@ should change, if you send it back",
-                                        agentName,
-                                    ),
+                                    // With no document to open, this is the one place for a note either way.
+                                    placeholder = if (doc == null) YuyuStrings.t("Review note (optional)…")
+                                    else YuyuStrings.tf("What %@ should change, if you send it back", agentName),
                                 )
                             }
                         }
@@ -563,11 +590,19 @@ internal fun TaskReviewDock(
                         }
 
                         is TaskNeed.Asking -> {
-                            Text(
-                                text = YuyuStrings.t("Its session waits for a permission or an answer."),
-                                style = YuyuType.facts.copy(fontSize = 14.sp),
-                                color = colors.ink2,
-                            )
+                            val question = need.question?.takeIf { it.isNotBlank() }
+                            if (question != null) {
+                                YuyuMarkdown(
+                                    markdown = question,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                Text(
+                                    text = YuyuStrings.t("Its session waits for a permission or an answer."),
+                                    style = YuyuType.facts.copy(fontSize = 14.sp),
+                                    color = colors.ink2,
+                                )
+                            }
                         }
 
                         is TaskNeed.Blocked -> {
@@ -609,6 +644,7 @@ internal fun TaskReviewDock(
                                 StuckReason.SESSION_GONE -> YuyuStrings.t("The step's session is gone.")
                                 StuckReason.START_FAILED -> YuyuStrings.t("Failed to start the step session.")
                                 StuckReason.MERGE_FAILED -> YuyuStrings.t("Failed to merge branch changes.")
+                                StuckReason.PATHS_OUTSIDE -> YuyuStrings.t("The step changed files outside its allowed paths.")
                                 StuckReason.UNKNOWN -> YuyuStrings.t("Step is stuck.")
                             }
                             Text(
@@ -666,11 +702,33 @@ internal fun TaskReviewDock(
                             )
                         }
 
+                        is TaskNeed.CircuitBreaker -> {
+                            val stepName = need.stepId.takeIf { it.isNotBlank() }?.let {
+                                view.workflow.stepName(it, localeKey)
+                            }
+                            if (stepName != null) {
+                                Text(
+                                    text = YuyuStrings.tf("Stopped at %@", stepName),
+                                    style = YuyuType.facts.copy(fontSize = 14.sp),
+                                    color = colors.ink2,
+                                )
+                            }
+                            if (need.reason != CircuitBreakerKind.UNKNOWN && canExtendCircuitBreaker && onExtendCircuitBreaker != null) {
+                                TaskDockNoteInput(
+                                    value = note,
+                                    onValueChange = { note = it },
+                                    placeholder = YuyuStrings.t("A note for the step's agent (optional)"),
+                                )
+                            }
+                        }
+
                         TaskNeed.Unknown -> Unit
                     }
                 }
 
                 // Pinned bottom action bar so Approve / Send back / Retry stay visible and tappable.
+                AnswerPauseScope(pauseView) {
+                Box(modifier = Modifier.fillMaxWidth().dropsPausedTaps(pause)) {
                 when (need) {
                     is TaskNeed.Review -> {
                         val r = round
@@ -691,7 +749,7 @@ internal fun TaskReviewDock(
                                     style = YuyuButtonStyle.Primary,
                                     enabled = !busy,
                                     maxLines = 2,
-                                    onClick = { onReviewRound(r.id, true, "") },
+                                    onClick = { onReviewRound(r.id, true, if (r.document == null) note else "") },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 44.dp),
@@ -738,12 +796,24 @@ internal fun TaskReviewDock(
                     }
 
                     is TaskNeed.Asking -> {
+                        val hasQuestion = !need.question.isNullOrBlank()
                         YuyuButton(
-                            text = YuyuStrings.t("Open session"),
-                            icon = YuyuIcon.External,
+                            text = if (hasQuestion) {
+                                YuyuStrings.t("Open session to reply")
+                            } else {
+                                YuyuStrings.t("Open session")
+                            },
+                            icon = if (hasQuestion) YuyuIcon.Chat else YuyuIcon.External,
                             style = YuyuButtonStyle.Primary,
                             enabled = !busy,
-                            onClick = { onOpenSession(need.sessionId) },
+                            maxLines = Int.MAX_VALUE,
+                            onClick = {
+                                if (onOpenRemoteSession != null) {
+                                    onOpenRemoteSession(need.hostId, need.sessionId)
+                                } else {
+                                    onOpenSession(need.sessionId)
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 44.dp),
@@ -813,18 +883,32 @@ internal fun TaskReviewDock(
                                     .fillMaxWidth()
                                     .heightIn(min = 44.dp),
                             )
-                            val sessionId = round?.sessionId
-                            if (!sessionId.isNullOrBlank()) {
-                                YuyuButton(
-                                    text = YuyuStrings.t("Open session"),
-                                    icon = YuyuIcon.External,
-                                    style = YuyuButtonStyle.Subtle,
-                                    enabled = !busy,
-                                    onClick = { onOpenSession(sessionId) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 44.dp),
-                                )
+                            AnswerRow(Modifier.fillMaxWidth()) {
+                                val sessionId = round?.sessionId
+                                if (!sessionId.isNullOrBlank()) {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Open session"),
+                                        icon = YuyuIcon.External,
+                                        style = YuyuButtonStyle.Subtle,
+                                        enabled = !busy,
+                                        onClick = {
+                                            val target = round?.hostId ?: view.summary.steps.firstOrNull { it.id == need.stepId }?.hostId
+                                            if (onOpenRemoteSession != null) onOpenRemoteSession(target, sessionId)
+                                            else onOpenSession(sessionId)
+                                        },
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                    )
+                                }
+                                if (step?.by == StepBy.AGENT) {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Choose who does it"),
+                                        icon = YuyuIcon.Pin,
+                                        style = YuyuButtonStyle.Subtle,
+                                        enabled = !busy,
+                                        onClick = { onPickStep(need.stepId) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -846,7 +930,73 @@ internal fun TaskReviewDock(
                         )
                     }
 
+                    is TaskNeed.CircuitBreaker -> {
+                        if (need.reason != CircuitBreakerKind.UNKNOWN && canExtendCircuitBreaker && onExtendCircuitBreaker != null) {
+                            val extendLabel = if (need.reason == CircuitBreakerKind.MAX_DURATION) {
+                                YuyuStrings.tf(
+                                    "Add %lld minutes and continue",
+                                    WorkflowHostCapabilities.DEFAULT_EXTEND_DURATION_MINUTES,
+                                )
+                            } else {
+                                YuyuStrings.tf(
+                                    "Add %lld rounds and continue",
+                                    WorkflowHostCapabilities.DEFAULT_EXTEND_ROUNDS,
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                YuyuButton(
+                                    text = extendLabel,
+                                    icon = YuyuIcon.Refresh,
+                                    style = YuyuButtonStyle.Primary,
+                                    enabled = !busy,
+                                    maxLines = Int.MAX_VALUE,
+                                    onClick = {
+                                        val sending = note
+                                        note = ""
+                                        if (need.reason == CircuitBreakerKind.MAX_DURATION) {
+                                            onExtendCircuitBreaker(
+                                                null,
+                                                WorkflowHostCapabilities.DEFAULT_EXTEND_DURATION_MINUTES,
+                                                false,
+                                                sending,
+                                            )
+                                        } else {
+                                            onExtendCircuitBreaker(
+                                                WorkflowHostCapabilities.DEFAULT_EXTEND_ROUNDS,
+                                                null,
+                                                false,
+                                                sending,
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                )
+                                YuyuButton(
+                                    text = YuyuStrings.t("Remove limit"),
+                                    style = YuyuButtonStyle.Subtle,
+                                    enabled = !busy,
+                                    maxLines = Int.MAX_VALUE,
+                                    onClick = {
+                                        val sending = note
+                                        note = ""
+                                        onExtendCircuitBreaker(null, null, true, sending)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                )
+                            }
+                        }
+                    }
+
                     TaskNeed.Unknown -> Unit
+                }
+                }
                 }
             }
         }
@@ -964,58 +1114,6 @@ private fun outcomeLeadsText(
     return "→ ${outcome.to.joinToString(", ") { view.workflow.stepName(it, localeKey) }}"
 }
 
-/**
- * Compact bottom bar shown on Timeline once a task has ended (`TaskEndedBar` in iOS `TaskScreen.swift`).
- */
-@Composable
-internal fun TaskEndedBar(
-    view: TaskView,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val done = view.status == TaskStatus.DONE
-    val title = when (view.status) {
-        TaskStatus.DONE -> YuyuStrings.t("Task done")
-        TaskStatus.CANCELLED -> YuyuStrings.t("Task cancelled")
-        TaskStatus.DROPPED -> YuyuStrings.t("Task ended as not worth doing")
-        else -> YuyuStrings.t("Task ended")
-    }
-    val shape = RoundedCornerShape(28.dp)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-            .heightIn(min = 54.dp)
-            .yuyuGlass(shape = shape, style = YuyuGlassStyle.Tray)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        YuyuIconView(
-            icon = if (done) YuyuIcon.CheckCircle else YuyuIcon.StopCircle,
-            size = 18.dp,
-            tint = if (done) colors.ok else colors.ink3,
-        )
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = colors.ink)) {
-                    append(title)
-                }
-                val branch = view.summary.branch?.takeIf { it.isNotBlank() }
-                if (branch != null) {
-                    append(" · ")
-                    withStyle(SpanStyle(color = colors.ink2)) {
-                        append(branch)
-                    }
-                }
-            },
-            style = YuyuType.body.copy(fontSize = 14.5.sp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
 // ============================================================================
 // Document Version Compare Sheet (`TaskDocumentCompare` / `g7-flow/compare.html`)
 // ============================================================================
@@ -1080,7 +1178,7 @@ internal fun TaskDocumentCompareSheet(
                         .height(220.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             error != null -> {
@@ -1176,6 +1274,7 @@ internal fun TaskCommentsModalSheet(
     threads: List<CommentThread>,
     hideSendFooter: Boolean,
     targetSessions: List<SessionSummary>,
+    commentTarget: TaskCommentTarget?,
     agents: List<AgentStatus>,
     onThreadsChanged: (List<CommentThread>) -> Unit,
     onToast: (String) -> Unit,
@@ -1188,16 +1287,14 @@ internal fun TaskCommentsModalSheet(
     var replyDraft by remember { mutableStateOf("") }
     var replyingToId by remember { mutableStateOf<String?>(null) }
     var showResolved by remember { mutableStateOf(false) }
-    var selectedSessionId by remember(targetSessions) { mutableStateOf(targetSessions.firstOrNull()?.id) }
-    var pickerExpanded by remember { mutableStateOf(false) }
+    var pickerExpanded by remember(host, document.artifactId) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     val openThreads = remember(threads) { threads.filter { !it.isResolved } }
     val resolvedThreads = remember(threads) { threads.filter { it.isResolved } }
     val pendingThreads = remember(openThreads) { openThreads.filter { it.isPending } }
-    val targetSession = remember(selectedSessionId, targetSessions) {
-        targetSessions.firstOrNull { it.id == selectedSessionId } ?: targetSessions.firstOrNull()
-    }
+    val targetSession = commentTarget?.resolve(targetSessions)
+    val canChoose = targetSessions.isNotEmpty() && (targetSession == null || targetSessions.size > 1)
 
     suspend fun refreshComments() {
         runCatching { host.client.artifactComments(document.artifactId) }
@@ -1317,9 +1414,11 @@ internal fun TaskCommentsModalSheet(
                         busy = true
                         scope.launch {
                             runCatching {
-                                host.client.reply(document.artifactId, thread.id, body)
-                                replyDraft = ""
-                                replyingToId = null
+                                host.sendOnce.comments.reply(document.artifactId, thread.id, body)
+                                if (replyingToId == thread.id && replyDraft.trim() == body) {
+                                    replyDraft = ""
+                                    replyingToId = null
+                                }
                                 refreshComments()
                             }.onFailure { err ->
                                 onToast(err.message ?: YuyuStrings.t("Something went wrong"))
@@ -1365,7 +1464,7 @@ internal fun TaskCommentsModalSheet(
                                 ),
                                 body = body,
                             )
-                            draft = ""
+                            if (draft.trim() == body) draft = ""
                             refreshComments()
                         }.onFailure { err ->
                             onToast(err.message ?: YuyuStrings.t("Something went wrong"))
@@ -1378,7 +1477,7 @@ internal fun TaskCommentsModalSheet(
         }
 
         // Send-to footer: strictly HIDDEN while document is under review (`hideSendFooter == true`)
-        if (!hideSendFooter && pendingThreads.isNotEmpty() && targetSession != null) {
+        if (!hideSendFooter && pendingThreads.isNotEmpty()) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
             Column(
                 modifier = Modifier
@@ -1404,27 +1503,30 @@ internal fun TaskCommentsModalSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(colors.subtle)
                                 .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
-                                .clickable(enabled = targetSessions.size > 1) { pickerExpanded = true }
+                                .clickable(enabled = canChoose && !busy) { pickerExpanded = true }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            AgentMark(agentId = targetSession.agentId, size = 16.dp)
+                            if (targetSession != null) AgentMark(agentId = targetSession.agentId, size = 16.dp)
                             Text(
-                                text = targetSession.title?.takeIf { it.isNotBlank() }
-                                    ?: YuyuStrings.t("New session"),
+                                text = when {
+                                    targetSessions.isEmpty() -> YuyuStrings.t("No sessions yet")
+                                    targetSession == null -> YuyuStrings.t("Select a session")
+                                    else -> targetSession.title?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("New session")
+                                },
                                 style = YuyuType.body.copy(fontWeight = FontWeight.Medium),
                                 color = colors.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (targetSessions.size > 1) {
+                            if (canChoose) {
                                 YuyuIconView(icon = YuyuIcon.UpDown, size = 13.dp, tint = colors.faint)
                             }
                         }
                         DropdownMenu(
-                            expanded = pickerExpanded,
+                            expanded = pickerExpanded && canChoose,
                             onDismissRequest = { pickerExpanded = false },
                             modifier = Modifier.background(colors.card),
                         ) {
@@ -1441,7 +1543,7 @@ internal fun TaskCommentsModalSheet(
                                         )
                                     },
                                     onClick = {
-                                        selectedSessionId = candidate.id
+                                        commentTarget?.sessionId = candidate.id
                                         pickerExpanded = false
                                     },
                                 )
@@ -1453,44 +1555,22 @@ internal fun TaskCommentsModalSheet(
                         text = YuyuStrings.t("Send"),
                         icon = YuyuIcon.Send,
                         style = YuyuButtonStyle.Primary,
-                        enabled = !busy && host.isOnline,
+                        enabled = !busy && host.isOnline && targetSession != null,
                         onClick = {
-                            if (busy) return@YuyuButton
+                            if (busy || targetSession == null) return@YuyuButton
+                            if (commentTarget?.canSend(targetSession, host.state.value.sessions) != true) {
+                                onToast(YuyuStrings.t("Select a session"))
+                                return@YuyuButton
+                            }
                             busy = true
                             scope.launch {
                                 runCatching {
-                                    val prompt = ArtifactComments.prompt(
-                                        artifactId = document.artifactId,
-                                        title = document.title,
-                                        version = document.version,
-                                        threads = pendingThreads,
+                                    val delivered = host.sendOnce.comments.send(
+                                        document.artifactId, document.title, document.version,
+                                        pendingThreads, targetSession.id, onConfirmed = { refreshComments() },
                                     )
-                                    val sentThreadIds = pendingThreads.map { it.id }
-                                    suspend fun arrived() {
-                                        host.client.markSent(document.artifactId, sentThreadIds, targetSession.id)
-                                        refreshComments()
-                                    }
-                                    host.sendOnce.send(
-                                        place = "comments",
-                                        to = targetSession.id,
-                                        sent = listOf(
-                                            ArtifactComments.sent(
-                                                document.artifactId,
-                                                document.title,
-                                                document.version,
-                                                pendingThreads,
-                                            ),
-                                        ),
-                                        arrived = { runCatching { arrived() } },
-                                    ) { requestId ->
-                                        host.client.queue(
-                                            targetSession.id,
-                                            listOf(UserContent.Text(prompt)),
-                                            requestId = requestId,
-                                        )
-                                    }
-                                    arrived()
-                                    onToast(YuyuStrings.t("Sent to the agent"))
+                                    refreshComments()
+                                    if (delivered) onToast(YuyuStrings.t("Sent to the agent"))
                                 }.onFailure { err ->
                                     onToast(host.sendFailureWords(err) ?: YuyuStrings.t("Something went wrong"))
                                 }

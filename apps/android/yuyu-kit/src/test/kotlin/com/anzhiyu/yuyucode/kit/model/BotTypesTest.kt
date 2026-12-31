@@ -1047,6 +1047,15 @@ class BotTypesTest {
         assertEquals("Release Lead", changesJson.str("name"))
         assertEquals(JsonNull, changesJson["model"])
         assertEquals(JsonNull, changesJson["effort"])
+        assertFalse("chatLevel" in changesJson)
+
+        val clearLevelJson = BotChanges(clearChatLevel = true).toJsonObject()
+        assertEquals(setOf("chatLevel"), clearLevelJson.keys)
+        assertEquals(JsonNull, clearLevelJson["chatLevel"])
+
+        val setLevelJson = BotChanges(chatLevel = BotGrantLevel.WRITE).toJsonObject()
+        assertEquals(setOf("chatLevel"), setLevelJson.keys)
+        assertEquals("write", setLevelJson.str("chatLevel"))
     }
 
     @Test
@@ -1116,6 +1125,13 @@ class BotTypesTest {
         assertEquals("QA Lead", updated.name)
         assertEquals("bot-new", channel.lastRequest?.params?.str("botId"))
         assertEquals(JsonNull, channel.lastRequest?.params?.obj("changes")?.get("model"))
+        assertNull(channel.lastRequest?.params?.get("baseGrants"))
+
+        val exec = BotGrant.Ssh("server", level = BotSshGrantLevel.EXEC)
+        client.updateBot("bot-new", BotChanges(grants = emptyList(), baseGrants = listOf(exec)))
+        val removal = channel.lastRequest!!.params
+        assertEquals(JsonArray(listOf(exec.toJsonObject())), removal["baseGrants"])
+        assertEquals(mapOf("grants" to JsonArray(emptyList())), removal.obj("changes"))
 
         val targets = client.botTargets()
         assertEquals(1, targets.size)

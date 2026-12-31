@@ -323,8 +323,8 @@ export struct YuyuRoutineResults {
     view.quick = !!quickTarget && count === 1 &&
       !this.store.workflowSuggestionsFor(sid).some(isWorkflowSuggestionWaiting) &&
       (!session?.routine || (session.routine.routineId === active.id && session.routine.runId === run.id)) &&
-      choosePermissions(this.store, items, true, this.lang, online).length === 1 &&
-      choosePermissions(this.store, items, false, this.lang, online).length === 1;
+      choosePermissions(this.store, items, true, this.lang, online, showPrevious).length === 1 &&
+      choosePermissions(this.store, items, false, this.lang, online, showPrevious).length === 1;
     view.stamp = JSON.stringify([routineRevision(active), this.store.hostConnectionGeneration(host), run.id, sid,
       pending.resolutionScope, items.map(batchIdentity), view.quick, view.heading, view.target, view.why, view.dangerous]);
     return view;
@@ -340,7 +340,7 @@ export struct YuyuRoutineResults {
     this.answering = true;
     try {
       const sid = runSession(this.rt.hostId, run);
-      if (this.store.pendingAsksBySession[sid]?.loading) {
+      if (this.store.readingPendingAsks(sid)) {
         const error = await this.store.waitForPendingAsks(sid);
         if (error) {
           if (active()) this.store.showToast(error, '', undefined, 'alert');
@@ -542,7 +542,7 @@ export struct YuyuRoutineResults {
         Text(this.error).fontColor(this.palette.danger).fontSize(this.font(14)).margin({ top: 14 });
       }
       if (this.loading) {
-        TurnDots({ color: this.palette.control, dotGridSize: 16, reduceMotion: this.store.reduceMotion });
+        TurnDots({ color: this.palette.ink3, dotGridSize: 16, reduceMotion: this.store.reduceMotion });
       } else if (this.older !== undefined) {
         Row({ space: 6 }) {
           Text(resultWords(this.lang).older).fontSize(this.font(15)).fontColor(this.palette.ink2);

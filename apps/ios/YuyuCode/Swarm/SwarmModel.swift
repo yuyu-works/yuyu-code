@@ -163,6 +163,12 @@ final class SwarmSessionModel {
     countSwarmActivity(snapshot: effectiveSnapshot, pendingApprovals: pendingApprovals, badge: effectiveBadge)
   }
 
+  /// What each member runs as its Coordinator's menus name it, by member id.
+  func models(of agents: [SwarmLaneAgent]) -> [String: RanModel] {
+    guard let coordinator = resolvedCoordinatorId else { return [:] }
+    return agents.reduce(into: [:]) { $0[$1.id] = host.ranModel(swarm: $1.model, coordinator: coordinator) }
+  }
+
   /// Turn start timestamps keyed by lowercased member name, for running block anchoring.
   var memberTurnStartedAt: [String: Double] {
     var map: [String: Double] = [:]
@@ -451,7 +457,7 @@ final class SwarmSessionModel {
     // keep subject and rejectOptionId so the popover offers only Open request and Reject.
     if let plain = SwarmPendingApproval(
       entry: entry, memberName: binding.memberName, sessionId: binding.sessionId, requestedAt: requestedAt,
-      fallbackTitle: fallbackTitle, folder: binding.summary.folder.nilIfEmpty, builtinName: ToolName.localizedName)
+      fallbackTitle: fallbackTitle, folder: binding.summary.folder.nilIfEmpty)
     {
       return plain
     }
@@ -459,11 +465,7 @@ final class SwarmSessionModel {
     let genericTitle: String
     switch entry {
     case .tool(let tool):
-      genericTitle =
-        tool.question?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? tool.permission?.questions?.first?.question.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? fallbackTitle
+      genericTitle = SwarmPendingApproval.fallbackToolTitle(tool, fallbackTitle: fallbackTitle)
     case .deviceAccess(let e): genericTitle = e.deviceName
     case .surfaceAccess(let e): genericTitle = e.targetName
     case .fileAccess(let e):

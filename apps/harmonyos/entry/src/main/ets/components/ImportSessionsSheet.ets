@@ -71,7 +71,8 @@ export struct ImportSessionsSheet {
 
   private cacheExpiresAtMs(item: ImportableSession): number | undefined {
     const expiry = resolveCacheExpiry(this.selectedAgentId, item.cache, null, null);
-    return expiry !== null && expiry.expiresAt !== null ? expiry.expiresAt : undefined;
+    return expiry !== null && expiry.expiresAt !== null
+      ? this.store.onPhoneClock(this.hostId, expiry.expiresAt) : undefined;
   }
 
   private selectableItems(): ImportableSession[] {
@@ -342,7 +343,7 @@ export struct ImportSessionsSheet {
                       if (item.imported) {
                         YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.faint });
                       } else if (this.isSelected(item.acpSessionId)) {
-                        YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+                        YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
                       }
                     }
                     .width(22)
@@ -441,7 +442,7 @@ export struct ImportSessionsSheet {
                 if (this.importing) {
                   TurnDots({
                     phase: 'chase',
-                    color: '#FFFFFF',
+                    color: this.palette.onFill,
                     dotGridSize: 12,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -449,7 +450,7 @@ export struct ImportSessionsSheet {
                 Text(this.selectedIds.length > 0 ? this.importButtonLabel() : projectStrings(this.lang).importAction)
                   .fontSize(scaledFont(15, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF');
+                  .fontColor(this.palette.onFill);
               }
             }
             .width('100%')

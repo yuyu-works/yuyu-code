@@ -1,5 +1,33 @@
 import Foundation
 
+/// Capture both IDs when presenting a retry action, before any account picker or reconnect.
+public enum RetryTarget: Equatable, Sendable {
+  case untargeted
+  case failure(noticeId: String, turnId: String)
+  case stale
+
+  public init(notice: NoticeEntry?, summary: SessionSummary?, status: SessionStatus?) {
+    if status == .failed || status == .authRequired {
+      self = .untargeted
+    } else if let summary, summary.supportsTargetedRetry != true {
+      self = .untargeted
+    } else if notice == nil, summary?.lastTurn?.reason == .limit, status == .ready || status == .closed {
+      // A background wakeup or a dismissed card can leave just the limit to continue.
+      self = .untargeted
+    } else if let notice, let last = summary?.lastTurn, last.reason == .failed || last.reason == .limit {
+      if let id = notice.retryTurnId, !id.isEmpty {
+        self = .failure(noticeId: notice.id, turnId: id)
+      } else if abs(last.endedAt) <= 9_007_199_254_740_991, let time = Int64(exactly: last.endedAt) {
+        self = .failure(noticeId: notice.id, turnId: "legacy-\(time)")
+      } else {
+        self = .stale
+      }
+    } else {
+      self = .stale
+    }
+  }
+}
+
 /// Shared by the failure card, title menu and bottom bar of a session.
 public struct SessionRetryState: Sendable {
   public private(set) var retrying = false
@@ -25,6 +53,7 @@ public struct SessionRetryState: Sendable {
 public struct BotWorkRetry: Equatable, Sendable {
   public private(set) var failure: ThreadState.BotWorkFailure
   public let agentId: String
+  private let retryTarget: RetryTarget
   private let sessionId: String
   private let projectPath: String
   private let provider: SessionProviderView?
@@ -33,6 +62,7 @@ public struct BotWorkRetry: Equatable, Sendable {
   private let lastTurn: LastTurn?
   private let bot: BotSessionRef?
   private let worktree: SessionWorktree?
+  private var agentStopped: Bool
   private let seq: Int
   private let connection: Int
   private let generation: Int
@@ -42,6 +72,14 @@ public struct BotWorkRetry: Equatable, Sendable {
       summary.lastTurn != nil || summary.status == .failed || summary.status == .authRequired
     else { return nil }
     self.failure = failure
+    let card: NoticeEntry?
+    if case .notice(let id) = failure, case .notice(let notice) = thread.byId[id] {
+      card = notice
+    } else {
+      card = nil
+    }
+    retryTarget = RetryTarget(notice: card, summary: summary, status: thread.session.status)
+    agentStopped = card?.cause == "agent_stopped"
     agentId = summary.agentId
     sessionId = summary.id
     projectPath = summary.projectPath
@@ -59,6 +97,9 @@ public struct BotWorkRetry: Equatable, Sendable {
   /// Both a failed start and a failed turn can run again after the host removed the worktree.
   public var recreatesWorktree: Bool { worktree?.state == "gone" }
 
+  /// Same-account retry is refused for paged-out summaries and unexpected agent exits.
+  public var allowsSameAccountRetry: Bool { failure != .summary && !agentStopped }
+
   public enum Failure: Error, Equatable {
     case changed, unavailable, unconfirmed
   }
@@ -67,7 +108,10 @@ public struct BotWorkRetry: Equatable, Sendable {
   /// change the turn, connection, snapshot generation or patch sequence being confirmed.
   public func matches(_ current: Self?) -> Bool {
     guard var current else { return false }
-    if failure == .summary, case .notice = current.failure { current.failure = .summary }
+    if failure == .summary, case .notice = current.failure {
+      current.failure = .summary
+      current.agentStopped = false
+    }
     return self == current
   }
 
@@ -75,7 +119,7 @@ public struct BotWorkRetry: Equatable, Sendable {
   /// the last suspension. Only sessions.retry may start work, including a same-account retry.
   @MainActor
   public func submit(using client: HostClient, target: Target?, isCurrent: () -> Bool) async throws {
-    guard isCurrent(), target != nil || failure != .summary else { throw Failure.changed }
+    guard isCurrent(), target != nil || allowsSameAccountRetry else { throw Failure.changed }
     if let target {
       guard try await target.available(on: client, current: agentId) else { throw Failure.unavailable }
     }
@@ -85,14 +129,16 @@ public struct BotWorkRetry: Equatable, Sendable {
     guard !Task.isCancelled, isCurrent(),
       matches(Self(thread: thread, summary: latest, seq: page.seq, connection: connection, generation: generation))
     else { throw Failure.changed }
+    let accepted: Bool
     if let target {
       if let backup = target.backup, latest?.botWorkBackup != backup { throw Failure.unavailable }
-      try await client.retry(
+      accepted = try await client.retry(
         sessionId, switchingTo: target.id, options: target.backup?.options ?? [:],
-        provider: target.provider)
+        provider: target.provider, failure: retryTarget)
     } else {
-      try await client.retry(sessionId)
+      accepted = try await client.retry(sessionId, failure: retryTarget)
     }
+    guard accepted else { throw Failure.changed }
     // A void acknowledgement can also mean that no turn started. Never resend on uncertainty.
     do {
       guard let after = try await client.session(sessionId), after.id == sessionId,

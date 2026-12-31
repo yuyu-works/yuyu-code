@@ -12,10 +12,12 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -26,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.Locale
 
 // ============================================================================
@@ -50,6 +53,9 @@ enum class BotGrantLevel(val rawValue: String, val rank: Int) {
     companion object {
         fun fromRaw(raw: String?): BotGrantLevel =
             entries.firstOrNull { it.rawValue == raw } ?: READ
+
+        fun strictFromRaw(raw: String?): BotGrantLevel? =
+            entries.firstOrNull { it.rawValue == raw }
 
         /** Returns levels at or below [ceiling] (e.g., channels and webhooks cap at [COMMANDS]). */
         fun upTo(ceiling: BotGrantLevel): List<BotGrantLevel> =
@@ -239,7 +245,11 @@ sealed class BotGrant {
             is Folder -> name?.takeIf { it.isNotEmpty() } ?: lastPathComponent(path)
             is Computer -> hostName?.takeIf { it.isNotEmpty() } ?: hostId.orEmpty()
             is Ssh -> name?.takeIf { it.isNotEmpty() } ?: serverId
-            is McpTool -> if (server.isNotBlank()) "$server · $tool" else tool
+            is McpTool -> when {
+                server == YuyuBrand.MCP_SERVER -> YuyuBrand.builtinToolTitle(tool, HostMessage.showsChinese())
+                server.isNotBlank() -> "$server · $tool"
+                else -> tool
+            }
         }
 
     val isFullAccess: Boolean
@@ -543,6 +553,59 @@ data class BotChatStart(
 
 /** Native agent permission mode ceiling enforcement and default-mode selection for Bot chats. */
 object BotPermissionMode {
+    private val fullAccessModes: Set<String> = setOf(
+        "bypassPermissions",
+        "fullAccess",
+        "agent-full-access",
+        "danger-full-access",
+        "dangerously-skip-permissions",
+        "yolo",
+        "full-access",
+        "bypass_permissions",
+    )
+
+    private val unrestrictedSandboxModes: Set<String> = setOf(
+        "danger-full-access-ask",
+    )
+
+    private val unrankedFullAccessAliases: Set<String> = fullAccessModes
+        .map { it.lowercase(Locale.ROOT) }
+        .toSet() + setOf(
+        "full_access",
+        "fullaccess",
+        "full access",
+        "always-approve",
+        "always_approve",
+        "bypass",
+    )
+
+    private val safeUnrankedModes: Set<String> = setOf(
+        "default",
+        "ask",
+        "read-only",
+        "read_only",
+        "readonly",
+        "plan",
+    )
+
+    private val botGatedHarnesses: Set<String> = setOf(
+        "claude-code",
+        "codex",
+        "pi",
+    )
+
+    private val qoderRanks: Map<String, Int> = mapOf(
+        "default" to 1,
+        "dontAsk" to 1,
+        "acceptEdits" to 2,
+        "auto" to 3,
+        "yolo" to 4,
+    )
+
+    private val qoderModeOrder: List<String> = listOf(
+        "default", "acceptEdits", "auto", "yolo",
+    )
+
     private val rankedModes: Map<String, Map<String, Int>> = mapOf(
         "claude-code" to mapOf(
             "plan" to 1,
@@ -556,6 +619,7 @@ object BotPermissionMode {
             "read-only" to 1,
             "workspace-write" to 2,
             "agent" to 3,
+            "danger-full-access-ask" to 3,
             "agent-full-access" to 4,
         ),
         "deepseek" to mapOf(
@@ -564,13 +628,114 @@ object BotPermissionMode {
             "workspace-write" to 2,
             "danger-full-access" to 4,
         ),
+        "qoder" to qoderRanks,
+        "qoder-cn" to qoderRanks,
+        "codebuddy" to mapOf(
+            "plan" to 1,
+            "default" to 1,
+            "dontAsk" to 1,
+            "acceptEdits" to 2,
+            "auto" to 3,
+            "bypassPermissions" to 4,
+            "fullAccess" to 4,
+        ),
         "antigravity" to mapOf(
             "default" to 1,
             "plan" to 1,
             "accept-edits" to 2,
             "auto" to 3,
+            "dangerously-skip-permissions" to 4,
+        ),
+        "grok" to mapOf(
+            "plan" to 1,
+            "default" to 1,
+            "auto" to 3,
+            "bypassPermissions" to 4,
+        ),
+        "pi" to mapOf(
+            "default" to 1,
+            "accept-edits" to 2,
+            "auto" to 3,
+            "plan" to 1,
             "full-access" to 4,
         ),
+        "omp" to mapOf(
+            "default" to 1,
+            "auto" to 3,
+            "plan" to 1,
+            "full-access" to 4,
+        ),
+    )
+
+    private val rankedModeOrder: Map<String, List<String>> = mapOf(
+        "claude-code" to listOf("default", "acceptEdits", "plan", "auto", "bypassPermissions"),
+        "codex" to listOf("read-only", "workspace-write", "agent", "agent-full-access"),
+        "deepseek" to listOf("plan", "read-only", "workspace-write", "danger-full-access"),
+        "qoder" to qoderModeOrder,
+        "qoder-cn" to qoderModeOrder,
+        "codebuddy" to listOf("default", "acceptEdits", "plan", "auto", "bypassPermissions"),
+        "antigravity" to listOf("default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"),
+        "grok" to listOf("default", "auto", "plan", "bypassPermissions"),
+        "pi" to listOf("default", "accept-edits", "auto", "plan", "full-access"),
+        "omp" to listOf("default", "auto", "plan", "full-access"),
+    )
+
+    private val rankedFullAccessIds: Map<String, String> = mapOf(
+        "claude-code" to "bypassPermissions",
+        "codex" to "agent-full-access",
+        "deepseek" to "danger-full-access",
+        "qoder" to "yolo",
+        "qoder-cn" to "yolo",
+        "codebuddy" to "bypassPermissions",
+        "antigravity" to "dangerously-skip-permissions",
+        "grok" to "bypassPermissions",
+        "pi" to "full-access",
+        "omp" to "full-access",
+    )
+
+    private val modeTierAliases: Map<String, Int> = mapOf(
+        "ask" to 1,
+        "default" to 1,
+        "read-only" to 1,
+        "read_only" to 1,
+        "readonly" to 1,
+        "accept-edits" to 2,
+        "accept_edits" to 2,
+        "accept edits" to 2,
+        "acceptedits" to 2,
+        "workspace-write" to 2,
+        "workspace_write" to 2,
+        "auto" to 3,
+        "agent" to 3,
+        "full-access" to 4,
+        "full_access" to 4,
+        "full access" to 4,
+        "fullaccess" to 4,
+        "bypasspermissions" to 4,
+        "bypass-permissions" to 4,
+        "bypass_permissions" to 4,
+        "always-approve" to 4,
+        "always_approve" to 4,
+        "agent-full-access" to 4,
+        "danger-full-access" to 4,
+    )
+
+    private val scopeAskingModes: Map<String, Map<String, String>> = mapOf(
+        "claude-code" to mapOf("read" to "default", "edit" to "default", "commands" to "default"),
+        "codex" to mapOf("read" to "read-only", "edit" to "workspace-write", "commands" to "workspace-write"),
+        "qoder" to mapOf("read" to "default", "edit" to "default", "commands" to "default"),
+        "qoder-cn" to mapOf("read" to "default", "edit" to "default", "commands" to "default"),
+        "codebuddy" to mapOf("read" to "default", "edit" to "default", "commands" to "default"),
+        "antigravity" to mapOf("read" to "default", "edit" to "default", "commands" to "default"),
+        "grok" to mapOf("read" to "default", "edit" to "default", "commands" to "default"),
+        "pi" to mapOf("read" to "default", "edit" to "default", "commands" to "default"),
+        "omp" to mapOf("read" to "plan", "edit" to "default", "commands" to "default"),
+        "deepseek" to mapOf("read" to "read-only", "edit" to "workspace-write", "commands" to "workspace-write"),
+        "opencode" to mapOf("read" to "plan", "edit" to "build", "commands" to "build"),
+        "zcode" to mapOf("read" to "plan", "edit" to "edit", "commands" to "build"),
+        "trae" to mapOf("read" to "plan", "edit" to "default", "commands" to "default"),
+        "cline" to mapOf("read" to "plan"),
+        "fake-agent" to mapOf("read" to "ask", "edit" to "ask", "commands" to "ask"),
     )
 
     private val fullAccessKeywords = listOf("bypass", "full", "yolo", "danger")
@@ -579,21 +744,73 @@ object BotPermissionMode {
     fun harness(agentId: String): String =
         agentId.substringBefore('~').lowercase(Locale.ROOT)
 
+    /** Kimi's auto also runs without confirmation. Keep yolo on the shared full access path. */
+    fun isKimiAuto(agentId: String?, mode: String): Boolean =
+        agentId != null && mode.equals("auto", ignoreCase = true) && harness(agentId) == "kimi"
+
     /** True when [mode] represents unconfirmed full access. */
-    fun isFullAccess(mode: String): Boolean {
-        val lower = mode.lowercase(Locale.ROOT)
-        return lower == "bypasspermissions" ||
-            lower == "agent-full-access" ||
-            lower == "danger-full-access" ||
-            lower == "full-access" ||
-            fullAccessKeywords.any { lower.contains(it) }
+    fun isFullAccess(mode: String, agentId: String? = null, name: String = ""): Boolean {
+        if (isKimiAuto(agentId, mode)) return true
+        val lower = "$mode $name".lowercase(Locale.ROOT)
+        return fullAccessKeywords.any { lower.contains(it) }
     }
 
-    /** Returns true when native permission [mode] is within the allowed [ceiling] for [agentId]. */
+    /** Exact host full-access check matching `src/shared/agents.ts:isFullAccessMode` (no substring guesses). */
+    internal fun isExactFullAccess(mode: String, agentId: String? = null): Boolean {
+        if (agentId != null && mode == "auto" && harness(agentId) == "kimi") return true
+        return mode in fullAccessModes
+    }
+
+    private fun isUnrestrictedSandbox(mode: String): Boolean = mode in unrestrictedSandboxModes
+
+    private fun isUnrankedFullAccess(mode: String, agentId: String?): Boolean {
+        val lower = mode.trim().lowercase(Locale.ROOT)
+        return isExactFullAccess(lower, agentId) || lower in unrankedFullAccessAliases
+    }
+
+    private fun isSafeUnranked(mode: String): Boolean =
+        mode.trim().lowercase(Locale.ROOT) in safeUnrankedModes
+
+    private fun widestAllowedRankedMode(
+        harness: String,
+        ceiling: Int,
+        allowFullAccess: Boolean,
+        choices: Set<String>?,
+    ): String? {
+        val ordered = rankedModeOrder[harness] ?: return null
+        val ranks = rankedModes[harness] ?: return null
+        var best: String? = null
+        for (mode in ordered) {
+            if (mode == "plan") continue
+            val rank = ranks[mode] ?: continue
+            if (rank > ceiling) continue
+            if (!allowFullAccess && rank == 4) continue
+            if (choices != null && mode !in choices) continue
+            best = mode
+        }
+        return best
+    }
+
+    /** Normalizes cross-harness aliases on ranked harnesses to the harness's native mode ID. */
+    fun normalizeModeAlias(harness: String, value: String): String {
+        val trimmed = value.trim()
+        val ranks = rankedModes[harness] ?: return trimmed
+        if (trimmed in ranks) return trimmed
+        val tier = modeTierAliases[trimmed.lowercase(Locale.ROOT)] ?: return trimmed
+        if (tier == 4) return rankedFullAccessIds[harness] ?: trimmed
+        return widestAllowedRankedMode(harness, tier, allowFullAccess = false, choices = null) ?: trimmed
+    }
+
+    /** Returns true when native permission [mode] is within [ceiling], matching `botModeAllowedByCeiling`. */
     fun isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel): Boolean {
         if (ceiling == BotGrantLevel.FULL) return true
-        if (isFullAccess(mode)) return false
-        val table = rankedModes[harness(agentId)]
+        val harnessId = harness(agentId)
+        if (harnessId == "kimi") {
+            if (isUnrankedFullAccess(mode, agentId)) return false
+            return isSafeUnranked(mode)
+        }
+        if (isExactFullAccess(mode, agentId) || isUnrestrictedSandbox(mode)) return false
+        val table = rankedModes[harnessId]
         if (table != null) {
             val maxRank = when (ceiling) {
                 BotGrantLevel.READ -> 1
@@ -605,29 +822,219 @@ object BotPermissionMode {
             return if (rank != null) rank <= maxRank else ceiling != BotGrantLevel.READ
         }
         if (ceiling == BotGrantLevel.READ) {
-            val lower = mode.lowercase(Locale.ROOT)
-            return lower == "plan" || lower == "read" || lower == "read-only" ||
-                lower == "ask" || lower == "default"
+            return mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
         }
         return true
     }
 
-    /** Picks the host-consistent default native permission mode value for an unstarted Bot chat at [level]. */
-    fun defaultMode(choices: List<ConfigOption.Choice>, level: BotGrantLevel): String? {
+    /**
+     * Picks the host-consistent fallback native permission mode for an unstarted Bot chat at [level],
+     * matching Step 3 of `src/shared/bots.ts:resolveBotEmptyPermissionMode`.
+     */
+    fun defaultMode(choices: List<ConfigOption.Choice>, level: BotGrantLevel, agentId: String = ""): String? {
+        val harnessId = harness(agentId)
+        if (harnessId == "kimi") return null
+        val choiceSet = choices.mapTo(HashSet()) { it.value }
+        val ranked = harnessId in rankedModes
+        val offersFullAccess = choices.any { isExactFullAccess(it.value, agentId) }
         fun firstMatching(predicate: (String) -> Boolean): String? =
             choices.firstOrNull { predicate(it.value) }?.value
 
+        if (level == BotGrantLevel.FULL) {
+            val full = firstMatching { isExactFullAccess(it, agentId) }
+            if (full != null) return full
+            if (ranked) {
+                val clamped = widestAllowedRankedMode(harnessId, 4, allowFullAccess = false, choices = choiceSet)
+                if (clamped != null && clamped in choiceSet) return clamped
+            }
+            return null
+        }
+
+        val scopeKey = when (level) {
+            BotGrantLevel.READ -> "read"
+            BotGrantLevel.WRITE -> "edit"
+            BotGrantLevel.COMMANDS -> "commands"
+            BotGrantLevel.FULL -> "commands"
+        }
+        if (harnessId in botGatedHarnesses) {
+            val asking = scopeAskingModes[harnessId]?.get(scopeKey)
+            return if (asking != null && asking in choiceSet) asking else null
+        }
+
+        if (ranked) {
+            val rank = when (level) {
+                BotGrantLevel.READ -> 1
+                BotGrantLevel.WRITE -> 2
+                BotGrantLevel.COMMANDS -> 3
+                BotGrantLevel.FULL -> 4
+            }
+            val mapped = widestAllowedRankedMode(harnessId, rank, allowFullAccess = offersFullAccess, choices = choiceSet)
+            return if (mapped != null && mapped in choiceSet) mapped else null
+        }
+
+        val asking = scopeAskingModes[harnessId]?.get(scopeKey)
+        if (asking != null && asking in choiceSet) return asking
+
         return when (level) {
-            BotGrantLevel.FULL -> firstMatching { isFullAccess(it) }
-            BotGrantLevel.COMMANDS -> firstMatching { it == "auto" || it == "agent" }
+            BotGrantLevel.COMMANDS -> firstMatching {
+                it == "auto" || it == "agent" || it == "workspace-write" || it == "build"
+            }
             BotGrantLevel.WRITE -> firstMatching {
-                it == "accept-edits" || it == "acceptEdits" || it == "workspace-write"
+                it == "accept-edits" || it == "acceptEdits" || it == "workspace-write" || it == "edit" || it == "build"
             }
             BotGrantLevel.READ -> firstMatching {
-                it == "default" || it == "read-only" || it == "ask"
+                it == "default" || it == "read-only" || it == "ask" || it == "plan"
             }
+            BotGrantLevel.FULL -> null
         }
     }
+
+    /**
+     * Whether a Bot chat inherits the selected agent's configured default [AgentOptions.startMode].
+     * Applies only to personal chats (not channel DMs or outside groups) when neither the chat nor
+     * the Bot pins an explicit permission level.
+     */
+    fun shouldInheritAgentStartMode(bot: BotView, chat: BotChat?): Boolean {
+        if (chat != null && (chat.kind == BotChatKind.CHANNEL || chat.isOutsideGroup)) return false
+        return chat?.level == null && bot.chatLevel == null
+    }
+
+    /**
+     * Resolves the displayed permission mode value before a Bot chat's first message, matching
+     * `src/shared/bots.ts:resolveBotEmptyPermissionMode`.
+     */
+    fun resolveEmptyMode(
+        agentId: String,
+        bot: BotView,
+        chat: BotChat?,
+        choices: List<ConfigOption.Choice>,
+        explicitMode: String?,
+        agentStartMode: String?,
+        fallbackValue: String?,
+    ): String? {
+        val harnessId = harness(agentId)
+        val ranked = harnessId in rankedModes
+        val outside = chat?.isOutsideGroup == true
+        val ceiling = bot.chatCeiling(chat)
+        val choiceSet = choices.mapTo(HashSet()) { it.value }
+        val offersFullAccess = choices.any { isExactFullAccess(it.value, agentId) }
+
+        // 1. Explicit composer pick (outside groups remain capped at their entry ceiling).
+        val trimmedExplicit = explicitMode?.trim().orEmpty()
+        if (trimmedExplicit.isNotEmpty()) {
+            val normalized = if (ranked) normalizeModeAlias(harnessId, trimmedExplicit) else trimmedExplicit
+            if (normalized in choiceSet && (!outside || isAllowed(agentId, normalized, ceiling))) {
+                return normalized
+            }
+        }
+
+        // 2. Personal chat with no pinned Bot/chat level inherits the selected agent's startMode.
+        if (shouldInheritAgentStartMode(bot, chat)) {
+            val trimmedStart = agentStartMode?.trim().orEmpty()
+            if (trimmedStart.isNotEmpty()) {
+                val normalized = if (ranked) normalizeModeAlias(harnessId, trimmedStart) else trimmedStart
+                if (normalized in choiceSet) {
+                    return normalized
+                }
+                if (ranked && isExactFullAccess(normalized, agentId) && !offersFullAccess) {
+                    val clamped = widestAllowedRankedMode(harnessId, 4, allowFullAccess = false, choices = choiceSet)
+                    if (clamped != null && clamped in choiceSet) return clamped
+                }
+            }
+        }
+
+        // 3. Kimi preserves the host-reported value until the user explicitly picks one.
+        if (harnessId == "kimi") {
+            return fallbackValue
+        }
+
+        // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
+        return defaultMode(choices, bot.effectiveChatLevel(chat), agentId) ?: fallbackValue
+    }
+
+    /**
+     * True when following the agent's default permission mode runs with (or could run with) Full access.
+     * Unlisted and unrecognized defaults are treated conservatively as possibly Full access.
+     */
+    fun isAgentDefaultFullAccess(agentId: String, agentOptions: AgentOptions?): Boolean {
+        val entry = agentOptions ?: return false
+        val harnessId = harness(agentId)
+        val ranked = harnessId in rankedModes
+        val modeOption = entry.config.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
+        val choices = modeOption?.choices.orEmpty()
+        val choiceSet = choices.mapTo(HashSet()) { it.value }
+        val offersFullAccess = choices.any { isExactFullAccess(it.value, agentId) }
+        val fallback = (modeOption?.value as? ConfigValue.Text)?.value?.trim().orEmpty()
+
+        fun isDangerousMode(value: String): Boolean =
+            isExactFullAccess(value, agentId) ||
+                isUnrestrictedSandbox(value) ||
+                (!ranked && isUnrankedFullAccess(value, agentId))
+
+        val trimmedStart = entry.startMode?.trim().orEmpty()
+        if (trimmedStart.isNotEmpty()) {
+            val normalized = if (ranked) normalizeModeAlias(harnessId, trimmedStart) else trimmedStart
+            if (normalized in choiceSet) {
+                return isDangerousMode(normalized)
+            }
+            val rank = rankedModes[harnessId]?.get(normalized)
+            if (ranked && rank != null) {
+                if (choices.isEmpty()) return isDangerousMode(normalized)
+                if (isExactFullAccess(normalized, agentId) && !offersFullAccess) return false
+                if (isDangerousMode(normalized)) return true
+                if (rank < 4) {
+                    val resolved = defaultMode(choices, BotGrantLevel.COMMANDS, agentId) ?: fallback
+                    return resolved.isNotEmpty() && isDangerousMode(resolved)
+                }
+            }
+            return true
+        }
+
+        if (fallback.isEmpty()) return false
+        if (harnessId == "kimi") {
+            return if (fallback in choiceSet) isExactFullAccess(fallback, agentId) else !isSafeUnranked(fallback)
+        }
+        val resolved = defaultMode(choices, BotGrantLevel.COMMANDS, agentId) ?: fallback
+        if (resolved.isEmpty()) return false
+        if (resolved in choiceSet) return isDangerousMode(resolved)
+        val resolvedRank = rankedModes[harnessId]?.get(resolved)
+        if (ranked && resolvedRank != null) {
+            return resolvedRank == 4 || isUnrestrictedSandbox(resolved)
+        }
+        return !isSafeUnranked(resolved)
+    }
+
+    /** Action taken when choosing a Bot's chat level in settings (`null` = Follow agent default). */
+    fun chatLevelSelectionAction(
+        current: BotGrantLevel?,
+        target: BotGrantLevel?,
+        agentId: String,
+        agentOptions: AgentOptions?,
+    ): BotChatLevelSelectionAction {
+        if (target == current) return BotChatLevelSelectionAction.Ignore
+        if (target == null) {
+            if (agentOptions == null) return BotChatLevelSelectionAction.Ignore
+            val changes = BotChanges(clearChatLevel = true)
+            return if (current != BotGrantLevel.FULL && isAgentDefaultFullAccess(agentId, agentOptions)) {
+                BotChatLevelSelectionAction.ConfirmFullAccess(changes)
+            } else {
+                BotChatLevelSelectionAction.Apply(changes)
+            }
+        }
+        val changes = BotChanges(chatLevel = target)
+        return if (target == BotGrantLevel.FULL) {
+            BotChatLevelSelectionAction.ConfirmFullAccess(changes)
+        } else {
+            BotChatLevelSelectionAction.Apply(changes)
+        }
+    }
+}
+
+/** Decision for a chat-level selection in Bot settings. */
+sealed interface BotChatLevelSelectionAction {
+    data object Ignore : BotChatLevelSelectionAction
+    data class Apply(val changes: BotChanges) : BotChatLevelSelectionAction
+    data class ConfirmFullAccess(val changes: BotChanges) : BotChatLevelSelectionAction
 }
 
 /** Result returned by `bots.newChat`. */
@@ -1809,6 +2216,13 @@ private object BotTargetAccessDecisionSerializer : KSerializer<BotTargetAccessDe
         BotTargetAccessDecision.fromRaw(decoder.decodeString()) ?: BotTargetAccessDecision.DECLINE
 }
 
+/** Permanent access checked after an incomplete registration, independent of the saved level. */
+@Serializable
+data class BotRegistrationStatus(
+    val availableLevel: BotGrantLevel? = null,
+    val archived: Boolean = false,
+)
+
 /** Resolved outcome of a `bot_target_access` entry. */
 @Serializable(with = BotTargetAccessOutcomeSerializer::class)
 sealed class BotTargetAccessOutcome {
@@ -1818,6 +2232,9 @@ sealed class BotTargetAccessOutcome {
         val projectPaths: List<String>,
         val level: BotGrantLevel?,
         val promotedProject: Boolean = false,
+        val unregisteredProjects: Boolean = false,
+        val registrationIncomplete: Boolean = false,
+        val registrationStatus: BotRegistrationStatus? = null,
     ) : BotTargetAccessOutcome()
 
     data object Declined : BotTargetAccessOutcome()
@@ -1838,6 +2255,22 @@ private object BotTargetAccessOutcomeSerializer : KSerializer<BotTargetAccessOut
                 put("projectPaths", buildJsonArray { value.projectPaths.forEach { add(JsonPrimitive(it)) } })
                 value.level?.let { put("level", it.rawValue) }
                 if (value.promotedProject) put("promotedProject", true)
+                if (value.unregisteredProjects) put("unregisteredProjects", true)
+                if (value.registrationIncomplete) {
+                    put("registrationIncomplete", true)
+                    value.registrationStatus?.let { status ->
+                        put(
+                            "registrationStatus",
+                            buildJsonObject {
+                                put(
+                                    "availableLevel",
+                                    status.availableLevel?.let { JsonPrimitive(it.rawValue) } ?: JsonNull,
+                                )
+                                if (status.archived) put("archived", true)
+                            },
+                        )
+                    }
+                }
             }
             BotTargetAccessOutcome.Declined -> buildJsonObject { put("decision", "decline") }
             BotTargetAccessOutcome.Expired -> buildJsonObject { put("decision", "expired") }
@@ -1860,12 +2293,22 @@ private object BotTargetAccessOutcomeSerializer : KSerializer<BotTargetAccessOut
                 val level = obj.str("level")?.let { raw ->
                     BotGrantLevel.entries.firstOrNull { it.rawValue == raw }
                 }
+                val unregisteredRaw = obj["unregisteredProjects"] as? JsonPrimitive
+                val registrationIncomplete = strictJsonTrue(obj["registrationIncomplete"])
+                val registrationStatus = if (registrationIncomplete) {
+                    parseBotRegistrationStatus(obj["registrationStatus"])
+                } else {
+                    null
+                }
                 BotTargetAccessOutcome.Allowed(
                     permanent = decision == "allow_permanent",
                     projectMode = mode,
                     projectPaths = paths,
                     level = level,
                     promotedProject = obj.bool("promotedProject") == true,
+                    unregisteredProjects = unregisteredRaw != null && !unregisteredRaw.isString && unregisteredRaw.content == "true",
+                    registrationIncomplete = registrationIncomplete,
+                    registrationStatus = registrationStatus,
                 )
             }
             "decline" -> BotTargetAccessOutcome.Declined
@@ -1873,6 +2316,33 @@ private object BotTargetAccessOutcomeSerializer : KSerializer<BotTargetAccessOut
             "ended" -> BotTargetAccessOutcome.Ended
             else -> BotTargetAccessOutcome.Ended
         }
+    }
+
+    private fun strictJsonTrue(element: JsonElement?): Boolean {
+        val prim = element as? JsonPrimitive ?: return false
+        return !prim.isString && prim.content == "true"
+    }
+
+    private fun parseBotRegistrationStatus(element: JsonElement?): BotRegistrationStatus? {
+        val obj = element as? JsonObject ?: return null
+        if (!obj.containsKey("availableLevel")) return null
+        val levelEl = obj["availableLevel"]
+        val availableLevel: BotGrantLevel? = when {
+            levelEl is JsonNull -> null
+            levelEl is JsonPrimitive && levelEl.isString -> BotGrantLevel.strictFromRaw(levelEl.content) ?: return null
+            else -> return null
+        }
+        val archived = when (val archivedEl = obj["archived"]) {
+            null -> false
+            is JsonPrimitive -> when {
+                archivedEl.isString -> return null
+                archivedEl.content == "true" -> true
+                archivedEl.content == "false" -> false
+                else -> return null
+            }
+            else -> return null
+        }
+        return BotRegistrationStatus(availableLevel = availableLevel, archived = archived)
     }
 }
 
@@ -1896,11 +2366,16 @@ data class BotTargetAccessEntry(
     val existingProjects: List<String> = emptyList(),
     val reason: String = "",
     val level: BotGrantLevel? = null,
+    @Serializable(with = HandoffAskSerializer::class)
     val handoff: HandoffAsk? = null,
     val expiresAt: Double = 0.0,
     val outcome: BotTargetAccessOutcome? = null,
     val device: FromDevice? = null,
     val after: String? = null,
+    val grantsChecked: Boolean = false,
+    val unregisterProjectOnly: Boolean = false,
+    val existingFolderGrantLevel: BotGrantLevel? = null,
+    val existingComputerGrantLevel: BotGrantLevel? = null,
 ) {
     @Serializable
     data class ProjectItem(
@@ -1916,6 +2391,9 @@ data class BotTargetAccessEntry(
         val name: String = "",
         val handle: String = "",
         val text: String = "",
+        /** UTF-16 units in the whole job. Only older hosts omit this. */
+        val textLength: Int? = null,
+        val external: JsonElement? = null,
     ) {
         val targetLabel: String
             get() {
@@ -1931,6 +2409,64 @@ data class BotTargetAccessEntry(
     }
 
     val requestedLevel: BotGrantLevel get() = level ?: BotGrantLevel.READ
+}
+
+/** Resolved receipt metadata for a settled `bot_target_access` allow outcome. */
+data class BotTargetAccessReceipt(
+    val registered: Boolean,
+    val migrated: Boolean,
+    val level: BotGrantLevel?,
+)
+
+/** Mirrors desktop `botTargetAccessReceipt` so legacy unchecked receipts never show a certain level. */
+fun botTargetAccessReceipt(
+    entry: BotTargetAccessEntry,
+    outcome: BotTargetAccessOutcome.Allowed,
+): BotTargetAccessReceipt {
+    if (entry.unregisterProjectOnly || outcome.unregisteredProjects) {
+        return BotTargetAccessReceipt(registered = false, migrated = false, level = null)
+    }
+    val selected = outcome.level ?: entry.level
+    if (outcome.registrationIncomplete) {
+        return BotTargetAccessReceipt(registered = false, migrated = false, level = selected)
+    }
+    val registered = outcome.permanent && (outcome.promotedProject || entry.registerProjectOnly)
+    val folder = entry.existingFolderGrantLevel
+    val computer = entry.existingComputerGrantLevel
+    val migrated =
+        outcome.permanent &&
+            !registered &&
+            entry.requestedFolder != true &&
+            (folder != null || computer != null)
+    if (!registered && !migrated) {
+        return BotTargetAccessReceipt(registered = registered, migrated = migrated, level = selected ?: BotGrantLevel.READ)
+    }
+    if (entry.grantsChecked && outcome.level != null) {
+        return BotTargetAccessReceipt(registered = registered, migrated = migrated, level = outcome.level)
+    }
+    var known = outcome.level ?: BotGrantLevel.READ
+    if (folder != null) known = BotGrantLevel.maxLevel(known, folder)
+    if (computer != null) known = BotGrantLevel.maxLevel(known, computer)
+    val uncertain =
+        (computer == null && (folder == null || !entry.grantsChecked) && known != BotGrantLevel.FULL) ||
+            (outcome.level == null && known.rank < (entry.level ?: BotGrantLevel.FULL).rank)
+    return BotTargetAccessReceipt(
+        registered = registered,
+        migrated = migrated,
+        level = if (uncertain) null else known,
+    )
+}
+
+// Keep malformed lengths distinct from an old card, without losing the ability to decline it.
+private object HandoffAskSerializer : JsonTransformingSerializer<BotTargetAccessEntry.HandoffAsk>(
+    BotTargetAccessEntry.HandoffAsk.serializer(),
+) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        if (element !is JsonObject) return element
+        val length = element["textLength"] ?: return element
+        if (length is JsonPrimitive && !length.isString && length.content.toIntOrNull() != null) return element
+        return JsonObject(element + ("textLength" to JsonPrimitive(-1)))
+    }
 }
 
 /** Decision sent to `sessions.answerBotSshAccess`. */
@@ -2061,6 +2597,7 @@ data class BotWorkRequestEntry(
     val toolKind: ToolEntry.Kind = ToolEntry.Kind.OTHER,
     val locations: List<ToolEntry.Location> = emptyList(),
     val rawInput: String? = null,
+    val commandInput: String? = null,
     /** The lists of the access it asks for; empty where it asks for none or its computer sent no list. */
     val content: List<ToolContent> = emptyList(),
     val permission: PendingPermission? = null,

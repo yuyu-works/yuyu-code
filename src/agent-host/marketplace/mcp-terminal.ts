@@ -6,11 +6,12 @@
 // Backups and the entries an agent had before are sealed with a key kept in the key store, since
 // they may hold the keys the file had written in it.
 
+import { availableMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentId, HarnessId } from '@shared/agents'
-import { MARKET_NAME, serverFor, type MarketServer } from '@shared/marketplace'
+import { serverFor, type MarketServer } from '@shared/marketplace'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
 import { uniqueAtomicTempPath } from '../settings-file'
 import type { McpConfigSource } from '@shared/mcp-discovery'
@@ -231,16 +232,12 @@ const fingerprintOf = (server: MarketServer): string => mcpFingerprint(endpointO
 
 /** A name the library takes for an entry of the agent's own: its own name where it is free. */
 export function importName(name: string, taken: ReadonlySet<string>): string {
-  let base = name
+  const base = name
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^[^a-z0-9]+/, '')
     .slice(0, 40)
-  if (!base) base = 'server'
-  const free = (candidate: string) =>
-    MARKET_NAME.test(candidate) && candidate !== 'kettu' && !taken.has(candidate)
-  if (free(base)) return base
-  for (let n = 2; ; n++) if (free(`${base}-${n}`)) return `${base}-${n}`
+  return availableMcpName(base, taken)
 }
 
 /** How Claude Code names a server's tools in a permission rule. */

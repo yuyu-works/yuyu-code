@@ -242,7 +242,9 @@ describe.each(['en', 'zh-CN'] as const)(
       expect(downloadTitle.querySelector('.truncate')).toBeNull()
 
       const nativeHostTitle =
-        locale === 'en' ? 'Native Messaging host not registered' : '尚未注册 Native Messaging 宿主'
+        locale === 'en'
+          ? 'Native Messaging host not registered'
+          : '尚未注册 Native Messaging 连接服务'
       expect(within(extRow).getByText(nativeHostTitle)).not.toBeNull()
 
       expect(extRow.querySelector('.k-ext-dot')).toBeNull()

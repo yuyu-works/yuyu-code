@@ -13,6 +13,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import type { TeamDetailSnapshot, TeamSasChallengeView } from '@shared/teams'
 import { QrCode } from '@renderer/features/settings/qr-code'
 import { useNow } from '@renderer/lib/use-now'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import { openTeamDevices } from '@renderer/stores/view'
 import { useTeamWorkspaceText } from './team-i18n'
 import { Button, SettingSelect, TeamCard, TeamFacts, TeamIcon, TeamMono } from './team-parts'
@@ -64,7 +65,7 @@ export function OwnDeviceCard({
   const now = useNow()
   const [chosen, setChosen] = useState('')
   const [shown, setShown] = useState<{ requestId: string; code: string } | null>(null)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useTimedValue(false, 1800)
 
   const { summary, myPendingEnrollment: request } = detail
   const isOwner = summary.myRole === 'owner'
@@ -229,7 +230,6 @@ export function OwnDeviceCard({
       try {
         await navigator.clipboard.writeText(qrPayload ?? '')
         setCopied(true)
-        window.setTimeout(() => setCopied(false), 1800)
       } catch {
         // Ignore clipboard failures.
       }

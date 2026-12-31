@@ -15,18 +15,24 @@ import {
   pluginToolRule,
   toolPermissions,
 } from '@shared/plugin-tools'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { TOOL_GROUPS } from '../artifacts/tool-groups'
 import type { Caller } from '../artifacts/tools'
 import type { StandingTarget } from '../session-tools/plugin-caller'
 import type { PluginActivityFact } from './activity'
 import { PART_BYTES } from './held-parts'
-import { KettuTools, type PluginKettuToolResult, type PluginToolCallOptions } from './kettu-tools'
+import {
+  hostPluginToolRule,
+  KettuTools,
+  type PluginKettuToolResult,
+  type PluginToolCallOptions,
+} from './kettu-tools'
 import { PluginSessionCalls } from './session-calls'
 import type { HeldBot, HeldRoutine } from './tool-ceilings'
 
 const ROOT = path.resolve(import.meta.dirname, '../../..')
 const NAMES = [...TOOL_GROUPS.keys()].sort()
-const ruleOf = (name: string) => pluginToolRule(name, TOOL_GROUPS.get(name))
+const ruleOf = (name: string) => hostPluginToolRule(name, TOOL_GROUPS.get(name))
 
 interface Run {
   caller: Caller
@@ -238,6 +244,22 @@ describe('which of Kettu’s tools a plugin may call', () => {
     },
   )
 
+  it('keeps save_card agent-only even while a plugin serves the same session', async () => {
+    const { tools, call, runs, working } = setup()
+    const permissions = toolPermissions()
+    expect(ruleOf('save_card')).toEqual({ closed: 'agent' })
+    expect(ruleOf('render_ui')).toEqual({ permission: 'tools', session: true })
+    expect(tools.list({ pluginId: 'p', permissions }).map((tool) => tool.name)).not.toContain(
+      'save_card',
+    )
+    await working.during('p', 's1', async () => {
+      await expect(call(permissions, 'save_card', {}, { session: 's1' })).rejects.toThrow(
+        TOOL_CLOSED.agent,
+      )
+    })
+    expect(runs).toHaveLength(0)
+  })
+
   it('refuses a tool in no group, one of another plugin and one the user turned off', async () => {
     const { call, runs, turnOff } = setup()
     const all = toolPermissions()
@@ -245,7 +267,10 @@ describe('which of Kettu’s tools a plugin may call', () => {
     await expect(call(all, 'toString')).rejects.toThrow('There is no tool')
     await expect(call(all, 'plugin__other__do_it')).rejects.toThrow('Use plugins.call instead')
     turnOff('terminal_run')
-    await expect(call(all, 'terminal_run')).rejects.toThrow('the user turned it off')
+    await expect(call(all, 'terminal_run')).rejects.toThrow(
+      `the user turned it off in ${PRODUCT_NAME}`,
+    )
+    expect(TOOL_CLOSED.unknown).toBe(`${PRODUCT_NAME} has not opened it to plugins`)
     expect(runs).toHaveLength(0)
     expect(pluginToolRule('new_tool', 'sessions')).toEqual({ closed: 'unknown' })
     expect(pluginToolRule('new_tool', undefined)).toEqual({ closed: 'unknown' })
@@ -579,7 +604,7 @@ describe('what a plugin leaves behind', () => {
       'agents.proxy:codex: 10.0.0.1:1080',
       'advanced.proxy',
       'memory.defaultBackend: Elephant',
-      'memory.layerOverrides.bot: Kettu',
+      'memory.layerOverrides.bot: built-in',
       'memory.layerOverrides.global: as the default',
       'general.session-title-constraints',
     ])

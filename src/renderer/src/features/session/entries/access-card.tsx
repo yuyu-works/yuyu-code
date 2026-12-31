@@ -53,6 +53,7 @@ export function AccessCard({
   className,
   action,
   target,
+  targetDetail,
   glyph,
   reason,
   preview,
@@ -74,6 +75,8 @@ export function AccessCard({
   /** What the agent wants to do, after "wants to". */
   action: string
   target: string
+  /** Optional secondary line under the target that wraps cleanly (e.g. full executable path). */
+  targetDetail?: string
   glyph: IconSvgElement
   reason: ReactNode
   /** What an allow starts, listed under the reason. */
@@ -194,7 +197,12 @@ export function AccessCard({
       : { allow: allowed, scope: answer === 'always' ? 'always' : 'once', at: 0 }
 
   return (
-    <div ref={card} data-entry-id={entryId} className={cn('min-w-0', className)}>
+    <div
+      ref={card}
+      data-entry-id={entryId}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="permission" scope="thread" elevated={waiting}>
         <RequestFoldsContext value={folds}>
           <PermissionRequest
@@ -205,6 +213,7 @@ export function AccessCard({
             }}
             action={action}
             target={displayTarget}
+            targetDetail={targetDetail}
             toolIcon={<Icon icon={glyph} size={12} />}
             risk="safe"
             confirmKey={confirmKey}
@@ -285,14 +294,17 @@ export function AccessCard({
               showLess: t('permission.card.showLess'),
               result: () => {
                 const headline = words.answer(answer ?? '')
+                const summary = targetDetail
+                  ? displayTarget + ' (' + targetDetail + ')'
+                  : displayTarget
                 return {
                   headline,
                   note: device
                     ? t('permission.answer.onDevice', {
-                        answer: displayTarget,
+                        answer: summary,
                         device: markHidden(device.name),
                       })
-                    : displayTarget,
+                    : summary,
                 }
               },
             }}

@@ -530,6 +530,10 @@
       "group": "routines",
       "permission": "automation"
     },
+    "save_card": {
+      "group": "genui",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
     "search_marketplace": {
       "group": "marketplace",
       "permission": "extensions.register"

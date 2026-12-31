@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftFile
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
@@ -40,12 +41,18 @@ internal class NewSessionDrafts(
      */
     fun open(savedId: String?, target: NewSessionTarget): OpenedNewSessionDraft {
         val prefilled = target.draft.isNotEmpty() || target.sharedFiles.isNotEmpty()
+        val incoming = if (target.sharedFiles.isEmpty()) null else storage.sharedCopies?.pendingImport(target)
         val had = savedId?.let(store::read)
-        if (had != null && (prefilled || !had.isEmpty)) return OpenedNewSessionDraft(had, restored = true)
+        if (had != null && (prefilled || !had.isEmpty)) {
+            incoming?.release()
+            return OpenedNewSessionDraft(had, restored = true)
+        }
         val latest = if (prefilled) null else store.latest(target.hostId, target.projectPath, target.noProject)
         if (latest != null) return OpenedNewSessionDraft(latest, restored = true)
         val id = savedId ?: UUID.randomUUID().toString()
-        return OpenedNewSessionDraft(NewSessionDraft(id = id, text = target.draft), restored = false)
+        if (incoming != null) attachments(id).pendingImport = incoming
+        val draft = NewSessionDraft(id = id, text = target.draft, documents = target.carried.orEmpty())
+        return OpenedNewSessionDraft(draft, restored = false)
     }
 
     /** The attachments of a draft, the same for every page that shows it. */
@@ -80,17 +87,29 @@ internal class NewSessionDrafts(
         target: NewSessionTarget,
         text: String,
         mentions: List<PluginMentionRef>,
+        documents: List<NewSessionDraftDocument>,
         place: NewSessionPlace?,
         adding: Boolean,
     ) {
-        val offered = text.isNotEmpty() && text == target.draft && !target.draftIsTyped
+        val offered = text.isNotEmpty() && text == target.draft && !target.draftIsTyped &&
+            documents == target.carried.orEmpty()
         if (offered && !adding && store.read(id) == null) return
-        store.edit(id) { it.copy(text = text, pluginMentions = mentions, place = place ?: it.place) }
+        store.edit(id) {
+            it.copy(text = text, pluginMentions = mentions, documents = documents, place = place ?: it.place)
+        }
     }
 
-    /** Empties a draft once its session or task has started. */
-    suspend fun sent(id: String) {
-        controllers[id]?.let { controller -> controller.markSent(controller.state.value.items.mapTo(HashSet()) { it.id }) }
+    /** Voice may edit and submit in one frame, before the page saves the new text. */
+    fun submission(id: String, keepEditor: () -> Unit): NewSessionDraft? {
+        keepEditor()
+        return store.read(id)
+    }
+
+    /** Retire only the submitted version, before releasing files can suspend and let a new edit in. */
+    suspend fun sent(id: String, submitted: NewSessionDraft? = store.read(id), clearEditor: () -> Unit = {}) {
+        if (store.read(id) !== submitted) return
+        clearEditor()
         store.edit(id) { NewSessionDraft(id = id) }
+        controllers[id]?.let { controller -> controller.markSent(controller.state.value.items.mapTo(HashSet()) { it.id }) }
     }
 }

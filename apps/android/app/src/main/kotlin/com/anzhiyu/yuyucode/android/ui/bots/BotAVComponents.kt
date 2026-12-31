@@ -847,6 +847,7 @@ internal fun BotAVSegmentPreview(
                                     title = entry.name,
                                     subtitle = "$groupLabel · ${BotV2Labels.formatBytes(entry.size)}",
                                     trailingTag = if (isNew) YuyuStrings.t("NEW") else null,
+                                    isNew = isNew,
                                     onClick = { onOpenFull(BotPanelSection.Space) },
                                 )
                             }
@@ -878,6 +879,7 @@ private fun BotAVPreviewRow(
     title: String,
     subtitle: String,
     trailingTag: String? = null,
+    isNew: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -909,7 +911,11 @@ private fun BotAVPreviewRow(
             }
         }
         if (!trailingTag.isNullOrBlank()) {
-            BotMiniTag(text = trailingTag, fg = colors.control, bg = colors.controlTint)
+            BotMiniTag(
+                text = trailingTag,
+                fg = if (isNew) colors.control else colors.ink2,
+                bg = if (isNew) colors.controlTint else colors.subtle,
+            )
         }
         YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
     }
@@ -1097,6 +1103,7 @@ fun BotChatSwitcherSheet(
     onSelectChat: (String) -> Unit,
     onNewChat: () -> Unit,
     onFindInChat: (() -> Unit)? = null,
+    onOpenSideChat: (() -> Unit)? = null,
     onOpenBotPage: () -> Unit,
     onRenameCurrent: () -> Unit,
     onSetDefaultCurrent: () -> Unit,
@@ -1231,8 +1238,8 @@ fun BotChatSwitcherSheet(
                                 if (isMain) {
                                     BotMiniTag(
                                         text = YuyuStrings.t("Main"),
-                                        fg = colors.control,
-                                        bg = colors.controlTint,
+                                        fg = colors.ink2,
+                                        bg = colors.subtle,
                                     )
                                 } else if (item.kind == BotChatKind.CHANNEL) {
                                     val badge = if (item.isOutsideGroup) YuyuStrings.t("Group") else YuyuStrings.t("DM")
@@ -1321,6 +1328,18 @@ fun BotChatSwitcherSheet(
                             onClick = {
                                 onDismiss()
                                 onFindInChat()
+                            },
+                        )
+                        rows++
+                    }
+                    if (onOpenSideChat != null) {
+                        if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        BotSwitcherActionRow(
+                            icon = YuyuIcon.SideChat,
+                            title = YuyuStrings.t("Open side chat"),
+                            onClick = {
+                                onDismiss()
+                                onOpenSideChat()
                             },
                         )
                         rows++

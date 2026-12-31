@@ -73,6 +73,7 @@ struct SshTargetListView: View {
   var collapseLimit: Int = 6
   @Environment(\.requestFoldGate) private var foldGate
   @State private var foldOwner = UUID()
+  @Environment(\.openInPlace) private var openInPlace
   @State private var expanded = false
   @State private var shownWidths: [String: FoldHeightSample] = [:]
   @State private var idealWidths: [String: FoldHeightSample] = [:]
@@ -143,7 +144,7 @@ struct SshTargetListView: View {
       }
       if targets.count > collapseLimit || hasClippedChip || expanded {
         Button {
-          withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() }
+          openInPlace { expanded.toggle() }
         } label: {
           HStack(spacing: 4) {
             Image(icon: expanded ? .chevronDown : .chevronRight)
@@ -260,19 +261,19 @@ private struct SshTargetExpandedRow: View {
   }
 }
 
-/// 权限级别胶囊（仅只读绿色 / 只读 + 执行琥珀色）。
+/// What the agent may do on the server: reading is a plain fact, running commands a warning.
 private struct SshAccessLevelPill: View {
   let level: SshAccessLevel
 
   var body: some View {
-    Pill(Text(verbatim: SshSessionCopy.levelLabel(level)), tone: level == .exec ? .warn : .ok)
+    Pill(Text(verbatim: SshSessionCopy.levelLabel(level)), tone: level == .exec ? .warn : .neutral)
   }
 }
 
 /// 等待审批状态小徽章。
 private struct SshWaitingPill: View {
   var body: some View {
-    Pill("Needs approval", tone: .warn)
+    Pill("Needs approval", tone: .fox)
   }
 }
 
@@ -471,6 +472,7 @@ struct SshAccessEntryView: View {
   var body: some View {
     if entry.outcome == nil {
       SshAccessCard(entry: entry, model: model)
+        .id(entry)
     } else {
       SshAccessLine(entry: entry, model: model)
     }
@@ -523,7 +525,7 @@ struct SshAccessCard: View {
 
       if !answersInDock {
         if entry.expiresAt > 0 {
-          AutoDenyNote(expiresAt: entry.expiresAt)
+          AutoDenyNote(expiresAt: entry.expiresAt, clock: model.host.clock)
         }
 
         VStack(alignment: .leading, spacing: 6) {
@@ -575,7 +577,13 @@ struct SshAccessCard: View {
     Task {
       defer { busy = false }
       if decision != .deny {
-        guard await AppLock.mayAllow(), model.isOpenEntry(entry.id) else { return }
+        let reviewed = OpenRequest.sshAccess(entry)
+        guard await AppLock.mayAllow(), model.isOpenEntry(reviewed.id),
+          model.requests.first(where: { $0.id == reviewed.id }) == reviewed,
+          model.host.app?.lock.locked == false, model.host.state.isConnected, !model.host.wasRemoved,
+          reviewed.canApproveSSH(at: model.host.clock.hostMs()), !foldGate.revealIfFolded(),
+          duration == model.requestDrafts.sshAccessDuration(for: entry)
+        else { return }
       }
       do {
         try await model.host.client.answerSshAccess(
@@ -629,6 +637,7 @@ private struct SshAccessHeaderView: View {
 struct SshAccessLine: View {
   let entry: SshAccessEntry
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @State private var expanded = false
   @State private var revoking = false
   @State private var failure: String?
@@ -671,7 +680,7 @@ struct SshAccessLine: View {
       HStack(alignment: .center, spacing: 8) {
         Button {
           guard !entry.targets.isEmpty else { return }
-          withAnimation(.snappy(duration: 0.22)) { expanded.toggle() }
+          openInPlace { expanded.toggle() }
         } label: {
           HStack(spacing: 7) {
             Image(icon: isGrantedActiveOutcome ? .checkCircle : .xCircle)
@@ -785,10 +794,12 @@ struct SshExecEntryView: View {
     switch entry.phase {
     case .pendingExec:
       SshExecApprovalCard(entry: entry, model: model)
+        .id(entry)
     case .canaryRunning, .rolling:
       SshExecRunningCard(entry: entry, connected: model.host.state.isConnected)
     case .pendingRollout:
       SshCanaryReviewCard(entry: entry, model: model)
+        .id(entry)
     case .settled:
       SshExecSettledLine(entry: entry)
     }
@@ -853,7 +864,7 @@ struct SshExecApprovalCard: View {
 
       if !answersInDock {
         if let expiresAt = entry.expiresAt, expiresAt > 0 {
-          AutoDenyNote(expiresAt: expiresAt)
+          AutoDenyNote(expiresAt: expiresAt, clock: model.host.clock)
         }
 
         if entry.supportsCanary {
@@ -947,7 +958,14 @@ struct SshExecApprovalCard: View {
     Task {
       defer { busy = false }
       if decision == .run {
-        guard await AppLock.mayAllow(), model.isOpenEntry("\(entry.id):exec") else { return }
+        let reviewed = OpenRequest.sshExec(entry)
+        guard await AppLock.mayAllow(), model.isOpenEntry(reviewed.id),
+          model.requests.first(where: { $0.id == reviewed.id }) == reviewed,
+          model.host.app?.lock.locked == false, model.host.state.isConnected, !model.host.wasRemoved,
+          reviewed.canApproveSSH(at: model.host.clock.hostMs()), !foldGate.revealIfFolded(),
+          useCanary == model.requestDrafts.sshExecCanary(for: entry),
+          !useCanary || alias == model.requestDrafts.sshExecCanaryTarget(for: entry)
+        else { return }
       }
       do {
         try await model.host.client.answerSshExec(
@@ -985,7 +1003,7 @@ private struct SshExecHeaderView: View {
           WrapLayout(spacing: 5, lineSpacing: 5) {
             if entry.isHighRisk { Pill("High risk", tone: .bad) }
             if entry.hasProduction { Pill(Text("PROD", tableName: "Yuyu"), tone: .bad) }
-            if entry.fullAccessOverride { Pill("Full Access guard", tone: .warn) }
+            if entry.fullAccessOverride { Pill("Full Access guard") }
           }
         }
         Text("Requested by \(agentName) via \(hostName)")
@@ -1135,7 +1153,7 @@ struct SshCanaryReviewCard: View {
 
       if !answersInDock {
         if let expiresAt = entry.expiresAt, expiresAt > 0 {
-          AutoDenyNote(expiresAt: expiresAt)
+          AutoDenyNote(expiresAt: expiresAt, clock: model.host.clock)
         }
 
         if failed {
@@ -1191,7 +1209,12 @@ struct SshCanaryReviewCard: View {
     Task {
       defer { busy = false }
       if decision == .continue {
-        guard await AppLock.mayAllow(), model.isOpenEntry("\(entry.id):rollout") else { return }
+        let reviewed = OpenRequest.sshRollout(entry)
+        guard await AppLock.mayAllow(), model.isOpenEntry(reviewed.id),
+          model.requests.first(where: { $0.id == reviewed.id }) == reviewed,
+          model.host.app?.lock.locked == false, model.host.state.isConnected, !model.host.wasRemoved,
+          reviewed.canApproveSSH(at: model.host.clock.hostMs()), !foldGate.revealIfFolded()
+        else { return }
       }
       do {
         try await model.host.client.answerSshRollout(model.id, entryId: entry.id, decision: decision)
@@ -1206,6 +1229,7 @@ struct SshCanaryReviewCard: View {
 /// 命令执行结算摘要行（`phase == .settled`），支持展开逐节点输出检查。
 struct SshExecSettledLine: View {
   let entry: SshExecEntry
+  @Environment(\.openInPlace) private var openInPlace
   @State private var expanded = false
 
   private var nodes: [SshExecNodeOutcome] { entry.outcome?.nodes ?? [] }
@@ -1253,7 +1277,7 @@ struct SshExecSettledLine: View {
     VStack(alignment: .leading, spacing: 6) {
       Button {
         guard !nodes.isEmpty else { return }
-        withAnimation(.snappy(duration: 0.22)) { expanded.toggle() }
+        openInPlace { expanded.toggle() }
       } label: {
         HStack(spacing: 7) {
           Image(icon: isOk ? .checkCircle : isPartialOrBroken ? .alert : .xCircle)
@@ -1648,7 +1672,7 @@ struct SshExecDock<Trail: View>: View {
             WrapLayout(spacing: 5, lineSpacing: 5) {
               if entry.isHighRisk { Pill("High risk", tone: .bad) }
               if entry.hasProduction { Pill(Text("PROD", tableName: "Yuyu"), tone: .bad) }
-              if entry.fullAccessOverride { Pill("Full Access guard", tone: .warn) }
+              if entry.fullAccessOverride { Pill("Full Access guard") }
             }
           }
 
@@ -1658,6 +1682,7 @@ struct SshExecDock<Trail: View>: View {
 
           SshCommandBlock(
             command: entry.command, cwd: entry.cwd, lines: 6, spotId: AskedSpot.sshExecId(entry.id))
+            .id(entry.id)
 
           SshTargetListView(targets: entry.targets, foldId: "ssh-targets:\(entry.id)")
 

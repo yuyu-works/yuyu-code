@@ -1,12 +1,15 @@
 import type { ArchiveWriter, DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck, HostSendMode, SessionThread, UploadGate } from '../../../../../yuyu_kit/src/main/ets/index';
-import { hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
+import { OwnAnswers, answerNameOf, hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { grantsApproval, needsUnlockedApp } from './AppLockActions';
+import { friendlyErrorWords } from './ErrorWords';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import type { ReadAheadPayload } from './DeviceCache';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import type { PictureCache } from './PictureCache';
 import { SlowLineMonitor, isReadAheadYieldMethod, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions';
+
+type CallMode = 'noReplay' | 'resumeBotAnswer';
 
 type SendRequest = (
   message: string,
@@ -41,7 +44,13 @@ const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
   ['worktrees.retrySetup', 60000],
   ['worktrees.skipSetup', 60000],
   ['roles.*', 60000],
+  ['sshVault.discoverConfig', 60000],
+  ['sshVault.get', 60000],
+  ['sshVault.importServers', 60000],
 ]);
+
+/** The answers given on this phone, on any page and to any computer. */
+export const ownAnswers: OwnAnswers = new OwnAnswers();
 
 interface PendingCall {
   method: string;
@@ -49,6 +58,8 @@ interface PendingCall {
   readAhead?: boolean;
   shareDelivery?: boolean;
   started?: boolean;
+  /** Told once, when the answer starts to arrive and before any event that follows it. */
+  answering?: () => void;
   resolve(update: LiveSessionUpdate): void;
   reject(error: Error): void;
   onSettled?: () => void;
@@ -77,7 +88,9 @@ export class HostCallError extends Error {
   constructor(code: string, message: string, reason?: string, params?: unknown, marketCode?: string, sharingUnchanged?: boolean) {
     const words = hostMessage(reason, params) ??
       (marketCode === undefined ? undefined : hostMessage(`market.code.${marketCode}`));
-    super(wordedText(words, message, shownLanguage()));
+    const shown = shownLanguage();
+    const resolved = wordedText(words, message, shown);
+    super(resolved.trim().length > 0 ? resolved : friendlyErrorWords({ code, message: '' }, shown));
     this.code = code;
     this.reason = reason;
     this.hostText = message;
@@ -184,11 +197,14 @@ export class HostSessions {
   }
 
   async call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
-    mode?: 'noReplay', uploadGate?: UploadGate,
+    mode?: CallMode, uploadGate?: UploadGate,
     verified?: 'bots.answerChange' | 'sessions.answerBotTargetAccess' | 'permissions.respond' |
-      'plugins.install' | 'plugins.applyUpdate'): Promise<LiveSessionUpdate> {
+      'plugins.install' | 'plugins.applyUpdate', answering?: () => void): Promise<LiveSessionUpdate> {
     // A recipient, Bot or plugin batch can require authentication before the first request.
-    const guarded = verified === request.method && canSend !== undefined && mode === 'noReplay';
+    if (mode === 'resumeBotAnswer' && (verified !== 'permissions.respond' || verified !== request.method || !canSend)) {
+      mode = 'noReplay';
+    }
+    const guarded = verified === request.method && canSend !== undefined && mode !== undefined;
     if (!guarded && this.approvalCheck && grantsApproval(request.method, request.params)) {
       try {
         const check = this.approvalCheck(request);
@@ -210,9 +226,9 @@ export class HostSessions {
         throw new HostRequestNotStarted(message);
       }
     }
-    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode, uploadGate);
+    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode, answering, uploadGate);
     return this.pictures.following(request, upload,
-      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode, uploadGate));
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode, answering, uploadGate));
   }
 
   /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
@@ -261,24 +277,24 @@ export class HostSessions {
   }
 
   private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
-    mode?: 'noReplay', uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
+    mode?: CallMode, answering?: () => void, uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
-    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode, uploadGate);
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate);
     if (isSlowWatchedMethod(request.method)) {
       const finishSlow = this.slowMonitor.begin();
       return this.rawCall(request, upload, (): void => {
         finishSlow();
         if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
-      }, canSend, mode, uploadGate);
+      }, canSend, mode, answering, uploadGate);
     }
     if (isReadAheadYieldMethod(request.method)) {
-      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode, uploadGate);
+      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode, answering, uploadGate);
     }
-    return this.rawCall(request, upload, undefined, canSend, mode, uploadGate);
+    return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate);
   }
 
   archive(request: LiveSessionRequest, valid: HostSendCheck, write: ArchiveWriter): Promise<LiveSessionUpdate> {
-    return this.rawCall(request, undefined, undefined, valid, 'noReplay', undefined, write);
+    return this.rawCall(request, undefined, undefined, valid, 'noReplay', undefined, undefined, write);
   }
 
   private rawCall(
@@ -286,12 +302,25 @@ export class HostSessions {
     upload?: Uint8Array,
     onSettled?: () => void,
     current?: HostSendCheck,
-    mode?: 'noReplay',
+    mode?: CallMode,
+    answering?: () => void,
     uploadGate?: UploadGate,
     writeArchive?: ArchiveWriter,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
-      const call: PendingCall = { method: request.method, resolve, reject, onSettled };
+      const answer = answerNameOf(request.method, request.params);
+      ownAnswers.sending(answer);
+      const call: PendingCall = {
+        method: request.method, answering, onSettled,
+        resolve: (update: LiveSessionUpdate): void => {
+          ownAnswers.sent(answer);
+          resolve(update);
+        },
+        reject: (error: Error): void => {
+          ownAnswers.failed(answer);
+          reject(error);
+        },
+      };
       // The share owner applies this receipt after checking access and the destination.
       if (uploadGate && (request.method === 'bots.sendMain' || request.method === 'bots.sendChat')) {
         call.shareDelivery = true;
@@ -320,13 +349,16 @@ export class HostSessions {
         return;
       }
       const canSend = (resending?: boolean, writing: boolean = true): boolean => {
-        if (locked() || (allowed && !allowed())) return false;
+        // The verified Bot route checks ownership, pairing and locks across a recipient reconnect.
+        const recipientResume = resending && mode === 'resumeBotAnswer';
+        if (locked() || (!recipientResume && allowed && !allowed())) return false;
         if (this.calls.get(request.id) !== call || (current && !current(resending, writing))) return false;
         // The link can drop and trigger prefix cancellation before its rejection reaches this call.
         if (writing) call.started = true;
         return true;
       };
-      const sendMode: HostSendMode | undefined = mode ?? (needsUnlock ? 'guarded' : undefined);
+      const sendMode: HostSendMode | undefined = mode === 'resumeBotAnswer' ? 'guarded' :
+        mode ?? (needsUnlock ? 'guarded' : undefined);
       void this.send(JSON.stringify(request), upload, undefined, canSend, sendMode, uploadGate, writeArchive)
         .catch((error: Error) => this.fail(request.id, error));
     });
@@ -342,8 +374,17 @@ export class HostSessions {
     return update.answerDiscoveryResult ?? 'counted';
   }
 
-  receive(raw: unknown): void {
-    const update = this.wire.receive(raw);
+  /** The answer to a request starts to arrive, in line with the events. */
+  answering(requestId: number): void {
+    const call = this.calls.get(requestId);
+    const tell = call?.answering;
+    if (call === undefined || tell === undefined) return;
+    call.answering = undefined;
+    tell();
+  }
+
+  receive(raw: unknown, forwardAgentStatus: boolean = false): void {
+    const update = this.wire.receive(raw, forwardAgentStatus);
     if (update === null) return;
     if (update.removedSessionIds !== undefined) this.pictures?.forget(update.removedSessionIds);
     const id = update.ack?.requestId ?? update.error?.requestId;
@@ -355,6 +396,7 @@ export class HostSessions {
       const call = this.calls.get(id);
       if (!call) return;
       clearTimeout(call.timer);
+      if (!update.error) this.answering(id);
       this.calls.delete(id);
       if (call.onSettled !== undefined) call.onSettled();
       if (update.error) {

@@ -7,9 +7,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
-import com.anzhiyu.yuyucode.kit.core.HostRpcException
-import com.anzhiyu.yuyucode.kit.model.MarketServer
-import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.McpCallRecord
 import com.anzhiyu.yuyucode.kit.model.McpCheck
 import com.anzhiyu.yuyucode.kit.model.McpDiscovery
@@ -111,61 +108,6 @@ suspend fun HostClient.stopMcp(serverId: String, instance: String) {
         put("serverId", serverId)
         put("instance", instance)
     })
-}
-
-/**
- * 按服务器 ID 增量写入/移除托管服务器，避免多端并发修改互相覆盖；
- * 若旧版主机尚未实现 `marketplace.mcpEdit`，自动回退到整表 [setMarketServers]。
- */
-suspend fun HostClient.editMarketServers(
-    put: List<MarketServer> = emptyList(),
-    remove: List<String> = emptyList(),
-    kept: List<MarketServer>,
-): MarketSettings {
-    val edit = buildJsonObject {
-        if (put.isNotEmpty()) put("put", ModelJson.encodeToJsonElement(put))
-        if (remove.isNotEmpty()) put("remove", JsonArray(remove.map { JsonPrimitive(it) }))
-    }
-    return try {
-        val answer = channel.request(
-            "settings.update",
-            buildJsonObject {
-                put("patch", buildJsonObject { put("marketplace", buildJsonObject { put("mcpEdit", edit) }) })
-            },
-        ) as? JsonObject
-        val el = answer?.get("marketplace")
-            ?: throw HostRpcException(
-                "internal",
-                "Host settings.update response is missing marketplace",
-                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
-            )
-        ModelJson.decodeFromJsonElement(el)
-    } catch (e: HostRpcException) {
-        val msg = e.hostMessage
-        // 仅当旧宿主完全不认识 marketplace.mcpEdit 键本身时回退整表写回；
-        // 若报错针对 mcpEdit 子字段（如旧宿主 < v0.1.57 拒绝 terminal 字段），则直接抛出避免覆盖其他字段。
-        val unknownMcpEditKey = msg.contains("marketplace.mcpEdit") && !msg.contains("marketplace.mcpEdit.")
-        if (unknownMcpEditKey) {
-            setMarketServers(applyMarketServerEdits(kept, put = put, remove = remove))
-        } else {
-            throw e
-        }
-    }
-}
-
-/** 在本地服务器列表中按 ID 增量合并更新与删除，与主机端 `mcpEdit` 语义一致。 */
-internal fun applyMarketServerEdits(
-    list: List<MarketServer>,
-    put: List<MarketServer>,
-    remove: List<String>,
-): List<MarketServer> {
-    val removeSet = remove.toSet()
-    val next = list.filterNot { it.id in removeSet }.toMutableList()
-    for (server in put) {
-        val idx = next.indexOfFirst { it.id == server.id }
-        if (idx >= 0) next[idx] = server else next.add(server)
-    }
-    return next
 }
 
 // ----------------------------------------------------------------------------

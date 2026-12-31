@@ -196,7 +196,32 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
 }
 
 @Suite struct PushNotifications {
-  @Test func subscriptionAlertsKeepTheirRouteAndHidePrivateDetails() throws {
+  @Test func onlyActivityAndSessionWithdrawalsCanEndWaitingActivities() throws {
+    let file = try #require(PushVectors.file)
+    let opener = file.opener
+    func withdrawal(_ tag: String, session: String? = nil) throws -> PushContent {
+      var fields: JSONObject = [
+        "v": 1, "host": .string(file.keys.hostId), "hostName": "Studio", "at": 100,
+        "kind": "withdraw", "tag": .string(tag),
+      ]
+      if let session { fields["sessionId"] = .string(session) }
+      return try #require(PushContent(json: .object(fields)))
+    }
+
+    // Fixed pushTag vectors for the fixture device and host, using the original v1 wire format.
+    let activity = try withdrawal("mSX11RJGemqpuCq5B_zlDg")
+    let subscription = try withdrawal("RnLrqfKgPqxhsuR8tloS6g")  // subscription:0123456789abcdef0123456789abcdef
+    let session = try withdrawal("ZNtLU2U_ViIFxE25-Eui0g", session: "s-1")
+    var otherHost = activity
+    otherHost.host = Relay.hostId(publicKey: Data(repeating: 7, count: 32))
+
+    #expect(opener.withdrawsWaitingActivity(activity))
+    #expect(!opener.withdrawsWaitingActivity(subscription))
+    #expect(!opener.withdrawsWaitingActivity(otherHost))
+    #expect(opener.withdrawsWaitingActivity(session))
+  }
+
+  @Test(ShownLanguageScope()) func subscriptionAlertsKeepTheirRouteAndHidePrivateDetails() throws {
     let file = try #require(PushVectors.file)
     var data: JSONObject = [
       "v": 1, "host": .string(file.keys.hostId), "hostName": "Studio", "at": 100, "tag": "test",
@@ -204,7 +229,9 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
       "title": "Work ends tomorrow", "body": "New sessions will stop.",
     ]
     #expect(PushContent(json: .object(data), subscriptions: false) == nil)
+    #expect(YuyuBrand.SUBSCRIPTION_DATES)
     let single = try #require(PushContent(json: .object(data)))
+    #expect(PushContent(json: .object(data), subscriptions: true) == single)
     let shown = try #require(PushPresentation(single))
     #expect(shown.title == "Work ends tomorrow")
     #expect(shown.subtitle == ty("Subscription expiry") + " · Studio")
@@ -261,7 +288,8 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
       shown.notice
         == PushNotice(
           host: file.keys.hostId, hostName: "Studio", tag: "37pgYdiTlBTQktcCV9qP7g", kind: .permission,
-          sessionId: "4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11", requestId: "req-7", allow: "allow", deny: "reject"))
+          sessionId: "4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11", requestId: "req-7", allow: "allow", deny: "reject",
+          requestText: "Wants to run pnpm test"))
     // The app reads back what the extension leaves in the notification.
     #expect(PushNotice(userInfo: shown.notice.userInfo) == shown.notice)
     #expect(PushNotice(userInfo: ["sealed": permission.envelope]) == nil)
@@ -366,6 +394,50 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(PushNotice(userInfo: shown.notice.userInfo) == shown.notice)
   }
 
+  @Test func answeringClearsOnlyThatRequestAndKeepsGoneFeedback() throws {
+    let request = PushNotice(
+      host: "host", hostName: "Mac", tag: "session-tag", kind: .permission, sessionId: "s", requestId: "r",
+      allow: "once", deny: "no")
+    let feedback = try #require(PushNotice(userInfo: request.unanswered(gone: true).userInfo))
+    let typed = request.unanswered(typed: "Monday")
+    #expect(feedback.keepsAnswerFeedback)
+    #expect(feedback.unansweredId != request.tag)
+    #expect(feedback.unansweredId != typed.unansweredId)
+    #expect(feedback.sessionId == request.sessionId)
+    #expect(feedback.host == request.host)
+    #expect(feedback.category == nil)
+
+    func removed(_ notice: PushNotice) -> Bool {
+      notice.shouldRemove(host: "host", sessionId: "s", answeredRequestId: "r")
+    }
+    #expect(removed(request))
+    #expect(!removed(feedback))
+    #expect(!removed(typed))
+    var other = request
+    other.tag = "reminder"
+    #expect(removed(other))
+    other.requestId = "q"
+    #expect(!removed(other))
+    other.tag = request.tag
+    #expect(!removed(other))
+    #expect(other.unanswered(gone: true).unansweredId != feedback.unansweredId)
+    #expect(other.shouldRemove(host: "host", sessionId: "s", answeredRequestId: nil))
+    #expect(!typed.shouldRemove(host: "host", sessionId: "s", answeredRequestId: nil))
+    other.requestId = nil
+    #expect(!removed(other))
+    other = request
+    other.host = "other"
+    #expect(!removed(other))
+    #expect(other.unanswered(gone: true).unansweredId != feedback.unansweredId)
+    other = request
+    other.sessionId = "other"
+    #expect(!removed(other))
+    #expect(other.unanswered(gone: true).unansweredId != feedback.unansweredId)
+    other = request
+    other.kind = .turnEnded
+    #expect(!removed(other))
+  }
+
   @Test func supportsInlineTextReplyForQuestionsAndOmitsAllowForDestructive() throws {
     let base = try #require(PushVectors.file.flatMap { $0.opener.open($0.sealed[0].envelope) })
 
@@ -380,6 +452,15 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(freeShown.notice.allowsTextReply == true)
     #expect(PushNotice(userInfo: freeShown.notice.userInfo) == freeShown.notice)
 
+    // An answer that wasn't used keeps what was typed, apart from the request's own notification.
+    let kept = freeShown.notice.unanswered(typed: "Monday")
+    #expect(kept.typed == "Monday")
+    #expect(kept.category == nil)
+    #expect(kept.sessionId == "s-q1")
+    #expect(kept.unansweredId != kept.tag)
+    #expect(PushNotice(userInfo: kept.userInfo) == kept)
+    #expect(freeShown.notice.unanswered().unansweredId == freeShown.notice.tag)
+
     // Redacted questions never expose inline reply or quick choices.
     var redactedQuestion = freeText
     redactedQuestion.title = nil
@@ -388,6 +469,7 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(redactedShown.category == "")
     #expect(redactedShown.notice.allowsTextReply == nil)
     #expect(redactedShown.notice.quickOptionIds == nil)
+    #expect(redactedShown.notice.requestText == nil)
 
     // Multi-question or multi-select asks route into the app instead of inline text reply.
     var multiQuestion = freeText

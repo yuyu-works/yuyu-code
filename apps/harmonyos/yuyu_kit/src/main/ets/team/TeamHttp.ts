@@ -50,6 +50,10 @@ export class TeamRequestError extends Error {
   get isDenial(): boolean {
     return this.trouble === 'refused' && (this.status === 403 || this.status === 404);
   }
+
+  get isTeamRestore(): boolean {
+    return this.trouble === 'refused' && this.status === 409 && this.code === 'restore_replay_mode';
+  }
 }
 
 export type TeamSender = (request: AccountRequest) => Promise<AccountResponse>;

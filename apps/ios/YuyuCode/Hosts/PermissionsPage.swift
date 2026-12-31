@@ -485,16 +485,20 @@ struct AllowedBotToolsPage: View {
         let day = item.since.map {
           Date(timeIntervalSince1970: Double($0) / 1000).formatted(.dateTime.month(.abbreviated).day())
         }
+        let server = BotGrantDisplay.mcpServerName(item.server)
         return SetRow(
-          Text(verbatim: item.tool),
-          note: day.map { Text("\(item.bot.name) · \(item.server) · since \($0)") }
-            ?? Text(verbatim: "\(item.bot.name) · \(item.server)"),
-          lead: .view(BotAvatarView(avatar: item.bot.avatar, size: 24))
+          Text(verbatim: BotGrantDisplay.mcpToolLabel(server: item.server, tool: item.tool)),
+          note: day.map { Text("\(item.bot.name) · \(server) · since \($0)") }
+            ?? Text(verbatim: "\(item.bot.name) · \(server)"),
+          lead: .view(
+            BotAvatarView(
+              avatar: item.bot.avatar, size: 24, host: host, botId: item.bot.id, fallbackName: item.bot.name))
         ) {}
       },
       takeBack: { item in
-        let left = BotGrant.removing(item.grant, from: item.bot.effectiveGrants)
-        _ = try await host.client.updateBot(item.bot.id, changes: BotChanges(grants: left))
+        try await host.editBotInTurn(item.bot.id) {
+          BotChanges(grants: BotGrant.removing(item.grant, from: $0.effectiveGrants))
+        }
       }
     ) {}
   }

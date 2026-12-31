@@ -15,7 +15,14 @@ import {
 import { boot } from '@renderer/boot/boot'
 import { commandOn, webApi } from './api'
 import { refreshWebCache } from './cache-refresh'
-import { hello, HostLink, retryDelay, type Dial, type LinkRoute } from '@shared/remote/link'
+import {
+  hello,
+  HostLink,
+  retryDelay,
+  type Dial,
+  type LinkRoute,
+  type HostLinkOptions,
+} from '@shared/remote/link'
 import { startMediaWorker } from './media'
 import mediaWorker from './media-worker.ts?worker&url'
 import type { Paired } from '@shared/remote/pair'
@@ -32,6 +39,7 @@ export interface LaunchOptions {
   dial: Dial
   /** The routes to the host the link races and moves between; `dial` alone when absent. */
   routes?: () => LinkRoute[]
+  pairedRoute?: HostLinkOptions['pairedRoute']
   /** Manually selected relay route key (`relay <url>`), or null in automatic mode. */
   preferredRelay?: () => string | null
   /** Called whenever the active session's route changes. */
@@ -87,6 +95,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
   boot.step('connecting', known.name)
   const link = new HostLink({
     dial: options.dial,
+    pairedRoute: options.pairedRoute,
     routes:
       options.routes ??
       (() => [{ key: 'host', relay: options.address === null, dial: options.dial }]),

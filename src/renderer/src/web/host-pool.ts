@@ -3,7 +3,7 @@
 // says of its browser and its artifacts' streams is main's alone there, so the page never hears it
 // here either; what needs the user goes to the page's own notifications.
 
-import { hostRequestLimit } from '@shared/host-request-limits'
+import { limited } from '@shared/remote/request-limit'
 import { isOtherHostMethod, type HostSessionChange } from '@shared/host-sessions'
 import type { HostEvent } from '@shared/agent-host'
 import type { YuyuApi } from '@shared/ipc'
@@ -53,7 +53,7 @@ const KEPT_EVENTS: ReadonlySet<string> = new Set([
 /** How a page reaches one host, all of `HostLinkOptions` that differs between the pages. */
 export type PoolRoute = Pick<
   HostLinkOptions,
-  'dial' | 'routes' | 'preferredRelay' | 'onRouteFailed' | 'peers' | 'punched'
+  'dial' | 'routes' | 'pairedRoute' | 'preferredRelay' | 'onRouteFailed' | 'peers' | 'punched'
 >
 
 /** Whose route it is, its link once there is one, and where the route says why it did not join. */
@@ -120,19 +120,6 @@ function base64(bytes: Uint8Array): string {
 
 const inView = (): boolean => document.visibilityState === 'visible'
 
-/** The request's answer, or `timeout` once the limit a window gives its host passes. */
-function limited(method: string, answer: Promise<unknown>): Promise<unknown> {
-  const ms = hostRequestLimit(method)
-  if (ms === null) return answer
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(failure('timeout', `The host did not answer ${method} in ${ms / 1000} s`)),
-      ms,
-    )
-    answer.then(resolve, reject).finally(() => clearTimeout(timer))
-  })
-}
-
 export class HostPool {
   private readonly entries = new Map<string, Entry>()
   private readonly sessionListeners = new Set<SessionListener>()
@@ -182,6 +169,11 @@ export class HostPool {
   idOf(relayId: string): string | null {
     for (const entry of this.entries.values()) if (entry.host.relay.id === relayId) return entry.id
     return null
+  }
+
+  /** The relay id of a host in the pool, null for one the pool does not know. */
+  relayIdOf(hostId: string): string | null {
+    return this.entries.get(hostId)?.host.relay.id ?? null
   }
 
   /** The name the page shows for a host. */
@@ -256,7 +248,9 @@ export class HostPool {
     if (!entry.open && !(await this.opens(entry))) throw offline()
     return limited(
       method,
-      mediaRequest(entry.link, method, params) ?? entry.link.request(method, params),
+      (progress) =>
+        mediaRequest(entry.link, method, params) ??
+        entry.link.request(method, params, undefined, progress),
     )
   }
 
@@ -341,6 +335,8 @@ export class HostPool {
     chooseKeyFile: () => refused('use SSH'),
     updateSsh: () => refused('use SSH'),
     changeSsh: () => refused('use SSH'),
+    setSshStartup: () => refused('use SSH'),
+    setSshIdleTimeout: () => refused('use SSH'),
     uninstall: () => refused('use SSH'),
     wslDistros: () => refused('use WSL'),
     addWsl: () => refused('use WSL'),

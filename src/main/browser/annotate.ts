@@ -719,7 +719,7 @@ export function buildAnnotateInstallScript(token: string): string {
   sheet.textContent = [
     ':host{all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;display:block!important;}',
     '.hover{position:fixed;box-sizing:border-box;display:none;pointer-events:none;border:2px solid #0060e2;background:rgba(0,96,226,0.12);border-radius:3px;box-shadow:0 0 0 1px rgba(255,255,255,0.75);}',
-    '.flash{position:fixed;box-sizing:border-box;display:none;pointer-events:none;border:2px solid #f2581b;background:rgba(242,88,27,0.16);border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,0.85);opacity:1;transition:opacity 420ms ease-out;}',
+    '.flash{position:fixed;box-sizing:border-box;display:none;pointer-events:none;border:2px solid #0060e2;background:rgba(0,96,226,0.16);border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,0.85);opacity:1;transition:opacity 420ms ease-out;}',
     '.badge{position:fixed;display:none;pointer-events:none;max-width:340px;padding:3px 7px;border-radius:5px;background:#161c24;color:#f5f7fa;font:500 11px/1.35 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 4px 12px rgba(0,0,0,0.28),0 0 0 1px rgba(255,255,255,0.12);}',
     '.badge .dim{color:#9ab8da;margin-left:6px;font-weight:400;}'
   ].join('');

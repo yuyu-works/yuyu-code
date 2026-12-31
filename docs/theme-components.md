@@ -745,9 +745,10 @@ A sub-agent at work for this session, which opens as a session of its own.
 | `name` | text | Its title |
 | `about` | text | What it was asked to do (may be missing) |
 | `model` | text | Its model (may be missing) |
+| `effort` | text | How hard its model thinks, such as `High` (may be missing) |
 | `tools` | number | Number of tool calls (may be missing) |
 | `seconds` | number | Seconds it has worked (may be missing) |
-| `meta` | text | The model, the tools and the time in one line, or that it waits for you |
+| `meta` | text | The model with its effort, then the tools and the time, or that it waits for you, in one line |
 
 | Action | What a press does |
 | --- | --- |
@@ -1472,7 +1473,7 @@ One card of a session's board: Git, its agents, its commands, its status or its 
 | `open` | flag | Whether its rows show |
 | `first` | flag | Whether it is the first one |
 | `place` | text | `thread` beside the thread, `over` when the window is so narrow that it lies over the thread, or `panel` for the side panel, where Yuyu Code draws no cards but sections with a line between them |
-| `tone` | text | What a folded card points at: `live`, `green` or `danger`; `summary` says it in words (may be missing) |
+| `tone` | text | What a folded card points at: `live` while something works or waits for the user, `warning` or `danger`; `summary` says it in words (may be missing) |
 
 | Action | What a press does |
 | --- | --- |
@@ -1527,7 +1528,7 @@ One row of the side panel's list of what it can show: the kinds of tab, the sess
 
 | Layout | Values |
 | --- | --- |
-| `order`, `hide`, `hover` | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `sideChat`, `requests`, `computer`, and what plugins and the user add |
+| `order`, `hide`, `hover` | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `requests`, `computer`, and what plugins and the user add |
 
 To start from:
 
@@ -1557,7 +1558,7 @@ One tab of the side panel. A press selects it and the middle button closes it; d
 | `code` | text | Exit code of a terminal that ended (may be missing) |
 | `failed` | flag | Whether that code is a failure |
 | `needs` | text | How many sub-agents wait for the user (may be missing) |
-| `tone` | text | Its mark: `fox`, `live`, `info`, `warning`, `neutral` or `danger` (may be missing) |
+| `tone` | text | Its mark: `new` for something not seen yet, `fox` while it waits for the user, `live` while it runs something, or `info`, `warning`, `neutral` or `danger` (may be missing) |
 | `mark` | text | What the mark says, in words (may be missing) |
 | `canClose` | flag | Whether `close` does something now |
 | `closeLabel` | text | What `close` is called |

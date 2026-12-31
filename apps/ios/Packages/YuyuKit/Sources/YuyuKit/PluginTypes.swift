@@ -814,7 +814,7 @@ public struct PluginHeldUpdate: Hashable, Sendable, Codable {
   public var declared: [String]?
   public var foundAt: Double
 
-  /// Echo the token for the exact update shown. A full package review stays on the desktop.
+  /// Updates requiring a package token or a full contents review stay on the desktop.
   public var updateToken: String?
   public var contents: JSONValue?
   public var native: Bool?
@@ -822,7 +822,8 @@ public struct PluginHeldUpdate: Hashable, Sendable, Codable {
   public var allows: [JSONValue]?
 
   public var requiresDesktopUpdate: Bool {
-    if contents != nil || native == true || servers?.isEmpty == false || allows?.isEmpty == false {
+    if updateToken != nil || contents != nil || native == true || servers?.isEmpty == false || allows?.isEmpty == false
+    {
       return true
     }
     // Hosts without package tokens still check the access details for newer permissions.
@@ -834,6 +835,38 @@ public struct PluginHeldUpdate: Hashable, Sendable, Codable {
 
   /// What the installed version asks for too, which the update keeps.
   public var unchanged: [String] { (declared ?? []).filter { !permissions.contains($0) } }
+}
+
+/// A newer version recorded while automatic extension updates are turned off on the host.
+public struct PluginAvailableUpdate: Hashable, Sendable, Codable {
+  public var version: String?
+  public var revision: String
+  public var sends: [String]?
+  public var foundAt: Double?
+
+  private enum CodingKeys: String, CodingKey {
+    case version, revision, sends, foundAt
+  }
+
+  public init(version: String? = nil, revision: String, sends: [String]? = nil, foundAt: Double? = nil) {
+    self.version = version
+    self.revision = revision
+    self.sends = sends
+    self.foundAt = foundAt
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    version = try c.decodeIfPresent(String.self, forKey: .version)
+    let rev = try c.decode(String.self, forKey: .revision)
+    guard !rev.isEmpty else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .revision, in: c, debugDescription: "availableUpdate revision must not be empty")
+    }
+    revision = rev
+    sends = try c.decodeIfPresent([String].self, forKey: .sends)
+    foundAt = try c.decodeIfPresent(Double.self, forKey: .foundAt)
+  }
 }
 
 /// A plugin installed on the host.
@@ -863,6 +896,8 @@ public struct InstalledYuyuPlugin: Hashable, Sendable, Codable, Identifiable {
   public var kept: Kept
   public var previous: Previous?
   public var held: PluginHeldUpdate?
+  /// Newer safe update recorded when automatic updates are turned off on the host; absent on older hosts.
+  public var availableUpdate: PluginAvailableUpdate?
   public var updateError: String?
   /// 因与已有 Skill 同名而被跳过的技能列表；旧宿主省略时为 nil。
   public var skipped: [PluginSkippedSkill]?
@@ -888,10 +923,18 @@ public struct InstalledYuyuPlugin: Hashable, Sendable, Codable, Identifiable {
   /// Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact notices).
   public var activeMemoryLayers: [MemoryLayer]?
 
+  private enum CodingKeys: String, CodingKey {
+    case id, source, development, enabled, installedAt, updatedAt, revision, origin, contents, kept, previous, held,
+      availableUpdate, updateError, skipped, values, secretsSet, channelKinds, scriptState, status, toolAgents,
+      category, runtimeTier, botChannels, activeMemoryLayers
+  }
+
   /// Compare the reviewed package and its installed baseline, ignoring live status updates.
   public func matchesReviewedUpdate(_ current: InstalledYuyuPlugin?) -> Bool {
     guard let current, let held else { return false }
-    return current.id == id && current.source == source && current.installedAt == installedAt
+    return current.id == id && current.source == source && current.origin == origin
+      && current.development == development && current.enabled == enabled
+      && current.installedAt == installedAt && current.updatedAt == updatedAt
       && current.revision == revision && current.contents == contents && current.held == held
   }
 
@@ -940,6 +983,319 @@ public struct InstalledYuyuPlugin: Hashable, Sendable, Codable, Identifiable {
     if !enabled { return .off }
     if scriptState == "disabled" || scriptState == "crashed" || scriptState == "error" { return .error }
     return missingRequiredSettings.isEmpty ? .ready : .needsSetup
+  }
+}
+
+extension InstalledYuyuPlugin {
+  /// Decodes optional `availableUpdate` leniently so older hosts or malformed values never drop a plugin row.
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    source = try c.decode(PluginSource.self, forKey: .source)
+    development = try c.decode(Bool.self, forKey: .development)
+    enabled = try c.decode(Bool.self, forKey: .enabled)
+    installedAt = try c.decode(Double.self, forKey: .installedAt)
+    updatedAt = try c.decode(Double.self, forKey: .updatedAt)
+    revision = try c.decodeIfPresent(String.self, forKey: .revision)
+    origin = try c.decodeIfPresent(String.self, forKey: .origin)
+    contents = try c.decode(PluginContents.self, forKey: .contents)
+    kept = try c.decode(Kept.self, forKey: .kept)
+    previous = try c.decodeIfPresent(Previous.self, forKey: .previous)
+    held = try c.decodeIfPresent(PluginHeldUpdate.self, forKey: .held)
+    availableUpdate = (try? c.decodeIfPresent(PluginAvailableUpdate.self, forKey: .availableUpdate)) ?? nil
+    updateError = try c.decodeIfPresent(String.self, forKey: .updateError)
+    skipped = try c.decodeIfPresent([PluginSkippedSkill].self, forKey: .skipped)
+    values = try c.decodeIfPresent([String: JSONValue].self, forKey: .values)
+    secretsSet = try c.decodeIfPresent([String].self, forKey: .secretsSet)
+    channelKinds = try c.decodeIfPresent([String: [String]].self, forKey: .channelKinds)
+    scriptState = try c.decodeIfPresent(String.self, forKey: .scriptState)
+    status = try c.decodeIfPresent(String.self, forKey: .status)
+    toolAgents = try c.decodeIfPresent(MarketAgents.self, forKey: .toolAgents)
+    category = try c.decodeIfPresent(String.self, forKey: .category)
+    runtimeTier = try c.decodeIfPresent(String.self, forKey: .runtimeTier)
+    botChannels = try c.decodeIfPresent([PluginBotChannelDecl].self, forKey: .botChannels)
+    activeMemoryLayers = try c.decodeIfPresent([MemoryLayer].self, forKey: .activeMemoryLayers)
+  }
+}
+
+/// Result of checking or applying a single Marketplace update.
+public enum MarketUpdateOutcome: Hashable, Sendable {
+  /// A newer version was installed.
+  case updated
+  /// An update is waiting for confirmation (such as new permissions or desktop review).
+  case needsConfirmation
+  /// Checking or installing the update failed.
+  case failed
+  /// No newer version was installed.
+  case noUpdate
+
+  /// Classifies a plugin update check by comparing the plugin before and after the check.
+  public static func forPluginUpdate(
+    before: InstalledYuyuPlugin,
+    after: InstalledYuyuPlugin?
+  ) -> MarketUpdateOutcome {
+    if after?.updateError != nil {
+      return .failed
+    }
+    if after?.held != nil {
+      return .needsConfirmation
+    }
+    if let after, after.revision != before.revision || after.contents.version != before.contents.version {
+      return .updated
+    }
+    return .noUpdate
+  }
+
+  /// Classifies a community skill update by comparing the installed version before and after saving.
+  public static func forSkillUpdate(
+    beforeVersion: String?,
+    afterVersion: String?
+  ) -> MarketUpdateOutcome {
+    afterVersion != beforeVersion ? .updated : .noUpdate
+  }
+
+  /// Classifies a community workflow update by inspecting the returned entry.
+  public static func forWorkflowUpdate(
+    beforeVersion: String,
+    after: WorkflowEntry
+  ) -> MarketUpdateOutcome {
+    if after.approval == .pending || after.approval == .changed || after.pending != nil {
+      return .needsConfirmation
+    }
+    let afterVersion: String? =
+      if case .community(_, let version, _, _)? = after.origin { version } else { nil }
+    let ready =
+      after.workflow != nil && after.problems.isEmpty
+      && (after.approval == .official || after.approval == .approved)
+    if let afterVersion, afterVersion != beforeVersion, ready {
+      return .updated
+    }
+    return .noUpdate
+  }
+
+  /// Classifies a Marketplace theme update response status.
+  public static func forThemeUpdate(status: String) -> MarketUpdateOutcome {
+    switch status {
+    case "installed": .updated
+    case "conflict": .needsConfirmation
+    default: .failed
+    }
+  }
+
+  /// Counts how many update outcomes actually installed a newer version.
+  public static func updatedCount(_ outcomes: [MarketUpdateOutcome]) -> Int {
+    outcomes.count { $0 == .updated }
+  }
+
+  /// Summarizes a batch of outcomes into non-zero counts for the final toast,
+  /// or `nil` when every item was already up to date.
+  public static func batchSummary(_ outcomes: [MarketUpdateOutcome]) -> MarketUpdateBatchSummary? {
+    var updated = 0
+    var needsConfirmation = 0
+    var failed = 0
+    for outcome in outcomes {
+      switch outcome {
+      case .updated: updated += 1
+      case .needsConfirmation: needsConfirmation += 1
+      case .failed: failed += 1
+      case .noUpdate: break
+      }
+    }
+    guard updated > 0 || needsConfirmation > 0 || failed > 0 else { return nil }
+    return MarketUpdateBatchSummary(
+      updated: updated, needsConfirmation: needsConfirmation, failed: failed)
+  }
+}
+
+/// Summary counts for a batch Marketplace update run.
+public struct MarketUpdateBatchSummary: Hashable, Sendable {
+  public var updated: Int
+  public var needsConfirmation: Int
+  public var failed: Int
+
+  public init(updated: Int, needsConfirmation: Int, failed: Int) {
+    self.updated = updated
+    self.needsConfirmation = needsConfirmation
+    self.failed = failed
+  }
+
+  /// Whether the toast uses the normal (non-error) style.
+  public var ok: Bool { failed == 0 }
+}
+
+/// Pure selection rules for installed Marketplace items eligible for batch update or attention.
+public enum MarketPendingUpdates {
+  /// One planned item in a batch update run.
+  public enum BatchItem: Hashable, Sendable {
+    case plugin(String)
+    case skill(String)
+    case workflow(String)
+    case theme(String)
+  }
+
+  /// IDs of installed items eligible for batch update on one host.
+  public struct Selection: Hashable, Sendable {
+    public var pluginIds: [String]
+    public var skillIds: [String]
+    public var workflowIds: [String]
+    public var themeIds: [String]
+
+    public var isEmpty: Bool {
+      pluginIds.isEmpty && skillIds.isEmpty && workflowIds.isEmpty && themeIds.isEmpty
+    }
+
+    public var orderedItems: [BatchItem] {
+      pluginIds.map(BatchItem.plugin) + skillIds.map(BatchItem.skill)
+        + workflowIds.map(BatchItem.workflow) + themeIds.map(BatchItem.theme)
+    }
+
+    public init(
+      pluginIds: [String] = [],
+      skillIds: [String] = [],
+      workflowIds: [String] = [],
+      themeIds: [String] = []
+    ) {
+      self.pluginIds = pluginIds
+      self.skillIds = skillIds
+      self.workflowIds = workflowIds
+      self.themeIds = themeIds
+    }
+  }
+
+  /// Selects installed items eligible for batch update, excluding MCP servers, held plugins,
+  /// and workflows that already have a staged `pending` version awaiting approval.
+  public static func selection(
+    plugins: [InstalledYuyuPlugin],
+    skills: [MarketSkill],
+    skillUpdates: [String: SkillUpdateInfo] = [:],
+    workflows: [WorkflowEntry],
+    themes: [InstalledTheme] = [],
+    standings: [String: CommunityStanding],
+    includeThemes: Bool = true
+  ) -> Selection {
+    var pluginIds: [String] = []
+    for plugin in plugins {
+      guard plugin.held == nil, case .kettu(let listingId) = plugin.source,
+        standings[listingId]?.update(from: plugin.contents.version) != nil
+      else { continue }
+      pluginIds.append(plugin.id)
+    }
+
+    var skillIds: [String] = []
+    for skill in skills {
+      let communityUpdate = CommunityIds.listing(of: skill.id).flatMap { standings[$0]?.update(from: skill.version) }
+      if communityUpdate != nil || skillUpdates[skill.id]?.hasUpdate == true {
+        skillIds.append(skill.id)
+      }
+    }
+
+    var workflowIds: [String] = []
+    for entry in workflows {
+      guard entry.pending == nil,
+        case .community(let listingId, let version, _, _)? = entry.origin,
+        standings[listingId]?.update(from: version) != nil
+      else { continue }
+      workflowIds.append(entry.id)
+    }
+
+    var themeIds: [String] = []
+    if includeThemes {
+      for theme in themes {
+        if let market = theme.marketplace,
+          standings[market.listingId]?.update(from: market.version) != nil
+        {
+          themeIds.append(theme.id)
+        }
+      }
+    }
+
+    return Selection(
+      pluginIds: pluginIds,
+      skillIds: skillIds,
+      workflowIds: workflowIds,
+      themeIds: themeIds)
+  }
+
+  /// Display names of installed items eligible for batch update (MCP servers are updated on their own page).
+  public static func names(
+    plugins: [InstalledYuyuPlugin],
+    pluginName: (InstalledYuyuPlugin) -> String = { $0.contents.title },
+    skills: [MarketSkill],
+    skillName: (MarketSkill) -> String = { $0.name },
+    skillUpdates: [String: SkillUpdateInfo] = [:],
+    servers: [MarketServer] = [],
+    workflows: [WorkflowEntry],
+    workflowName: (WorkflowEntry) -> String = { $0.name },
+    themes: [InstalledTheme] = [],
+    standings: [String: CommunityStanding],
+    includeThemes: Bool = true
+  ) -> [String] {
+    _ = servers
+    let selected = selection(
+      plugins: plugins,
+      skills: skills,
+      skillUpdates: skillUpdates,
+      workflows: workflows,
+      themes: themes,
+      standings: standings,
+      includeThemes: includeThemes)
+    let pluginsById = Dictionary(plugins.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let skillsById = Dictionary(skills.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let workflowsById = Dictionary(workflows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let themesById = Dictionary(themes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var out: [String] = []
+    for id in selected.pluginIds { if let item = pluginsById[id] { out.append(pluginName(item)) } }
+    for id in selected.skillIds { if let item = skillsById[id] { out.append(skillName(item)) } }
+    for id in selected.workflowIds { if let item = workflowsById[id] { out.append(workflowName(item)) } }
+    for id in selected.themeIds { if let item = themesById[id] { out.append(item.theme.name) } }
+    return out
+  }
+
+  /// Whether a workflow waits for the user in "Needs you" (initial approval, local edit, or staged update).
+  public static func workflowNeedsAttention(_ entry: WorkflowEntry) -> Bool {
+    entry.block?.waits == true || entry.pending != nil
+  }
+
+  /// Decision before running one community item inside a batch update.
+  public enum BatchItemDecision: Hashable, Sendable {
+    /// Standings are readable and still offer a newer version over `installedVersion`.
+    case run
+    /// Standings are readable and confirm no update is needed anymore (skip without counting).
+    case skip
+    /// Standings are unavailable (e.g. disconnected or account cleared); count as failed.
+    case fail
+  }
+
+  /// Evaluates whether a batch-update community item should run, skip, or fail given the latest
+  /// `standings` snapshot. Missing standings, a missing listing entry, or an `.unknown` standing
+  /// fail instead of silently skipping.
+  public static func batchDecision(
+    standings: [String: CommunityStanding]?,
+    listingId: String,
+    installedVersion: String?
+  ) -> BatchItemDecision {
+    guard let standings, let standing = standings[listingId] else { return .fail }
+    if case .unknown = standing { return .fail }
+    return standing.update(from: installedVersion) != nil ? .run : .skip
+  }
+
+  /// Plans batch updates across multiple online hosts so shared themes are updated at most once.
+  public static func planHosts(
+    _ selections: [(hostId: String, selection: Selection)]
+  ) -> [(hostId: String, includeThemes: Bool)] {
+    var claimedThemes = false
+    var plan: [(hostId: String, includeThemes: Bool)] = []
+    for item in selections {
+      let includeThemes = !claimedThemes && !item.selection.themeIds.isEmpty
+      if includeThemes { claimedThemes = true }
+      let hasWork =
+        !item.selection.pluginIds.isEmpty || !item.selection.skillIds.isEmpty
+        || !item.selection.workflowIds.isEmpty || includeThemes
+      if hasWork {
+        plan.append((hostId: item.hostId, includeThemes: includeThemes))
+      }
+    }
+    return plan
   }
 }
 

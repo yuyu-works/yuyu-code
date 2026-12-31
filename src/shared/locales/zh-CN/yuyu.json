@@ -2,16 +2,36 @@
   "macControl": "在应用中点击与输入。那台 Mac 的系统设置里的名称：{{names}}。",
   "routineAccessRevoked": "完全访问权限已撤销，本轮运行已停止。",
   "routineDispatchCancelled": "完全访问权限已撤销，未向另一台电脑派发这项工作。",
+  "routineChangedSinceShown": "定时任务或关联的会话已变更，请查看最新内容后重新确认。",
+  "remoteStopSaveFailed": "无法在本机保存停止请求。请检查剩余磁盘空间后重试。",
+  "botRemoteStopPending": "已在本机取消，正在等另一台电脑确认工作已停止。",
   "botGrantLevelUnknown": "档位未知，请到那台电脑上看",
   "botGrantCard": {
     "folderChanged": "文件夹有变化，请重新核对路径，再让 Bot 发一张新卡。",
+    "grantsChanged": "Bot 授权已更改，请刷新后重试。",
     "limit": "这个 Bot 的授权已达 {{max}} 条上限，请先移除一条授权再试。"
   },
+  "botMoveWaiting": "还没确认是否已搬到「{{host}}」。请在这台电脑的窗口里选「再试一次」或「留在这台」。",
+  "botMoveArrived": "「{{host}}」已收到这个 Bot。确认留在这台后，那台电脑上的副本会暂停，文件会保留。",
+  "botMoveBanner": "还没确认是否已搬到「{{host}}」。如果对方离线，选「留在这台」会先在本机恢复，重连后再暂停对方的副本。",
+  "botMoveBannerRemote": "还没确认是否已搬到「{{host}}」。要撤回搬家，请在发起搬家的电脑上选「留在这台」。",
+  "botMoveChoose": "这个 Bot 又搬到了「{{host}}」。请选择在哪台电脑上使用，另一台会暂停并保留文件。",
+  "botMoveChooseRemote": "这个 Bot 又搬到了「{{host}}」。请在发起搬家的电脑上选择保留哪一份。",
+  "botMoveKeepThere": "保留「{{host}}」那份",
+  "botMoveRetry": "再试一次",
+  "botMoveKeep": "留在这台",
+  "botMoveDamaged": "搬家记录已损坏。另一台电脑可能已经收到这个 Bot。选「留在本机」后，本机的 Bot 会保持暂停，另一台电脑上的副本不会自动暂停。请先确认那边没有运行这个 Bot，再点「恢复」。",
+  "botMoveKeepLocal": "留在本机",
+  "botMoveKeepTitle": "把这个 Bot 留在这台电脑上？",
+  "approvalStillClipped": "这次请求仍未显示完整，请到发起请求的电脑上查看。",
+  "botMoveKept": "「{{name}}」已搬到「{{host}}」。搬家期间的改动可能还在这台电脑上，原文件保留在 {{path}}。",
   "botMoveBusy": "这个 Bot 正在搬家，请稍后再试。",
+  "botMoveSaving": "「{{name}}」还在这台电脑上保存文件或设置。请等保存完成后再搬家。",
   "botMovePending": "「{{name}}」还有 {{count}} 条网页钩子来信在排队或投递中。请等处理完再搬家。",
-  "botMoveHistoryLimit": "请先更新「{{host}}」上的 Kettu 再搬家。这台电脑可能无法完整保留所有 Bot 的工作记录。",
-  "botMoveUpdate": "请先更新「{{host}}」上的 Kettu 再搬家。当前版本可能漏掉以下工作记录：{{ids}}。",
-  "botMoveUnread": "Kettu 读不出「{{name}}」的一部分工作记录，搬走会丢掉它们，所以没有搬。如果这些记录是新版 Kettu 写的，请先更新这台电脑上的 Kettu，再试一次。",
+  "botMoveQueued": "「{{name}}」已搬到「{{host}}」。这台电脑还有新消息在排队，可在这里接管后处理。",
+  "botMoveHistoryLimit": "请先更新「{{host}}」上的鱼鱼 Code 再搬家。这台电脑可能无法完整保留所有 Bot 的工作记录。",
+  "botMoveUpdate": "请先更新「{{host}}」上的鱼鱼 Code 再搬家。当前版本可能漏掉以下工作记录：{{ids}}。",
+  "botMoveUnread": "鱼鱼 Code 读不出「{{name}}」的一部分工作记录，搬走会丢掉它们，所以没有搬。如果这些记录是新版鱼鱼 Code 写的，请先更新这台电脑上的鱼鱼 Code，再试一次。",
   "providers": {
     "sponsored": {
       "name": "显示赞助的服务商",
@@ -280,8 +300,10 @@
       "reset_record_failed": "这台电脑无法保存重置请求，云端副本未清空。请腾出磁盘空间或检查数据文件夹的权限，然后重新确认重置。",
       "vault_generation_mismatch": "云端的同步内容刚被重置过，请再试一次。",
       "write_failed": "同步的内容存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限；稍后会自动再试",
-      "sync_rollback_partial": "备份只恢复了一部分。请检查磁盘空间和数据文件夹的权限，再恢复一次。归插件或另一台电脑管的内容不会恢复。",
-      "sync_rollback_failed": "备份没有恢复。请检查磁盘空间和数据文件夹的权限，再试一次。",
+      "sync_rollback_partial": "备份只还原了一部分。请检查磁盘空间和数据文件夹的权限。归插件或另一台电脑管的内容不会还原。",
+      "sync_rollback_failed": "备份未能还原。请检查磁盘空间和数据文件夹的权限。",
+      "sync_retry_unavailable": "本次操作已不可用。请重新打开快照列表，确认仍可重试的项目，并检查磁盘空间和写入权限。",
+      "sync_retry_save_failed": "未能全部还原。失败项清单无法保存，关闭应用或切换账号后可能丢失。请检查磁盘空间和写入权限，再点「只重试失败项」。",
       "sync_rollback_deferred": "备份没有恢复：里面的内容归插件或另一台电脑管，或和这台电脑上的重名。"
     },
     "vaultHasKey": "云端已经有同步内容，不用再生成新的恢复码。输入原来的恢复码，或从另一台电脑转交密钥；两样都没有，可以重置云端内容。",
@@ -443,6 +465,9 @@
     "heldBack": "现在的版本是 {{version}}，不是 {{next}}：pnpm 要等新版本发布满 {{hours}} 小时才安装。到时会再提示更新。",
     "unchanged": "更新命令没有报错，但现在的版本是 {{version}}，不是 {{next}}。"
   },
+  "agent": {
+    "proferCapabilities": "本会话无法使用鱼鱼 Code 的浏览器、制品、派会话和终端工具。请使用 Profer 自己的工具。"
+  },
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
     "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
@@ -450,9 +475,11 @@
     "why": {
       "wrongProgram": "{{path}} 不是 {{agent}}，是别的程序；请换一个路径或安装 {{agent}}"
     },
+    "proferNoAcp": "运行 `profer acp --help` 未确认此程序支持 ACP。旧版桌面应用自带的同名命令可能不支持 ACP，请选择独立版 Profer CLI。",
     "doubaoInstallNotice": "在 macOS（Apple 芯片）、Windows（x64）或 Linux（x64）上需要 Node.js 18 或更高版本。请在终端中运行 `doubao login` 登录你的豆包账号。",
     "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。",
     "hint": {
+      "profer": "请将已配置的独立版 Profer CLI 加入 PATH，或手动选择其可执行文件。",
       "doubao": "请用 `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
     }
   },
@@ -464,7 +491,7 @@
   },
   "harnesses": {
     "about": {
-      "doubao": "字节跳动官方豆包 Agent 命令行，面向终端与自动化工作流。",
+      "doubao": "字节跳动官方豆包智能体命令行，面向终端与自动化工作流。",
       "trae": "字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
     },
     "reinstall": {
@@ -523,6 +550,7 @@
     "noStun": "跨网 P2P 暂不可用，目前只有同一网络里的设备能直连。"
   },
   "remoteDesktop": {
+    "displayWaiting": "正在等待这块显示器的画面…",
     "frameTimeout": "未能及时收到画面，请重试。"
   },
   "threadNotice": {
@@ -1060,8 +1088,8 @@
       "desktopOnlyTitle": "这一步到电脑上做",
       "desktopOnlyBody": "新建团队和项目、邀请、发布资源，都到电脑上的鱼鱼 Code 里做。",
       "webShrinkBanner": "网页上只能看团队、收回权限。其他的到电脑上做，核准设备也可以用手机。",
-      "keyringUnavailableTitle": "系统钥匙串暂时不可用",
-      "keyringUnavailableBody": "团队密钥要存进系统钥匙串。先解锁它，再试一次。",
+      "keyringUnavailableTitle": "系统安全存储暂时不可用",
+      "keyringUnavailableBody": "团队密钥要存进系统安全存储。先解锁它，再试一次。",
       "keyringUnavailableLinux": "团队密钥要存进系统密钥环。先解锁它，没有的话装一个（Secret Service），再试一次。",
       "noPermissionTitle": "你没有这项操作的权限",
       "noPermissionOwnerAdmin": "只有团队所有者或管理员能做这项操作。",
@@ -1495,7 +1523,7 @@
       "waitsLead": "项目「{{project}}」：{{lead}}",
       "waitsLeads": "项目「{{project}}」：{{leads}}，每位都要",
       "waitsNobody": "项目「{{project}}」：没有负责人，怎么处理由公司 IT 决定",
-      "waitsSince": "备份以后换过所有者或负责人的，要换过以后的人来。",
+      "waitsSince": "这里只列出这台电脑看得到的人，实际名单以服务器为准。备份以后换过所有者或负责人的，要换过以后的人来。",
       "waitTitle": "服务器从备份恢复过，暂时还不认识你",
       "waitBody": "密钥和存下的内容都还在这台电脑上，不用重新加入。等更早加入的同事在电脑上核对过记录，团队会自己回来。",
       "nothingMissing": "核对过了，服务器上的记录一条不缺。",
@@ -1539,7 +1567,7 @@
       "errInvalidCodeBody": "请确认已完整粘贴邀请码并选择了对应的服务器，然后重试。"
     },
     "errors": {
-      "keyring_unavailable": "系统钥匙串暂时不可用，请先解锁钥匙串后再试。",
+      "keyring_unavailable": "系统安全存储暂时不可用，请先解锁后再试。",
       "desktop_only": "这一步到电脑上做。",
       "offline_only": "公司恢复分片只能在离线恢复工具中使用。",
       "unauthorized": "你没有这项操作的权限，或需要先重新登录。",
@@ -2172,9 +2200,15 @@
     },
     "copies": {
       "title": "这台电脑上还留着",
+      "otherProjectsTitle": "这台电脑上其他项目的副本",
+      "otherProjectsNote": "这些副本所属的项目未列在当前任务列表里。",
+      "otherProjectsFailed": "未能查看这台电脑上其他项目的副本。",
       "note": "不会替你删，你自己的仓库也没动过。",
       "dirty_other": "{{count}} 个文件没提交",
+      "ignored_other": "被忽略的文件 {{count}} 个",
+      "stashes_other": "{{count}} 条 Git 储藏记录",
       "ahead_other": "多了 {{count}} 个提交",
+      "otherCommits_other": "其他分支有 {{count}} 个提交没推送",
       "clean": "里面没有改动",
       "checking": "正在看里面有什么…",
       "unknown": "没看到里面有什么",
@@ -2182,10 +2216,13 @@
       "open": "打开文件夹",
       "delete": "删掉…",
       "deleteTitle": "删掉这份代码？",
-      "deleteBody": "下面这些还没提交，删了找不回来。你自己的仓库不会动。",
+      "deleteBody": "这份副本和里面的改动会一起移到回收站。你自己的仓库不会动。",
       "deleteUnknown": "没看到里面有什么，可能有没提交的改动。删了找不回来。你自己的仓库不会动。",
       "deleteOnlyCommits": "里面的改动都提交过了。你自己的仓库不会动。",
+      "deleteIgnored_other": "会删掉 {{count}} 个被 Git 忽略的文件或文件夹。",
+      "deleteStashes_other": "会删掉 {{count}} 条 Git 储藏记录和里面的改动。",
       "deleteCommits_other": "里面多出来的 {{count}} 个提交也会删掉，除非你已经推上去了。",
+      "deleteOtherCommits_other": "会删掉其他分支上 {{count}} 个还没推送的提交。",
       "deleteClean": "里面没有改动。你自己的仓库不会动。",
       "deleteAck": "我知道这些改动会没有",
       "recordPending": "工作树已删除，本机的运行记录还没清理完。",
@@ -2201,7 +2238,14 @@
       "deleteFiles": "退出并删除这些工作树",
       "couldNotStop": "有任务没确认停干净，你还没有退出。请重启鱼鱼 Code 后再试。",
       "keptSome": "已退出。工作树已删除 {{deleted}} 个，跳过 {{kept}} 个，删除结果未知 {{unknown}} 个。另有 {{records}} 条运行记录未清理。",
-      "changed": "任务或工作树有变化。请再看一次，确认后再退出。",
+      "removalReport": "工作树已删除 {{deleted}} 个，跳过 {{kept}} 个，删除结果未知 {{unknown}} 个。另有 {{records}} 条运行记录未清理。",
+      "trashFailed_other": "有 {{count}} 个工作树没能移到回收站。",
+      "changed": "任务或工作树有变化。请再看一次，确认后再继续。",
+      "finishedTeam": "已从这台电脑移除团队。",
+      "finishedServer": "已从这台电脑删除服务器。",
+      "finishedMembership": "已退出团队或项目。",
+      "unconfirmed": "没能确认是否移除成功，工作树都留着。",
+      "interrupted": "上次移除的结果没有记全。请查看团队和这台电脑上的工作树，应用不会自动重试删除。",
       "bodyTeam": "工作树是做任务时另拷的一份代码。移除团队以后，应用里就找不到了。放在这里：",
       "reading": "正在看这台电脑上还有没有团队任务的工作树…",
       "unknown": "没看成这台电脑上还有没有团队任务的工作树。有的话，都放在这里：",
@@ -2292,11 +2336,12 @@
       "needs_reconfirm": "要现在的负责人先确认这一单。",
       "private_text": "里面有不能发出去的内容，先删掉。",
       "preview_outdated": "刚才有内容变了，已经重新核对。看一眼再开始。",
+      "trash_failed": "这份代码没能移到回收站。请再试一次。",
       "run_blocked": "现在还不能在这里跑，上面标出了差什么。",
       "computer_busy": "这台电脑正在跑另一单，跑完再接。",
       "duplicate_risk": "上一次可能还在跑，先勾上那一条。",
       "reauth_required": "公司要求重新登录，登录以后再试。",
-      "keyring_unavailable": "系统钥匙串暂时不可用。先解锁它，再试一次。",
+      "keyring_unavailable": "系统安全存储暂时不可用。先解锁它，再试一次。",
       "invalid_input": "有内容发不出去，检查一下再试。",
       "unsupported": "这台服务器还没有任务功能。",
       "service": "没办成，再试一次。"

@@ -7,6 +7,7 @@ import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
+import { discoveredRepositories, projectChangedText, repositoryKey } from '../../../entry/src/main/ets/yuyu/parity/YuyuProjectModel.ts';
 import { controls, load, open } from './ets-page.mjs';
 
 const APP = '/code/app';
@@ -28,15 +29,21 @@ function sheet(raw, { fail } = {}) {
   const sent = [];
   const shown = {};
   const copy = new Proxy({}, { get: (_, key) => String(key) });
+  const securityLock = { snapshot: () => ({ locked: false }), lockCount: 0 };
   const { EditProjectSheet } = load('components/EditProjectSheet.ets', {
     ...kit, rpcFailureWords, scaledFont: (size) => size, projectStrings: () => copy, homeNewSessionStrings: () => copy,
+    discoveredRepositories, projectChangedText, repositoryKey, securityLock,
     ProjectIconPickerSheet: (props) => { shown.icons = props; }, HostFolderBrowser: (props) => { shown.folders = props; },
   });
+  const initial = read(raw);
   const page = open(EditProjectSheet, {
-    hostId: 'mac', project: read(raw), palette: {}, strings: { language: 'zh-CN' },
+    hostId: 'mac', project: initial, palette: {}, strings: { language: 'zh-CN' },
     store: {
       isHostConnected: () => true, hostById: () => undefined, refreshHostProjects: async () => {},
-      hostConnectionGeneration: () => 1, projectFor: () => page.project,
+      hostConnectionGeneration: () => 0, hostPairingKey: () => 'mac', workflowOwner: () => 'owner',
+      cardForeground: () => true, hostProjectsByHost: { mac: [initial] },
+      projectsLoadedHosts: { mac: true }, homeListReads: {},
+      projectFor: () => page.project,
       readHostProject: async () => page.project,
       requestHost: async (_, method, params) => {
         if (fail !== undefined) throw fail;
@@ -67,6 +74,8 @@ test('a project edit keeps changes received while reading the folder list', asyn
     update => store.receiveUpdate('h1', update));
   store.clients.set('h1', client);
   const project = { path: APP, name: 'app', folders: [APP] };
+  store.hostProjectsByHost = { h1: [project] };
+  store.projectsLoadedHosts = { h1: true };
   const change = folder => client.receive({ type: 'event', event: {
     type: 'projects.changed', projects: [{ ...project, folders: [APP, folder] }],
   } });

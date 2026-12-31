@@ -1,8 +1,19 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { REMOVED_PLUGIN_METHODS, type HostEvent } from '@shared/agent-host'
+import type { Bot } from '@shared/bots'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
-import type { BotWorkRequestEntry, DiffContent, ToolEntry } from '@shared/thread'
+import {
+  applyPatches,
+  type BotWorkRequestEntry,
+  type DiffContent,
+  type Patch,
+  type ToolEntry,
+} from '@shared/thread'
+import { handoffCard } from './bots/handoff-card'
+import { BotTargetCards, type BotTargetCardsHost } from './sessions/bot-target-cards'
+import type { BotTargetWait, Live } from './sessions/live'
+import { sessionsValidators } from './validate/methods/sessions'
 import {
   DEVICE_LIVE_RUNNING,
   DEVICE_REFRESH_RUNNING,
@@ -75,6 +86,28 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 const SUMMARY = { dayStarts: [1, 2, 3], from: 1, to: 4, scope: 'computer' }
 
+describe('unavailable hosted services', () => {
+  it('never reaches a connection or a Marketplace card download on either port', async () => {
+    const { hub: h, calls } = hub()
+    const methods = [
+      'bots.externalConnect',
+      'bots.externalRetry',
+      'cards.preview',
+      'cards.installMarketplace',
+    ]
+    for (const device of [undefined, DEVICE]) {
+      const port = new FakePort()
+      h.add(port, device)
+      methods.forEach((method, id) => port.request(id, method, {}))
+      await settle()
+      methods.forEach((_, id) => {
+        expect(port.answer(id)).toMatchObject({ type: 'error', error: { code: 'unknown_method' } })
+      })
+    }
+    expect(calls).toEqual([])
+  })
+})
+
 describe('a method that managed harness plugins', () => {
   it('answers that Kettu no longer manages them, and runs nothing', async () => {
     const { hub: h, calls } = hub()
@@ -93,6 +126,152 @@ describe('a method that managed harness plugins', () => {
       })
     })
   })
+})
+
+describe('paired handoff answers', () => {
+  const method = 'sessions.answerBotTargetAccess'
+  const allow = {
+    sessionId: 's',
+    entryId: 'e',
+    decision: 'allow_once',
+    projectMode: 'selected_projects',
+    projectPaths: [],
+    level: 'read',
+    shown: ['handoff'],
+  }
+  const decline = { sessionId: 's', entryId: 'e', decision: 'decline' }
+  const receipt = { decision: 'allow_once', projectMode: 'selected_projects', projectPaths: [] }
+  const card = (text: string) =>
+    handoffCard(
+      { id: 'from', name: 'Triage', handle: 'triage' },
+      { id: 'to', name: 'Ops', handle: 'ops' } as Bot,
+      { text },
+      'darwin',
+    )
+
+  function open(ask: ReturnType<typeof handoffCard>) {
+    const live = {
+      id: 's',
+      thread: { session: { status: 'running' }, byId: {}, order: [] },
+      origins: new Map(),
+      lateCards: new Set(),
+    } as unknown as Live
+    const applyBotTargetGrant = vi.fn()
+    const waits = new Map<string, BotTargetWait>()
+    const cards = new BotTargetCards({
+      deps: { applyBotTargetGrant },
+      live: new Map([['s', live]]),
+      botTargetWaits: waits,
+      botTargetWaitKey: (session: string, entry: string) => session + '\n' + entry,
+      now: () => 1,
+      stopped: () => false,
+      recordOf: () => ({}),
+      nextId: () => 'e',
+      titleOf: () => '',
+      emit: (session: Live, patches: readonly Patch[]) => {
+        session.thread = applyPatches(session.thread, patches)
+        return true
+      },
+      update: () => {},
+      touch: () => {},
+      updateBadge: () => {},
+      permissionAttention: () => {},
+      stopWaiting: () => {},
+      checkpoint: () => {},
+    } as unknown as BotTargetCardsHost)
+    const { answer } = cards.botTargetAccessAsked('s', ask, 60_000)!
+    onTestFinished(() => {
+      for (const wait of waits.values()) clearTimeout(wait.timer)
+      expect(applyBotTargetGrant).not.toHaveBeenCalled()
+    })
+    const port = new FakePort()
+    const handlers = {
+      [method]: (p, { device }) =>
+        cards.answerBotTargetAccess(
+          p.sessionId,
+          p.entryId,
+          p.decision,
+          p.projectMode,
+          p.projectPaths,
+          device ?? undefined,
+          p.level,
+          p.registerProject,
+          p.unregisterProject,
+          p.shown,
+          p.grantRevision,
+        ),
+    } as Handlers
+    const validators = sessionsValidators('darwin') as Validators
+    new PortHub({ handlers, validators, closed: () => {}, log: () => {} }).add(port, DEVICE)
+    let id = 0
+    const send = async (params: unknown) => {
+      const requestId = ++id
+      port.request(requestId, method, params)
+      return vi.waitUntil(() => port.answer(requestId))
+    }
+    return { send, answer, waits, entry: () => live.thread.byId.e }
+  }
+
+  it('settles a short job once without granting any project', async () => {
+    const { send, answer, waits, entry } = open(card('Check the queue'))
+    expect(await send(allow)).toMatchObject({ type: 'response' })
+    await expect(answer).resolves.toEqual(receipt)
+    expect(entry()).toMatchObject({ outcome: receipt, device: DEVICE })
+    expect(waits.size).toBe(0)
+    expect(await send(allow)).toMatchObject({ error: { code: 'not_found' } })
+  })
+
+  it.each([false, true])(
+    'allows a complete long job with the optional full-text marker: %s',
+    async (full) => {
+      const job = card('a'.repeat(499) + '\u{1f41f}')
+      const params = full ? { ...allow, shown: ['handoff', 'handoffFullText'] } : allow
+      const whole = open(job)
+      expect(await whole.send(params)).toMatchObject({ type: 'response' })
+      await expect(whole.answer).resolves.toEqual(receipt)
+
+      const partial = open({ ...job, handoff: { ...job.handoff!, text: job.reason } })
+      expect(await partial.send(params)).toMatchObject({ error: { code: 'restricted' } })
+      expect(partial.entry()).toMatchObject({ outcome: null })
+      expect(await partial.send(decline)).toMatchObject({ type: 'response' })
+      await expect(partial.answer).resolves.toEqual({ decision: 'decline' })
+    },
+  )
+
+  it('leaves a handoff pending on a stale revision or a request for project access', async () => {
+    const { send, entry } = open(card('Check the queue'))
+    expect(await send({ ...allow, grantRevision: 1 })).toMatchObject({
+      error: { code: 'conflict' },
+    })
+    expect(await send({ ...allow, projectPaths: ['/repo'] })).toMatchObject({
+      error: { code: 'invalid_params' },
+    })
+    expect(entry()).toMatchObject({ outcome: null })
+    expect(await send(decline)).toMatchObject({ type: 'response' })
+  })
+
+  it('accepts a decline without scope or shown parts', async () => {
+    const { send, answer } = open(card('a'.repeat(501)))
+    expect(await send(decline)).toMatchObject({ type: 'response' })
+    await expect(answer).resolves.toEqual({ decision: 'decline' })
+  })
+
+  it.each([false, true])(
+    'rejects an empty project selection even with handoff shown (folder: %s)',
+    async (requestedFolder) => {
+      const { send, answer, entry } = open({
+        ...card('Check the project'),
+        handoff: undefined,
+        requestedFolder,
+        requestedProjectPath: '/repo',
+        availableProjects: requestedFolder ? [] : [{ name: 'repo', path: '/repo' }],
+      })
+      expect(await send(allow)).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(entry()).toMatchObject({ outcome: null })
+      expect(await send(decline)).toMatchObject({ type: 'response' })
+      await expect(answer).resolves.toEqual({ decision: 'decline' })
+    },
+  )
 })
 
 describe("a paired device's requests", () => {
@@ -1106,5 +1285,26 @@ describe('the agents plugins added, for clients from before there were any', () 
     expect(heard(win)).toEqual(events)
     expect(heard(current)).toEqual(events)
     expect(heard(older)).toEqual([events[1], { type: 'session.summary', summary: plain, rev: 3 }])
+  })
+})
+
+describe('PortHub.viewers deviceKind forwarding', () => {
+  it('forwards optional deviceKind on device viewers while staying compatible with older devices', () => {
+    const { hub: h } = hub()
+    const hostPort = h.add(new FakePort())
+    const phonePort = h.add(new FakePort(), {
+      id: '1'.repeat(32),
+      name: 'iPhone',
+      kind: 'ios',
+    })
+    const legacyPort = h.add(new FakePort(), {
+      id: '2'.repeat(32),
+      name: 'Old Device',
+    })
+    expect(h.viewers([hostPort, phonePort, legacyPort], hostPort)).toEqual([
+      { kind: 'device', id: '1'.repeat(32), name: 'iPhone', deviceKind: 'ios' },
+      { kind: 'device', id: '2'.repeat(32), name: 'Old Device' },
+    ])
+    expect(h.viewers([hostPort, phonePort], phonePort)).toEqual([{ kind: 'host' }])
   })
 })

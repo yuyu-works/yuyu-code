@@ -5,7 +5,7 @@
 import { harnessOf, type AgentId } from './agents'
 import type { McpTerminalApp } from './mcp-terminal'
 
-/** Which projects a server goes to; absent means every project. */
+/** Which projects a server or a skill goes to; absent means every project. */
 export interface McpProjects {
   mode: 'only' | 'except'
   paths: string[]
@@ -14,7 +14,7 @@ export interface McpProjects {
 export const MAX_MCP_PROJECTS = 200
 export const MAX_TOOLS_OFF = 2_000
 
-/** Whether a server set to `projects` goes to sessions of `project`, a canonical path. */
+/** Whether an item set to `projects` goes to sessions of `project`, a canonical path. */
 export function servedInProject(projects: McpProjects | undefined, project: string): boolean {
   if (!projects) return true
   const listed = projects.paths.includes(project)
@@ -29,7 +29,7 @@ export type McpRunState =
   | { state: 'needs-sign-in' }
   | { state: 'by-agent' }
   /** `held` when it waits for its saved keys to be confirmed, which `reason` says too. */
-  | { state: 'error'; reason: string; at: number; held?: true }
+  | { state: 'error'; reason: string; at: number; held?: true; missingCommand?: string }
 
 export type McpToolTag = 'read-only' | 'changes' | 'deletes'
 

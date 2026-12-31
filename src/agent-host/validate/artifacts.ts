@@ -1,11 +1,15 @@
 // Checks the parameters of the artifact and comment calls.
 
 import {
+  BATCH_ID,
+  BATCH_NOTE_CHARS,
   COMMENT_CHARS,
   COMMENTS_PER_THREAD,
   NODES_PER_ANCHOR,
   THREAD_ID,
   type CommentAnchor,
+  type CommentArea,
+  type CommentPoint,
   type SentCommentRef,
   type SentThreadScope,
 } from '@shared/artifact-comments'
@@ -88,6 +92,22 @@ export function threadId(o: Fields): string {
   return value
 }
 
+export function batchId(o: Fields, key = 'batchId'): string {
+  const value = string(o, key, ID_CHARS)
+  if (!BATCH_ID.test(value)) throw invalidParams(`${key} is not a batch id`)
+  return value
+}
+
+export function optionalBatchNote(o: Fields): string | null {
+  const value = o.note
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string' || longer(value, BATCH_NOTE_CHARS)) {
+    throw invalidParams(`note must be text of at most ${BATCH_NOTE_CHARS} characters`)
+  }
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
 export function commentIndex(o: Fields): number {
   const value = o.commentN
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
@@ -124,6 +144,7 @@ export function sentCommentsList(value: unknown, threadIds: readonly string[]): 
       if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) {
         throw invalidParams('sentComments comment n must be a non-negative integer')
       }
+      const comment: SentCommentRef = { n }
       if (ref.createdAt !== undefined) {
         if (
           typeof ref.createdAt !== 'number' ||
@@ -132,10 +153,10 @@ export function sentCommentsList(value: unknown, threadIds: readonly string[]): 
         ) {
           throw invalidParams('sentComments comment createdAt must be a non-negative integer')
         }
-        comments.push({ n, createdAt: ref.createdAt })
-      } else {
-        comments.push({ n })
+        comment.createdAt = ref.createdAt
       }
+      if (ref.body !== undefined) comment.body = commentBody(ref)
+      comments.push(comment)
     }
     scopes.push({ threadId: id, comments })
   }
@@ -171,6 +192,35 @@ function anchorNodes(value: unknown): NonNullable<CommentAnchor['nodes']> {
   return { page, ids }
 }
 
+function unitCoord(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw invalidParams(`${label} must be a number from 0 to 1`)
+  }
+  return Math.round(value * 10_000) / 10_000
+}
+
+function anchorPoint(value: unknown): CommentPoint {
+  const o = fields(value)
+  return { x: unitCoord(o.x, 'anchor.point.x'), y: unitCoord(o.y, 'anchor.point.y') }
+}
+
+function anchorArea(value: unknown): CommentArea {
+  const o = fields(value)
+  const x = unitCoord(o.x, 'anchor.area.x')
+  const y = unitCoord(o.y, 'anchor.area.y')
+  const w = Math.min(unitCoord(o.w, 'anchor.area.w'), 1 - x)
+  const h = Math.min(unitCoord(o.h, 'anchor.area.h'), 1 - y)
+  if (w <= 0 || h <= 0) throw invalidParams('anchor.area width and height must be positive')
+  return { x, y, w, h }
+}
+
+function anchorQuote(value: unknown): string {
+  if (typeof value !== 'string' || longer(value, SNIPPET_CHARS)) {
+    throw invalidParams(`anchor.quote must be text of at most ${SNIPPET_CHARS} characters`)
+  }
+  return value
+}
+
 /** A new thread's anchor: what the page reported, checked and capped; never already missing. */
 export function commentAnchor(value: unknown): CommentAnchor {
   const o = fields(value)
@@ -201,6 +251,9 @@ export function commentAnchor(value: unknown): CommentAnchor {
     tag: tag as string | null,
     text: o.text,
     ...(o.nodes === undefined ? {} : { nodes: anchorNodes(o.nodes) }),
+    ...(o.point === undefined ? {} : { point: anchorPoint(o.point) }),
+    ...(o.area === undefined ? {} : { area: anchorArea(o.area) }),
+    ...(o.quote === undefined ? {} : { quote: anchorQuote(o.quote) }),
     missing: false,
   }
 }

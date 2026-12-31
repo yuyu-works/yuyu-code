@@ -3,6 +3,7 @@
 
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyOrTell } from "@renderer/lib/clipboard";
+import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
 import { handleSessionLinkAuxClick, handleSessionLinkClick, useLinkSessionId } from "@renderer/features/session/open-link";
 
 /*
@@ -260,20 +261,63 @@ export function AIAnswer({
     if (phase !== "writing" || custom) return;
     let frame = 0;
     let last = performance.now();
-    const tick = (now: number) => {
-      progress.current = Math.min(total, progress.current + ((now - last) / 1000) * rate);
-      last = now;
-      setShown(Math.floor(progress.current));
+    const finishIfDone = () => {
       if (progress.current >= total && !streaming) {
         setSeconds(Math.max(0.1, Math.round((performance.now() - started.current) / 100) / 10));
         setPhase("done");
         doneRef.current?.();
+        return true;
+      }
+      return false;
+    };
+    const tick = (now: number) => {
+      frame = 0;
+      if (isPageHidden()) {
+        progress.current = total;
+        setShown(total);
+        finishIfDone();
         return;
       }
+      progress.current = Math.min(total, progress.current + ((now - last) / 1000) * rate);
+      last = now;
+      setShown(Math.floor(progress.current));
+      if (finishIfDone()) return;
+      if (progress.current < total) frame = requestAnimationFrame(tick);
+    };
+    const start = () => {
+      if (frame !== 0) return;
+      if (isPageHidden()) {
+        progress.current = total;
+        setShown(total);
+        finishIfDone();
+        return;
+      }
+      if (progress.current >= total) {
+        setShown(total);
+        finishIfDone();
+        return;
+      }
+      last = performance.now();
       frame = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    const unsubVis = subscribePageVisibility((hidden) => {
+      if (hidden) {
+        if (frame !== 0) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+        progress.current = total;
+        setShown(total);
+        finishIfDone();
+      } else {
+        start();
+      }
+    });
+    start();
+    return () => {
+      unsubVis();
+      if (frame !== 0) cancelAnimationFrame(frame);
+    };
   }, [phase, total, streaming, rate]);
 
   // The card glides to its new height instead of jumping
@@ -1035,10 +1079,10 @@ a.ui-ansc__source:hover { background: var(--ui-ansc-wash); }
 .ui-ansc__reasons { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 320ms var(--ui-ansc-ease), opacity 200ms ease; }
 .ui-ansc__reasons[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
 /* Clipped only top and bottom while folding, with 4px of room so the focus rings stay whole */
-.ui-ansc__reasons > div { display: flex; flex-wrap: wrap; gap: 8px; min-height: 0; overflow: visible clip; margin-top: -4px; padding: 4px 0 0; }
-.ui-ansc__reasons[data-open="true"] > div { padding-bottom: 4px; }
-.ui-ansc[data-framed] .ui-ansc__reasons > div { overflow: hidden; padding: 4px 12px 0; }
-.ui-ansc[data-framed] .ui-ansc__reasons[data-open="true"] > div { padding-bottom: 12px; }
+.ui-ansc__reasons > div { display: flex; flex-wrap: wrap; gap: 8px; min-height: 0; overflow: visible clip; margin-top: -4px; padding: 4px 0 var(--ui-ansc-reasons-end, 0px); }
+.ui-ansc__reasons[data-open="true"] { --ui-ansc-reasons-end: 4px; }
+.ui-ansc[data-framed] .ui-ansc__reasons > div { overflow: hidden; padding: 4px 12px var(--ui-ansc-reasons-end, 0px); }
+.ui-ansc[data-framed] .ui-ansc__reasons[data-open="true"] { --ui-ansc-reasons-end: 12px; }
 .ui-ansc__reasons button {
   min-height: calc(28px * var(--ui-scale));
   max-width: 100%;

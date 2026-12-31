@@ -12,16 +12,12 @@ struct McpCall: Equatable {
   let direct: Bool
 
   /// The tools a title names: one, or a comma-separated list as OpenCode titles a script that calls
-  /// several; nil unless every part names one.
-  static func of(_ title: String) -> [McpCall]? {
-    let calls = title.split(separator: ",", omittingEmptySubsequences: false).map { one(String($0)) }
-    guard !calls.isEmpty, calls.allSatisfy({ $0 != nil }) else { return nil }
-    return calls.compactMap(\.self)
-  }
-
-  private static func one(_ title: String) -> McpCall? {
-    guard let parsed = SafeTextParsers.parseMcpToolTitle(title) else { return nil }
-    return McpCall(server: parsed.server, tool: parsed.tool, direct: parsed.direct)
+  /// several; nil unless every part names one. When `strict` is true, ambiguous `kettu[_./]*`
+  /// spellings are rejected so commands and paths stay intact.
+  static func of(_ title: String, strict: Bool = false) -> [McpCall]? {
+    YuyuBrand.parseMcpCalls(title, strict: strict)?.map {
+      McpCall(server: $0.server, tool: $0.tool, direct: $0.direct)
+    }
   }
 }
 
@@ -155,7 +151,13 @@ struct ToolName: Equatable {
 
   /// The name of a call of an MCP tool, nil for any other call. `session` names a session by its id.
   static func of(_ tool: ToolEntry, projectPath: String?, session: (String) -> String?) -> ToolName? {
-    guard let calls = McpCall.of(tool.title), let call = calls.first else { return nil }
+    let strict = !YuyuBrand.allowsAmbiguousToolTitle(kind: tool.toolKind, rawInput: tool.rawInput)
+    let title = tool.title
+    if !strict, let joined = YuyuBrand.unlistedJoinedTool(in: title) {
+      if !title.contains(","), let plugin = PluginToolName(joined) { return pluginName(plugin) }
+      return ToolName(name: title, target: nil, mono: false, icon: .mcp)
+    }
+    guard let calls = McpCall.of(title, strict: strict), let call = calls.first else { return nil }
     if calls.count > 1 {
       // A script that calls several tools is named by them all.
       let names = calls.map { $0.server == McpCall.kettu ? kettuName($0.tool) : "\($0.server): \($0.tool)" }
@@ -167,10 +169,7 @@ struct ToolName: Equatable {
     }
     let icon = icon(call.tool)
     guard let (_, targets) = tools[call.tool] else {
-      // A plugin's tool: its own name in bold and the plugin after it.
-      if let plugin = PluginToolName(call.tool) {
-        return ToolName(name: plugin.tool, target: plugin.plugin, mono: false, icon: .puzzle)
-      }
+      if let plugin = PluginToolName(call.tool) { return pluginName(plugin) }
       return ToolName(name: call.tool, target: nil, mono: false, icon: icon)
     }
     let args = call.direct ? arguments(tool.rawInput) : [:]
@@ -182,6 +181,10 @@ struct ToolName: Equatable {
       }
     }
     return ToolName(name: kettuName(call.tool), target: nil, mono: false, icon: icon)
+  }
+
+  private static func pluginName(_ plugin: PluginToolName) -> ToolName {
+    ToolName(name: plugin.tool, target: plugin.plugin, mono: false, icon: .puzzle)
   }
 
   private static func kettuName(_ tool: String) -> String {
@@ -300,8 +303,9 @@ extension ToolEntry {
     case .read, .edit, .delete, .move:
       if let path { return (verb, Self.relative(path, to: projectPath), true) }
       // A title such as "Read File" says no more than the verb.
-      let same = title.lowercased().hasPrefix(String(verb.lowercased().prefix(4)))
-      return (verb, same ? nil : title, false)
+      let shown = displayTitle
+      let same = shown.lowercased().hasPrefix(String(verb.lowercased().prefix(4)))
+      return (verb, same ? nil : shown, false)
     case .execute:
       return (verb, target.isEmpty ? nil : target, true)
     default:

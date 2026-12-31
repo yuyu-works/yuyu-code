@@ -141,4 +141,41 @@ describe("OpenCode on a provider's model", () => {
     const moved = moveProviderRefs({ levels: known }, 'relay', 'relay-2')
     expect(Object.keys(moved.levels)).toEqual([encodeProviderModelChoice('relay-2', model.id)])
   })
+
+  it('accepts provider moves without a model map and applies later renames once', () => {
+    const legacy = { fromId: 'old', toId: 'relay' }
+    const before = { defaultSelection: { kind: 'provider', providerId: 'old', model: 'alias' } }
+    const moved = moveProviderRefs(before, legacy.fromId, legacy.toId)
+    expect(moved.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'relay',
+      model: 'alias',
+    })
+    const rename = (value: typeof moved) =>
+      moveProviderRefs(value, 'relay', 'relay', { alias: 'real' })
+    const updated = rename(moved)
+    expect(updated.defaultSelection.model).toBe('real')
+    expect(rename(updated)).toBe(updated)
+    expect(moveProviderRefs(updated, 'relay', 'relay')).toBe(updated)
+  })
+
+  it('follows the models of one provider to their new ids', () => {
+    const choice = encodeProviderModelChoice
+    const value = {
+      provider: { providerId: 'relay', model: 'old', protocol: 'chat' },
+      binding: { providerId: 'relay', mainModel: 'old', fastModel: 'other', subagentModel: null },
+      other: { providerId: 'relay-2', model: 'old' },
+      official: { model: 'old' },
+      levels: { [choice('relay', 'old')]: 'low', [choice('relay', 'new')]: 'high' },
+      recent: [choice('relay', 'old'), choice('relay-2', 'old')],
+    }
+    expect(moveProviderRefs(value, 'relay', 'relay', { old: 'new' })).toEqual({
+      ...value,
+      provider: { providerId: 'relay', model: 'new', protocol: 'chat' },
+      binding: { providerId: 'relay', mainModel: 'new', fastModel: 'other', subagentModel: null },
+      levels: { [choice('relay', 'new')]: 'high' },
+      recent: [choice('relay', 'new'), choice('relay-2', 'old')],
+    })
+    expect(moveProviderRefs(value, 'relay', 'relay', { gone: 'new' })).toBe(value)
+  })
 })

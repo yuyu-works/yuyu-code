@@ -13,8 +13,9 @@ import {
 import { SUBSCRIPTION_NOTICES } from './subscription-expiry'
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
+import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
-import { takesAutoCompact } from './auto-compact'
+import { takesAutoCompact, takesKettuAutoCompact } from './auto-compact'
 import {
   CLOSE_BEHAVIORS,
   chooseCloseBehavior,
@@ -36,6 +37,7 @@ import { ROUTINE_PAUSE_PERCENT_MAX, ROUTINE_PAUSE_PERCENT_MIN } from './routines
 import type { PluginSetting } from './plugin-settings'
 import { pluginSettingEntries } from './settings-catalog-plugins'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
+import { replyCardEntries } from './settings-catalog-reply-cards'
 import {
   hasCredentials,
   normalizeBrowserProxyCatalogValue,
@@ -45,7 +47,6 @@ import {
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   checkCustomProxyUrl,
-  cjkFontKey,
   CODE_SIZE_MAX,
   CODE_SIZE_MIN,
   CONVERSATION_WIDTHS,
@@ -56,8 +57,8 @@ import {
   isTrayIconColor,
   MAX_FONT_FAMILY_CHARS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
+  normalizeCustomProxyUrl,
   normalizeTrayIconColor,
-  type UserFontRole,
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
   PET_CHOICES,
@@ -75,6 +76,7 @@ import {
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
   TRAY_ICON_STYLES,
+  TURN_USAGE_DISPLAYS,
   ZOOM_PERCENT_MAX,
   ZOOM_PERCENT_MIN,
   type AgentProxySettings,
@@ -95,7 +97,8 @@ import {
 import { STARTED_LIMIT_MAX, STARTED_LIMIT_MIN, type StartedLimitKey } from './started-sessions'
 import type { AgentId, HarnessId } from './thread'
 import { WORKING_STEP_LIMITS, type WorkingStepLimit } from './workflow'
-import { SPONSORED_PROVIDERS_ENTRY } from './yuyu/sponsored-presets' // yuyu: Show sponsored providers
+import { SPONSORED_PROVIDERS_ENTRY } from './yuyu/sponsored-presets'
+import { userFont, userCjkFont } from './catalog-fonts' // yuyu: Show sponsored providers
 
 export * from './settings-places'
 
@@ -281,55 +284,6 @@ function flag<S extends keyof SettingsPatch>(
     options: ON_OFF,
     get: (file) => read(file),
     patch: (value) => ({ [section]: { [key]: value === true } }) as SettingsPatch,
-  }
-}
-
-/** A face of the user's own for one kind of text; empty goes back to the theme's. */
-function userFont(role: UserFontRole): CatalogEntry {
-  return {
-    section: 'appearance',
-    row: `font-${role}`,
-    group: 'appearance.groups.text',
-    name: `appearance.fonts.${role}.name`,
-    description: `appearance.fonts.${role}.description`,
-    keywords: 'appearance.fonts.keywords',
-    part: 'desktop',
-    access: 'change',
-    kind: 'text',
-    chars: MAX_FONT_FAMILY_CHARS,
-    check: (value) => value === '' || isFontFamilyName(value),
-    get: (file) => file.appearance.fonts[role] ?? null,
-    patch: (value, file) => {
-      const fonts = { ...file.appearance.fonts }
-      if (value === '' || value === null) delete fonts[role]
-      else fonts[role] = String(value)
-      return { appearance: { fonts } }
-    },
-  }
-}
-
-/** An optional Chinese face for one kind of text; empty falls back to the system Chinese face. */
-function userCjkFont(role: UserFontRole): CatalogEntry {
-  const key = cjkFontKey(role)
-  return {
-    section: 'appearance',
-    row: `font-${role}-cjk`,
-    group: 'appearance.groups.text',
-    name: `appearance.fonts.${role}.cjkName`,
-    description: `appearance.fonts.${role}.cjkDescription`,
-    keywords: 'appearance.fonts.cjkKeywords',
-    part: 'desktop',
-    access: 'change',
-    kind: 'text',
-    chars: MAX_FONT_FAMILY_CHARS,
-    check: (value) => value === '' || isFontFamilyName(value),
-    get: (file) => file.appearance.fonts[key] ?? null,
-    patch: (value, file) => {
-      const fonts = { ...file.appearance.fonts }
-      if (value === '' || value === null) delete fonts[key]
-      else fonts[key] = String(value)
-      return { appearance: { fonts } }
-    },
   }
 }
 
@@ -848,6 +802,7 @@ const ENTRIES = {
     access: 'change',
     ...flag('thread', 'webLinkPreviews', (file) => file.thread.webLinkPreviews),
   },
+  ...replyCardEntries,
   'general.open-at-login': {
     section: 'general',
     row: 'open-at-login',
@@ -1448,10 +1403,21 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'list',
   },
+  'appearance.power-saving': {
+    section: 'appearance',
+    row: 'power-saving',
+    group: 'appearance.groups.motion',
+    name: 'appearance.powerSaving.name',
+    description: 'appearance.powerSaving.description',
+    keywords: 'appearance.powerSaving.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'powerSaving', (file) => file.appearance.powerSaving),
+  },
   'appearance.reduce-motion': {
     section: 'appearance',
     row: 'reduce-motion',
-    group: 'appearance.groups.theme',
+    group: 'appearance.groups.motion',
     name: 'appearance.reduceMotion.name',
     description: {
       mac: 'appearance.reduceMotion.description',
@@ -1470,7 +1436,7 @@ const ENTRIES = {
   'appearance.background-motion': {
     section: 'appearance',
     row: 'background-motion',
-    group: 'appearance.groups.theme',
+    group: 'appearance.groups.motion',
     name: 'appearance.backgroundMotion.name',
     description: 'appearance.backgroundMotion.description',
     keywords: 'appearance.backgroundMotion.keywords',
@@ -1555,6 +1521,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('notifications', 'error', (file) => file.notifications.error),
   },
+  'notifications.sub-sessions': {
+    section: 'notifications',
+    row: 'sub-sessions',
+    group: 'notifications.groups.when',
+    name: 'notifications.subSessions.name',
+    description: 'notifications.subSessions.description',
+    keywords: 'notifications.subSessions.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('notifications', 'subSessions', (file) => file.notifications.subSessions),
+  },
   'notifications.bot-work': {
     section: 'notifications',
     row: 'bot-work',
@@ -1613,6 +1590,25 @@ const ENTRIES = {
     access: 'change',
     on: (ctx) => ctx.desktop,
     ...flag('notifications', 'plugins', (file) => file.notifications.plugins),
+  },
+  'notifications.toast-duration': {
+    section: 'notifications',
+    row: 'toast-duration',
+    group: 'notifications.groups.how',
+    name: 'notifications.toastDuration.name',
+    description: 'notifications.toastDuration.description',
+    keywords: 'notifications.toastDuration.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'notifications',
+      'toastDuration',
+      (file) => file.notifications.toastDuration,
+      IN_APP_TOAST_DURATIONS.map((value) => ({
+        value,
+        label: { key: `notifications.toastDuration.${value}` },
+      })),
+    ),
   },
   'notifications.sound': {
     section: 'notifications',
@@ -2315,7 +2311,7 @@ const ENTRIES = {
         browser: {
           proxy: {
             mode: 'custom',
-            url: normalized,
+            url: normalizeCustomProxyUrl(normalized),
             noProxy,
           },
         },
@@ -2556,6 +2552,17 @@ const ENTRIES = {
     kind: 'list',
     get: (file) => file.computerUse.allowedApps.length,
   },
+  'computer-use.blocked-apps': {
+    section: 'permissions',
+    row: 'blocked-apps',
+    group: 'computer.groups.blockedApps',
+    name: 'computer.groups.blockedApps',
+    description: 'computer.blockedApps.description',
+    keywords: 'computer.blockedApps.keywords',
+    part: 'desktop',
+    kind: 'list',
+    get: (file) => file.computerUse.blockedApps.length,
+  },
 
   // ---- Project config
   'project-config.permissions': {
@@ -2753,7 +2760,7 @@ const ENTRIES = {
       const noProxy = existing?.mode === 'custom' ? existing.noProxy : ''
       const next: AgentProxySettings = {
         mode: 'custom',
-        url: normalized,
+        url: normalizeCustomProxyUrl(normalized),
         noProxy,
       }
       return { agentProxies: { [agentId]: next } }
@@ -2805,6 +2812,16 @@ const ENTRIES = {
     kind: 'info',
     item: 'agent',
     on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesAutoCompact(a.id)),
+  },
+  'agents.antigravity-auto-compact': {
+    section: 'agents',
+    row: 'auto-compact',
+    name: 'agents.autoCompact.name',
+    description: 'agents.autoCompact.description.kettuIdle',
+    part: 'host',
+    kind: 'info',
+    item: 'agent',
+    on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesKettuAutoCompact(a.id)),
   },
   'agents.prompt-cache': {
     section: 'agents',
@@ -3289,6 +3306,22 @@ const ENTRIES = {
       'tokenUnit',
       (file) => file.usage.tokenUnit,
       choices(TOKEN_UNITS, (unit) => `usage:settings.tokenUnit.${unit}`),
+    ),
+  },
+  'usage.turn-display': {
+    section: 'storage',
+    row: 'turn-display',
+    group: 'storage.groups.usage',
+    name: 'usage:settings.turnDisplay.name',
+    description: 'usage:settings.turnDisplay.description',
+    keywords: 'usage:settings.turnDisplay.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'usage',
+      'turnDisplay',
+      (file) => file.usage.turnDisplay,
+      choices(TURN_USAGE_DISPLAYS, (mode) => `usage:settings.turnDisplay.${mode}`),
     ),
   },
   'usage.clear-record': {
@@ -3923,7 +3956,8 @@ const ENTRIES = {
     kind: 'text',
     chars: 2048,
     // A proxy with a password is set on the page, so none goes through an agent or its thread.
-    check: (value) => value === '' || !hasCredentials(value),
+    check: (value) =>
+      value === '' || (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
     get: (file) => (file.proxy.mode === 'custom' ? redactProxyCredentials(file.proxy.url) : ''),
     patch: (value, file) => {
       const url = typeof value === 'string' ? value.trim() : ''
@@ -3933,7 +3967,7 @@ const ENTRIES = {
       return {
         proxy: {
           mode: 'custom',
-          url,
+          url: normalizeCustomProxyUrl(url),
           noProxy,
           ...(applyToBrowser ? { applyToBrowser: true } : {}),
         },
@@ -3998,6 +4032,16 @@ const ENTRIES = {
     name: 'advanced.debugMode.name',
     description: 'advanced.debugMode.description',
     keywords: 'advanced.debugMode.keywords',
+    part: 'desktop',
+    kind: 'action',
+  },
+  'advanced.restart': {
+    section: 'advanced',
+    row: 'restart',
+    group: 'advanced.groups.data',
+    name: 'advanced.restart.name',
+    description: 'advanced.restart.description',
+    keywords: 'advanced.restart.keywords',
     part: 'desktop',
     kind: 'action',
   },
@@ -4280,6 +4324,10 @@ const ENTRIES = {
   'shortcuts.focusComposer': customShortcut('focusComposer'),
   'shortcuts.sideChat': customShortcut('sideChat'),
   'shortcuts.toggleTerminal': customShortcut('toggleTerminal'),
+  'shortcuts.gitCommit': customShortcut('gitCommit'),
+  'shortcuts.gitCommitAndPush': customShortcut('gitCommitAndPush'),
+  'shortcuts.gitNextChange': customShortcut('gitNextChange'),
+  'shortcuts.gitPreviousChange': customShortcut('gitPreviousChange'),
 } as const satisfies Record<string, CatalogEntry>
 
 export type SettingId = keyof typeof ENTRIES

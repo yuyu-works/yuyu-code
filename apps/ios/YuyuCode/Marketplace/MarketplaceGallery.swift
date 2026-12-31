@@ -142,10 +142,13 @@
       }
 
       func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
-        // The app writes whole lists, so the patch over the fixture's settings is the new state.
+        // This fixture supports whole lists. Ask the client to merge edits with settings.get.
         if method == "settings.update", case .object(let patch)? = params["patch"]?["marketplace"],
           case .object(var marketplace)? = answers["settings.get"]?["marketplace"]
         {
+          if let field = ["mcpEdit", "skillsEdit"].first(where: { patch[$0] != nil }) {
+            throw HostRequestError(code: "invalid_params", message: "Unknown setting \"marketplace.\(field)\"")
+          }
           marketplace.merge(patch) { _, new in new }
           return ["marketplace": .object(marketplace)]
         }

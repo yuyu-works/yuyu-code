@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { harnessOf } from '@shared/agents'
 import { rawBotIdFromKey, scopedBotIdForHost } from '@shared/bot-sidebar-dedupe'
 import { botGrantHoldPage } from '@shared/bot-settings-sections'
-import type { BotView } from '@shared/bots'
+import { botSyncMode, type BotView } from '@shared/bots'
 import type { ConfigSyncBotTakeoverFallback } from '@shared/config-sync'
 import {
   AlertDialog,
@@ -26,6 +26,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { Button } from '@renderer/components/ui/button'
 import { DialogLedger, DialogSub } from '@renderer/components/ui/dialog-parts'
 import { InputGroup, InputGroupTextarea } from '@renderer/components/ui/input-group'
@@ -40,6 +41,8 @@ import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { isAway, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
 import { openBot, openBotManage } from '@renderer/stores/view'
 import { canManageBot, useBotHostOnline } from './bot-page-model'
+
+const PendingMoveBanner = lazyPart(() => import('./pending-move-banner'))
 
 function buildTakeoverFallback(bot: BotView): ConfigSyncBotTakeoverFallback {
   const safeAvatar =
@@ -72,6 +75,7 @@ export function BotStateBanner({
   offline?: boolean
 }) {
   const { t } = useTranslation('bots')
+  const { t: moveText } = useTranslation('yuyu')
   const setPaused = useBotsStore((s) => s.setPaused)
   const takeoverBot = useConfigSyncStore((s) => s.takeoverBot)
   const [takeoverOpen, setTakeoverOpen] = useState(false)
@@ -85,10 +89,8 @@ export function BotStateBanner({
   )
   const here = useHostInfo(null)
   const relocatedHost = useOtherHost(bot.relocatedTo?.hostId ?? null)
-  const hasActiveLocalCopy = useBotsStore((s) => {
-    const local = s.byId[rawId]
-    return Boolean(local && (s.homes[rawId] ?? null) === null && !local.relocatedTo)
-  })
+  const local = useBotsStore((s) => (s.homes[rawId] ? undefined : s.byId[rawId]))
+  const hasActiveLocalCopy = local && !local.relocatedTo
   const relocatedPlatform =
     relocatedHost?.platform ?? (home !== null && hasActiveLocalCopy ? here.platform : '')
   const isHostOffline = offline ?? Boolean(home && isAway(home.connection))
@@ -108,6 +110,28 @@ export function BotStateBanner({
     } finally {
       setTakingOver(false)
     }
+  }
+
+  // The sidebar hides a relocated local copy while the new home is visible.
+  const localChoice =
+    homeId !== null &&
+    local?.relocatedTo &&
+    local.pendingMove &&
+    botSyncMode(local) === 'single_host' &&
+    botSyncMode(bot) === 'single_host'
+      ? local
+      : undefined
+  const choice = localChoice ?? bot
+  const move = choice.pendingMove
+  if (move && (localChoice || !isHostOffline)) {
+    return (
+      <PendingMoveBanner
+        key={`${move.moveId}:${move.movedTo ?? ''}`}
+        bot={choice}
+        move={move}
+        homeId={localChoice ? null : homeId}
+      />
+    )
   }
 
   if (isHostOffline) {
@@ -214,15 +238,44 @@ export function BotStateBanner({
   }
 
   if (!bot.paused) return null
+  const ticket = bot.damagedMove
+  if (ticket) {
+    return (
+      <div role="status" className="kbb-banner" data-tone="warn">
+        <Glyph icon={PauseIcon} size={16} />
+        <span className="kbb-banner__text">{moveText('botMoveDamaged')}</span>
+        {homeId === null && (
+          <Button
+            type="button"
+            size="sm"
+            disabled={!online}
+            onClick={() => {
+              if (!canManageBot(bot, homeId)) return
+              void useBotsStore
+                .getState()
+                .keepHere(bot.id, ticket, true)
+                .catch((error: unknown) =>
+                  toast(errorMessage(error), undefined, { tone: 'warning' }),
+                )
+            }}
+          >
+            {moveText('botMoveKeepLocal')}
+          </Button>
+        )}
+      </div>
+    )
+  }
   return (
     <div role="status" className="kbb-banner">
       <Glyph icon={PauseIcon} size={16} />
       <span className="kbb-banner__text">
         <b>{t('state.pausedTitle', { name: bot.name })}</b>
         {' · '}
-        {bot.activeCount > 0
-          ? t('state.pausedBodyActive', { count: bot.activeCount })
-          : t('state.pausedBody')}
+        {bot.external
+          ? t('external.away.paused')
+          : bot.activeCount > 0
+            ? t('state.pausedBodyActive', { count: bot.activeCount })
+            : t('state.pausedBody')}
       </span>
       <Button
         type="button"

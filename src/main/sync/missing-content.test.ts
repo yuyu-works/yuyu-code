@@ -231,6 +231,7 @@ describe('stores that are damaged or newer', () => {
     await writeFile(file, text)
     await a.restart()
     await rounds(gateway, a, b)
+    expect(deletions(gateway)).toBe(0)
     await a.restart()
     await rounds(gateway, a, b)
     expect(deletions(gateway)).toBe(0)

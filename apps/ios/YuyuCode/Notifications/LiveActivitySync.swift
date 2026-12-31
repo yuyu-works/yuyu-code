@@ -143,6 +143,8 @@ enum LiveActivityPicker {
     now: Date
   ) -> LocalActivityDraft? {
     let nowMs = now.timeIntervalSince1970 * 1000
+    // How long ago something was, from the host's own times.
+    let hostNowMs = host.clock.hostMs(now)
     let signingId = knownHost?.signingId ?? Relay.hostId(publicKey: Data(host.id.utf8))
     let hostName = host.displayName
     let platform = host.info.system
@@ -172,7 +174,7 @@ enum LiveActivityPicker {
           fields["title"] = .string(latest.shownTitle)
           fields["agentId"] = .string(latest.agentId)
           let since = asks.askedAt(host, latest.id) ?? latest.updatedAt
-          fields["since"] = .double(since)
+          fields["since"] = .double(host.clock.local(since))
           let project = projectName(of: latest, on: host)
           if !project.isEmpty {
             fields["project"] = .string(project)
@@ -181,9 +183,9 @@ enum LiveActivityPicker {
 
           if let ask = asks.ask(host, latest.id) {
             if case .permission(let tool) = ask {
-              asked = tool.askedLine(folder: latest.folder)
+              asked = tool.permission?.commandPreview ?? tool.askedLine(folder: latest.folder)
             } else if case .botWorkUnshownEdit(let e) = ask {
-              asked = e.syntheticToolEntry.askedLine(folder: latest.folder)
+              asked = e.permission?.commandPreview ?? e.syntheticToolEntry.askedLine(folder: latest.folder)
             }
             if let line = requestLine(ask, folder: latest.folder) {
               fields["body"] = .string(line)
@@ -268,7 +270,7 @@ enum LiveActivityPicker {
           dismissKey: nil,
           scenario: .approval)
         return makeDraft(
-          priority: 1, sortTimestamp: latest.updatedAt, isFocused: picked.isFocused,
+          priority: 1, sortTimestamp: host.clock.local(latest.updatedAt), isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
           fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
           dismissKey: nil, soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
@@ -280,8 +282,8 @@ enum LiveActivityPicker {
       let errored = visible.filter { summary in
         guard summary.attention == .error, summary.lastTurn?.reason != .limit else { return false }
         let at = summary.lastTurn?.endedAt ?? summary.updatedAt
-        guard (nowMs - at) <= errorMaxAge * 1000 else { return false }
-        let key = "error:\(host.id):\(summary.id):\(Int(at))"
+        guard let atInt = GeometrySafety.finiteInt(at), (hostNowMs - at) <= errorMaxAge * 1000 else { return false }
+        let key = "error:\(host.id):\(summary.id):\(atInt)"
         return !dismissed.isDismissed(key, now: now)
       }
       if let picked = LiveActivitySessionPicker.pickByTimestamp(
@@ -290,7 +292,8 @@ enum LiveActivityPicker {
       {
         let latest = picked.session
         let endedAt = latest.lastTurn?.endedAt ?? latest.updatedAt
-        let dismissKey = "error:\(host.id):\(latest.id):\(Int(endedAt))"
+        let endedKey = GeometrySafety.finiteInt(endedAt).map(String.init) ?? "invalid"
+        let dismissKey = "error:\(host.id):\(latest.id):\(endedKey)"
         var fields: [String: JSONValue] = [
           "kind": "error",
           "sessionId": .string(latest.id),
@@ -313,7 +316,8 @@ enum LiveActivityPicker {
         } else {
           fields["redacted"] = .bool(true)
         }
-        let stale = Date(timeIntervalSince1970: (endedAt / 1000) + errorMaxAge)
+        let localEnd = host.clock.local(endedAt)
+        let stale = Date(timeIntervalSince1970: localEnd / 1000 + errorMaxAge)
         let alertTitle = showDetails ? latest.shownTitle : String(localized: "Session error")
         let alertBody =
           showDetails
@@ -327,7 +331,7 @@ enum LiveActivityPicker {
           dismissKey: dismissKey,
           scenario: .error)
         return makeDraft(
-          priority: 2, sortTimestamp: endedAt, isFocused: picked.isFocused,
+          priority: 2, sortTimestamp: localEnd, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
           fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey,
           soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
@@ -394,7 +398,7 @@ enum LiveActivityPicker {
         agentId: active.agentId,
         scenario: nil)
       return makeDraft(
-        priority: 3, sortTimestamp: started, isFocused: picked.isFocused,
+        priority: 3, sortTimestamp: host.clock.local(started), isFocused: picked.isFocused,
         hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
         fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
         dismissKey: nil, soundState: soundState, alertTitle: "", alertBody: "")
@@ -412,7 +416,7 @@ enum LiveActivityPicker {
       return !dismissed.isDismissed(replyKey(summary, last, on: host), now: now)
     }
     if let picked = LiveActivitySessionPicker.pickByTimestamp(
-      replied.filter { (nowMs - doneAt($0)) <= endedMaxAge * 1000 },
+      replied.filter { (hostNowMs - doneAt($0)) <= endedMaxAge * 1000 },
       focusedSessionId: focusedSessionId, id: \.id, timestamp: doneAt)
     {
       return replyDraft(
@@ -426,16 +430,19 @@ enum LiveActivityPicker {
       let limitPaused = visible.filter { summary in
         guard summary.lastTurn?.reason == .limit else { return false }
         let at = summary.lastTurn?.endedAt ?? summary.updatedAt
-        guard (nowMs - at) <= limitSessionMaxAge * 1000 else { return false }
+        guard let atInt = GeometrySafety.finiteInt(at), (hostNowMs - at) <= limitSessionMaxAge * 1000 else {
+          return false
+        }
         if let resetsAt = summary.lastTurn?.limit?.resetsAt, resetsAt <= nowMs { return false }
-        let key = "limit:\(host.id):\(summary.agentId):\(Int(at))"
+        let key = "limit:\(host.id):\(summary.agentId):\(atInt)"
         return !dismissed.isDismissed(key, now: now)
       }
       if let paused = limitPaused.max(by: {
         ($0.lastTurn?.endedAt ?? $0.updatedAt) < ($1.lastTurn?.endedAt ?? $1.updatedAt)
       }) {
         let pausedAt = paused.lastTurn?.endedAt ?? paused.updatedAt
-        let dismissKey = "limit:\(host.id):\(paused.agentId):\(Int(pausedAt))"
+        let pausedKey = GeometrySafety.finiteInt(pausedAt).map(String.init) ?? "invalid"
+        let dismissKey = "limit:\(host.id):\(paused.agentId):\(pausedKey)"
         var fields: [String: JSONValue] = [
           "kind": "limit",
           "agentId": .string(paused.agentId),
@@ -450,7 +457,9 @@ enum LiveActivityPicker {
         if !showDetails {
           fields["redacted"] = .bool(true)
         }
-        let capDate = Date(timeIntervalSince1970: (pausedAt / 1000) + limitSessionMaxAge)
+        let localPause = host.clock.local(pausedAt)
+        let capDate = Date(timeIntervalSince1970: localPause / 1000 + limitSessionMaxAge)
+        // The provider supplies an absolute reset date. Only the session's pause came from the host clock.
         let resetsDate = paused.lastTurn?.limit?.resetsAt.map { Date(timeIntervalSince1970: $0 / 1000) }
         let stale = resetsDate.map { min(capDate, $0) } ?? capDate
         let alertTitle = String(localized: "Plan limit")
@@ -465,7 +474,7 @@ enum LiveActivityPicker {
           dismissKey: dismissKey,
           scenario: .error)
         return makeDraft(
-          priority: 5, sortTimestamp: pausedAt, isFocused: false,
+          priority: 5, sortTimestamp: localPause, isFocused: false,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
           fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey,
           soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
@@ -495,7 +504,8 @@ enum LiveActivityPicker {
   /// alerts once and stays away when the user put it away.
   @MainActor
   private static func replyKey(_ summary: SessionSummary, _ last: LastTurn, on host: HostModel) -> String {
-    "ended:\(host.id):\(summary.id):\(Int(last.endedAt))"
+    let ended = GeometrySafety.finiteInt(last.endedAt).map(String.init) ?? "invalid"
+    return "ended:\(host.id):\(summary.id):\(ended)"
   }
 
   /// A session that replied: done, or still waiting on background tasks.
@@ -511,7 +521,8 @@ enum LiveActivityPicker {
       "sessionId": .string(latest.id),
     ]
     if let dismissKey { fields["dismissKey"] = .string(dismissKey) }
-    var stale = Date(timeIntervalSince1970: (at / 1000) + endedMaxAge)
+    let localEnd = host.clock.local(at)
+    var stale = Date(timeIntervalSince1970: localEnd / 1000 + endedMaxAge)
     var status = String(localized: "Turn finished")
     if case .background(let tasks) = latest.work {
       fields["waitsOnBackground"] = .bool(true)
@@ -558,7 +569,7 @@ enum LiveActivityPicker {
       dismissKey: dismissKey,
       scenario: last == nil ? nil : scenario)
     return makeDraft(
-      priority: priority, sortTimestamp: at, isFocused: isFocused,
+      priority: priority, sortTimestamp: localEnd, isFocused: isFocused,
       hostId: host.id, signingId: signingId, hostName: host.displayName, platform: host.info.system,
       fields: fields, nowMs: now.timeIntervalSince1970 * 1000, staleDate: stale, dismissKey: dismissKey,
       soundState: soundState, alertTitle: showDetails ? latest.shownTitle : status,
@@ -591,6 +602,12 @@ enum LiveActivityPicker {
     payload["at"] = .double(nowMs)
     payload["tag"] = "local-activity"
 
+    // A new clock offset can move a fixed deadline without changing the card text. Keep it
+    // in the comparison only. A running or waiting card's sliding horizon does not count.
+    if let staleDate, dismissKey != nil, fields["waitsOnBackground"] != .bool(true) {
+      fingerprint["staleAt"] = .double(staleDate.timeIntervalSince1970)
+    }
+
     return LocalActivityDraft(
       priority: priority, sortTimestamp: sortTimestamp, isFocused: isFocused,
       appHostId: hostId, platform: platform, fingerprint: .object(fingerprint),
@@ -614,18 +631,7 @@ enum LiveActivityPicker {
     case .botWorkUnshownEdit(let e): tool = e.syntheticToolEntry
     default: return nil
     }
-    let request = AskedSubject(tool, folder: folder)
-    if request.isMissing { return request.missingWords }
-    let subject = request.line
-    switch tool.toolKind {
-    case .execute: return "Run \(subject)"
-    case .edit: return "Edit \(subject)"
-    case .delete: return "Delete \(subject)"
-    case .move: return "Move \(subject)"
-    case .read: return "Read \(subject)"
-    case .fetch: return "Fetch \(subject)"
-    default: return tool.approvalTitle
-    }
+    return LiveActivityShown.localRequestBody(for: tool, folder: folder)
   }
 
   private static func diffCounts(in content: [ToolContent]) -> (added: Int?, removed: Int?) {

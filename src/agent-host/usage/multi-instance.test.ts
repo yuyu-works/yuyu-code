@@ -1,11 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentId } from '@shared/thread'
 import { inUsageWorker } from '../testing/usage-worker'
+import { UsageDb } from './db'
 import { canonicalLocationKey, deduplicateReaderLocations } from './locations'
 import { UsageManager } from './manager'
+import type { LogReader } from './model'
 import { claudeReader, projectsFolder } from './readers/claude'
 import { codexHome, codexReader } from './readers/codex'
 import { UsageStore } from './store'
@@ -123,6 +125,8 @@ function createHarness(options: {
   addedAgents?: readonly AgentId[]
   disabledLogAgents?: readonly AgentId[]
   envMap: () => Partial<Record<AgentId, Record<string, string | undefined>>>
+  customLogPaths?: Partial<Record<AgentId, readonly string[]>>
+  beforeEnv?: (agentId: AgentId) => Promise<void>
 }) {
   const readers = [claudeReader, codexReader]
   const dbFile = path.join(options.root, 'state', 'usage.db')
@@ -139,10 +143,14 @@ function createHarness(options: {
     readers,
     ...(options.addedAgents ? { addedAgents: options.addedAgents } : {}),
     ...(options.disabledLogAgents ? { disabledLogAgents: options.disabledLogAgents } : {}),
+    ...(options.customLogPaths ? { customLogPaths: options.customLogPaths } : {}),
     fromComputer: true,
     platform: process.platform,
     home: options.home,
-    env: async (agentId) => options.envMap()[agentId] ?? {},
+    env: async (agentId) => {
+      if (options.beforeEnv) await options.beforeEnv(agentId)
+      return options.envMap()[agentId] ?? {}
+    },
     isScratch: () => false,
     log: () => {},
     changed: () => {},
@@ -781,6 +789,555 @@ describe('disabled instances excluded from directory deduplication (#7753)', () 
     }
   })
 
+  it.each(['codex', 'codex~work'] as const)(
+    'counts partially shared Codex logs once after reimporting %s and restarting',
+    async (target) => {
+      const root = tempDir()
+      const work = path.join(root, 'work')
+      const alias = path.join(root, 'alias')
+      mkdirSync(work)
+      symlinkSync(work, alias, 'dir')
+      const shared = target === 'codex' ? alias : work
+      const options = {
+        root,
+        home: path.join(root, 'home'),
+        addedAgents: ['codex~work'] as const,
+        customLogPaths: { codex: [path.join(shared, 'sessions')] },
+        envMap: () => ({ 'codex~work': { CODEX_HOME: work } }),
+      }
+      const sessionId = '88888888-8888-8888-8888-888888888888'
+      const timestamp = '2026-12-10T14:00:00.000Z'
+      const turn = { model: 'gpt-5.4', input: 900, output: 0 }
+      writeCodexRollout(work, sessionId, { timestamp, ...turn })
+      const start = Date.UTC(2026, 11, 10)
+      const end = Date.UTC(2026, 11, 11)
+      async function check(manager: UsageManager, owner: AgentId = 'codex~work') {
+        expect(await manager.total(start, end)).toMatchObject({
+          total: 900,
+          byAgent: { [owner]: 900 },
+          requests: 1,
+        })
+        const summary = await manager.summary([start, end], start, end, 'computer')
+        expect(summary.days).toMatchObject([{ agentId: owner, input: 900, requests: 1 }])
+        expect(manager.sources('computer')[owner]).toBe('log')
+      }
+
+      const { manager, store } = createHarness(options)
+      try {
+        await store.ready
+        await store.write([
+          {
+            ...turn,
+            key: `ob:${sessionId}:turn-1:gpt-5.4`,
+            source: 'kettu',
+            agentId: 'codex~work',
+            sessionId,
+            project: '/repo/demo',
+            at: Date.parse(timestamp),
+            reasoning: null,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cacheWrite1h: 0,
+            turn: 1,
+          },
+        ])
+        await manager.sync()
+        await check(manager)
+        await manager.reimport(target)
+        await check(manager)
+        await manager.sync()
+        await check(manager)
+      } finally {
+        await manager.close()
+      }
+      const reopened = createHarness(options)
+      try {
+        await reopened.store.ready
+        await reopened.manager.sync()
+        await check(reopened.manager)
+        if (target === 'codex') {
+          await reopened.manager.setLogOptions(['codex~work'], options.customLogPaths)
+        } else {
+          await reopened.manager.syncAddedAgents([])
+        }
+        await reopened.manager.sync()
+        await check(reopened.manager, 'codex')
+        await reopened.manager.reimport('codex')
+        await check(reopened.manager, 'codex')
+        if (target === 'codex~work') {
+          await reopened.manager.syncAddedAgents(['codex~work'])
+          await reopened.manager.sync()
+          await check(reopened.manager)
+          await reopened.manager.syncAddedAgents([])
+          await reopened.manager.sync()
+          await check(reopened.manager, 'codex')
+        }
+        const app = await reopened.manager.summary([start, end], start, end, 'kettu')
+        expect(app.days).toMatchObject([{ agentId: 'codex~work', input: 900 }])
+        await reopened.store.write([
+          {
+            ...turn,
+            input: 100,
+            key: 'ob:other:turn-1:gpt-5.4',
+            source: 'kettu',
+            agentId: 'codex~work',
+            sessionId: 'other',
+            project: '/repo/demo',
+            at: Date.parse(timestamp),
+            reasoning: null,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cacheWrite1h: 0,
+            turn: 1,
+          },
+        ])
+        await reopened.manager.sync()
+        expect(await reopened.manager.total(start, end)).toMatchObject({
+          total: 1000,
+          requests: 2,
+          byAgent: { codex: 900, 'codex~work': 100 },
+        })
+      } finally {
+        await reopened.manager.close()
+      }
+    },
+  )
+
+  it('keeps unlogged later turns of a handed-off Codex session', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const work = path.join(root, 'work')
+    mkdirSync(path.join(home, '.codex', 'sessions'), { recursive: true })
+    const sessionId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    const day1Ts = '2026-12-10T14:00:00.000Z'
+    const day2Ts = '2026-12-11T15:00:00.000Z'
+    const day1At = Date.parse(day1Ts)
+    const day2At = Date.parse(day2Ts)
+    const day1Start = Date.UTC(2026, 11, 10)
+    const day2Start = Date.UTC(2026, 11, 11)
+    const day2End = Date.UTC(2026, 11, 12)
+    const turn = { model: 'gpt-5.4', input: 900, output: 0 }
+    writeCodexRollout(work, sessionId, { timestamp: day1Ts, ...turn })
+
+    const { manager, store } = createHarness({
+      root,
+      home,
+      addedAgents: ['codex~work'],
+      customLogPaths: { codex: [path.join(work, 'sessions')] },
+      envMap: () => ({ 'codex~work': { CODEX_HOME: work } }),
+    })
+    try {
+      await store.ready
+      // Turn 1's app record is timestamped at turn end, slightly after the log's token_count line.
+      await store.write([
+        {
+          ...turn,
+          key: `ob:${sessionId}:turn-1:gpt-5.4`,
+          source: 'kettu',
+          agentId: 'codex~work',
+          sessionId,
+          project: '/repo/demo',
+          at: day1At + 2_000,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+      await manager.sync()
+      expect(await manager.total(day1Start, day2Start)).toMatchObject({
+        total: 900,
+        requests: 1,
+        byAgent: { 'codex~work': 900 },
+      })
+
+      await manager.setLogOptions(['codex~work'], { codex: [path.join(work, 'sessions')] })
+      await manager.sync()
+      await manager.setLogOptions(['codex~work'], {})
+      await manager.sync()
+      expect(await manager.total(day1Start, day2Start)).toMatchObject({
+        total: 900,
+        requests: 1,
+        byAgent: { codex: 900 },
+      })
+
+      // Turn 2 continues the same session the next day under codex~work with app-only usage.
+      await store.write([
+        {
+          ...turn,
+          input: 100,
+          key: `ob:${sessionId}:turn-2:gpt-5.4`,
+          source: 'kettu',
+          agentId: 'codex~work',
+          sessionId,
+          project: '/repo/demo',
+          at: day2At,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+      await manager.sync()
+
+      expect(await manager.total(day1Start, day2End)).toMatchObject({
+        total: 1000,
+        requests: 2,
+        byAgent: { codex: 900, 'codex~work': 100 },
+      })
+      expect(await manager.total(day2Start, day2End)).toMatchObject({
+        total: 100,
+        requests: 1,
+        byAgent: { 'codex~work': 100 },
+      })
+
+      const twoDays = await manager.summary(
+        [day1Start, day2Start, day2End],
+        day1Start,
+        day2End,
+        'computer',
+        { from: day1Start, to: day2End, zones: [{ from: day1Start, offset: 0 }] },
+      )
+      expect(twoDays.days).toHaveLength(2)
+      expect(twoDays.days).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ day: 0, agentId: 'codex', input: 900, requests: 1 }),
+          expect.objectContaining({ day: 1, agentId: 'codex~work', input: 100, requests: 1 }),
+        ]),
+      )
+      expect(twoDays.projects).toHaveLength(2)
+      expect(twoDays.projects).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            agentId: 'codex',
+            project: '/repo/demo',
+            input: 900,
+            requests: 1,
+          }),
+          expect.objectContaining({
+            agentId: 'codex~work',
+            project: '/repo/demo',
+            input: 100,
+            requests: 1,
+          }),
+        ]),
+      )
+      expect(twoDays.clock).toHaveLength(2)
+      expect(twoDays.clock).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ hour: 14, agentId: 'codex', input: 900, requests: 1 }),
+          expect.objectContaining({ hour: 15, agentId: 'codex~work', input: 100, requests: 1 }),
+        ]),
+      )
+
+      const day2Filtered = await manager.summary(
+        [day2Start, day2End],
+        day2Start,
+        day2End,
+        'computer',
+        { from: day2Start, to: day2End, zones: [{ from: day2Start, offset: 0 }] },
+        { project: '/repo/demo' },
+      )
+      expect(day2Filtered.days).toMatchObject([
+        { day: 0, agentId: 'codex~work', input: 100, requests: 1 },
+      ])
+      expect(day2Filtered.projects).toMatchObject([
+        { agentId: 'codex~work', project: '/repo/demo', input: 100, requests: 1 },
+      ])
+      expect(day2Filtered.clock).toMatchObject([
+        { hour: 15, agentId: 'codex~work', input: 100, requests: 1 },
+      ])
+
+      const appTwoDays = await manager.summary(
+        [day1Start, day2Start, day2End],
+        day1Start,
+        day2End,
+        'kettu',
+      )
+      expect(appTwoDays.days).toMatchObject([
+        { day: 0, agentId: 'codex~work', input: 900, requests: 1 },
+        { day: 1, agentId: 'codex~work', input: 100, requests: 1 },
+      ])
+      expect(appTwoDays.projects).toMatchObject([
+        { agentId: 'codex~work', project: '/repo/demo', input: 1000, requests: 2 },
+      ])
+      const appDay2 = await manager.summary([day2Start, day2End], day2Start, day2End, 'kettu')
+      expect(appDay2.days).toMatchObject([
+        { day: 0, agentId: 'codex~work', input: 100, requests: 1 },
+      ])
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('preserves auto-discovered Codex history when an added account hands it back and resumes', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const workCodex = path.join(home, '.codex-work')
+    const sessionId = '99999999-9999-9999-9999-999999999999'
+    const t1 = '2026-12-10T10:00:00.000Z'
+    const t2 = '2026-12-10T10:05:00.000Z'
+    const rolloutFile = writeCodexRollout(workCodex, sessionId, {
+      timestamp: t1,
+      model: 'gpt-5.4',
+      input: 900,
+      output: 0,
+    })
+    const cursorName = path.basename(rolloutFile)
+    const start = Date.UTC(2026, 11, 10)
+    const end = Date.UTC(2026, 11, 11)
+    let workEnv: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
+
+    async function check(manager: UsageManager, owner: AgentId, total: number, requests: number) {
+      expect(await manager.total(start, end)).toMatchObject({
+        total,
+        requests,
+        byAgent: { [owner]: total },
+      })
+      const summary = await manager.summary([start, end], start, end, 'computer')
+      expect(summary.days).toMatchObject([{ agentId: owner, input: total, requests }])
+      expect(manager.sources('computer')[owner]).toBe('log')
+    }
+
+    const first = createHarness({
+      root,
+      home,
+      envMap: () => workEnv,
+    })
+    try {
+      await first.store.ready
+      await first.manager.sync()
+      await check(first.manager, 'codex', 900, 1)
+
+      workEnv = { 'codex~work': { CODEX_HOME: workCodex } }
+      await first.manager.syncAddedAgents(['codex~work'])
+      await first.manager.sync()
+      await check(first.manager, 'codex~work', 900, 1)
+
+      await first.manager.reimport('codex~work')
+      await check(first.manager, 'codex~work', 900, 1)
+
+      await first.manager.setLogOptions(['codex~work'])
+      await first.manager.sync()
+      await check(first.manager, 'codex', 900, 1)
+    } finally {
+      await first.manager.close()
+    }
+
+    // Ownership transfer must have cleared the previous owner's cursor on disk.
+    const checkDb = UsageDb.open(path.join(root, 'state', 'usage.db'), () => {})
+    try {
+      expect(checkDb.cursor(cursorName)).not.toBeNull()
+      expect(checkDb.cursor(`codex~work:${cursorName}`)).toBeNull()
+    } finally {
+      checkDb.close()
+    }
+
+    const reopened = createHarness({
+      root,
+      home,
+      addedAgents: ['codex~work'],
+      disabledLogAgents: ['codex~work'],
+      envMap: () => workEnv,
+    })
+    try {
+      await reopened.store.ready
+      await reopened.manager.sync()
+      await check(reopened.manager, 'codex', 900, 1)
+
+      appendFileSync(
+        rolloutFile,
+        `${JSON.stringify({
+          type: 'event_msg',
+          timestamp: t2,
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 0 },
+              last_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 0 },
+            },
+          },
+        })}
+`,
+        'utf8',
+      )
+      await reopened.manager.sync()
+      await check(reopened.manager, 'codex', 1000, 2)
+    } finally {
+      await reopened.manager.close()
+    }
+  })
+
+  it('recovers auto-discovered Codex history on first sync when a legacy stale cursor remains', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const workCodex = path.join(home, '.codex-work')
+    const sessionId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+    const ts = '2026-12-10T10:00:00.000Z'
+    const rolloutFile = writeCodexRollout(workCodex, sessionId, {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 900,
+      output: 0,
+    })
+    const cursorName = path.basename(rolloutFile)
+    const start = Date.UTC(2026, 11, 10)
+    const end = Date.UTC(2026, 11, 11)
+
+    const initial = createHarness({ root, home, envMap: () => ({}) })
+    try {
+      await initial.store.ready
+      await initial.manager.sync()
+    } finally {
+      await initial.manager.close()
+    }
+
+    // Seed the legacy database state: rows moved to codex~work while codex kept its matching cursor.
+    const db = UsageDb.open(path.join(root, 'state', 'usage.db'), () => {})
+    try {
+      const staleCursor = db.cursor(cursorName)
+      expect(staleCursor).not.toBeNull()
+      db.write([
+        {
+          key: `codex:${sessionId}:1`,
+          source: 'log',
+          agentId: 'codex~work',
+          sessionId,
+          project: '/repo/demo',
+          model: 'gpt-5.4',
+          at: Date.parse(ts),
+          input: 900,
+          output: 0,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+      ])
+      db.write([], staleCursor!)
+    } finally {
+      db.close()
+    }
+
+    const recovered = createHarness({
+      root,
+      home,
+      addedAgents: ['codex~work'],
+      disabledLogAgents: ['codex~work'],
+      envMap: () => ({ 'codex~work': { CODEX_HOME: workCodex } }),
+    })
+    try {
+      await recovered.store.ready
+      await recovered.manager.sync()
+      expect(await recovered.manager.total(start, end)).toMatchObject({
+        total: 900,
+        requests: 1,
+        byAgent: { codex: 900 },
+      })
+      const summary = await recovered.manager.summary([start, end], start, end, 'computer')
+      expect(summary.days).toMatchObject([{ agentId: 'codex', input: 900, requests: 1 }])
+      expect(recovered.manager.sources('computer').codex).toBe('log')
+    } finally {
+      await recovered.manager.close()
+    }
+  })
+
+  it('resets only matching Codex rollout cursors when reimporting the default account', () => {
+    const db = UsageDb.open(path.join(tempDir(), 'usage.db'), () => {})
+    const file = 'rollout-2026-12-10T10-00-00-66666666-6666-6666-6666-666666666666.jsonl'
+    const peer = `codex~work:${file}`
+    const other = `codex~work:${file.replace('66666666', '77777777')}`
+    const cursor = { size: 100, mtimeNs: 10n, offset: 100, tail: null, state: null }
+    try {
+      db.write([], { ...cursor, agentId: 'codex', id: file })
+      db.write([], { ...cursor, agentId: 'codex~work', id: peer, offset: 50 })
+      db.write([], { ...cursor, agentId: 'codex~work', id: other })
+      const unrelated = `codex~other:${file}`
+      db.write([], { ...cursor, agentId: 'codex~other', id: unrelated })
+      db.removeLogs('codex', { codexPeers: ['codex~work'] })
+      expect(db.cursor(unrelated)).toMatchObject(cursor)
+      expect(db.cursor(file)).toBeNull()
+      expect(db.cursor(peer)).toBeNull()
+      expect(db.cursor(other)).toMatchObject(cursor)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('recovers shared Codex usage on first sync after an interrupted owner change', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    writeCodexRollout(path.join(home, '.codex'), '66666666-6666-6666-6666-666666666666', {
+      timestamp: '2026-12-10T14:00:00.000Z',
+      model: 'gpt-5.4',
+      input: 900,
+      output: 120,
+    })
+    const options = { root, home, addedAgents: ['codex~work'] as const, envMap: () => ({}) }
+    const cleared = Promise.withResolvers<void>()
+    const resumeWork = Promise.withResolvers<void>()
+    const restoring = Promise.withResolvers<void>()
+    const resumeDefault = Promise.withResolvers<void>()
+    let interrupt = false
+    const { manager, store } = createHarness({
+      ...options,
+      beforeEnv: async (id) => {
+        if (!interrupt) return
+        if (id === 'codex~work') {
+          cleared.resolve()
+          await resumeWork.promise
+        } else if (id === 'codex') {
+          restoring.resolve()
+          await resumeDefault.promise
+        }
+      },
+    })
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await store.stats()).toMatchObject([{ agentId: 'codex', source: 'log', rows: 1 }])
+      await manager.setLogOptions(['codex'])
+      expect(await store.stats()).toMatchObject([{ agentId: 'codex~work', source: 'log', rows: 1 }])
+
+      interrupt = true
+      const reimport = manager.reimport('codex~work')
+      await cleared.promise
+      expect(await store.stats()).toEqual([])
+      const restore = manager.setLogOptions([])
+      resumeWork.resolve()
+      await restoring.promise
+      expect(manager.status().logs.find((log) => log.agentId === 'codex~work')?.sharedWith).toBe(
+        'codex',
+      )
+      manager.stop()
+      resumeDefault.resolve()
+      await Promise.all([reimport, restore])
+      expect(await store.stats()).toEqual([])
+    } finally {
+      resumeWork.resolve()
+      resumeDefault.resolve()
+      await manager.close()
+    }
+
+    const reopened = createHarness(options)
+    try {
+      await reopened.store.ready
+      await reopened.manager.sync()
+      expect(await reopened.store.stats()).toMatchObject([
+        { agentId: 'codex', source: 'log', rows: 1 },
+      ])
+      const start = Date.UTC(2026, 11, 10)
+      const end = Date.UTC(2026, 11, 11)
+      const summary = await reopened.manager.summary([start, end], start, end, 'computer')
+      expect(summary.days).toMatchObject([{ agentId: 'codex', input: 900, output: 120 }])
+    } finally {
+      await reopened.manager.close()
+    }
+  })
+
   it('promotes an enabled sibling when the default instance is disabled via setLogOptions and restores ownership when re-enabled', async () => {
     const root = tempDir()
     const home = path.join(root, 'home')
@@ -946,6 +1503,200 @@ describe('disabled instances excluded from directory deduplication (#7753)', () 
       expect(afterSwapByAgent['claude-code~work']).toBeUndefined()
       expect(afterSwapByAgent.codex).toMatchObject({ input: 900, output: 120 })
       expect(afterSwapByAgent['codex~work']).toBeUndefined()
+    } finally {
+      await manager.close()
+    }
+  })
+})
+
+describe('reimport guards', () => {
+  it('keeps imported logs when reimport runs with fromComputer off', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    writeClaudeLog(defaultClaude, 'sess-from-computer-off', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1200, output: 300 },
+    ])
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ 'claude-code': {} }),
+    })
+
+    try {
+      await store.ready
+      await manager.sync()
+
+      expect(manager.status().logs.find((item) => item.agentId === 'claude-code')).toMatchObject({
+        found: true,
+        rows: 1,
+      })
+
+      manager.setFromComputer(false)
+      await manager.reimport('claude-code')
+
+      expect(manager.status().logs.find((item) => item.agentId === 'claude-code')).toMatchObject({
+        found: true,
+        rows: 1,
+      })
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 1 }),
+        ]),
+      )
+
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      expect(summary.days).toHaveLength(0)
+    } finally {
+      await manager.close()
+    }
+  })
+
+  function createSlowScanHarness() {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const ts = '2026-12-10T15:00:00.000Z'
+    writeClaudeLog(defaultClaude, 'sess-scan-race', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1200, output: 300 },
+      { id: 'msg_2', timestamp: ts, model: 'claude-sonnet-4-6', input: 800, output: 200 },
+    ])
+    let scanCount = 0
+    const scanStarted = Promise.withResolvers<void>()
+    const slowClaude: LogReader = {
+      agentId: 'claude-code',
+      locations: (...args) => claudeReader.locations(...args),
+      scan: async (context) => {
+        if (++scanCount === 1) return claudeReader.scan(context)
+        scanStarted.resolve()
+        await new Promise<void>((_, reject) => {
+          if (context.signal.aborted) {
+            reject(new Error('aborted'))
+            return
+          }
+          context.signal.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          })
+        })
+        return true
+      },
+    }
+    const readers = [slowClaude]
+    const dbFile = path.join(root, 'state', 'usage.db')
+    const store = new UsageStore({
+      file: dbFile,
+      createWorker: (file) => inUsageWorker(file, readers),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers,
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    return { home, store, manager, scanStarted }
+  }
+
+  it('keeps imported logs if fromComputer turns off during scan reimport', async () => {
+    const { store, manager, scanStarted } = createSlowScanHarness()
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+
+      const scanning = manager.sync()
+      await scanStarted.promise
+      const reimporting = manager.reimport('claude-code')
+      manager.setFromComputer(false)
+      await Promise.all([scanning, reimporting])
+
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+      expect(manager.status().logs.find((item) => item.agentId === 'claude-code')).toMatchObject({
+        found: true,
+        rows: 2,
+      })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('keeps imported logs when reimport starts during a scan and manager stops', async () => {
+    const { store, manager, scanStarted } = createSlowScanHarness()
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+
+      const scanning = manager.sync()
+      await scanStarted.promise
+      const reimporting = manager.reimport('claude-code')
+      manager.stop()
+      await Promise.all([scanning, reimporting])
+
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('skips queued removeLogs in usage service when cancel runs before it', async () => {
+    const { home, store, manager, scanStarted } = createSlowScanHarness()
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+
+      const scanning = store.scan({
+        agents: ['claude-code'],
+        envs: { 'claude-code': {} },
+        home,
+        platform: process.platform,
+      })
+      await scanStarted.promise
+      const removing = store.removeLogs('claude-code')
+      await store.cancel()
+      const [outcome] = await Promise.all([scanning, removing])
+      expect(outcome.cancelled).toBe(true)
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
     } finally {
       await manager.close()
     }

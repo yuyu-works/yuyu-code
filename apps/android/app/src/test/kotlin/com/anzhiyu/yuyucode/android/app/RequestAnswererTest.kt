@@ -9,6 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
@@ -37,6 +40,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessDecision
@@ -47,6 +51,7 @@ import com.anzhiyu.yuyucode.kit.model.DecisionOption
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.Workflow
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.model.PendingElicitation
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
@@ -93,6 +98,358 @@ class RequestAnswererTest {
         scope.cancel()
     }
 
+    private fun linkCard(url: String): ThreadRequest.Elicitation {
+        val link = PendingElicitation.Url("Demo", "Sign in", url)
+        val pending = permission.copy(elicitation = link)
+        return ThreadRequest.Elicitation(request.tool.copy(permission = pending), pending, link)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a link reply and its fallback share one deadline and a late success never opens`() = runTest {
+        val url = "https://example.org/start"
+        val card = linkCard(url)
+        for (fallback in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val channel = FixtureChannel().handle("permissions.respond") {
+                if (fallback) {
+                    kotlinx.coroutines.delay(10_000)
+                    throw HostRpcException("restricted", "Restricted")
+                }
+                gate.await()
+                JsonNull
+            }
+            val home = FixtureChannel().handle("permissions.respond") { gate.await(); JsonNull }
+            val opened = mutableListOf<String>()
+            val approvals = mutableListOf<String>()
+            var settled = 0
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = backgroundScope,
+                mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" },
+                currentRequest = { _, _ -> card },
+                openLink = { opened += it },
+                answered = { _, id -> approvals += id },
+            )
+            assertTrue(answers.answerWithFallback(
+                trackingSessionId = "s",
+                targetSessionId = "s",
+                request = card,
+                decision = "allow_once",
+                payload = mapOf("optionId" to "allow-once", "openUrl" to url),
+                fallbackClient = HostClient(home),
+                fallbackSessionId = "home",
+                onSettled = { settled++ },
+            ))
+            advanceTimeBy(14_999)
+            assertTrue(answers.isSending("s", card.answerKey))
+            advanceTimeBy(2)
+            runCurrent()
+            assertFalse(answers.isSending("s", card.answerKey))
+            assertFalse(answers.of("s").hides(card))
+            assertTrue(!answers.of("s").failure(card).isNullOrBlank())
+            assertEquals(1, settled)
+            gate.complete(Unit)
+            runCurrent()
+            assertTrue(opened.isEmpty())
+            assertEquals(listOf(card.answerKey), approvals)
+            assertEquals(1, settled)
+        }
+    }
+
+    @Test
+    fun `leaving and returning to the original page does not reopen a link`() {
+        val card = linkCard("https://example.org/start")
+        val gate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel().handle("permissions.respond") { gate.await(); JsonNull }
+        var page = 1
+        val opened = mutableListOf<String>()
+        val answers = RequestAnswerer(
+            client = HostClient(channel), scope = scope, mayAuthorize = { _, _ -> true }, computerName = { "Studio" },
+            currentRequest = { _, _ -> card },
+            linkOrigin = { _ ->
+                val origin = page
+                val active = { page == origin }
+                active
+            },
+            openLink = { opened += it },
+        )
+        val payload = mapOf("optionId" to "allow-once", "openUrl" to "https://example.org/start")
+        assertTrue(answers.answer("s", card, "allow_once", payload))
+        assertFalse(answers.answer("s", card, "allow_once", payload))
+        page++
+        gate.complete(Unit)
+        assertTrue(answers.of("s").hides(card))
+        assertTrue(opened.isEmpty())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a timeout only rechecks and another tap requires the identical waiting link`() = runTest {
+        for (stillWaiting in listOf(true, false)) {
+            val url = "https://example.org/start"
+            val card = linkCard(url)
+            val gate = CompletableDeferred<Unit>()
+            val other = if (stillWaiting) url else "$url-changed"
+            val entries = """{"entries":[{"kind":"tool","id":"tool-1","title":"Run tests",
+                "permission":{"requestId":"p1-7","options":[{"id":"allow-once","name":"Allow","kind":"allow_once"},
+                {"id":"reject-once","name":"Deny","kind":"reject_once"}],
+                "elicitation":{"kind":"url","server":"Demo","message":"Sign in","url":"$other"}}}]}"""
+            val channel = FixtureChannel().handle("permissions.respond") { gate.await(); JsonNull }
+                .respondJson("sessions.requests", entries)
+            val opened = mutableListOf<String>()
+            val answers = RequestAnswerer(
+                client = HostClient(channel), scope = backgroundScope, mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" }, currentRequest = { _, _ -> card }, openLink = { opened += it },
+            )
+            fun tap() = answers.answer("s", card, "allow_once", mapOf("optionId" to "allow-once", "openUrl" to url))
+            assertTrue(tap())
+            advanceTimeBy(15_001)
+            runCurrent()
+            assertEquals(listOf("permissions.respond", "sessions.requests"), channel.recorded.map { it.method })
+            channel.respondOk("permissions.respond")
+            assertTrue(tap())
+            runCurrent()
+            assertEquals(if (stillWaiting) 2 else 1, channel.recorded.count { it.method == "permissions.respond" })
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(if (stillWaiting) listOf(url) else emptyList<String>(), opened)
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `confirmation during a retry check wins over a stale pending card`() = runTest {
+        for (checkTimesOut in listOf(false, true)) {
+            val url = "https://example.org/start"
+            val card = linkCard(url)
+            val receipt = CompletableDeferred<Unit>()
+            val lookup = CompletableDeferred<Unit>()
+            val events = mutableListOf<String>()
+            val channel = FixtureChannel().handle("permissions.respond") { receipt.await(); JsonNull }
+                .handle("sessions.requests") { lookup.await(); Json.parseToJsonElement("""{"entries":[]}""") }
+            val answers = RequestAnswerer(
+                client = HostClient(channel), scope = backgroundScope, mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" }, currentRequest = { _, _ -> card },
+                openLink = { events += "opened" }, answered = { _, _ -> events += "confirmed" },
+            )
+            fun tap() = answers.answer("s", card, "allow_once", mapOf("optionId" to "allow-once", "openUrl" to url))
+            assertTrue(tap())
+            advanceTimeBy(15_001)
+            assertTrue(tap())
+            runCurrent()
+            if (checkTimesOut) advanceTimeBy(15_001)
+            receipt.complete(Unit)
+            runCurrent()
+            lookup.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("confirmed"), events)
+            assertTrue(answers.of("s").hides(card))
+            assertNull(answers.of("s").failure(card))
+            assertFalse(tap())
+            assertEquals(1, channel.recorded.count { it.method == "permissions.respond" })
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `late restricted replies cannot start a fallback`() = runTest {
+        val card = linkCard("https://example.org/start")
+        val gate = CompletableDeferred<Unit>()
+        val work = FixtureChannel().handle("permissions.respond") {
+            gate.await()
+            throw HostRpcException("restricted", "Restricted")
+        }
+        val home = FixtureChannel().respondOk("permissions.respond")
+        val answers = RequestAnswerer(
+            client = HostClient(work), scope = backgroundScope, mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" }, currentRequest = { _, _ -> card },
+        )
+        assertTrue(answers.answerWithFallback(
+            trackingSessionId = "s", targetSessionId = "s", request = card, decision = "allow_once",
+            fallbackClient = HostClient(home), fallbackSessionId = "chat",
+        ))
+        advanceTimeBy(15_001)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(home.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(card))
+        assertFalse(answers.isSending("s", card.answerKey))
+    }
+
+    @Test
+    fun `link approval verifies the reviewed address even with instant authorization`() {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val card = linkCard("https://example.org/start")
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" },
+            currentRequest = { _, _ -> linkCard("https://example.org/other") },
+        )
+        assertTrue(answers.answer("s", card, "allow_once"))
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(card))
+    }
+
+    @Test
+    fun `links open once on the acknowledging route after the response`() {
+        val url = "https://example.org/start"
+        val card = linkCard(url)
+        for (scenario in listOf("denied", "gone", "fallback", "direct")) {
+            val gate = CompletableDeferred<Unit>()
+            val channel = FixtureChannel().handle("permissions.respond") {
+                gate.await()
+                when (scenario) {
+                    "gone" -> throw HostRpcException("not_found", "Gone")
+                    "fallback" -> throw HostRpcException("restricted", "Restricted")
+                    else -> JsonNull
+                }
+            }
+            val opened = mutableListOf<String>()
+            val accepted = mutableListOf<String>()
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, _ -> scenario != "denied" },
+                computerName = { "Studio" },
+                currentRequest = { _, _ -> card },
+                openLink = { opened += it },
+                answered = { sid, rid -> accepted += "$sid/$rid" },
+            )
+            assertTrue(answers.answerWithFallback(
+                trackingSessionId = "s",
+                targetSessionId = "s",
+                request = card,
+                decision = "allow_once",
+                payload = mapOf("optionId" to "allow-once", "openUrl" to url),
+                fallbackClient = HostClient(FixtureChannel().respondOk("permissions.respond")),
+                fallbackSessionId = "home",
+            ))
+            assertTrue(opened.isEmpty())
+            gate.complete(Unit)
+            val success = scenario == "direct" || scenario == "fallback"
+            assertEquals(if (success) listOf(url) else emptyList<String>(), opened)
+            assertEquals(if (success) listOf("s/p1-7") else emptyList<String>(), accepted)
+        }
+    }
+
+    @Test
+    fun `handoff allows only the displayed job once with no project access`() = runBlocking {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val client = HostClient(channel)
+        val reason = "题\n\n" + "甲".repeat(496)
+        val ask = BotTargetAccessEntry.HandoffAsk(botId = "b2", text = reason + "🐟尾\n\n附注")
+        val entry = BotTargetAccessEntry(id = "e", botId = "b1", level = BotGrantLevel.READ, reason = reason, handoff = ask)
+        val card = ThreadRequest.BotTargetAccess(entry)
+        val payload = requireNotNull(entry.afterHandoffDraw())
+        assertNull(answerCall("s", card, "allow_once", emptyMap()))
+        assertNull(answerCall("s", card, "allow_permanent", payload))
+        val project = ThreadRequest.BotTargetAccess(entry.copy(handoff = null, requestedProjectPath = "/one"))
+        assertNull(answerCall("s", project, "allow_once", payload - "handoff"))
+        assertNull(
+            answerCall(
+                "s",
+                project,
+                "allow_once",
+                mapOf(
+                    "projectMode" to BotHostProjectMode.SELECTED_PROJECTS,
+                    "projectPaths" to emptyList<String>(),
+                    "level" to BotGrantLevel.READ,
+                ),
+            ),
+        )
+        assertNull(answerCall("s", card, "allow_once", payload + ("projectPaths" to listOf("/other"))))
+        assertNull(answerCall("s", card, "allow_once", payload + ("level" to BotGrantLevel.FULL)))
+        assertNull(answerCall("s", card, "allow_once", payload + ("registerProject" to true)))
+        assertNull(entry.copy(requestedProjectPath = "/other").afterHandoffDraw())
+        assertNull(entry.copy(handoff = ask.copy(botId = "")).afterHandoffDraw())
+        assertNull(entry.copy(handoff = ask.copy(text = "题")).afterHandoffDraw())
+        val incomplete = ThreadRequest.BotTargetAccess(entry.copy(handoff = ask.copy(text = "")))
+        assertNull(incomplete.entry.afterHandoffDraw())
+        assertNull(answerCall("s", incomplete, "allow_once", payload))
+
+        requireNotNull(answerCall("s", card, "allow_once", payload))(client)
+        val params = channel.recorded.single().params
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"sessionId":"s","entryId":"e","decision":"allow_once","projectMode":"all_projects","level":"read","shown":["handoff"]}""",
+            ),
+            params,
+        )
+        requireNotNull(answerCall("s", incomplete, "decline", payload))(client)
+        assertEquals(Json.parseToJsonElement("""{"sessionId":"s","entryId":"e","decision":"decline"}"""), channel.lastRequest!!.params)
+    }
+
+    @Test
+    fun `restricted handoffs give the timeline and dock the same safe failure`() {
+        fun checkFailure(entry: BotTargetAccessEntry, error: HostRpcException, expected: String) {
+            val card = ThreadRequest.BotTargetAccess(entry)
+            val payload = if (entry.handoff != null) {
+                requireNotNull(entry.afterHandoffDraw())
+            } else {
+                mapOf("projectMode" to BotHostProjectMode.ALL_PROJECTS, "level" to entry.requestedLevel)
+            }
+            val channel = FixtureChannel().handle("sessions.answerBotTargetAccess") { throw error }
+            var timeline: String? = null
+            var dock = SessionAnswers()
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, full -> !full },
+                computerName = { "Studio" },
+                currentRequest = { _, _ -> card },
+                changed = { _, state -> dock = state },
+            )
+            assertTrue(answers.answer("s", card, "allow_once", payload, onFailed = { timeline = it }))
+            assertEquals(1, channel.recorded.size)
+            assertEquals(expected, timeline)
+            assertFalse(dock.hides(card))
+            assertEquals(expected, dock.failure(card))
+        }
+
+        val ask = BotTargetAccessEntry.HandoffAsk(botId = "target", text = "a".repeat(501))
+        val handoff = BotTargetAccessEntry(id = "e", level = BotGrantLevel.READ, reason = ask.text.take(500), handoff = ask)
+        val restricted = HostRpcException("restricted", "Raw host detail")
+        checkFailure(handoff, restricted, "Failed to hand off to Bot. Check the full task description again.")
+        checkFailure(
+            handoff, ClientDataLane.officialRelayRestrictedError(), YuyuServiceText.desktopRestriction(chinese = false),
+        )
+        checkFailure(handoff, HostRpcException("timeout", "Timeout"), "Studio took too long to answer. Try again.")
+        checkFailure(handoff.copy(handoff = null), restricted, failureWords(restricted, "Studio"))
+
+        YuyuStrings.currentLocale = "zh-CN"
+        checkFailure(handoff.copy(handoff = ask.copy(textLength = 501)), restricted, "转交给 Bot 失败。请重新核对任务全文。")
+    }
+
+    @Test
+    fun `replacing handoff text under the same id while verifying cancels the approval`() {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val ask = BotTargetAccessEntry.HandoffAsk(botId = "b2", text = "First")
+        val entry = BotTargetAccessEntry(id = "e", level = BotGrantLevel.READ, handoff = ask)
+        val card = ThreadRequest.BotTargetAccess(entry)
+        var current = card
+        val gate = CompletableDeferred<Boolean>()
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> gate.await() },
+            computerName = { "Studio" },
+            currentRequest = { _, _ -> current },
+        )
+        val payload = requireNotNull(entry.afterHandoffDraw())
+        assertFalse(answers.answer("s", card, "allow_once", payload, skipVerification = true))
+        assertTrue(answers.answer("s", card, "allow_once", payload))
+        current = ThreadRequest.BotTargetAccess(entry.copy(handoff = ask.copy(text = "Changed")))
+        gate.complete(true)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(current))
+        assertTrue(answers.answer("s", current, "allow_once", requireNotNull(current.entry.afterHandoffDraw())))
+        assertEquals(1, channel.recorded.size)
+    }
+
     private fun answerer(
         channel: FixtureChannel,
         mayAllow: suspend () -> Boolean = { true },
@@ -126,6 +483,97 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun notificationAllowReportsAMissingRequestOnceWithoutSending() {
+        val next = """{"kind":"tool","id":"tool-1","title":"Run tests","permission":{"requestId":"next"}}"""
+        for (entries in listOf("[]", "[$next]")) {
+            val channel = FixtureChannel().respondJson("sessions.requests", """{"entries":$entries}""")
+            val gone = mutableListOf<String>()
+            val answered = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            val answers = answerer(channel, answered = answered, gone = gone)
+            assertTrue(answers.answerPermissionOption("s1", "p1-7", "allow-once", allows = true, onFailed = { failed += it }))
+            assertEquals(listOf("sessions.requests"), channel.recorded.map { it.method })
+            assertEquals(listOf("s1"), gone)
+            assertTrue(answered.isEmpty() && failed.isEmpty())
+            assertEquals(setOf("p1-7"), answers.of("s1").hidden)
+            assertNull(answers.of("s1").failure(request))
+        }
+    }
+
+    @Test
+    fun notificationAllowKeepsChangedOrUnreadableRequestsForReview() {
+        val changed = """{"kind":"tool","id":"tool-1","title":"Confirm",
+            "permission":{"requestId":"p1-7","questions":[{"header":"Plan","question":"Continue?"}]}}"""
+        for (channel in listOf(
+            FixtureChannel().respondJson("sessions.requests", """{"entries":[$changed]}"""),
+            FixtureChannel().respondJson("sessions.requests", """{"entries":[${changed.replace("p1-7", "")}]}"""),
+            FixtureChannel().respondJson("sessions.requests", """{"entries":[{}]}"""),
+            FixtureChannel().respondJson("sessions.requests", "{}"),
+            FixtureChannel().fail("sessions.requests", "offline"),
+            FixtureChannel().fail("sessions.requests", "unknown_method")
+                .respondJson("sessions.snapshot", """{"session":{},"seq":1,"older":2,"entries":[]}"""),
+        )) {
+            val gone = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            val answers = answerer(channel, gone = gone)
+            assertTrue(answers.answerPermissionOption("s1", "p1-7", "allow-once", allows = true, onFailed = { failed += it }))
+            assertTrue(channel.recorded.none { it.method == "permissions.respond" })
+            assertTrue(gone.isEmpty())
+            assertEquals(1, failed.size)
+            assertFalse(answers.of("s1").hides(request))
+        }
+    }
+
+    @Test
+    fun commandContextInvalidatesAnOldNotificationButPlainCommandsStillWork() {
+        for (legacy in listOf(false, true)) {
+            val context = if (legacy) "" else ""","commandInput":"{\"command\":\"pwd\",\"cwd\":\"/demo\"}" """
+            val entries = """[{"kind":"tool","id":"t","title":"Run","toolKind":"execute","rawInput":"pwd"$context,
+                "permission":{"requestId":"r","options":[{"id":"yes","name":"Allow once","kind":"allow_once"}]}}]"""
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            if (legacy) {
+                channel.fail("sessions.requests", "unknown_method")
+                    .respondJson("sessions.snapshot", """{"session":{},"seq":1,"entries":$entries}""")
+            } else {
+                channel.respondJson("sessions.requests", """{"entries":$entries}""")
+            }
+            answerer(channel).answerPermissionOption("s", "r", "yes", allows = true)
+            assertEquals(legacy, channel.recorded.any { it.method == "permissions.respond" })
+        }
+    }
+
+    @Test
+    fun commandContextMustMatchEvenWithoutAnAuthenticationPrompt() {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        fun at(path: String) = request.copy(tool = request.tool.copy(
+            toolKind = ToolEntry.Kind.EXECUTE,
+            rawInput = "pwd",
+            commandInput = """{"command":"pwd","cwd":"$path"}""",
+        ))
+        val current = at("/demo/sub")
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Test" },
+            currentRequest = { _, _ -> current },
+        )
+        val shown = at("/demo")
+        for (language in listOf("en", "zh-CN")) {
+            YuyuStrings.currentLocale = language
+            val failures = mutableListOf<String>()
+            assertTrue(answers.answer("s", shown, "allow_once", onFailed = { failures += it }))
+            assertEquals(YuyuStrings.t("Couldn't send your answer"), failures.single())
+            assertEquals(failures.single(), answers.of("s").failure(shown))
+            assertFalse(answers.of("s").hides(shown))
+        }
+        assertTrue(channel.recorded.isEmpty())
+        answers.answer("s", current, "allow_once")
+        assertEquals(listOf("permissions.respond"), channel.recorded.map { it.method })
+        assertNull(answers.of("s").failure(current))
+    }
+
+    @Test
     fun batchRechecksEachPermissionBeforeDispatch() = runBlocking {
         val channel = FixtureChannel().respondOk("permissions.respond")
         val current = mutableMapOf<String, ThreadRequest.Permission>()
@@ -154,6 +602,7 @@ class RequestAnswererTest {
         assertEquals(listOf("progress"), result.dispatchedIds)
         assertEquals(1, channel.recorded.size)
         assertFalse(answers.of("changed").hides(request))
+        assertNull(answers.of("changed").failure(request))
         assertFalse(answers.of("gone").hides(request))
         assertTrue(answers.of("progress").hides(request))
     }
@@ -393,6 +842,111 @@ class RequestAnswererTest {
         assertFalse(answers.isSending("s", pending.requestId))
         assertTrue(tap())
         assertEquals(listOf("permissions.respond"), channel.recorded.map { it.method })
+    }
+
+    private fun requestsGainingCommandContext(): List<Pair<ThreadRequest, ThreadRequest>> {
+        val read = request.copy(tool = request.tool.copy(
+            title = "List files", toolKind = ToolEntry.Kind.READ, commandInput = null,
+        ))
+        val search = ThreadRequest.BotWorkRequest(BotWorkRequestEntry(
+            id = "work", permission = permission, toolTitle = "Search for term",
+            toolKind = ToolEntry.Kind.SEARCH, commandInput = null,
+        ))
+        return listOf(
+            read to read.copy(tool = read.tool.copy(commandInput = """{"command":"ls","cwd":"/demo/sub"}""")),
+            search to search.copy(entry = search.entry.copy(
+                commandInput = """{"command":"rg term","cwd":"/demo/sub"}""",
+            )),
+        )
+    }
+
+    @Test
+    fun immediateAnswerRechecksNewCommandContext() {
+        for ((initial, updated) in requestsGainingCommandContext()) {
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            var current = updated
+            val answers = RequestAnswerer(
+                client = HostClient(channel), scope = scope, mayAuthorize = { _, _ -> true },
+                computerName = { "Test" }, currentRequest = { _, _ -> current },
+            )
+            assertTrue(answers.answer("s", initial, "allow_once"))
+            assertTrue(channel.recorded.isEmpty())
+            assertFalse(answers.of("s").hides(updated))
+            assertFalse(answers.isSending("s", initial.answerKey))
+
+            current = initial
+            assertTrue(answers.answer("s", initial, "allow_once"))
+            assertEquals("permissions.respond", channel.recorded.single().method)
+            assertNull(answers.of("s").failure(initial))
+        }
+    }
+
+    @Test
+    fun restrictedFallbackRechecksNewCommandContext() {
+        for ((initial, updated) in requestsGainingCommandContext()) {
+            for (next in listOf(initial, updated)) {
+                var current = initial
+                val primary = FixtureChannel().handle("permissions.respond") {
+                    current = next
+                    throw HostRpcException("restricted", "restricted")
+                }
+                val fallback = FixtureChannel().respondOk("permissions.respond")
+                val answers = RequestAnswerer(
+                    client = HostClient(primary), scope = scope, mayAuthorize = { _, _ -> true },
+                    computerName = { "Test" }, currentRequest = { _, _ -> current },
+                )
+                assertTrue(answers.answerWithFallback(
+                    trackingSessionId = "chat", targetSessionId = "work", request = initial, decision = "allow_once",
+                    fallbackClient = HostClient(fallback), fallbackSessionId = "chat",
+                ))
+                assertEquals(1, primary.recorded.size)
+                assertEquals(if (next == initial) 1 else 0, fallback.recorded.size)
+                assertEquals(next == initial, answers.of("chat").hides(next))
+                assertEquals(next == initial, answers.of("chat").failure(next) == null)
+                assertFalse(answers.isSending("chat", initial.answerKey))
+            }
+        }
+    }
+
+    @Test
+    fun restrictedFallbackRestoresTheCardAndReportsChangedCommand() {
+        val initial = request.copy(tool = request.tool.copy(
+            toolKind = ToolEntry.Kind.READ, commandInput = """{"command":"ls","cwd":"/demo"}""",
+        ))
+        val updated = initial.copy(tool = initial.tool.copy(commandInput = """{"command":"ls","cwd":"/other"}"""))
+        for (language in listOf("en", "zh-CN")) {
+            YuyuStrings.currentLocale = language
+            var current = initial
+            val failures = mutableListOf<String>()
+            val primary = FixtureChannel().handle("permissions.respond") {
+                current = updated
+                throw HostRpcException("restricted", "restricted")
+            }
+            val fallback = FixtureChannel().respondOk("permissions.respond")
+            val answers = RequestAnswerer(
+                client = HostClient(primary), scope = scope, mayAuthorize = { _, _ -> true },
+                computerName = { "Test" }, currentRequest = { _, _ -> current },
+            )
+            fun tap() = answers.answerWithFallback(
+                trackingSessionId = "chat", targetSessionId = "work", request = current, decision = "allow_once",
+                fallbackClient = HostClient(fallback), fallbackSessionId = "chat", onFailed = { failures += it },
+            )
+            assertTrue(tap())
+            assertEquals(1, primary.recorded.size)
+            assertTrue(fallback.recorded.isEmpty())
+            assertFalse(answers.of("chat").hides(updated))
+            assertFalse(answers.isSending("chat", permission.requestId))
+            val expected = if (language == "en") {
+                "This request changed. Review it and confirm again."
+            } else {
+                "请求已变更，请重新核对并确认。"
+            }
+            assertEquals(expected, failures.single())
+            assertEquals(failures.single(), answers.of("chat").failure(updated))
+            assertTrue(tap())
+            assertEquals(1, fallback.recorded.size)
+            assertNull(answers.of("chat").failure(updated))
+        }
     }
 
     @Test
@@ -998,7 +1552,7 @@ class RequestAnswererTest {
     }
 
     @Test
-    fun `notification quick answers only dismiss after acceptance and notify on in-flight conflicts`() = runBlocking {
+    fun `notification quick answers only dismiss after acceptance and notify on in-flight conflicts`(): Unit = runBlocking {
         val inFlight = CompletableDeferred<Unit>()
         val channel = FixtureChannel().handle("permissions.respond") {
             inFlight.await()
@@ -1065,7 +1619,7 @@ class RequestAnswererTest {
     }
 
     @Test
-    fun `notification acceptance runs before synchronous failure notice and handles Deny race after fetch`() = runBlocking {
+    fun `notification acceptance runs before synchronous failure notice and handles Deny race after fetch`(): Unit = runBlocking {
         // 1. Synchronous offline failure must run onAccepted BEFORE onNotSent so dismissal cannot clobber the error notice.
         val offlineChannel = FixtureChannel().fail("permissions.respond", "offline", "Computer offline")
         val offlineHost = HostModel(
@@ -1181,7 +1735,7 @@ class RequestAnswererTest {
                 "Device name can't be empty." to "设备名称不能为空。"
             ),
             HostRpcException("forbidden", "Host-only setting", reason = HostRpcException.REASON_HOST_ONLY_SETTING) to (
-                "Change remote access, permissions, direct connections and relays on the host computer." to
+                "Change remote access, permissions, direct connections and relays on the computer." to
                     "请在电脑上修改远程访问开关、权限、直连和中继设置。"
             ),
             HostRpcException("not_found", "File not found", reason = HostRpcException.REASON_FILE_NOT_FOUND) to (

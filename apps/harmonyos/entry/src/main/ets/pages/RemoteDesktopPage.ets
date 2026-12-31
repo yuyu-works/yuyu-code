@@ -30,7 +30,7 @@ import { backSteps } from '../state/BackSteps';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
-import { desktopHeight, desktopLayout, overlaps } from '../state/RemoteDesktopLayout';
+import { desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
 import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -82,6 +82,7 @@ function showStatusBar(shown: boolean): void {
 export struct RemoteDesktopPage {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
+  @Prop setupOnly: boolean = false;
   @Prop language: string;
   @Prop palette: ThemePalette;
   onBack: () => void = () => {};
@@ -139,6 +140,7 @@ export struct RemoteDesktopPage {
           store: this.store, hostId: this.hostId, language: this.language, palette: this.palette,
           reconnecting: this.reconnecting, reconnect: this.reconnect, choices: this.choices,
           phone: this.phone, retry: attempt > 0, onBack: this.onBack,
+          setupOnly: this.setupOnly && attempt === 0,
           onRotate: (): void => this.orientation.turn(this.windowWidth < this.windowHeight),
           onRetry: (user: boolean = true): void => {
             this.reconnect.stop();
@@ -162,6 +164,7 @@ struct DesktopStage {
   reconnect?: DesktopReconnect;
   choices: DesktopChoices = new DesktopChoices();
   retry: boolean = false;
+  setupOnly: boolean = false;
   onBack: () => void = () => {};
   onRotate: () => void = () => {};
   onRetry: (user?: boolean) => void = () => {};
@@ -245,6 +248,12 @@ struct DesktopStage {
     this.areaWidth = this.windowWidth;
     this.areaHeight = this.windowHeight;
     this.arrange();
+    // A permission shortcut is only a guide, even if access changed since the last status check.
+    if (this.setupOnly) {
+      this.info.phase = 'stopped';
+      this.info.issue = 'permission';
+      return;
+    }
     this.choices.reopen = (): void => this.reopen();
     this.openViewer(this.retry);
   }
@@ -305,7 +314,7 @@ struct DesktopStage {
         this.cursorVisible = visible;
       },
       video: (packet: RemoteDesktopVideoPacket): void => this.video.submit(packet),
-      resetDisplay: (presented: () => void): void => this.video.resetDisplay(presented),
+      resetDisplay: (presented: () => void, waking?: boolean): void => this.video.resetDisplay(presented, waking),
       depth: (): number => this.video.decoderQueueDepth(),
       nowMs: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
     };
@@ -803,6 +812,9 @@ struct DesktopStage {
   }
 
   private notice(): string {
+    if (this.info.notice === 'display_waiting') {
+      return this.reconnecting || this.info.askingHost ? '' : this.copy().displayWaiting;
+    }
     if (this.info.notice === 'encoder_fallback') return this.copy().compatibility;
     if (this.info.notice === 'uipi_blocked') return this.copy().limited;
     if (this.info.notice === 'display_asleep' || this.info.notice === 'no_active_display') return this.copy().asleep;
@@ -824,7 +836,7 @@ struct DesktopStage {
   private RelayNotice() {
     Scroll() {
       Column({ space: 18 }) {
-        YuyuIcon({ icon: 'relay', iconSize: 32, tint: this.palette.control });
+        YuyuIcon({ icon: 'relay', iconSize: 32, tint: this.palette.iconInk });
         Text(this.copy().rdAsk.replace('%s', () => this.switchPrompt || this.info.approval))
           .fontSize(21).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center).fontColor(this.palette.ink);
         Text(this.copy().rdPrivacy).fontSize(15).fontColor(this.palette.ink2).lineHeight(23);
@@ -851,8 +863,8 @@ struct DesktopStage {
       Column({ space: 18 }) {
         Column({ space: 10 }) {
           Row() {
-            YuyuIcon({ icon: 'computer', iconSize: 29, tint: this.palette.control });
-          }.width(58).height(58).justifyContent(FlexAlign.Center).borderRadius(17).backgroundColor(this.palette.controlTint);
+            YuyuIcon({ icon: 'computer', iconSize: 29, tint: this.palette.ink2 });
+          }.width(58).height(58).justifyContent(FlexAlign.Center).borderRadius(17).backgroundColor(this.palette.subtle);
           Text(this.store.hostById(this.hostId)?.name ?? this.copy().title)
             .fontSize(14).fontColor(this.palette.ink2).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
           Text(this.statusTitle()).fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.palette.ink)
@@ -927,6 +939,13 @@ struct DesktopStage {
   @Builder
   private Notices() {
     Column({ space: 10 }) {
+      if (this.info.privacy.warns) {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'alert', iconSize: 17, tint: this.dark.warning });
+          Text(this.copy().privacyUncovered.replace('%s', () => this.store.hostById(this.hostId)?.name ?? this.copy().title))
+            .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
+        }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
+      }
       if (!this.showsLatency && (this.reconnecting || this.info.askingHost)) {
         Text(this.copy().reconnecting).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
           .backgroundColor('#B3000000').padding(11).borderRadius(15);
@@ -935,8 +954,9 @@ struct DesktopStage {
           .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
       }
     }
-    .width('100%').height('100%').padding({
-      left: this.side + 12, right: this.side + 12,
+    .width(desktopNoticeBounds(this.plan, this.panel).width).height('100%')
+    .position({ x: desktopNoticeBounds(this.plan, this.panel).x, y: 0 })
+    .padding({
       top: this.top + (this.latencyWords() && !this.plan.sideways && this.plan.latency.y === this.top ? 48 : 10),
     })
     .hitTestBehavior(HitTestMode.None);
@@ -1057,6 +1077,9 @@ struct DesktopStage {
         this.panel = false;
         this.onRotate();
       },
+      privacyVisible: this.info.privacy.visible, privacySelected: this.info.privacy.selected,
+      removalRestricted: this.info.privacy.removalRestricted,
+      privacyEnabled: this.info.privacy.enabled, onPrivacy: (): void => this.viewer?.togglePrivacy(),
       onControl: (): void => {
         if (this.info.control) this.viewer?.setMode('view');
         else this.viewer?.setMode('control', !!this.info.owner || this.info.operator);

@@ -5,31 +5,37 @@
 // - StepCheckCard (report_step / pick_step_agents check card, NO colored left stripe)
 // - ComputerUseLiveBanner ("Watch it live and take over · Open ›")
 // - AlsoOpenOnCapsule & BotWorkHeaderPill (Liquid Glass pills below session header)
-// - AwayBar (offline banner with timestamp + "Continue on another computer…")
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
-  elapsed,
+  displayYuyuToolTitle,
   formatEffortChoiceLabel,
   formatModelChoiceLabel,
   formatProviderChoicesInText,
   formatToolShortName,
   wordedText,
+  modelLine,
+  originText,
+  rawSessionIdOf,
 } from '@yuyu/kit';
 import type {
   FromYuyuEvent,
   HostModelProvider,
   HostSummary,
   ModelChoiceOptionEntry,
+  ModelWords,
   RemoteDelegationEntry,
   SessionSummary,
   SessionViewer,
   StepCheckData,
   StepCheckLine,
   StepCheckPickItem,
+  ThreadRefRecord,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent } from '../state/LiveSessions';
+import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
+import { unnamedWorkAskText, unknownEventText, workStallText } from '../yuyu/YuyuSessionText';
 import { BackgroundWait } from './BackgroundWait';
 import type { ThemePalette } from '../theme/Palette';
 import { formatRoutineDateTime } from '../theme/RoutineStrings';
@@ -301,19 +307,38 @@ export struct YuyuDividerRow {
 }
 
 // ============================================================================
-// 2b. YuyuEventLine: muted inline system event (work_asks / resumed / decision / inbox)
+// 2b. YuyuEventLine: muted inline system event (work / resumed / decision / inbox)
 // ============================================================================
 
 @Component
 export struct YuyuEventLine {
   @Prop event: FromYuyuEvent;
-  @Prop fallbackText: string = '';
+  @Prop senderTitle: string = '';
+  @Prop hostId: string = '';
+  threadRefs?: ThreadRefDirectory;
+  onOpenSession?: (fullSessionId: string) => void;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
 
+  private workRecord(): ThreadRefRecord | null {
+    const id = this.event.sessionId ?? '';
+    if (!id) return null;
+    const slash = id.indexOf('/');
+    const hostId = slash > 0 ? id.substring(0, slash) : (this.event.hostId ?? this.hostId);
+    return this.threadRefs?.find({ kind: 'session', id: rawSessionIdOf(id), hostId }) ?? null;
+  }
+
+  private workTarget(): string {
+    if (this.event.kind !== 'work_asks' && this.event.kind !== 'work_stall') return '';
+    const id = this.event.sessionId ?? '';
+    if (!id || id.includes('/')) return id;
+    const host = this.workRecord()?.hostId ?? this.event.hostId ?? this.hostId;
+    return host ? `${host}/${id}` : id;
+  }
+
   private iconName(): string {
-    if (this.event.kind === 'work_asks') return 'alert-circle';
+    if (this.event.kind === 'work_asks' || this.event.kind === 'work_stall') return 'alert-circle';
     if (this.event.kind === 'decision_answer') return 'check-circle';
     if (this.event.kind === 'decision_undo') return 'undo';
     if (this.event.kind === 'inbox_answer') return 'reply';
@@ -349,25 +374,25 @@ export struct YuyuEventLine {
       if (e.reason === 'released') return s.kettuResumedReleased;
       return s.kettuResumedTitle;
     }
+    if (e.kind === 'work_stall' && e.minutes !== undefined) {
+      const title = this.workRecord()?.session?.title.trim() || this.senderTitle.trim();
+      return workStallText(this.lang, title, e.minutes, e.hostName);
+    }
     if (e.kind === 'work_asks') {
-      const title = e.title ?? '';
-      const label = e.label ?? '';
+      const title = e.title?.trim() || this.senderTitle.trim();
+      const label = e.ask === 'permission' ? displayYuyuToolTitle(e.label ?? '', this.lang === 'zh-CN') : (e.label ?? '');
+      if (!title) return unnamedWorkAskText(this.lang, e.ask ?? '', label);
+      let template: string;
       if (e.ask === 'permission') {
-        return label.length > 0
-          ? s.kettuWorkAsksPermission.replace('{title}', title).replace('{label}', label)
-          : s.kettuWorkAsksPermissionBare.replace('{title}', title);
+        template = label ? s.kettuWorkAsksPermission : s.kettuWorkAsksPermissionBare;
+      } else if (e.ask === 'question') {
+        template = label ? s.kettuWorkAsksQuestion : s.kettuWorkAsksQuestionBare;
+      } else if (e.ask === 'plan') {
+        template = s.kettuWorkAsksPlan;
+      } else {
+        template = label ? s.kettuWorkAsksElicitation : s.kettuWorkAsksElicitationBare;
       }
-      if (e.ask === 'question') {
-        return label.length > 0
-          ? s.kettuWorkAsksQuestion.replace('{title}', title).replace('{label}', label)
-          : s.kettuWorkAsksQuestionBare.replace('{title}', title);
-      }
-      if (e.ask === 'plan') {
-        return s.kettuWorkAsksPlan.replace('{title}', title);
-      }
-      return label.length > 0
-        ? s.kettuWorkAsksElicitation.replace('{title}', title).replace('{label}', label)
-        : s.kettuWorkAsksElicitationBare.replace('{title}', title);
+      return template.replace(/\{title\}|\{label\}/g, (key: string): string => key === '{title}' ? title : label);
     }
     if (e.kind === 'decision_answer') {
       const option = e.optionLabel ?? e.optionId ?? '';
@@ -394,7 +419,7 @@ export struct YuyuEventLine {
       const at = e.answeredAt;
       return at !== undefined && at > 0 ? `${line} · ${formatRoutineDateTime(at, this.lang)}` : line;
     }
-    return this.fallbackText.trim().length > 0 ? this.fallbackText.trim() : s.kettuResumedTitle;
+    return unknownEventText(this.lang);
   }
 
   build() {
@@ -408,7 +433,12 @@ export struct YuyuEventLine {
     }
     .width('100%')
     .padding({ top: 3, bottom: 3 })
-    .alignItems(VerticalAlign.Center);
+    .alignItems(VerticalAlign.Center)
+    .enabled(this.workTarget().length > 0 && this.onOpenSession !== undefined)
+    .onClick((): void => {
+      const target = this.workTarget();
+      if (target) this.onOpenSession?.(target);
+    });
   }
 }
 
@@ -568,18 +598,18 @@ export struct RemoteDelegationEntryCard {
       Row({ space: 5 }) {
         TurnDots({
           phase: 'chase',
-          color: this.palette.control,
+          color: this.palette.fox,
           dotGridSize: 11,
           reduceMotion: this.store.reduceMotion,
         });
         Text(sessionStrings(this.lang).subagentRunning)
           .fontSize(scaledFont(11.5, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.control);
+          .fontColor(this.palette.att);
       }
       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
       .borderRadius(999)
-      .backgroundColor(this.palette.controlTint);
+      .backgroundColor(this.palette.attTint);
     } else if (this.startedStatus() === 'background') {
       BackgroundWait({
         palette: this.palette,
@@ -797,10 +827,18 @@ export struct UnknownEntryCard {
 // 5. StepCheckCard: workflow report_step / pick_step_agents (NO left stripe!)
 // ============================================================================
 
+/** Who a pick of a step check names: its agent and, when it has one of its own, the model. */
+export interface StepPickName {
+  agent: string;
+  model?: ModelWords;
+}
+
 @Component
 export struct StepCheckCard {
   @Prop toolTitle: string = '';
   @Prop checkData: StepCheckData;
+  /** The names for each of its picks, in their order. */
+  @Prop pickNames: StepPickName[] = [];
   @Prop durationLabel: string = '';
   @Prop agentOptions: ModelChoiceOptionEntry[] = [];
   @Prop providers: HostModelProvider[] = [];
@@ -811,6 +849,11 @@ export struct StepCheckCard {
 
   @State private open: boolean = true;
   @State private showAnswer: boolean = false;
+
+  private pickLine(at: number): string {
+    const name = this.pickNames[at];
+    return name === undefined ? '' : [name.agent, name.model !== undefined ? modelLine(name.model) : ''].join(' · ');
+  }
 
   private cardTitle(): string {
     const s = sessionStrings(this.lang);
@@ -827,7 +870,7 @@ export struct StepCheckCard {
     return steps.length > 0 ? `${s.stepCheckPickTitle} · ${steps.join(', ')}` : s.stepCheckPickTitle;
   }
 
-  private pickHeading(item: StepCheckPickItem): string {
+  private pickHeading(item: StepCheckPickItem, index: number): string {
     let agentLabel = item.agentId;
     for (let i = 0; i < this.hostAgents.length; i++) {
       if (this.hostAgents[i].id === item.agentId && this.hostAgents[i].name.length > 0) {
@@ -849,8 +892,11 @@ export struct StepCheckCard {
       this.agentOptions,
       this.providers,
     );
-    const parts: string[] = [agentLabel];
-    if (modelLabel !== null) parts.push(modelLabel);
+    const pick = this.pickNames[index];
+    const parts: string[] = [pick?.agent || agentLabel];
+    if (pick?.model !== undefined && originText(pick.model).length > 0) parts.push(modelLine(pick.model));
+    else if (modelLabel !== null) parts.push(modelLabel);
+    else if (pick?.model !== undefined) parts.push(pick.model.name);
     if (effortLabel !== null) parts.push(effortLabel);
     parts.push(item.step);
     return parts.join(' · ');
@@ -972,7 +1018,7 @@ export struct StepCheckCard {
           if (this.checkData.picks.length > 0) {
             ForEach(this.checkData.picks, (item: StepCheckPickItem, idx: number) => {
               Column({ space: 4 }) {
-                Text(this.pickHeading(item))
+                Text(this.pickHeading(item, idx))
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.threadInk);
@@ -989,7 +1035,7 @@ export struct StepCheckCard {
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start);
-            }, (item: StepCheckPickItem, idx: number): string => `pick:${idx}:${item.step}`);
+            }, (item: StepCheckPickItem, idx: number): string => `pick:${idx}:${item.step}:${this.pickLine(idx)}`);
           }
 
           if (this.checkData.lines.length > 0) {
@@ -1083,7 +1129,7 @@ export struct ComputerUseLiveBanner {
 
   build() {
     Row({ space: 8 }) {
-      YuyuIcon({ icon: 'computer', iconSize: 15, tint: this.palette.control });
+      YuyuIcon({ icon: 'computer', iconSize: 15, tint: this.palette.iconInk });
       Text(sessionStrings(this.lang).computerUseLiveBanner)
         .fontSize(scaledFont(13, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
@@ -1171,14 +1217,14 @@ export struct BotWorkHeaderPill {
 
   build() {
     Row({ space: 6 }) {
-      YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.control });
+      YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.ink2 });
       Text(this.botName.length > 0 ? this.botName : sessionStrings(this.lang).botWorkHeaderLabel)
         .fontSize(scaledFont(12, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.control)
+        .fontColor(this.palette.ink)
         .maxLines(1);
       if (this.canTap) {
-        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
+        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.ink3 });
       }
     }
     .padding({ left: 10, right: this.canTap ? 8 : 10, top: 5, bottom: 5 })
@@ -1191,65 +1237,5 @@ export struct BotWorkHeaderPill {
     .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
     .clip(true)
     .onClick((): void => { if (this.canTap) this.onTap(); });
-  }
-}
-
-// ============================================================================
-// 8. AwayBar: Offline bar with offline timestamp & Continue on another computer
-// ============================================================================
-
-@Component
-export struct AwayBar {
-  @Prop hostName: string = '';
-  @Prop offlineSince: number = 0;
-  @Prop hasOtherHost: boolean = false;
-  @Prop palette: ThemePalette;
-  @Prop lang: AppLanguage = 'en';
-  @Prop textSizeIndex: number = 2;
-  onContinueElsewhere: () => void = () => {};
-
-  build() {
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        YuyuIcon({ icon: 'wifi-off', iconSize: 16, tint: this.palette.warning });
-        Column({ space: 2 }) {
-          Text(sessionStrings(this.lang).away.replace('{host}', this.hostName))
-            .fontSize(scaledFont(13.5, this.textSizeIndex))
-            .fontColor(this.palette.ink2);
-          if (this.offlineSince > 0) {
-            Text(sessionStrings(this.lang).awaySince.replace('{time}', formatShortClock(this.offlineSince)))
-              .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink3);
-          }
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Top);
-
-      if (this.hasOtherHost) {
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 6 }) {
-            YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.control });
-            Text(sessionStrings(this.lang).awayContinueOnAnother)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control);
-          }
-        }
-        .height(34)
-        .padding({ left: 12, right: 12 })
-        .borderRadius(10)
-        .backgroundColor(this.palette.controlTint)
-        .onClick((): void => this.onContinueElsewhere());
-      }
-    }
-    .width('100%')
-    .padding(12)
-    .borderRadius(14)
-    .backgroundColor(this.palette.card)
-    .border({ width: 0.75, color: this.palette.line })
-    .alignItems(HorizontalAlign.Start);
   }
 }

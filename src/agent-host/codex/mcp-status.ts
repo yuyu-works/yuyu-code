@@ -2,7 +2,8 @@
 // The format is adapted from codex-acp 2.2.2 (Apache-2.0, Copyright 2025 JetBrains s.r.o.):
 // https://github.com/agentclientprotocol/codex-acp
 
-import { t } from '../i18n'
+import { displayServerName } from '@shared/yuyu/tool-labels'
+import { currentLocale, t } from '../i18n'
 import type {
   McpServerConnectionStatus,
   McpServerStartupNotification,
@@ -10,6 +11,13 @@ import type {
 } from './protocol'
 
 type Status = McpServerConnectionStatus | null
+
+export const MCP_STATUS_PAGINATION = {
+  source: 'Codex',
+  itemLabel: 'MCP servers',
+  maxPages: 100,
+  maxStalledPages: 1,
+}
 
 const SUMMARY_ORDER: Status[] = [
   'connected',
@@ -130,16 +138,19 @@ export function mcpStatusMessage(
     const group = servers.filter((server) => statusOf(server) === status)
     if (group.length === 0) continue
     lines.push('', `**${label(status)}**`)
+    const locale = currentLocale()
     for (const server of group) {
+      const name = inlineCode(displayServerName(server.name, locale))
       const text = detail(server, errors.get(server.name) ?? null)
-      lines.push(
-        text === null ? `- ${inlineCode(server.name)}` : `- ${inlineCode(server.name)}: ${text}`,
-      )
+      lines.push(text === null ? `- ${name}` : `- ${name}: ${text}`)
     }
   }
   const disabled = servers.filter((server) => statusOf(server) === 'disabled')
   if (disabled.length > 0) {
-    const names = disabled.map((server) => inlineCode(server.name)).join(', ')
+    const locale = currentLocale()
+    const names = disabled
+      .map((server) => inlineCode(displayServerName(server.name, locale)))
+      .join(', ')
     lines.push('', t('codex.mcp.disabled', { names }))
   }
   if (servers.some((server) => RECONNECTABLE.has(statusOf(server)))) {

@@ -17,6 +17,7 @@ import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 class GalleryStore {
   routinesLoadedByHost = {};
   routinesErrorByHost = {};
+  readingPendingAsks(id) { return this.pendingAsksBySession[id]?.loading === true; }
   pendingAsksBySession = {};
   unreadableHostIds = [];
   routineRunsByKey = {};
@@ -39,6 +40,7 @@ const scope = {
   $r: name => name, systemScaleStepIndex: () => 2, scaledFont: n => n, securityLock: { lockCount: 0 },
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };
+scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 for (const path of ['theme/PullColors', 'theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings',
   'theme/SessionStrings', 'theme/BotStrings', 'theme/RoutineStrings', 'theme/AnswerColors',
   'components/RequestCopy', 'components/OverviewReviewTypes', 'yuyu/parity/YuyuRoutineActions',
@@ -74,6 +76,7 @@ function fixture(t) {
   const store = {
     hosts: [{ id: 'a', name: 'Studio' }], unreadableHostIds: [], routines: [routine],
     routinesLoadedByHost: { a: true }, routinesErrorByHost: {}, routineRunsFor: () => [],
+    readingPendingAsks(id) { return this.pendingAsksBySession[id]?.loading === true; },
     pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findRoutineSession() {}, workflowSuggestionsFor: () => [],
     agentDisplayName: () => 'Codex', overviewResolutionScope: () => 'scope',
     isCurrentOverviewResolution: choice => choice.resolutionScope === 'scope',
@@ -97,12 +100,15 @@ function fixture(t) {
   return { page, pending, sent, alerts, routine, store };
 }
 
-test('the routine list stays off without the explicit demo launch', () => {
-  assert.equal(cards.ROUTINE_CARDS, false);
-  for (const launch of ['', 'invalid', '{"route":"routines"}', '{"enabled":true,"route":"home"}']) {
-    assert.equal(cards.routineCardsEnabled(launch), false);
+test('the routine list is enabled by default while gallery scenes stay demo-only', () => {
+  assert.equal(cards.ROUTINE_CARDS, true);
+  for (const launch of ['', 'invalid', '{"route":"routines"}', '{"enabled":true,"route":"home"}', '{"enabled":true,"route":"routines"}']) {
+    assert.equal(cards.routineCardsEnabled(launch), true);
   }
-  assert.ok(cards.routineCardsEnabled('{"enabled":true,"route":"routines"}'));
+  assert.equal(cards.routineGalleryScene(''), '');
+  assert.equal(cards.routineGalleryScene('{"enabled":true,"route":"routines"}'), '');
+  assert.equal(cards.routineGalleryScene('{"enabled":true,"route":"routine-cards"}'), 'two');
+  assert.equal(cards.routineGalleryScene('{"enabled":true,"route":"routine-cards-asks"}'), 'asks');
 });
 
 for (const [label, option] of [['Allow once', 'yes'], ['Deny', 'no']]) {
@@ -302,19 +308,80 @@ test('the demo gallery renders all states without reading live requests or sendi
   assert.match(samples.get('nohost'), /添加电脑/);
 });
 
-test('the old route stays selected in release and in a normal debug launch', () => {
+test('the routine cards route is selected in release and debug and forwards root and host scope', () => {
   const key = 'kettu_demo_launch';
-  const launch = JSON.stringify({ enabled: true, route: 'routines' });
-  for (const [debug, json, expected] of [[false, launch, false], [true, '', false], [true, launch, true]]) {
+  const demo = JSON.stringify({ enabled: true, route: 'routines' });
+  const gallery = JSON.stringify({ enabled: true, route: 'routine-cards' });
+  for (const [debug, json] of [[false, ''], [false, demo], [false, gallery], [true, ''], [true, demo]]) {
     const picked = [];
     const { YuyuRoutinesRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', {
-      ...scope, BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
-      YuyuRoutinesPage: () => picked.push(false), YuyuRoutineCardsPage: () => picked.push(true),
+      ...scope, emptySecuritySnapshot: () => ({ locked: false }), BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
+      YuyuRoutinesPage: () => picked.push(['old']),
+      YuyuRoutineCardsPage: props => picked.push(['new', props.root, props.onlyHostId]),
     });
-    const page = new YuyuRoutinesRoute.struct();
+    const page = Object.assign(new YuyuRoutinesRoute.struct(), { root: false, scopeHostId: 'mac' });
     textOn(page);
-    assert.deepEqual(picked, [expected]);
+    assert.deepEqual(picked, [['new', false, 'mac']]);
   }
+});
+
+test('release builds never open the demo gallery even when a demo launch value is present', t => {
+  const key = 'kettu_demo_launch';
+  const gallery = JSON.stringify({ enabled: true, route: 'routine-cards-asks' });
+  for (const [debug, json, expected] of [[false, '', 'list'], [false, gallery, 'list'], [true, '', 'list'], [true, gallery, 'gallery']]) {
+    const { YuyuRoutineCardsPage, RoutineChecklist, YuyuRoutineCardsGallery } = load('yuyu/parity/YuyuRoutineCardsPage.ets', {
+      ...scope, BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
+    });
+    const { store } = fixture(t);
+    const page = open(YuyuRoutineCardsPage, { store, palette: LIGHT_PALETTE, root: false, onlyHostId: 'a' });
+    const list = mountedComponent(page, RoutineChecklist);
+    const demo = mountedComponent(page, YuyuRoutineCardsGallery);
+    if (expected === 'gallery') {
+      assert.equal(demo?.initialScene, 'asks');
+      assert.equal(list?.scene, 'asks');
+    } else {
+      assert.equal(demo, undefined);
+      assert.equal(list?.scene, '');
+      assert.equal(list?.root, false);
+      assert.equal(list?.onlyHostId, 'a');
+    }
+    list?.aboutToDisappear?.();
+  }
+});
+
+test('the checklist shows a back button when pushed or host-scoped and an avatar at the tab root', t => {
+  const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }));
+  const { RoutineChecklist } = load('yuyu/parity/YuyuRoutineCardsPage.ets', { ...scope, ...glass });
+  const { store } = fixture(t);
+  const page = open(RoutineChecklist, { store, palette: LIGHT_PALETTE, root: true, onlyHostId: '' });
+  t.after(() => page.aboutToDisappear());
+  const hasBack = () => controls(page).some(c => c.label === 'back');
+  assert.equal(hasBack(), false);
+  page.root = false;
+  assert.equal(hasBack(), true);
+  page.root = true;
+  page.onlyHostId = 'a';
+  assert.equal(hasBack(), true);
+});
+
+test('the Bot routines page refreshes unloaded routines when online on appear', t => {
+  const { store, routine } = fixture(t);
+  const refreshed = [];
+  store.routinesLoadedByHost = {};
+  store.routinesUnsupportedByHost = {};
+  store.botById = () => ({ name: 'Helper' });
+  store.refreshRoutines = async hostId => { refreshed.push(hostId); };
+  const page = open(YuyuBotRoutinesPage, { store, palette: LIGHT_PALETTE, hostId: 'a', botId: 'helper' });
+  t.after(() => page.aboutToDisappear());
+  assert.deepEqual(refreshed, ['a']);
+  store.routinesLoadedByHost = { a: true };
+  const loaded = open(YuyuBotRoutinesPage, { store, palette: LIGHT_PALETTE, hostId: 'a', botId: 'helper' });
+  t.after(() => loaded.aboutToDisappear());
+  store.routinesLoadedByHost = {};
+  const preview = open(YuyuBotRoutinesPage, { store, palette: LIGHT_PALETTE, hostId: 'a', botId: 'helper', previewOnly: true });
+  t.after(() => preview.aboutToDisappear());
+  assert.deepEqual(refreshed, ['a']);
+  assert.ok(routine);
 });
 
 test('a live routine request goes through the app lock and identity check before permissions.respond', async t => {
@@ -844,5 +911,189 @@ test('a failed read separates the host heading from the regular reassurance', t 
     const note = nodes.find(node => node.text === cards.routineCardWords(language).stillScheduled);
     assert.equal(note.set.fontColor[0], page.palette.ink2);
     assert.equal(note.set.fontWeight, undefined);
+  }
+});
+
+test('routine list repair passes the account identity into real NewSessionPage and falls back to automatic when unauthenticated or legacy', async t => {
+  const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
+  const { attachmentsReady } = await import('../main/ets/state/AttachmentDraft.ts');
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+    ...kit, homeNewSessionStrings: () => ({}), attachmentsReady, ATTACHMENT_COUNT: 20, NEW_SESSION_DRAFT: 'new-session',
+  });
+  for (const mode of ['loggedIn', 'needsSignIn', 'needsSignInOnly', 'legacyNoLogin']) {
+    const { store } = openApp();
+    store.showToast = () => {};
+    store.refreshPendingAsks = () => {};
+    store.globalNeedItems = () => [];
+    const calls = [];
+    const codex = mode === 'loggedIn'
+      ? { id: 'codex', name: 'Codex', state: 'ready', registered: true, available: true, enabled: true,
+        account: { id: 'acc-codex', signedIn: true, label: 'Work', email: 'codex@example.invalid' } }
+      : mode === 'needsSignIn' || mode === 'needsSignInOnly'
+        ? { id: 'codex', name: 'Codex', state: 'ready', registered: true, available: true, enabled: true, signIn: 'required' }
+        : { id: 'codex', name: '', state: 'ready', registered: true, available: true, enabled: true };
+    const claude = { id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, available: true, enabled: true,
+      account: { id: 'acc-claude', signedIn: true, label: 'Work', email: 'claude@example.invalid' } };
+    const agents = mode === 'legacyNoLogin' || mode === 'needsSignInOnly' ? [codex] : [claude, codex];
+    const settings = { general: { defaultAgent: mode === 'legacyNoLogin' || mode === 'needsSignInOnly' ? null : 'claude-code' }, disabledAgents: [], agentOrder: agents.map(a => a.id) };
+    const client = new HostSessions('h1', 'Mac', async raw => {
+      const { id, method, params } = JSON.parse(raw);
+      calls.push([method, params]);
+      const reply = result => client.receive({ id, type: 'response', result: structuredClone(result) });
+      if (method === 'settings.get') return reply(settings);
+      if (method === 'agents.list') return reply(agents);
+      if (method === 'projects.list') return reply([{ path: '/work/app', name: 'app' }]);
+      if (method === 'sessions.prepare' || method === 'sessions.create') {
+        return reply({ id: 'sess-' + params.agentId, agentId: params.agentId, status: 'ready', projectPath: params.projectPath });
+      }
+      return reply(null);
+    }, update => store.receiveUpdate('h1', update));
+    store.clients.set('h1', client);
+    t.after(() => client.close());
+    await store.refreshHostSettings('h1');
+    await store.refreshHostAgents('h1');
+    if (mode === 'legacyNoLogin') store.sessionLoginId = () => undefined;
+    Object.assign(store, {
+      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+      restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
+    });
+
+    const routine = {
+      id: 'r1', hostId: 'h1', name: 'Nightly', enabled: true, state: 'on', prompt: 'Check build',
+      agentId: 'codex', projectPath: '/work/app', updatedAt: 10,
+      trigger: { schedule: kit.standardRoutineSchedule() }, unseen: { ended: 1, failed: 1 },
+      lastRun: { id: 'run1', routineId: 'r1', status: 'failed', error: { message: 'Tests failed' } },
+    };
+    store.routines = [routine];
+    store.routinesLoadedByHost.h1 = true;
+
+    const repaired = [];
+    const page = open(scope.RoutineChecklist, {
+      store, palette: LIGHT_PALETTE,
+      onRepair: (hostId, projectPath) => repaired.push([hostId, projectPath]),
+    });
+    t.after(() => page.aboutToDisappear());
+    controls(page).find(c => c.label.includes('to fix it')).press();
+    assert.deepEqual(repaired, [['h1', '/work/app']], mode);
+    assert.equal(page.repair, undefined, mode);
+
+    const managed = [];
+    const composer = Object.assign(new NewSessionPage.struct(), {
+      store, hosts: store.hosts, strings: scope.stringsFor('en'), palette: LIGHT_PALETTE,
+      initialHostId: 'h1', initialProjectPath: '/work/app', initialNoProject: false,
+      loadRoles() {}, refreshGitSummary() {}, onCreated() {},
+      onOpenManageAgents: (hostId, agentId) => managed.push([hostId, agentId]),
+    });
+    composer.visible = true;
+    composer.restoreDraft();
+    await tick();
+    await tick();
+    composer.syncAgentsFromStore();
+    assert.equal(composer.accountUnavailable(), false, mode);
+    if (mode === 'loggedIn') {
+      assert.equal(composer.agentId, 'codex');
+      assert.equal(composer.explicitAgent, true);
+    } else {
+      assert.equal(composer.explicitAgent, false);
+      if (mode === 'needsSignIn' || mode === 'needsSignInOnly') {
+        composer.openManageAgents('codex');
+        assert.deepEqual(managed, [['h1', 'codex']]);
+      }
+    }
+    await composer.start();
+    const created = calls.find(([m]) => m === 'sessions.create');
+    assert.ok(created, mode);
+    if (mode === 'loggedIn') assert.equal(created[1].agentId, 'codex');
+    assert.equal(created[1].projectPath, '/work/app');
+    const sentText = Array.isArray(created[1].prompt) ? created[1].prompt.map(p => p.text ?? '').join('') : created[1].prompt;
+    assert.match(sentText, /Nightly/);
+  }
+});
+
+test('the Bot routines page offers Retry on read failure and recovers when the retry succeeds', async t => {
+  const { store, routine } = fixture(t);
+  routine.botId = 'helper';
+  store.routines = [];
+  store.routinesLoadedByHost = { a: false };
+  store.routinesErrorByHost = { a: 'timeout' };
+  store.routinesUnsupportedByHost = {};
+  store.workflowOwner = () => 'account';
+  store.hostConnectionGeneration = () => 1;
+  store.botById = () => ({ name: 'Helper' });
+  const gate = Promise.withResolvers();
+  const attempts = [];
+  store.refreshRoutines = async (hostId, _onStart, current) => {
+    attempts.push([hostId, current]);
+    if (attempts.length === 1) return; // initial appear refresh still fails
+    await gate.promise;
+    if (current && !current()) return;
+    delete store.routinesErrorByHost[hostId];
+    store.routinesLoadedByHost[hostId] = true;
+    store.routines = [routine];
+  };
+  const page = open(YuyuBotRoutinesPage, { store, palette: LIGHT_PALETTE, hostId: 'a', botId: 'helper' });
+  t.after(() => page.aboutToDisappear());
+  await tick();
+  const retry = controls(page).find(c => c.label === 'Retry');
+  assert.ok(retry, 'Retry button should appear when loading Bot routines failed');
+  retry.press();
+  retry.press();
+  assert.equal(attempts.length, 2, 'duplicate taps during retry must be ignored');
+  assert.equal(attempts[1][1](), true);
+  assert.match(textOn(page), /Reading/);
+  gate.resolve();
+  await tick();
+  assert.equal(controls(page).find(c => c.label === 'Retry'), undefined);
+  assert.match(textOn(page), /Morning/);
+
+  // Offline and unsupported states must not offer Retry.
+  store.routinesErrorByHost = { a: 'timeout' };
+  store.isHostConnected = () => false;
+  assert.equal(controls(page).find(c => c.label === 'Retry'), undefined);
+  store.isHostConnected = () => true;
+  store.routinesUnsupportedByHost = { a: true };
+  assert.equal(controls(page).find(c => c.label === 'Retry'), undefined);
+});
+
+test('a prompt edit closes the open routine menu and blocks stale actions until reopened', t => {
+  const rect = { size: { width: 300, height: 48 }, windowOffset: { x: 0, y: 0 } };
+  const actions = ['Run now', 'Turn off', 'Duplicate', 'Delete…'];
+  for (const timing of ['afterUpdate', 'beforeUpdate']) {
+    for (const label of actions) {
+      const { page, store, routine } = fixture(t);
+      delete routine.activeRun;
+      routine.updatedAt = 10;
+      routine.projectPath = '/repo/app';
+      const fired = [];
+      page.getUIContext = () => ({ getComponentUtils: () => ({ getRectangleById: () => rect }), px2vp: n => n });
+      page.onRunNow = (...args) => fired.push(['run', ...args]);
+      page.onToggle = (...args) => fired.push(['toggle', ...args]);
+      page.onDuplicate = (...args) => fired.push(['duplicate', ...args]);
+      page.onConfirmDelete = (...args) => fired.push(['delete', ...args]);
+      page.update();
+
+      page.showMenu(page.view.rows[0]);
+      assert.equal(page.menuOpen, true);
+      const stale = page.entries().find(e => e.name === label);
+      assert.ok(stale, label);
+
+      // Edit only the prompt (and updatedAt) while keeping name, project, and enabled unchanged.
+      store.routines = [{ ...routine, prompt: 'Run destructive command', updatedAt: 11 }];
+      if (timing === 'afterUpdate') {
+        page.update();
+        assert.equal(page.menuOpen, false, label);
+      }
+      stale.action();
+      assert.deepEqual(fired, [], `${timing}:${label}`);
+
+      // Reopening the menu on the updated routine permits the action again.
+      page.update();
+      page.showMenu(page.view.rows[0]);
+      assert.equal(page.menuOpen, true, label);
+      const fresh = page.entries().find(e => e.name === label);
+      assert.ok(fresh, label);
+      fresh.action();
+      assert.equal(fired.length, 1, `${timing}:${label}`);
+    }
   }
 });

@@ -17,11 +17,14 @@ import androidx.compose.foundation.interaction.HoverInteraction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -175,13 +178,78 @@ fun YuyuGlassIconButton(
     val resolvedCutout = if (badgeCutoutColor.isSpecified) badgeCutoutColor else colors.app
     val resolvedDotColor = if (activityDotColor.isSpecified) activityDotColor else colors.attDot
     val badgeText = if (badgeCount > 0) SessionNavigationHelpers.formatWaitingBadge(badgeCount) else null
+    val inlineBadge = badgeText != null && LocalDensity.current.fontScale > 1.25f
     val interactionSource = remember { MutableInteractionSource() }
     val indication = LocalIndication.current
     val interactive = enabled && !loading
 
+    val iconDisc: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .size(visualSize)
+                .yuyuGlass(
+                    shape = CircleShape,
+                    style = YuyuGlassStyle.Surface,
+                    hazeState = hazeState,
+                    shadowElevation = shadowElevation,
+                )
+                .indication(interactionSource = interactionSource, indication = indication),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (loading) {
+                DotMatrix(
+                    size = 14.dp,
+                    color = resolvedTint,
+                    animated = true,
+                )
+            } else {
+                YuyuIconView(
+                    icon = icon,
+                    size = iconSize,
+                    tint = resolvedTint,
+                )
+            }
+        }
+    }
+
+    val badgePill: @Composable (Modifier) -> Unit = { badgeModifier ->
+        val resolvedBadgeBg = if (badgeContainerColor.isSpecified) badgeContainerColor else colors.attDot
+        val resolvedBadgeFg = if (badgeContentColor.isSpecified) badgeContentColor else Color.White
+        Box(
+            modifier = badgeModifier
+                .heightIn(min = 16.dp)
+                .clip(BadgePillShape)
+                .background(resolvedCutout)
+                .padding(1.5.dp)
+                .clip(BadgePillShape)
+                .background(resolvedBadgeBg)
+                .padding(horizontal = 4.dp, vertical = 1.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = badgeText.orEmpty(),
+                style = YuyuType.tag.copy(
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = resolvedBadgeFg,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+
     Box(
         modifier = modifier
-            .size(touchSize)
+            .then(
+                if (inlineBadge) {
+                    Modifier.widthIn(min = touchSize).heightIn(min = touchSize)
+                } else {
+                    Modifier.size(touchSize)
+                },
+            )
             .semantics {
                 this.contentDescription = contentDescription
                 role = Role.Button
@@ -194,90 +262,59 @@ fun YuyuGlassIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(visualSize)
-                .alpha(if (enabled || loading) 1f else 0.45f)
-                .yuyuPressScale(
-                    pressedScale = 0.92f,
-                    enabled = interactive,
-                    interactionSource = interactionSource,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
+        if (inlineBadge) {
+            Row(
+                modifier = Modifier
+                    .alpha(if (enabled || loading) 1f else 0.45f)
+                    .yuyuPressScale(
+                        pressedScale = 0.92f,
+                        enabled = interactive,
+                        interactionSource = interactionSource,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                iconDisc()
+                badgePill(Modifier)
+            }
+        } else {
             Box(
                 modifier = Modifier
                     .size(visualSize)
-                    .yuyuGlass(
-                        shape = CircleShape,
-                        style = YuyuGlassStyle.Surface,
-                        hazeState = hazeState,
-                        shadowElevation = shadowElevation,
-                    )
-                    .indication(interactionSource = interactionSource, indication = indication),
+                    .alpha(if (enabled || loading) 1f else 0.45f)
+                    .yuyuPressScale(
+                        pressedScale = 0.92f,
+                        enabled = interactive,
+                        interactionSource = interactionSource,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                if (loading) {
-                    DotMatrix(
-                        size = 14.dp,
-                        color = colors.fox,
-                        animated = true,
-                    )
-                } else {
-                    YuyuIconView(
-                        icon = icon,
-                        size = iconSize,
-                        tint = resolvedTint,
-                    )
-                }
-            }
+                iconDisc()
 
-            if (badgeText != null) {
-                val resolvedBadgeBg = if (badgeContainerColor.isSpecified) badgeContainerColor else colors.attDot
-                val resolvedBadgeFg = if (badgeContentColor.isSpecified) badgeContentColor else Color.White
-                val xShift = when {
-                    badgeText.length >= 3 -> 9.dp
-                    badgeText.length == 2 -> 7.dp
-                    else -> 4.dp
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = xShift, y = (-6).dp)
-                        .heightIn(min = 16.dp)
-                        .clip(BadgePillShape)
-                        .background(resolvedCutout)
-                        .padding(1.5.dp)
-                        .clip(BadgePillShape)
-                        .background(resolvedBadgeBg)
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = YuyuType.tag.copy(
-                            fontSize = 9.5.sp,
-                            lineHeight = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = resolvedBadgeFg,
-                        maxLines = 1,
-                        softWrap = false,
+                if (badgeText != null) {
+                    val xShift = when {
+                        badgeText.length >= 3 -> 9.dp
+                        badgeText.length == 2 -> 7.dp
+                        else -> 4.dp
+                    }
+                    badgePill(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = xShift, y = (-6).dp),
+                    )
+                } else if (showActivityDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 1.dp, y = (-1).dp)
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(resolvedCutout)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(resolvedDotColor),
                     )
                 }
-            } else if (showActivityDot) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 1.dp, y = (-1).dp)
-                        .size(11.dp)
-                        .clip(CircleShape)
-                        .background(resolvedCutout)
-                        .padding(2.dp)
-                        .clip(CircleShape)
-                        .background(resolvedDotColor),
-                )
             }
         }
     }

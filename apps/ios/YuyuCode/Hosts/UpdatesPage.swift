@@ -29,6 +29,7 @@ struct UpdatesPage: View {
         subtitle: hosts.count > 1 ? Text("All computers") : Text(verbatim: hosts.first?.displayName ?? "")
       )
       .safeAreaInset(edge: .bottom, spacing: 0) { bar(summary, digest) }
+      .ignoresSafeArea(.keyboard, edges: .bottom)
     }
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
@@ -411,7 +412,9 @@ private struct FleetHostRow: View {
       }
       .modifier(EndWords())
     case .waitingForIdle: Text("Waiting").modifier(EndWords())
-    case .awaitingConfirmation: Pill(item.unsavedFiles > 0 ? Text("Unsaved files") : Text("Needs you"), tone: .fox)
+    case .awaitingConfirmation where item.unsavedFiles > 0:
+      Pill(Text("Unsaved files"), tone: .warn)  // color-role: files that a restart would lose
+    case .awaitingConfirmation: Pill(Text("Needs you"), tone: .fox)
     case .awaitingHostConfirmation: Pill(Text("Confirm there"), tone: .fox)
     case .restarting:
       HStack(spacing: 6) {

@@ -908,6 +908,43 @@ class HostModelDeleteSessionDraftsTest {
     }
 
     @Test
+    fun `late speech cannot recreate a remotely deleted draft but survives ordinary navigation`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val channel = FixtureChannel()
+        val drafts = DraftStore(tempDir, delayMillis = 60_000L)
+        val host = sampleHost(channel, drafts)
+        try {
+            val deleted = host.sessionModel("bot-thread")
+            val away = host.sessionModel("away")
+            deleted.updateDraft("old")
+            away.updateDraft("keep")
+            drafts.flushNow()
+
+            channel.emitEvent(
+                "session.removed",
+                buildJsonObject {
+                    put("sessionId", "bot-thread")
+                    put("rev", 10)
+                },
+            )
+            assertFalse(deleted.isScopeActive)
+            away.close()
+            assertTrue(away.isScopeActive)
+            deleted.updateDraft(deleted.state.value.draft + " late speech")
+            away.updateDraft(away.state.value.draft + " late speech")
+            drafts.flushNow()
+
+            val reopened = DraftStore(tempDir)
+            assertNull(reopened.read(host.id, "bot-thread"))
+            assertEquals("keep late speech", reopened.read(host.id, "away")?.text)
+            assertEquals("keep late speech", host.sessionModel("away").state.value.draft)
+        } finally {
+            tearDownHost(host, drafts)
+        }
+    }
+
+    @Test
     fun `archiveBotChat and deleteBotChat clear thread caches and block archived bot chat writes`(
         @TempDir tempDir: File,
     ) = runBlocking {

@@ -1,5 +1,14 @@
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
+import type { HostStatus } from '@shared/remote/hosts'
 import type { FromSession } from '@shared/thread'
+
+/** A missing snapshot or a host hidden by an account switch cannot prove unpairing. */
+export function isUnpairedHost(
+  knownHosts: readonly HostStatus[] | null | undefined,
+  hostId: string,
+): boolean {
+  return knownHosts != null && !knownHosts.some((host) => host.id === hostId && !host.removed)
+}
 
 /** A coded business error can quote a path such as "offline/closed". Only use the
  * old transport text for failures without a specific RPC diagnosis. */
@@ -17,9 +26,9 @@ export function unsupportedField(error: unknown): string | undefined {
   if (!isPortError(error) || error.code !== 'invalid_params') return undefined
   const message = error.message.trim()
   const prefix =
-    /^(?:unknown|unrecognized|unexpected|unsupported)\s+(?:field|property|param(?:eter)?|key)s?(?:\s*[:=]\s*|\s+)(["'`]?)(\w+)\1\.?$/i
+    /^(?:unknown|unrecognized|unexpected|unsupported)\s+(?:field|property|param(?:eter)?|key)s?(?:\s*[:=]\s*|\s+)(["'`]?)(\w+|remoteStartedBy\.tools)\1\.?$/i
   const suffix =
-    /^(["'`]?)(\w+)\1\s+(?:is\s+)?(?:unknown|unrecognized|unexpected|not supported|unsupported)\.?$/i
+    /^(["'`]?)(\w+|remoteStartedBy\.tools)\1\s+(?:is\s+)?(?:unknown|unrecognized|unexpected|not supported|unsupported)\.?$/i
   return (prefix.exec(message) ?? suffix.exec(message))?.[2]
 }
 

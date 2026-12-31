@@ -1,11 +1,11 @@
 import { Cancel01Icon, CheckmarkCircle02Icon, Clock01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { localStartOfDay } from '@shared/bot-today-tasks'
 import type { BotHandoffView, BotView } from '@shared/bots'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { waitingWords } from '@renderer/lib/host-words'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { clockTime, monthDay, runningFor } from '@renderer/lib/format'
-import { currentLocale } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
@@ -31,14 +31,14 @@ function AssistantJobState({ handoff, ended }: { handoff: BotHandoffView; ended:
     tone === 'expired' ||
     tone === 'cancelled' ||
     tone === 'reassigned'
-  const asked = tone === 'needs_you' ? request?.waitingTitle : undefined
+  const asked = tone === 'needs_you' && request ? waitingWords(request) : null
   return (
     <JobState
       tone={tone}
       words={
         asked
           ? t('personalAgent.ticket.asksYou', {
-              question: displayToolTitle(asked, currentLocale()),
+              question: asked,
             })
           : tone === 'waiting_host' && host
             ? t('personalAgent.ticket.waitingFor', { host })
@@ -52,29 +52,13 @@ function AssistantJobState({ handoff, ended }: { handoff: BotHandoffView; ended:
   )
 }
 
-/** A job handed to another Bot, listed in the Tasks section; opens the receiving Bot. */
-export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHandoffView }) {
+function useHandoffDisplay(bot: BotView, handoff: BotHandoffView, now: number) {
   const { t } = useTranslation(['bots', 'yuyu'])
-  const now = useNow()
-  const byId = useBotsStore((s) => s.byId)
-  const requestsById = useBotsStore((s) => s.requestsById)
-  const assistant = useIsPersonalBot(bot.id)
-  const movedTo = useMovedTo(handoff.reassignedTo)
-  const to = byId[handoff.toBotId]
-  const from = handoff.fromBotId ? byId[handoff.fromBotId] : undefined
+  const to = useBotsStore((s) => s.byId[handoff.toBotId])
+  const from = useBotsStore((s) => (handoff.fromBotId ? s.byId[handoff.fromBotId] : undefined))
   const toName = to?.name ?? t('collab.goneBot')
-  const effective = resolveHandoffEffectiveState({ handoff, requestsById })
-  const tone = effective.tone
-  const isActive =
-    tone === 'running' || tone === 'needs_you' || tone === 'waiting_host' || tone === 'queued'
-  const until = isActive ? now : (handoff.endedAt ?? now)
-  const took = runningFor(Math.max(0, until - handoff.createdAt))
-  const day = new Date(now)
-  day.setHours(0, 0, 0, 0)
   const endedAt = handoff.endedAt ?? handoff.createdAt
-  const timeText = endedAt >= day.getTime() ? clockTime(endedAt) : monthDay(endedAt)
-  const open = () => openBot(handoff.toBotId)
-
+  const timeText = endedAt >= localStartOfDay(now) ? clockTime(endedAt) : monthDay(endedAt)
   const desc =
     handoff.fromBotId === bot.id
       ? t('collab.handedTo', { name: toName })
@@ -82,6 +66,22 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
           from: from?.name ?? t('collab.goneBot'),
           to: toName,
         })
+  return { t, to, toName, desc, timeText, open: () => openBot(handoff.toBotId) }
+}
+
+/** A job handed to another Bot, listed in the Tasks section; opens the receiving Bot. */
+export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHandoffView }) {
+  const now = useNow()
+  const { t, to, toName, desc, timeText, open } = useHandoffDisplay(bot, handoff, now)
+  const requestsById = useBotsStore((s) => s.requestsById)
+  const assistant = useIsPersonalBot(bot.id)
+  const movedTo = useMovedTo(handoff.reassignedTo)
+  const effective = resolveHandoffEffectiveState({ handoff, requestsById })
+  const tone = effective.tone
+  const isActive =
+    tone === 'running' || tone === 'needs_you' || tone === 'waiting_host' || tone === 'queued'
+  const until = isActive ? now : (handoff.endedAt ?? now)
+  const took = runningFor(Math.max(0, until - handoff.createdAt))
 
   const tile =
     assistant || isActive ? (
@@ -168,10 +168,9 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
             {assistant ? (
               <AssistantJobState handoff={handoff} ended={timeText} />
             ) : tone === 'needs_you' ? (
-              <>
-                <span className="kbp-fdot" aria-hidden />
-                <span>{t('yuyu:personalAgent.ticket.status.needsYou')}</span>
-              </>
+              <span className="kbp-status-tag" data-tone="attention">
+                {t('yuyu:personalAgent.ticket.status.needsYou')}
+              </span>
             ) : tone === 'waiting_host' ? (
               <>
                 <span>{t('yuyu:personalAgent.ticket.status.waitingHost')}</span>
@@ -214,5 +213,101 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
         </span>
       </div>
     </TaskPart>
+  )
+}
+
+/** Single-item "Not done" dock entry for a failed outgoing handoff (no retry/dismiss actions). */
+export function NotDoneSingleHandoff({
+  bot,
+  handoff,
+  now,
+}: {
+  bot: BotView
+  handoff: BotHandoffView
+  now: number
+}) {
+  const { t, desc, timeText, open } = useHandoffDisplay(bot, handoff, now)
+  const sub = `${t('tasks.groups.notDone')} · ${desc}`
+
+  return (
+    <div className="kbp-dock" data-single="true">
+      <div
+        role="button"
+        tabIndex={0}
+        className="kbp-dock__single"
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            open()
+          }
+        }}
+      >
+        <span className="kbp-sdot kbp-sdot--bad" aria-hidden="true" />
+        <span className="kbp-dock__single-copy">
+          <span className="kbp-dock__single-title" title={handoff.title}>
+            {handoff.title}
+          </span>
+          <span className="kbp-dock__single-sub" title={sub}>
+            {sub}
+          </span>
+        </span>
+        <span className="kbp-row__end pr-1">{timeText}</span>
+      </div>
+    </div>
+  )
+}
+
+/** Multi-item "Not done" sheet row for a failed outgoing handoff; clicking opens the target Bot. */
+export function NotDoneHandoffRow({
+  bot,
+  handoff,
+  now,
+  onOpen,
+}: {
+  bot: BotView
+  handoff: BotHandoffView
+  now: number
+  onOpen: () => void
+}) {
+  const { t, desc, timeText, open } = useHandoffDisplay(bot, handoff, now)
+  const metaText = `${desc} · ${t('handoff.backFailed')}`
+  const activate = () => {
+    onOpen()
+    open()
+  }
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className="kbp-row"
+      onClick={activate}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          activate()
+        }
+      }}
+    >
+      <span className="kbp-row__mk">
+        <span className="kbp-sdot kbp-sdot--bad" aria-hidden="true" />
+      </span>
+      <span className="kbp-row__main">
+        <span className="kbp-row__top">
+          <span className="kbp-row__title" title={handoff.title}>
+            {handoff.title}
+          </span>
+          <span className="kbp-row__end">{timeText}</span>
+        </span>
+        <span className="kbp-row__meta">
+          <span className="kbp-shrink" title={metaText}>
+            {metaText}
+          </span>
+        </span>
+      </span>
+    </div>
   )
 }

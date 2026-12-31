@@ -29,7 +29,8 @@ export interface WorkbenchSwarmCopy {
   subNotInUse: string;
   subIdle: string;
   subNone: string;
-  subNeedsYou: string;
+  subNeedsYouOne: string;
+  subNeedsYouOther: string;
   subRunning: string;
   subMembers: string;
   subActiveRatio: string;
@@ -177,7 +178,8 @@ const EN: WorkbenchSwarmCopy = {
   subNotInUse: 'Not in use',
   subIdle: 'Idle',
   subNone: 'None',
-  subNeedsYou: '{count} needs you',
+  subNeedsYouOne: '{count} needs you',
+  subNeedsYouOther: '{count} need you',
   subRunning: '{count} running',
   subMembers: '{count} members',
   subActiveRatio: '{active}/{total} active',
@@ -210,7 +212,7 @@ const EN: WorkbenchSwarmCopy = {
   pluginSetUpFallback: 'Finish setting up {plugin} on its plugin page.',
   pluginSetUpButton: 'Set up {plugin}',
   pluginCouldNotLoad: "Couldn't load {view}",
-  pluginUnavailableHost: "The plugin host isn't running on {host}.",
+  pluginUnavailableHost: "The plugin service isn't running on {host}.",
   pluginViewMissing: "This view isn't available on {host}.",
   pluginScriptStopped: "{plugin}'s script stopped running.",
   pluginTimeout: '{plugin} took too long to answer.',
@@ -322,7 +324,8 @@ const ZH: WorkbenchSwarmCopy = {
   subNotInUse: '未使用',
   subIdle: '空闲',
   subNone: '暂无',
-  subNeedsYou: '{count} 项待处理',
+  subNeedsYouOne: '{count} 项待处理',
+  subNeedsYouOther: '{count} 项待处理',
   subRunning: '{count} 运行中',
   subMembers: '{count} 位成员',
   subActiveRatio: '{active}/{total} 活跃',
@@ -355,7 +358,7 @@ const ZH: WorkbenchSwarmCopy = {
   pluginSetUpFallback: '请前往 {plugin} 的插件页面完成配置。',
   pluginSetUpButton: '配置 {plugin}',
   pluginCouldNotLoad: '无法加载 {view}',
-  pluginUnavailableHost: '{host} 上的插件宿主未运行。',
+  pluginUnavailableHost: '{host} 上的插件服务未运行。',
   pluginViewMissing: '此视图在 {host} 上不可用。',
   pluginScriptStopped: '{plugin} 的脚本已停止运行。',
   pluginTimeout: '{plugin} 响应超时。',

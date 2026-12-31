@@ -46,7 +46,7 @@ struct MarketSheetView: View {
       case .install(let thing): MarketInstallSheet(lead: model, thing: thing)
       case .serverAgents(let server): AgentsSheet(model: model, kind: .server(server))
       case .skillAgents(let skill): AgentsSheet(model: model, kind: .skill(skill))
-      case .keys(let server): KeysSheet(model: model, server: server)
+      case .keys(let server, let version): KeysSheet(model: model, server: server, targetVersion: version)
       case .addSkill: AddSkillSheet(model: model)
       case .addFromGitHub: MarketGitHubAddSheet(model: model, follow: follow)
       case .addPlugin: AddPluginSheet(model: model, follow: follow)
@@ -148,11 +148,25 @@ struct CodeTiles: View {
 private struct KeysSheet: View {
   let model: MarketplaceModel
   let server: MarketServer
-  @State private var values: [String: String] = [:]
+  @State private var failure: String?
+  @State private var draft: MarketKeyDraft
   @Environment(\.putAway) private var putAway
 
+  init(model: MarketplaceModel, server: MarketServer, targetVersion: String?) {
+    self.model = model
+    self.server = server
+    _draft = State(initialValue: MarketKeyDraft(hostId: model.host.id, server: server, targetVersion: targetVersion))
+  }
+
+  private var review: MarketKeyDraft.Review {
+    guard server.id == draft.serverId else { return .unavailable }
+    return draft.review(hostId: model.host.id, settings: model.kept)
+  }
+
   var body: some View {
-    let typed = values.mapValues { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.value.isEmpty }
+    let typed = draft.values.mapValues { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.value.isEmpty }
+    let shown = review
+    let busy = model.busy.contains(server.id)
     VStack(alignment: .leading, spacing: 0) {
       MarketSheetHead(
         title: String(localized: "Change keys"),
@@ -163,17 +177,51 @@ private struct KeysSheet: View {
       MarketSheetCard {
         ForEach(server.spec.inputs, id: \.name) { input in
           MarketField(
-            input: input, value: Binding(get: { values[input.name] ?? "" }, set: { values[input.name] = $0 }),
+            input: input,
+            value: Binding(get: { draft.values[input.name] ?? "" }, set: { draft.values[input.name] = $0 }),
             kept: model.savedInputs(server.id).contains(input.name),
             held: (model.heldKeys[server.id] ?? []).contains(input.name)
           )
           .padding(.vertical, 8)
         }
       }
-      SheetButton(title: Text("Save"), busy: model.busy.contains(server.id)) {
-        Task { if await model.changeKeys(server, values: typed) { putAway() } }
+      if case .changed(_, let origin, let checkOnComputer) = shown {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(verbatim: yuyuText("The key destination changed. Check it before saving again."))
+          if let origin {
+            Text(verbatim: origin).font(Typography.mono(14)).fixedSize(horizontal: false, vertical: true)
+          }
+          if checkOnComputer {
+            Text(verbatim: yuyuText("Your phone can’t show the new destination. Check it on your computer."))
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          Button(yuyuText("Checked")) {
+            draft.confirm(shown, hostId: model.host.id, settings: model.kept)
+            failure = nil
+          }
+          .disabled(busy)
+        }
+        .padding(.top, 8)
+      } else if shown == .unavailable {
+        Text(verbatim: yuyuText("Check the destination on your computer.")).padding(.top, 8)
+      } else if let failure {
+        Text(verbatim: failure).font(.footnote).foregroundStyle(Palette.dangerStrong).padding(.top, 8)
       }
-      .disabled(typed.isEmpty)
+      SheetButton(title: Text("Save"), busy: busy) {
+        Task {
+          guard review == .ready else { return }
+          failure = nil
+          do {
+            try await model.changeKeys(server, values: typed, targetVersion: draft.targetVersion)
+            putAway()
+          } catch is CancellationError {
+            return
+          } catch {
+            failure = String(localized: "Couldn't save \(server.title)'s keys: \(error.localizedDescription)")
+          }
+        }
+      }
+      .disabled(typed.isEmpty || busy || shown != .ready)
     }
   }
 }
@@ -246,17 +294,19 @@ private struct AgentsSheet: View {
 
   private func set(_ agentId: String, _ on: Bool, skills: Bool) {
     let all = model.agents.filter { !skills || MarketplaceModel.takesSkills($0.id) }.map(\.id)
-    var ids: [String] =
-      switch current {
-      case .all: all
-      case .some(let list): list
-      }
-    if on { ids.append(agentId) } else { ids.removeAll { $0 == agentId } }
-    let next: MarketAgents = Set(all).isSubset(of: Set(ids)) ? .all : .some(all.filter(ids.contains))
+    let next = { @MainActor (current: MarketAgents) -> MarketAgents in
+      var ids: [String] =
+        switch current {
+        case .all: all
+        case .some(let list): list
+        }
+      if on { ids.append(agentId) } else { ids.removeAll { $0 == agentId } }
+      return Set(all).isSubset(of: Set(ids)) ? .all : .some(all.filter(ids.contains))
+    }
     Task {
       switch kind {
-      case .server(let s): await model.changeServer(s.id) { $0.agents = next }
-      case .skill(let s): await model.changeSkill(s.id) { $0.agents = next }
+      case .server(let s): await model.changeServer(s.id) { $0.agents = next($0.agents) }
+      case .skill(let s): await model.changeSkill(s.id) { $0.agents = next($0.agents) }
       }
     }
   }

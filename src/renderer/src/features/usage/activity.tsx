@@ -1,11 +1,4 @@
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type PointerEvent,
-} from 'react'
+import { useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { UsageScope } from '@shared/usage'
 import { monthDay } from '@renderer/lib/format'
@@ -21,6 +14,7 @@ import {
   metricValue,
   streaks,
   wholeDays,
+  type DayRange,
   type DayTotal,
   type Metric,
   type ShownCurrency,
@@ -33,10 +27,13 @@ const A_SUNDAY = new Date(2026, 0, 4).getTime()
 const NAMED_DAYS = [1, 3, 5]
 /** A month's name needs this many week columns clear before the next one. */
 const MONTH_COLUMNS = 3
+/** SVG coordinate size of one heatmap grid step (cell + gap), and corner radius on the outline. */
+const OUTLINE_UNIT = 10
+const OUTLINE_CORNER = 2.2
 
 /**
- * The last 53 weeks day by day, the days outside the range in gray steps of the same shades, then
- * what those weeks add up to, whatever the range.
+ * The last 53 weeks day by day, shaded by the chosen metric, then what those weeks add up to,
+ * whatever the range.
  */
 export function Activity({
   days,
@@ -68,14 +65,11 @@ export function Activity({
     () => heatDays.map((d) => metricValue(d.parts, metric, scope) ?? 0),
     [heatDays, metric, scope],
   )
-  const inRange = useCallback(
-    (day: number) => {
-      const range = wholeDays(page.range)
-      return day >= range.from && day < range.to
-    },
-    [page.range],
+  const wholeRange = page.filters.range.kind === '365' || page.filters.range.kind === 'all'
+  const selectedRange = useMemo(
+    () => (wholeRange ? null : wholeDays(page.range)),
+    [wholeRange, page.range],
   )
-  const grayed = starts.some((day, i) => values[i]! > 0 && !inRange(day))
   // The card is the last year's, whatever the range above.
   const year = useMemo(() => ({ from: heat.from, to: heat.to }), [heat.from, heat.to])
   const active = useMemo(() => figures(days, year, metric, scope), [days, year, metric, scope])
@@ -117,13 +111,6 @@ export function Activity({
       tail: weekday && wholePercent(weekday.share),
     },
   ]
-  const { kind: rangeKind } = page.filters.range
-  const shownDays = wholeDays(page.range)
-  const rangeName =
-    rangeKind === 'custom' || rangeKind === 'window'
-      ? rangeText(shownDays.from, shownDays.to)
-      : t(`activity.ranges.${rangeKind}`)
-
   return (
     <section
       data-kettu-slot="usage-chart"
@@ -134,7 +121,7 @@ export function Activity({
         <h3 id="activity-title">{t('activity.title')}</h3>
         <span className="k-u-meta">
           {kind === 'cost' && currency.name && `${currency.name} · `}
-          {grayed ? t('activity.spanGray', { range: rangeName }) : t('activity.span')}
+          {t('activity.span')}
         </span>
         <span aria-hidden className="k-u-act__legend">
           {t('activity.less')}
@@ -150,7 +137,7 @@ export function Activity({
           values={values}
           today={page.today}
           firstDay={page.firstDay}
-          inRange={inRange}
+          selectedRange={selectedRange}
           weekday={(day) => weekdayName(day, 'short')}
           label={t('activity.label')}
           tip={(i) => (values[i]! > 0 ? text.short(values[i]!) : t('figures.none'))}
@@ -172,6 +159,119 @@ export function Activity({
   )
 }
 
+interface GridPoint {
+  col: number
+  row: number
+}
+
+interface GridEdge {
+  from: GridPoint
+  to: GridPoint
+}
+
+const pointKey = (p: GridPoint) => `${p.col},${p.row}`
+const edgeKey = (e: GridEdge) => `${e.from.col},${e.from.row}>${e.to.col},${e.to.row}`
+
+/**
+ * Outer boundary path for the selected range in grid coordinates (one unit = cell + gap), or null
+ * when the range covers the whole heatmap, has no overlap, or is only today.
+ */
+function outlinePath(
+  days: readonly number[],
+  range: DayRange | null,
+  today: number,
+): string | null {
+  if (!range || days.length === 0) return null
+  const cells = new Map<string, GridPoint>()
+  let singleDay: number | null = null
+  for (let i = 0; i < days.length; i++) {
+    const day = days[i]!
+    if (day < range.from || day >= range.to) continue
+    const cell = { col: Math.floor(i / 7), row: i % 7 }
+    cells.set(pointKey(cell), cell)
+    singleDay = cells.size === 1 ? day : null
+  }
+  if (cells.size === 0 || cells.size === days.length) return null
+  if (cells.size === 1 && singleDay === today) return null
+
+  const outgoing = new Map<string, GridEdge[]>()
+  const addEdge = (from: GridPoint, to: GridPoint) => {
+    const key = pointKey(from)
+    const list = outgoing.get(key)
+    if (list) list.push({ from, to })
+    else outgoing.set(key, [{ from, to }])
+  }
+  for (const { col: c, row: r } of cells.values()) {
+    if (!cells.has(`${c},${r - 1}`)) addEdge({ col: c, row: r }, { col: c + 1, row: r })
+    if (!cells.has(`${c + 1},${r}`)) addEdge({ col: c + 1, row: r }, { col: c + 1, row: r + 1 })
+    if (!cells.has(`${c},${r + 1}`)) addEdge({ col: c + 1, row: r + 1 }, { col: c, row: r + 1 })
+    if (!cells.has(`${c - 1},${r}`)) addEdge({ col: c, row: r + 1 }, { col: c, row: r })
+  }
+
+  const used = new Set<string>()
+  const segments: string[] = []
+  const fmt = (n: number) => Number(n.toFixed(2))
+  for (const edges of outgoing.values()) {
+    for (const first of edges) {
+      if (used.has(edgeKey(first))) continue
+      const raw: GridPoint[] = [first.from]
+      let current = first
+      used.add(edgeKey(current))
+      while (current.to.col !== first.from.col || current.to.row !== first.from.row) {
+        raw.push(current.to)
+        const candidates = (outgoing.get(pointKey(current.to)) ?? []).filter(
+          (edge) => !used.has(edgeKey(edge)),
+        )
+        if (candidates.length === 0) break
+        const dx = current.to.col - current.from.col
+        const dy = current.to.row - current.from.row
+        // At a diagonal pinch vertex, turning clockwise (-dy, dx) keeps disjoint blocks separate.
+        const next =
+          candidates.find(
+            (edge) => edge.to.col - edge.from.col === -dy && edge.to.row - edge.from.row === dx,
+          ) ?? candidates[0]!
+        used.add(edgeKey(next))
+        current = next
+      }
+      const ring = raw.filter((curr, i) => {
+        const prev = raw[(i + raw.length - 1) % raw.length]!
+        const next = raw[(i + 1) % raw.length]!
+        const sameCol = prev.col === curr.col && curr.col === next.col
+        const sameRow = prev.row === curr.row && curr.row === next.row
+        return !sameCol && !sameRow
+      })
+      if (ring.length < 3) continue
+      const corner = (index: number) => {
+        const prev = ring[(index + ring.length - 1) % ring.length]!
+        const curr = ring[index]!
+        const next = ring[(index + 1) % ring.length]!
+        const ix = Math.sign(prev.col - curr.col)
+        const iy = Math.sign(prev.row - curr.row)
+        const ox = Math.sign(next.col - curr.col)
+        const oy = Math.sign(next.row - curr.row)
+        const x = curr.col * OUTLINE_UNIT
+        const y = curr.row * OUTLINE_UNIT
+        return {
+          ax: fmt(x + ix * OUTLINE_CORNER),
+          ay: fmt(y + iy * OUTLINE_CORNER),
+          x: fmt(x),
+          y: fmt(y),
+          bx: fmt(x + ox * OUTLINE_CORNER),
+          by: fmt(y + oy * OUTLINE_CORNER),
+        }
+      }
+      const start = corner(0)
+      let d = `M${start.bx} ${start.by}`
+      for (let k = 1; k <= ring.length; k++) {
+        const c = corner(k % ring.length)
+        d += `L${c.ax} ${c.ay}Q${c.x} ${c.y} ${c.bx} ${c.by}`
+      }
+      segments.push(`${d}Z`)
+    }
+  }
+  return segments.length > 0 ? segments.join(' ') : null
+}
+
 /** Where the arrow keys, Home and End take a day: left and right a week, up and down a day. */
 function moveDay(key: string, index: number, count: number): number | null {
   const steps: Record<string, number> = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 }
@@ -191,7 +291,7 @@ function Heatmap({
   values,
   today,
   firstDay,
-  inRange,
+  selectedRange,
   weekday,
   label,
   tip,
@@ -202,7 +302,7 @@ function Heatmap({
   values: readonly number[]
   today: number
   firstDay: number
-  inRange: (day: number) => boolean
+  selectedRange: DayRange | null
   weekday: (day: number) => string
   label: string
   tip: (index: number) => string
@@ -220,6 +320,10 @@ function Heatmap({
   )
   const future = (7 - (days.length % 7)) % 7
   const columns = Math.ceil(days.length / 7)
+  const outline = useMemo(
+    () => outlinePath(days, selectedRange, today),
+    [days, selectedRange, today],
+  )
   const months = useMemo(() => {
     const format = new Intl.DateTimeFormat(i18n.language, { month: 'short' })
     const out: { column: number; text: string }[] = []
@@ -287,7 +391,6 @@ function Heatmap({
             key={i}
             data-i={i}
             data-v={level}
-            data-out={(level > 0 && !inRange(days[i]!)) || undefined}
             data-today={days[i] === today || undefined}
             data-on={chosen === i || undefined}
           />
@@ -295,6 +398,16 @@ function Heatmap({
         {Array.from({ length: future }, (_, i) => (
           <i key={`f${i}`} data-later />
         ))}
+        {outline && (
+          <svg
+            aria-hidden
+            className="k-u-act__outline"
+            viewBox={`0 0 ${columns * OUTLINE_UNIT} ${7 * OUTLINE_UNIT}`}
+            preserveAspectRatio="none"
+          >
+            <path d={outline} vectorEffect="non-scaling-stroke" />
+          </svg>
+        )}
       </div>
       <ChartTip at={at}>
         {chosen !== null && <TipRow label={dayText(days[chosen]!)} value={tip(chosen)} />}

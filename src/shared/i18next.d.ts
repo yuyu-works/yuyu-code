@@ -37,6 +37,7 @@ import type updates from './locales/en/updates.json'
 import type usage from './locales/en/usage.json'
 import type viewers from './locales/en/viewers.json'
 import type web from './locales/en/web.json'
+import type macPermissions from './locales/en/mac-permissions.json'
 import type yuyu from './locales/en/yuyu.json'
 
 declare module 'i18next' {
@@ -82,6 +83,7 @@ declare module 'i18next' {
       web: typeof web
       // `teamInstances` is typed via `useTeamText` / `teamText` in `features/team/team-i18n.ts`
       // so the global cross-namespace union stays within TypeScript's instantiation budget.
+      'mac-permissions': typeof macPermissions
       yuyu: Omit<typeof yuyu, 'teamInstances'>
     }
   }

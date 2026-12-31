@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events'
+import type { MenuItemConstructorOptions } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { CustomShortcutOverrides } from '@shared/shortcuts'
 
 type ExecFileCallback = (
   error: NodeJS.ErrnoException | null,
@@ -9,6 +11,7 @@ type ExecFileCallback = (
 
 const execFileMock = vi.fn()
 const warnMock = vi.fn()
+const buildFromTemplateMock = vi.fn((template: MenuItemConstructorOptions[]) => ({ template }))
 
 class FakeNativeTheme extends EventEmitter {
   shouldUseDarkColors = false
@@ -54,11 +57,11 @@ vi.mock('node:child_process', () => ({
 vi.mock('electron', () => ({
   app: {
     isPackaged: false,
-    name: 'Kettu',
+    name: 'Yuyu Code',
     getAppPath: () => '/app',
   },
   Menu: {
-    buildFromTemplate: vi.fn(() => ({})),
+    buildFromTemplate: buildFromTemplateMock,
   },
   nativeImage: {
     createFromPath: vi.fn((filePath: string) => ({
@@ -127,6 +130,7 @@ afterEach(() => {
   setImageError = null
   execFileMock.mockReset()
   warnMock.mockReset()
+  buildFromTemplateMock.mockClear()
   vi.unstubAllEnvs()
 })
 
@@ -305,6 +309,167 @@ describe('YuyuTray startup and theme refresh resilience', () => {
     } finally {
       tray.stop()
       process.off('unhandledRejection', onUnhandled)
+    }
+  })
+})
+
+describe('YuyuTray macOS menu accelerators', () => {
+  it('resolves customized shortcuts for New session and never labels Open Yuyu Code with Cmd+O', () => {
+    let overrides: CustomShortcutOverrides = {}
+    let toggleWindow = ''
+    const tray = new YuyuTray({
+      ...makeDeps('darwin'),
+      shortcuts: () => ({ overrides, toggleWindow }),
+    })
+
+    try {
+      tray.start()
+      const popUp = () => {
+        ;(tray as unknown as { popUpMenu(): void }).popUpMenu()
+        return buildFromTemplateMock.mock.lastCall?.[0] ?? []
+      }
+
+      const initial = popUp()
+      const openInitial = initial.find((item) => item.label === 'Open Yuyu Code')
+      const newSessionInitial = initial.find((item) => item.label === 'New session')
+      const quitInitial = initial.find((item) => item.label === 'Quit Yuyu Code')
+      expect(openInitial?.accelerator).toBeUndefined()
+      expect(newSessionInitial).toMatchObject({
+        accelerator: 'Cmd+N',
+        registerAccelerator: false,
+      })
+      expect(quitInitial).toMatchObject({
+        accelerator: 'CmdOrCtrl+Q',
+        registerAccelerator: false,
+      })
+
+      // Updating shortcut overrides and toggleWindow updates the tray menu labels.
+      overrides = { newSession: 'Mod+Shift+T', openProject: 'Mod+P' }
+      toggleWindow = 'Alt+Space'
+      tray.updateMenu()
+
+      const updated = popUp()
+      const openUpdated = updated.find((item) => item.label === 'Open Yuyu Code')
+      const newSessionUpdated = updated.find((item) => item.label === 'New session')
+      expect(openUpdated).toMatchObject({
+        accelerator: 'Alt+Space',
+        registerAccelerator: false,
+      })
+      expect(newSessionUpdated).toMatchObject({
+        accelerator: 'Shift+Cmd+T',
+        registerAccelerator: false,
+      })
+
+      // Clearing toggleWindow removes the Open Yuyu Code accelerator again.
+      toggleWindow = ''
+      tray.updateMenu()
+      expect(popUp().find((item) => item.label === 'Open Yuyu Code')?.accelerator).toBeUndefined()
+    } finally {
+      tray.stop()
+    }
+  })
+})
+
+describe('YuyuTray Windows context menu reliability', () => {
+  it('pops up the Windows tray menu on demand on right-click without static setContextMenu churn', async () => {
+    execFileMock.mockImplementation((_cmd, _args, _opts, cb: ExecFileCallback) => {
+      cb(null, '    SystemUsesLightTheme    REG_DWORD    0x0\r\n', '')
+    })
+    const reloadWindow = vi.fn()
+    const restart = vi.fn()
+    const deps = { ...makeDeps('win32'), reloadWindow, restart }
+    const tray = new YuyuTray(deps)
+
+    try {
+      tray.start()
+      await flushMicrotasks()
+      const nativeTray = trayInstances[0]!
+      expect(nativeTray.setContextMenu).not.toHaveBeenCalled()
+
+      // Background busy/remote updates must not rebuild or replace a static Windows HMENU.
+      const buildsBefore = buildFromTemplateMock.mock.calls.length
+      tray.setBusy({ running: 2, waiting: 1 })
+      tray.setRemote({ state: 'on', online: ['p1'] })
+      expect(nativeTray.setContextMenu).not.toHaveBeenCalled()
+      expect(buildFromTemplateMock.mock.calls.length).toBe(buildsBefore)
+
+      // Right-clicking builds fresh state and pops up the menu on demand.
+      nativeTray.emit('right-click')
+      expect(nativeTray.popUpContextMenu).toHaveBeenCalledTimes(1)
+      const template = buildFromTemplateMock.mock.lastCall?.[0] ?? []
+      expect(template.some((item) => item.label === 'Reload window')).toBe(true)
+      expect(template.some((item) => item.label === 'Restart Yuyu Code')).toBe(true)
+      expect(template.some((item) => item.label === 'Quit Yuyu Code')).toBe(true)
+    } finally {
+      tray.stop()
+    }
+  })
+
+  it('falls back to a minimal recovery menu when shortcut/menu building throws or popUpContextMenu fails', () => {
+    execFileMock.mockImplementation((_cmd, _args, _opts, cb: ExecFileCallback) => {
+      cb(null, '', '')
+    })
+    const deps = {
+      ...makeDeps('win32'),
+      reloadWindow: vi.fn(),
+      restart: vi.fn(),
+      shortcuts: () => {
+        throw new Error('settings store locked')
+      },
+    }
+    const tray = new YuyuTray(deps)
+
+    try {
+      tray.start()
+      const nativeTray = trayInstances[0]!
+      nativeTray.popUpContextMenu.mockImplementationOnce(() => {
+        throw new Error('primary HMENU rejected')
+      })
+
+      nativeTray.emit('right-click')
+
+      // Primary popUpContextMenu failed, so YuyuTray retried with the guaranteed recovery menu.
+      expect(nativeTray.popUpContextMenu).toHaveBeenCalledTimes(2)
+      const recoveryTemplate = buildFromTemplateMock.mock.lastCall?.[0] ?? []
+      const labels = recoveryTemplate.map((item) => item.label).filter(Boolean)
+      expect(labels).toEqual([
+        'Open Yuyu Code',
+        'Reload window',
+        'Restart Yuyu Code',
+        'Quit Yuyu Code',
+      ])
+
+      // Clicking Quit in the recovery menu still executes cleanly.
+      const quitItem = recoveryTemplate.find((item) => item.label === 'Quit Yuyu Code')
+      quitItem?.click?.({} as Electron.MenuItem, undefined, {} as Electron.KeyboardEvent)
+      expect(deps.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      tray.stop()
+    }
+  })
+
+  it('guards against re-entrant right-click popUpContextMenu calls while a modal menu is open', () => {
+    execFileMock.mockImplementation((_cmd, _args, _opts, cb: ExecFileCallback) => {
+      cb(null, '', '')
+    })
+    const tray = new YuyuTray(makeDeps('win32'))
+
+    try {
+      tray.start()
+      const nativeTray = trayInstances[0]!
+      nativeTray.popUpContextMenu.mockImplementationOnce(() => {
+        // Simulate a re-entrant right-click arriving while the OS popup menu is modal.
+        nativeTray.emit('right-click')
+      })
+
+      nativeTray.emit('right-click')
+      expect(nativeTray.popUpContextMenu).toHaveBeenCalledTimes(1)
+
+      // Once the modal popup unwinds, subsequent right-clicks work normally.
+      nativeTray.emit('right-click')
+      expect(nativeTray.popUpContextMenu).toHaveBeenCalledTimes(2)
+    } finally {
+      tray.stop()
     }
   })
 })

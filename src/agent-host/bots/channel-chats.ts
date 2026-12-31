@@ -5,14 +5,17 @@ import {
   parseFromChannel,
   sessionReportFrom,
   type FromChannel,
+  type StopReason,
   type ThreadEntry,
 } from '@shared/thread'
 import type { ChannelRoutineResult } from '@shared/from-channel'
 import { endedEmpty } from '@shared/empty-reply'
+import { splitLeadingThinking } from '@shared/leading-thinking'
 import { BOT_OWNER_ROLE, type BotAskedIn, type BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotChannelBinding } from '@shared/bots'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
 import { latestTurnReply } from '../carried-context'
+import { cleanExternalChannelText } from './external-links'
 
 /**
  * What started a chat's latest turn: a message from its channel, which the reply answers; a report
@@ -30,6 +33,14 @@ export interface ChatTurn {
   reply: string | null
   /** Whether it ended with nothing from the agent, rather than after work without words. */
   empty?: boolean
+  /** Stop reason of the latest turn's `turn_end` marker, when present. */
+  stopReason?: StopReason | null
+  /** yuyu: A user stop stays silent even when a steered reply had started streaming. */
+  stoppedByUser?: boolean
+  /** Whether a follow-up message was steered into the latest turn. */
+  steered?: boolean
+  /** Whether the agent emitted visible reply text after the latest steered message. */
+  repliedAfterSteer?: boolean
 }
 
 /** Whoever asked, as far as the way back of their answer follows from it. */
@@ -82,10 +93,55 @@ export function chatTurnOrigin(entries: readonly ThreadEntry[]): ChatTurnOrigin 
   return { kind: 'kettu', at: opening.at ?? null }
 }
 
+function chatTurnMeta(
+  entries: readonly ThreadEntry[],
+  userStoppedTurnId?: string,
+): Pick<ChatTurn, 'stopReason' | 'stoppedByUser' | 'steered' | 'repliedAfterSteer'> {
+  let stopReason: StopReason | null = null
+  let stoppedByUser = false
+  let steered = false
+  let sawVisibleReply = false
+  let repliedAfterSteer = false
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (!entry) continue
+    if (entry.kind === 'turn_end' && stopReason === null) {
+      stopReason = entry.stopReason
+      stoppedByUser = entry.id === userStoppedTurnId
+    } else if (entry.kind === 'agent' && !sawVisibleReply) {
+      if (splitLeadingThinking(entry.markdown).body.trim() !== '') sawVisibleReply = true
+    } else if (entry.kind === 'user') {
+      if (entry.steered) {
+        if (!steered) {
+          steered = true
+          repliedAfterSteer = sawVisibleReply
+        }
+        continue
+      }
+      break
+    }
+  }
+  return {
+    ...(stopReason !== null ? { stopReason } : {}),
+    ...(stoppedByUser ? { stoppedByUser: true } : {}),
+    ...(steered ? { steered: true, repliedAfterSteer } : {}),
+  }
+}
+
 /** The latest turn in `entries`; null when none has started. */
-export function chatTurnOf(entries: readonly ThreadEntry[]): ChatTurn | null {
+export function chatTurnOf(
+  entries: readonly ThreadEntry[],
+  userStoppedTurnId?: string,
+): ChatTurn | null {
   const origin = chatTurnOrigin(entries)
-  return origin && { origin, reply: latestTurnReply(entries), empty: endedEmpty(entries) }
+  return (
+    origin && {
+      origin,
+      reply: latestTurnReply(entries),
+      empty: endedEmpty(entries),
+      ...chatTurnMeta(entries, userStoppedTurnId),
+    }
+  )
 }
 
 /**
@@ -148,7 +204,8 @@ export function channelReplyText(
   length: BotChannelReplyLength,
   more: string,
 ): string {
-  const clean = text.trim()
+  // A chat app draws no cards or internal links, so strip both before cutting to length.
+  const clean = cleanExternalChannelText(text)
   const limit = CHANNEL_REPLY_LIMITS[length]
   if (clean.length <= limit) return clean
   const room = Math.max(0, limit - more.length - 3)

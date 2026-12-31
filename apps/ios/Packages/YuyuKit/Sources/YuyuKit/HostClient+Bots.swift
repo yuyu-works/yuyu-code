@@ -20,9 +20,40 @@ extension HostClient {
     }
   }
 
+  /// Reads per-Bot pin state kept beside the Bots' definitions (`bots.groups`).
+  /// Older hosts without `bots.groups` return an empty state.
+  public func botGroups() async throws -> BotGroupsState {
+    do {
+      return try await call("bots.groups")
+    } catch let error as HostRequestError where error.isMethodUnavailable {
+      return BotGroupsState()
+    }
+  }
+
+  /// Pins or unpins a Bot on its host (`bots.pin`). Refused locally when `sidebarPins` is false.
+  public func pinBot(
+    _ botId: String,
+    pinned: Bool,
+    scope: PinScope? = nil,
+    sidebarPins: Bool
+  ) async throws {
+    let params = try PinWireParams.botPin(
+      botId: botId, pinned: pinned, scope: scope, sidebarPins: sidebarPins)
+    try await send("bots.pin", .object(params))
+  }
+
   /// 读取单个 Bot 的最新完整视图（`bots.get`）。
   public func bot(_ botId: String) async throws -> BotView {
     try await call("bots.get", ["botId": .string(botId)])
+  }
+
+  public func botChats(_ botId: String, archived: Bool, before: BotChatPage.Cursor) async throws -> BotChatsResult {
+    try await call(
+      "bots.chats",
+      [
+        "botId": .string(botId), "archived": .bool(archived), "limit": .int(BotChatsResult.limit),
+        "before": ["at": .double(before.at), "id": .string(before.id)],
+      ])
   }
 
   /// 上报当前正在查看的 Bot 与对话会话，用于清除未读完成状态（`bots.show`）。
@@ -51,27 +82,18 @@ extension HostClient {
 
   /// 增量更新已有 Bot 的配置、资源授权、权限上限、协作/通知开关或 ROLE.md（`bots.update`）；
   /// 若旧版宿主机拒绝新折纸预设 ID，则自动回退旧 ID 重试。
-  public func updateBot(_ botId: String, changes: BotChanges) async throws -> BotView {
+  public func updateBot(_ botId: String, changes: BotChanges, baseGrants: [BotGrant]? = nil) async throws -> BotView {
+    var params: JSONObject = ["botId": .string(botId), "changes": try JSONValue(encoding: changes)]
+    if changes.grants != nil, let baseGrants { params["baseGrants"] = try JSONValue(encoding: baseGrants) }
     do {
-      return try await call(
-        "bots.update",
-        [
-          "botId": .string(botId),
-          "changes": try JSONValue(encoding: changes),
-        ]
-      )
+      return try await call("bots.update", .object(params))
     } catch let error as HostRequestError
       where Self.isLegacyAvatarPresetRejection(error, avatar: changes.avatar)
     {
       var fallback = changes
       fallback.avatar = changes.avatar?.legacyCompat
-      return try await call(
-        "bots.update",
-        [
-          "botId": .string(botId),
-          "changes": try JSONValue(encoding: fallback),
-        ]
-      )
+      params["changes"] = try JSONValue(encoding: fallback)
+      return try await call("bots.update", .object(params))
     }
   }
 

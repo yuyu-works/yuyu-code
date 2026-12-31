@@ -53,6 +53,7 @@ const modelFields = {
   name: 'sync',
   contextWindow: 'sync',
   contextFilled: 'derive',
+  codexKeepsWindow: 'derive',
   maxOutputTokens: 'sync',
   reasoning: 'sync',
   reasoningLevels: 'sync',

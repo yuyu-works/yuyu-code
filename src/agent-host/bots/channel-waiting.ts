@@ -103,18 +103,22 @@ export function parseChannelWaiting(raw: unknown): ChannelWaitingMessage | null 
     return null
   }
   if (!fields) return null
+  const cleanFields = { ...fields }
+  delete cleanFields.textTruncated
+  delete cleanFields.droppedFiles
   return {
     requestId,
     at,
     level,
     ...(raw.told === true ? { told: true as const } : {}),
     message: {
-      ...fields,
+      ...cleanFields,
       // Whole, as the files kept for it are named at its end.
       text: kept.text as string,
       botId,
       channelKey,
-      connectionId: null,
+      connectionId: requestId.startsWith('move:') ? text(kept.connectionId) : null,
+      isDirect: requestId.startsWith('move:') && kept.isDirect === true,
       channelTitle: text(kept.channelTitle) ?? channelKey,
       channelShortLabel: text(kept.channelShortLabel) ?? '',
       capabilities: {},
@@ -146,6 +150,10 @@ export class ChannelWaiting {
 
   snapshot(): Record<string, ChannelWaitingMessage[]> {
     return Object.fromEntries([...this.bots].map(([botId, items]) => [botId, [...items]]))
+  }
+
+  pending(botId: string): boolean {
+    return this.bots.has(botId)
   }
 
   lineOf(request: Pick<BotRequest, 'id' | 'botId'>): ChannelWaitingMessage[] {

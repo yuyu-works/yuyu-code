@@ -367,7 +367,7 @@ struct BotRoleEditor: View {
         .padding(.bottom, 8)
     }
     .background(Palette.desk.ignoresSafeArea())
-    .yuyuNavigationTitle(Text(verbatim: "ROLE.md"), subtitle: name)
+    .yuyuNavigationTitle(Text(verbatim: "ROLE.md"), subtitle: name, ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden()
     .toolbar {
@@ -395,7 +395,14 @@ struct BotAgentPage: View {
   let host: HostModel
   let bot: BotView
 
+  private struct PendingChatLevelConfirm {
+    let expectedAgentId: String
+    let expectedChatLevel: BotGrantLevel?
+    let changes: BotChanges
+  }
+
   @State private var confirmingFull = false
+  @State private var pendingLevelConfirm: PendingChatLevelConfirm?
 
   private var online: Bool { host.state.isConnected }
   private var entry: AgentOptions? { host.agentOptions.first { $0.agentId == bot.agentId } }
@@ -414,7 +421,7 @@ struct BotAgentPage: View {
         if !choices.isEmpty {
           BotChoiceRow(
             title: Text("Model"), icon: .cpu,
-            value: host.formatModelChoiceLabel(agentId: bot.agentId, model: bot.model)
+            value: bot.model.map { host.modelTitle($0, agentId: bot.agentId).words }
               ?? String(localized: "Agent default")
           ) {
             [
@@ -424,7 +431,10 @@ struct BotAgentPage: View {
               }
             ]
               + choices.map { choice in
-                .row(choice.name, on: bot.model == choice.value, disabled: !online) {
+                .row(
+                  host.modelTitle(choice.value, agentId: bot.agentId).words, on: bot.model == choice.value,
+                  disabled: !online
+                ) {
                   guard bot.model != choice.value else { return }
                   let currentEffort = bot.effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                   let nextEffort = host.selectableEffortOption(agentId: bot.agentId, model: choice.value)
@@ -435,6 +445,7 @@ struct BotAgentPage: View {
                 }
               }
           }
+          .truncationMode(.head)
         }
         // The row above the levels already stands for the agent's own Default.
         if let stops = effort?.effortStops.filter({ !$0.isDefault }), !stops.isEmpty {
@@ -467,45 +478,67 @@ struct BotAgentPage: View {
         }
       }
       Section {
-        let currentLevel = bot.chatLevel ?? BotView.defaultChatLevel
+        let followWidensToFull =
+          bot.chatLevel != .full
+          && BotPermissionMode.isAgentDefaultFullAccess(agentId: bot.agentId, agentOptions: entry)
         BotChoiceRow(
           title: Text("Permission mode"), icon: .shield,
-          value: BotV2Labels.grantLevelShort(currentLevel)
+          value: bot.chatLevel.map(BotV2Labels.grantLevelShort) ?? String(localized: "Follow agent default")
         ) {
-          BotGrantLevel.allCases.map { level in
+          [
             .row(
-              BotV2Labels.grantLevelTitle(level), on: currentLevel == level,
-              disabled: !online
+              String(localized: "Follow agent default"),
+              on: bot.chatLevel == nil,
+              danger: followWidensToFull,
+              disabled: !online || entry == nil
             ) {
-              if level == .full {
-                if currentLevel != .full { confirmingFull = true }
-              } else {
-                save(BotChanges(chatLevel: level))
+              selectChatLevel(nil)
+            }
+          ]
+            + BotGrantLevel.allCases.map { level in
+              .row(
+                BotV2Labels.grantLevelTitle(level),
+                on: bot.chatLevel == level,
+                danger: level == .full,
+                disabled: !online
+              ) {
+                selectChatLevel(level)
               }
             }
-          }
         }
       } header: {
         Text("Level in chats")
       } footer: {
         FormFootnoteMark {
-          Text("New chats of your own start at this level. Project work never goes beyond what you granted.")
+          if bot.chatLevel != nil {
+            Text("New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+          } else {
+            Text("New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+          }
         }
       }
     }
     .botPage(Text("Agent"), bot: bot, on: host)
     .alert("Give full access?", isPresented: $confirmingFull) {
       Button("Give full access", role: .destructive) {
+        guard let pending = pendingLevelConfirm else { return }
+        pendingLevelConfirm = nil
         Task {
           guard await AppLock.mayChooseFullAccess() else { return }
-          save(BotChanges(chatLevel: .full))
+          guard host.state.isConnected, let liveBot = host.bot(bot.id),
+            liveBot.agentId == pending.expectedAgentId,
+            liveBot.chatLevel == pending.expectedChatLevel
+          else { return }
+          save(pending.changes)
         }
       }
-      Button("Cancel", role: .cancel) {}
+      Button("Cancel", role: .cancel) {
+        pendingLevelConfirm = nil
+      }
     } message: {
       Text("\(bot.name) then edits files and runs commands in new chats without asking.")
     }
-    .task(id: online) { if online, entry == nil { await host.refreshAgentOptions() } }
+    .task(id: "\(online)/\(bot.agentId)") { if online { await host.refreshAgentOptions() } }
   }
 
   /// What is used of the plan it runs on: "72% of the week".
@@ -524,6 +557,29 @@ struct BotAgentPage: View {
       ) {
         if agent.id != bot.agentId { save(BotChanges(agentId: agent.id, clearModel: true, clearEffort: true)) }
       }
+    }
+  }
+
+  private func selectChatLevel(_ target: BotGrantLevel?) {
+    let liveBot = host.bot(bot.id) ?? bot
+    let liveEntry = host.agentOptions.first { $0.agentId == liveBot.agentId }
+    switch BotPermissionMode.chatLevelSelectionAction(
+      current: liveBot.chatLevel,
+      target: target,
+      agentId: liveBot.agentId,
+      agentOptions: liveEntry
+    ) {
+    case .ignore:
+      return
+    case .apply(let changes):
+      save(changes)
+    case .confirmFullAccess(let changes):
+      pendingLevelConfirm = PendingChatLevelConfirm(
+        expectedAgentId: liveBot.agentId,
+        expectedChatLevel: liveBot.chatLevel,
+        changes: changes
+      )
+      confirmingFull = true
     }
   }
 
@@ -636,10 +692,12 @@ struct BotOthersPage: View {
     .padding(.leading, -2)
   }
 
-  private func change(_ edit: (inout BotCollab) -> Void) {
-    var next = collab
-    edit(&next)
-    host.saveBot(bot.id, BotChanges(collab: next))
+  private func change(_ edit: @escaping (inout BotCollab) -> Void) {
+    host.editBot(bot.id) {
+      var next = $0.collab ?? .standard
+      edit(&next)
+      return BotChanges(collab: next)
+    }
   }
 
   private func allow(_ id: String, _ on: Bool) {
@@ -735,9 +793,11 @@ struct BotNotificationsPage: View {
       isOn: Binding(
         get: { notify[keyPath: part] },
         set: { on in
-          var next = notify
-          next[keyPath: part] = on
-          host.saveBot(bot.id, BotChanges(notify: next))
+          host.editBot(bot.id) {
+            var next = $0.notify ?? .standard
+            next[keyPath: part] = on
+            return BotChanges(notify: next)
+          }
         })
     ) { BotRowText(Text(title), note: Text(note)) }
   }
@@ -792,9 +852,11 @@ struct BotLimitsPage: View {
   }
 
   private func set(_ part: WritableKeyPath<BotLimits, Int?>, _ value: Int?) {
-    var next = bot.limits
-    next[keyPath: part] = value
-    host.saveBot(bot.id, BotChanges(limits: next))
+    host.editBot(bot.id) {
+      var next = $0.limits
+      next[keyPath: part] = value
+      return BotChanges(limits: next)
+    }
   }
 }
 
@@ -987,7 +1049,7 @@ extension AppModel {
     for (section, path) in paths {
       let index = path.firstIndex { route in
         switch route {
-        case .bot(let ref), .botAbout(let ref): ref.botId == botId
+        case .bot(let ref), .botAbout(let ref, _): ref.botId == botId
         case .botChat(let route): route.botId == botId
         case .botPanel(let route): route.botId == botId
         case .botSettings(let route): route.botId == botId

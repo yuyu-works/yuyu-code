@@ -82,9 +82,43 @@ interface SessionStrings {
   subagentRunning: string;
   subagentDone: string;
   subagentNeedsApproval: string;
+  subagentWaitingApproval: string;
   subagentReadOnly: string;
+  readingTheRequest: string;
+  openSessionAction: string;
+  boardRunningPrefix: string;
+  boardExitCode: string;
   subagentToolCalls: string;
   subagentToolCallOne: string;
+  subagentToolOne: string;
+  subagentTools: string;
+  subagentCountRunningOne: string;
+  subagentCountRunningMany: string;
+  subagentCountTotalOne: string;
+  subagentCountTotalMany: string;
+  subagentsOfSession: string;
+  showFinishedSubagents: string;
+  noRunningSubagents: string;
+  startedByYou: string;
+  startedByAgent: string;
+  boardNow: string;
+  boardEarlier: string;
+  boardCommands: string;
+  boardArtifacts: string;
+  boardReview: string;
+  boardWaitingForYou: string;
+  boardWantsToRun: string;
+  boardSubagents: string;
+  boardFailedCount: string;
+  opensSessionInfo: string;
+  contextUsedPercent: string;
+  infoComputer: string;
+  infoProject: string;
+  infoBranch: string;
+  infoUsed: string;
+  infoRemaining: string;
+  infoRequestsOne: string;
+  infoRequestsMany: string;
   subagentSteps: string;
   subagentStepOne: string;
   startedPrefix: string;
@@ -94,6 +128,7 @@ interface SessionStrings {
   subSessionsEmptyDetail: string;
   subSessionsCount: string;
   subSessionsNeedsYou: string;
+  subSessionsNeedYou: string;
   subSessionsRunning: string;
   subSessionsDone: string;
   newSessionFallback: string;
@@ -161,6 +196,7 @@ interface SessionStrings {
   closeLabel: string;
   runningCount: string;
   needsYouCount: string;
+  needYouCount: string;
   doneCount: string;
   // Side chat sheet
   sideChatSub: string;
@@ -417,12 +453,27 @@ const EN: SessionStrings = {
   compacted: 'Context compacted', unsupported: 'Available in Yuyu Code on your computer', subagent: 'Sub-agent',
   subagentOf: 'Sub-agent of {parent}', subSessionOf: 'Sub-session of {parent}', itsSession: 'its session',
   subagentRunning: 'Running', subagentDone: 'Done', subagentNeedsApproval: 'Needs approval',
-  subagentReadOnly: 'Read-only', subagentToolCalls: '{count} tool calls', subagentToolCallOne: '1 tool call',
+  subagentWaitingApproval: 'Waiting for your approval',
+  subagentReadOnly: 'Read-only', readingTheRequest: 'Reading the request…',
+  openSessionAction: 'Open session', boardRunningPrefix: 'Running {time}', boardExitCode: 'Exit {code}', subagentToolCalls: '{count} tool calls', subagentToolCallOne: '1 tool call',
+  subagentToolOne: '1 tool', subagentTools: '{count} tools',
+  subagentCountRunningOne: '1 sub-agent running', subagentCountRunningMany: '{count} sub-agents running',
+  subagentCountTotalOne: '1 sub-agent', subagentCountTotalMany: '{count} sub-agents',
+  subagentsOfSession: 'Sub-agents of this session', showFinishedSubagents: 'Show finished sub-agents',
+  noRunningSubagents: 'No running sub-agents',
+  startedByYou: 'Started by you', startedByAgent: 'Started by {agent}',
+  boardNow: 'Now', boardEarlier: 'Earlier', boardCommands: 'Commands', boardArtifacts: 'Artifacts',
+  boardReview: 'Review', boardWaitingForYou: 'Waiting for you', boardWantsToRun: 'Wants to run {cmd}',
+  boardSubagents: 'Sub-agents', boardFailedCount: '{count} failed',
+  opensSessionInfo: 'Opens session info', contextUsedPercent: 'Context {percent}% used',
+  infoComputer: 'Computer', infoProject: 'Project', infoBranch: 'Branch',
+  infoUsed: 'Used', infoRemaining: 'Remaining',
+  infoRequestsOne: '1 request', infoRequestsMany: '{count} requests',
   subagentSteps: '{count} steps', subagentStepOne: '1 step',
   startedPrefix: 'Started', startedSessionFallback: 'Started a session',
   subSessionsTitle: 'Sub-sessions', subSessionsEmpty: 'No sub-sessions',
   subSessionsEmptyDetail: 'Sessions its agent starts, the ones you start from it and its sub-agents show here.',
-  subSessionsCount: 'Sub-sessions ({count})', subSessionsNeedsYou: '{count} needs you',
+  subSessionsCount: 'Sub-sessions ({count})', subSessionsNeedsYou: '{count} needs you', subSessionsNeedYou: '{count} need you',
   subSessionsRunning: '{count} running', subSessionsDone: '{count} done',
   newSessionFallback: 'New session',
   stopped: 'Stopped', failed: 'Failed', steered: 'Sent into the current turn', turnEnd: 'Worked for',
@@ -453,7 +504,7 @@ const EN: SessionStrings = {
   worktreeLabel: 'Worktree', worktreeNoChanges: 'Worktree · no changes',
   worktreeFilesChanged: 'Worktree · {count} files changed',
   earlierMatch: 'Earlier match', laterMatch: 'Later match', closeLabel: 'Close',
-  runningCount: '{count} running', needsYouCount: '{count} needs you', doneCount: '{count} done',
+  runningCount: '{count} running', needsYouCount: '{count} needs you', needYouCount: '{count} need you', doneCount: '{count} done',
   sideChatSub: 'Not in the conversation · no tools',
   sideChatOtherSub: 'Answered by another agent · temporary session',
   sideChatClear: 'Clear', sideChatUndo: 'Undo',
@@ -691,13 +742,28 @@ const ZH: SessionStrings = {
   notSureArrived: '还不知道有没有送到',
   compacted: '上下文已压缩', unsupported: '可在电脑版鱼鱼 Code 上查看', subagent: '子智能体',
   subagentOf: '{parent} 的子智能体', subSessionOf: '{parent} 的子会话', itsSession: '主对话',
-  subagentRunning: '运行中', subagentDone: '已完成', subagentNeedsApproval: '等待批准',
-  subagentReadOnly: '只读', subagentToolCalls: '{count} 次工具调用', subagentToolCallOne: '1 次工具调用',
+  subagentRunning: '运行中', subagentDone: '已完成', subagentNeedsApproval: '需要授权',
+  subagentWaitingApproval: '等你授权',
+  subagentReadOnly: '只读', readingTheRequest: '正在读取请求…',
+  openSessionAction: '打开会话', boardRunningPrefix: '正在运行 {time}', boardExitCode: '退出码 {code}', subagentToolCalls: '{count} 次工具调用', subagentToolCallOne: '1 次工具调用',
+  subagentToolOne: '1 个工具', subagentTools: '{count} 个工具',
+  subagentCountRunningOne: '1 个子智能体运行中', subagentCountRunningMany: '{count} 个子智能体运行中',
+  subagentCountTotalOne: '1 个子智能体', subagentCountTotalMany: '{count} 个子智能体',
+  subagentsOfSession: '这个会话的子智能体', showFinishedSubagents: '显示已结束的子智能体',
+  noRunningSubagents: '没有运行中的子智能体',
+  startedByYou: '你发起的', startedByAgent: '{agent} 发起',
+  boardNow: '进行中', boardEarlier: '已结束', boardCommands: '命令', boardArtifacts: '产物',
+  boardReview: '查看', boardWaitingForYou: '等你处理', boardWantsToRun: '想运行 {cmd}',
+  boardSubagents: '子智能体', boardFailedCount: '{count} 个失败',
+  opensSessionInfo: '打开会话信息', contextUsedPercent: '上下文已用 {percent}%',
+  infoComputer: '电脑', infoProject: '项目', infoBranch: '分支',
+  infoUsed: '已使用', infoRemaining: '剩余',
+  infoRequestsOne: '1 次请求', infoRequestsMany: '{count} 次请求',
   subagentSteps: '{count} 步', subagentStepOne: '1 步',
   startedPrefix: '已启动', startedSessionFallback: '启动了会话',
   subSessionsTitle: '子会话', subSessionsEmpty: '没有子会话',
   subSessionsEmptyDetail: '它的智能体开的会话、你从它开的子会话和它的子智能体都在这里。',
-  subSessionsCount: '子会话 ({count})', subSessionsNeedsYou: '{count} 个待处理',
+  subSessionsCount: '子会话 ({count})', subSessionsNeedsYou: '{count} 个待处理', subSessionsNeedYou: '{count} 个待处理',
   subSessionsRunning: '{count} 个运行中', subSessionsDone: '{count} 个已完成',
   newSessionFallback: '新会话',
   stopped: '已停止', failed: '失败', steered: '已插入当前对话', turnEnd: '用时',
@@ -728,7 +794,7 @@ const ZH: SessionStrings = {
   worktreeLabel: '工作树', worktreeNoChanges: '工作树 · 没有改动',
   worktreeFilesChanged: '工作树 · {count} 个文件有改动',
   earlierMatch: '上一个结果', laterMatch: '下一个结果', closeLabel: '关闭',
-  runningCount: '{count} 个运行中', needsYouCount: '{count} 个等你处理', doneCount: '{count} 个已完成',
+  runningCount: '{count} 个运行中', needsYouCount: '{count} 个等你处理', needYouCount: '{count} 个等你处理', doneCount: '{count} 个已完成',
   sideChatSub: '不进入对话 · 不用工具',
   sideChatOtherSub: '由其他智能体回答 · 临时会话',
   sideChatClear: '清除', sideChatUndo: '撤销',

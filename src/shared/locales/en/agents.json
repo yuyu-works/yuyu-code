@@ -1,4 +1,36 @@
 {
+  "detail": {
+    "terminalHost": "Sign in using the terminal on {{host}}.",
+    "terminal": "You can also run this in a terminal",
+    "stillFailed": "Still can’t sign in?",
+    "clearLocal": "Remove only the expired credentials for {{agent}} on this computer, then sign in again.",
+    "clearRemote": "Remove only the expired credentials for {{agent}} on “{{host}}”, then sign in again.",
+    "clear": "Clear credentials and sign in",
+    "private": "The date and email stay on this computer.",
+    "remote": "The date and email stay on “{{host}}”.",
+    "expired": "Sign-in expired",
+    "loginHint": "Sign in again to see the plan, end date and quota.",
+    "stops": "Stops when the plan ends",
+    "stopped": "Stopped with the plan",
+    "bots_one": "{{count}} Bot",
+    "bots_other": "{{count}} Bots",
+    "routines_one": "{{count}} routine",
+    "routines_other": "{{count}} routines",
+    "separator": ", ",
+    "move": "Move to another account",
+    "apply": "Confirm move",
+    "confirm": "Move these items to “{{name}}”?",
+    "bot": "Bot “{{name}}”",
+    "routine": "Routine “{{name}}”",
+    "failed": "Couldn’t move these items to “{{name}}”",
+    "unavailable": "Couldn’t check the routines and Bots.",
+    "empty": "No routines or Bots need to move.",
+    "used": "{{amount}} of {{window}} used",
+    "last": "{{reason}} Last read {{time}}. {{usage}}.",
+    "stopUsage": "Usage is unavailable while the plan is stopped.",
+    "loginUsage": "Sign in again to read plan usage.",
+    "appearance": "Appearance"
+  },
   "readiness": {
     "couldNotStart": "Could not start."
   },
@@ -8,6 +40,22 @@
     "installing": "Installing…",
     "starting": "Starting…",
     "failed": "Failed"
+  },
+  "pickerSubscription": {
+    "title": "This subscription has stopped",
+    "seenToday": "today at {{time}}",
+    "seenYesterday": "yesterday at {{time}}",
+    "reason": "The plan didn’t renew or the payment failed. We found out {{when}} when starting a session. This account can’t start new sessions.",
+    "renew": "Renew",
+    "recheck": "Check again",
+    "checking": "Checking…",
+    "failed": "Couldn’t check the subscription. Try again.",
+    "alternatives": "Use another account for now",
+    "none": "No other account for this agent is available.",
+    "used": "{{window}} · {{percent}}% used",
+    "left": "{{window}} · {{percent}}% left",
+    "use": "Use this",
+    "seenOn": "on {{date}} at {{time}}"
   },
   "problem": {
     "notInstalled": "Not installed",
@@ -34,6 +82,16 @@
       "choose": "Choose binary…",
       "useFound": "Use the one on PATH"
     }
+  },
+  "subscriptionState": {
+    "stopped": "Stopped",
+    "since": "Since {{date}}",
+    "ends_zero": "Ends today",
+    "ends_one": "Ends in {{count}} day",
+    "ends_other": "Ends in {{count}} days",
+    "estimated_zero": "Expected to end today",
+    "estimated_one": "Ends in about {{count}} day",
+    "estimated_other": "Ends in about {{count}} days"
   },
   "copy": {
     "chosen": "The program you chose",

@@ -5,7 +5,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { PluginCallError } from '@shared/plugin-host'
 import { PLUGIN_STORAGE_KEY_CHARS } from '@shared/plugins'
-import { notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
+import { corruptName, notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
 
 type Entries = Record<string, unknown>
 
@@ -14,6 +14,8 @@ export const STORAGE_FILE = 'storage.json'
 function isRecord(value: unknown): value is Entries {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
+
+export class CorruptPluginStorage extends Error {}
 
 export class PluginStorage {
   private readonly loaded = new Map<string, Promise<Entries>>()
@@ -24,6 +26,7 @@ export class PluginStorage {
     private readonly folder: (pluginId: string) => string,
     private readonly log: LogFn,
     private readonly name = STORAGE_FILE,
+    private readonly readText: (file: string) => Promise<string> = (file) => readFile(file, 'utf8'),
   ) {}
 
   async get(pluginId: string, key: string): Promise<unknown> {
@@ -59,34 +62,55 @@ export class PluginStorage {
     this.queues.delete(pluginId)
   }
 
+  /** Only a caller that can rebuild its own state may opt into this recovery. */
+  async moveAside(pluginId: string): Promise<void> {
+    this.forget(pluginId)
+    const file = this.file(pluginId)
+    const aside = corruptName(file, Date.now())
+    await renameWithRetry(file, aside)
+    this.log('warn', `Damaged ${this.name} of ${pluginId} kept as ${path.basename(aside)}`)
+  }
+
   private file(pluginId: string): string {
     return path.join(this.folder(pluginId), this.name)
   }
 
   private read(pluginId: string): Promise<Entries> {
-    let held = this.loaded.get(pluginId)
-    if (!held) {
-      held = readFile(this.file(pluginId), 'utf8').then(
-        (text) => {
-          try {
-            const parsed: unknown = JSON.parse(text)
-            if (isRecord(parsed)) return parsed
-          } catch {
-            // Treated as empty below.
-          }
-          this.log('warn', `The storage of ${pluginId} is not JSON; it starts empty`)
-          return {}
-        },
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOENT') {
-            this.log('warn', `Could not read the storage of ${pluginId}: ${error.message}`)
-          }
-          return {}
-        },
-      )
-      this.loaded.set(pluginId, held)
-    }
+    const cached = this.loaded.get(pluginId)
+    if (cached) return cached
+    const held = this.load(pluginId).catch((error: unknown) => {
+      if (this.loaded.get(pluginId) === held) this.loaded.delete(pluginId)
+      throw error
+    })
+    this.loaded.set(pluginId, held)
     return held
+  }
+
+  private async load(pluginId: string): Promise<Entries> {
+    let text: string
+    try {
+      text = await this.readText(this.file(pluginId))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+      const message = error instanceof Error ? error.message : String(error)
+      this.log('warn', `Could not read ${this.name} of ${pluginId}: ${message}`)
+      throw new Error(`Could not read storage "${this.name}" of ${pluginId}: ${message}`, {
+        cause: error,
+      })
+    }
+    const damaged = `Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      this.log('warn', `The storage ${this.name} of ${pluginId} is not valid JSON`)
+      throw new CorruptPluginStorage(damaged, { cause: error })
+    }
+    if (!isRecord(parsed)) {
+      this.log('warn', `The storage ${this.name} of ${pluginId} is not a JSON object`)
+      throw new CorruptPluginStorage(damaged)
+    }
+    return parsed
   }
 
   /** Changes run one at a time per plugin, so none is lost to another. */

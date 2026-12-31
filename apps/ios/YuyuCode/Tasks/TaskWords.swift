@@ -32,7 +32,7 @@ enum TaskWords {
   /// "2/6" while it runs, else how it ended.
   static func progress(_ task: TaskSummary) -> String? {
     guard task.status == .running else { return ended(task.status) }
-    return task.at.map { "\($0)/\(task.steps.count)" }
+    return task.at == nil ? nil : "\(task.workflowStepAt)/\(task.steps.count)"
   }
 
   static func ended(_ status: TaskStatus) -> String {
@@ -160,7 +160,7 @@ enum TaskWords {
     case .sessionGone: String(localized: "\(step)'s session is gone")
     case .startFailed: String(localized: "\(step) couldn't start")
     case .mergeFailed: String(localized: "\(step)'s branches didn't merge")
-    case .unknown: String(localized: "\(step) is stuck")
+    case .pathsOutside, .unknown: String(localized: "\(step) is stuck")
     }
   }
 
@@ -178,8 +178,16 @@ enum TaskWords {
     case .sessionGone: String(localized: "Its session was deleted.")
     case .startFailed: String(localized: "Its session couldn't start.")
     case .mergeFailed: String(localized: "Merging the branches at the join failed.")
+    case .pathsOutside: String(localized: "It changed files outside the paths it may change:")
     case .unknown: String(localized: "It waits for you to retry.")
     }
+  }
+
+  /// What a person's step asks, when its prompt says more than the step's name.
+  static func question(_ view: TaskView, _ step: WorkflowStep) -> String? {
+    let prompt = step.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !prompt.isEmpty, prompt != step.name, prompt != self.step(view, step.id) else { return nil }
+    return prompt
   }
 
   /// Why a step that should start cannot.
@@ -201,7 +209,119 @@ enum TaskWords {
       String(localized: "No agent is allowed for Auto. Turn one on in the computer's Agents settings, or choose one.")
     case .noPicker: String(localized: "No step handed off to it, so it needs someone chosen.")
     case .picking: String(localized: "It waits for the step before it to pick who does it.")
+    case .tools(let missing):
+      String(
+        localized:
+          "It needs \(missing.joined(separator: ", ")), which this computer doesn't have installed and on. Add it in the Marketplace, then retry."
+      )
+    case .hostOffline(let name):
+      String(localized: "Host “\(name)” is offline. The step starts once it reconnects.")
+    case .hostUnknown(let name):
+      String(localized: "Host “\(name)” isn't paired with this computer. Pair it or pin another host.")
+    case .projectUnknown(let name, let project):
+      String(
+        localized:
+          "Project “\(project)” wasn't found on host “\(name)”. Check the step's remote project setting or add it on that host, then retry."
+      )
+    case .poolUnavailable(true, _):
+      String(
+        localized:
+          "This task's Auto candidate pool is empty. Add at least one Agent + Model or clear the pool restriction to continue."
+      )
+    case .poolUnavailable(false, let issues):
+      String(
+        localized:
+          "No candidate in this task's Auto pool is currently usable: \(issues.prefix(3).map { poolIssue($0, host: host) }.joined(separator: "; "))."
+      )
+    case .poolConflict(let conflict, let agentId, let model):
+      poolConflict(
+        conflict, agent: agentId.map { host.agentName($0) } ?? "",
+        model: model ?? String(localized: "default model"))
     case .unknown: String(localized: "It can't start yet.")
     }
+  }
+
+  private static func poolIssue(_ issue: BlockedReason.PoolIssue, host: HostModel) -> String {
+    let why =
+      switch issue.why {
+      case "disabled": String(localized: "agent disabled")
+      case "removed": String(localized: "agent removed")
+      case "harness": String(localized: "cannot run steps")
+      case "not_allowed": String(localized: "Auto off")
+      case "model": String(localized: "model unavailable")
+      case "tools": String(localized: "missing required tools")
+      case "limit": String(localized: "plan limit reached")
+      default: issue.why
+      }
+    return "\(host.agentName(issue.agentId)) · \(issue.model) (\(why))"
+  }
+
+  private static func poolConflict(_ conflict: String, agent: String, model: String) -> String {
+    switch conflict {
+    case "pin":
+      String(
+        localized:
+          "This step is pinned to \(agent) (\(model)), which is outside this task's locked Auto candidate pool. Adjust the pool, pin an in-pool model, or switch this step back to Auto."
+      )
+    case "review":
+      String(
+        localized:
+          "This review step cannot reuse \(agent) (\(model)) from the reviewed step, and no other usable candidate exists in this task's Auto candidate pool."
+      )
+    default: String(localized: "It can't start yet.")
+    }
+  }
+
+  /// What can be done about it only on the computer.
+  static func blockedElsewhere(_ reason: BlockedReason) -> String? {
+    switch reason {
+    case .limit: String(localized: "To ignore the limit and continue, use your computer.")
+    case .hostOffline, .hostUnknown: String(localized: "To run it locally instead, use your computer.")
+    case .poolUnavailable(_, let issues) where issues.contains { $0.why == "limit" }:
+      String(localized: "To change the Auto pool or ignore the limit, use your computer.")
+    case .poolUnavailable, .poolConflict("pin", _, _): String(localized: "To change the Auto pool, use your computer.")
+    case .poolConflict("review", _, _):
+      String(localized: "To allow the same model or change the Auto pool, use your computer.")
+    default: nil
+    }
+  }
+
+  /// Why a task paused at its limit, as the computer's card says it.
+  static func paused(_ limit: PauseLimit) -> String {
+    switch limit.kind {
+    case .rounds:
+      return String(
+        localized:
+          "Completed \(limit.rounds) of \(limit.limit) total rounds. Execution is paused safely so you can decide whether to continue."
+      )
+    case .duration:
+      guard let minutes = GeometrySafety.finiteInt(limit.elapsedMs / 60_000), minutes >= 0 else {
+        return String(localized: "Paused")
+      }
+      return String(
+        localized:
+          "Active runtime reached \(minutes) min (limit \(limit.limit) min). Execution is paused safely so you can decide whether to continue."
+      )
+    }
+  }
+}
+
+/// Times as the task's page writes them.
+enum TaskTime {
+  /// "16:02" today, else with its date.
+  static func clock(_ at: Double) -> String {
+    let date = Date(timeIntervalSince1970: at / 1000)
+    return Calendar.current.isDateInToday(date)
+      ? date.formatted(date: .omitted, time: .shortened) : date.formatted(date: .abbreviated, time: .shortened)
+  }
+}
+
+/// Inline Markdown as a short summary shows it.
+enum TaskText {
+  static func inline(_ markdown: String) -> AttributedString {
+    let stripped = MarkdownHtmlComments.strip(markdown)
+    let options = AttributedString.MarkdownParsingOptions(
+      interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+    return (try? AttributedString(markdown: stripped, options: options)) ?? AttributedString(stripped)
   }
 }

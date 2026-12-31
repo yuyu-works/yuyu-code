@@ -424,6 +424,7 @@ private final class FakeRegionRelays: Sendable {
     var etag = "\"42\""
     /// This device's round trip to each region, by origin; one missing does not answer.
     var pings: [String: Int] = [:]
+    var subsequent: [String: [Int]] = [:]
     var retries: [String: Int] = [:]
     var reports: [(token: String?, body: JSONValue)] = []
     var listReads = 0
@@ -509,7 +510,14 @@ private final class FakeRegionRelays: Sendable {
           return try answer(404, nil, [:])
         }
       },
-      ping: { [self] endpoint in state.withLock { $0.pings[endpoint.origin] } },
+      ping: { [self] endpoint in
+        state.withLock { state in
+          if state.subsequent[endpoint.origin]?.isEmpty == false {
+            return state.subsequent[endpoint.origin]?.removeFirst()
+          }
+          return state.pings[endpoint.origin]
+        }
+      },
       timing: timing, now: { [self] in clock.withLock { $0 } }, rdAccount: signedIn)
   }
 
@@ -596,6 +604,54 @@ private final class TokenAsk: Sendable {
     #expect(await service.snapshot.serial == 42)
   }
 
+  @Test func prefersTheSteadyRegionAfterTheFirstPassWithoutChangingReportedRtts() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    var timing = RelayRegionService.Timing()
+    timing.waitGap = { gap in
+      #expect(gap == .milliseconds(200))
+      await gate.pass()
+    }
+    let near = relays.origin("hk-1")
+    let steady = relays.origin("main")
+    relays.state.withLock { $0.pings = [near: 230, steady: 300] }
+    let service = relays.service(timing: timing)
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { gate.held == 2 }
+    #expect(await service.preferMessage()?["regions"] == ["hk-1", "main"])
+    #expect(await service.snapshot.roundTrips[near] == 230)
+    relays.state.withLock { state in
+      state.subsequent[near] = (1...20).map { $0 % 6 == 0 ? 630 : 230 }
+    }
+    gate.open()
+    try await waitFor { await service.preferMessage()?["regions"] == ["main", "hk-1"] }
+    #expect(await service.snapshot.roundTrips[near] == 230)
+    #expect(relays.state.withLock { $0.subsequent[near]?.isEmpty } == true)
+    await service.setForeground(false)
+  }
+
+  @Test func aBackgroundRegionDoesNotStartAnotherPing() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    var timing = RelayRegionService.Timing()
+    timing.waitGap = { _ in await gate.pass() }
+    let service = try await running(relays, timing: timing)
+    try await waitFor { gate.held == 4 }
+    await service.setForeground(false)
+    let near = relays.origin("hk-1")
+    relays.state.withLock { $0.subsequent[near] = [630] }
+    gate.open()
+    try await waitFor { await service.timingWaits == false }
+    #expect(relays.state.withLock { $0.subsequent[near] } == [630])
+  }
+
   @Test func ranksAHostsRegionsAndTellsItTheFastest() async throws {
     let file = try #require(RegionVectors.file)
     let relays = FakeRegionRelays(file)
@@ -666,8 +722,42 @@ private final class TokenAsk: Sendable {
     #expect(!ask.isAnswered)
     relays.account.open()
     try await waitFor { ask.token == "kr1.3" }
+    try await waitFor { relays.main.held == 1 && relays.exchanges == 3 }
     #expect(relays.main.held == 1 && relays.exchanges == 3)
     relays.main.open()
+  }
+
+  @Test func aLoneSponsorWaitsFromRenewalEvenWithANodeTokenInThePlan() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    await service.setForeground(false)
+    relays.clock.withLock { $0 += 3600 - 20 }
+    let endpoint = RelayEndpoint(origin: relays.origin("hk-1"))
+    var planned = try #require(await service.authorized([endpoint]).first)
+    planned.isSponsor = true
+    planned.proPool = .sponsor
+    #expect(planned.token == nodeToken("hk-1"))
+
+    relays.exchange.shut()
+    defer { relays.exchange.open() }
+    let lookup = DialToken(timeout: nil, waiting: nil)
+    let scheduled = ContinuousClock.now
+    let ask = Task { await lookup.value { await service.token(refused: nil) } }
+    try await waitFor { relays.exchange.held == 1 }
+    let released = ContinuousClock.now
+    relays.exchange.open()
+    #expect(await ask.value == "kr1.2")
+    // In auto mode the first sponsor is a batch of one. Nobody else awaited this lookup.
+    let start = await lookup.sponsorStart(for: planned, scheduled: scheduled, mixed: false, hasRegions: true)
+    let delayed = try #require(start)
+    #expect(delayed >= released + Relay.sponsorStartDelay)
+    let cached = DialToken(timeout: nil, waiting: nil)
+    let held = await cached.value { await service.token(refused: nil) }
+    #expect(held == "kr1.2")
+    #expect(await cached.sponsorStart(for: planned, scheduled: scheduled, mixed: false, hasRegions: true) == nil)
+    planned.proPool = .premium
+    #expect(await lookup.sponsorStart(for: planned, scheduled: scheduled, mixed: false, hasRegions: true) == nil)
   }
 
   @Test func givesATokenARelayRefusedToNoOneAgain() async throws {
@@ -1723,9 +1813,17 @@ private final class TokenAsk: Sendable {
     var access = RemoteChannel.RelayAccess(
       main: main, token: { await service.token(refused: $0) }, regions: service, open: relays.open)
     access.stagger = .milliseconds(50)
+    // On a busy machine every step of a round waits its turn. A round cut short starts over from
+    // the first relay, so with little time for each the channel comes back only once the machine is
+    // free again. Nothing here waits for a round to run out.
+    var timing = fastTiming
+    timing.attempt = patience
+    timing.probe = patience
     let channel = RemoteChannel(
       host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { [setup] in setup.device },
-      store: setup.store, relay: access, timing: fastTiming, connect: { _ in throw TransportError.closed })
+      store: setup.store, relay: access, timing: timing,
+      // The welcome names an address on the local network, which a test must not dial.
+      connect: { _ in throw TransportError.closed })
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
     #expect(recorder.reaches == [.relay(origin: main, region: nil, own: false)])
@@ -1745,19 +1843,202 @@ private final class TokenAsk: Sendable {
     relays.set(.down, for: regions.origin("hk-1"))
     relays.set(.down, for: main)
     await setup.host.drop()
+    // Step by step, so each has its own time and a failure says how far the channel came.
+    try await waitFor { relays.opened.contains { $0.host() == "203.0.113.7" } }
+    try await waitFor { await setup.host.hellos.count >= 2 }
     try await recorder.until { $0.reaches.count == 2 && $0.states.last == .connected }
     #expect(recorder.reaches.last == .relay(origin: regions.origin("sh-1"), region: "Shanghai", own: false))
-    let pinned = try #require(relays.opened.last)
+    let pinned = try #require(relays.opened.last { $0.host() == "203.0.113.7" })
     #expect(pinned.absoluteString.hasPrefix("wss://203.0.113.7:7443/"))
     #expect(relays.pins[pinned] == file.regions.list.regions.first { $0.id == "sh-1" }?.pin)
 
     // A region that drains is left, and tried last for a while.
     relays.set(.up, for: main)
-    relays.sockets.last?.drain()
+    relays.sockets.last { $0.url.host() == "203.0.113.7" }?.drain()
     try await recorder.until { $0.reaches.count == 3 && $0.states.last == .connected }
     #expect(recorder.reaches.last == .relay(origin: main, region: nil, own: false))
     #expect(try await channel.request("echo", 7) == 7)
     await channel.stop()
+  }
+
+  @Test func connectsThroughThirdRegionWhenLeadingRegionsAreSilentAndAttemptTimesOut() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    regions.state.withLock { state in
+      state.pings = [
+        regions.origin("main"): 20, regions.origin("hk-1"): 30, regions.origin("sh-1"): 10,
+      ]
+    }
+    let service = regions.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 3 }
+
+    let main = file.regions.main
+    let hkOrigin = regions.origin("hk-1")
+    let shOrigin = regions.origin("sh-1")
+    let setup = await Setup(addresses: [])
+    let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 4, count: 32)), urls: [main])
+    let relays = FakeRelays()
+    relays.online(hostRelay.id, host: setup.host)
+    relays.accept("kr1.1")
+    await setup.host.useRelay(hostRelay)
+    await setup.host.speak(3)
+    await setup.host.offer(features: [RelayRegions.channelFeature])
+    var known = setup.known
+    known.relay = hostRelay
+    var access = RemoteChannel.RelayAccess(
+      main: main, token: { await service.token(refused: $0) }, regions: service, open: relays.open)
+    // Deterministic regime: stagger exceeds attempt timeout (equivalent to production stagger=2s,
+    // attempt=10s when 5+ leading relays are silent before a healthy region).
+    access.stagger = .seconds(5)
+    var timing = fastTiming
+    timing.attempt = .milliseconds(150)
+    timing.probe = patience
+    timing.backoff = .milliseconds(20)
+    timing.maxBackoff = .milliseconds(40)
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { [setup] in setup.device },
+      store: setup.store, relay: access, timing: timing,
+      connect: { _ in throw TransportError.closed })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches == [.relay(origin: main, region: nil, own: false)])
+
+    try await setup.host.send(file.channel.regions.valid[0])
+    try await waitFor { await service.ranked(setup.known.id)?.map(\.id) == ["hk-1", "main", "sh-1"] }
+
+    // Both main and hk-1 accept sockets and stay silent forever; only sh-1 answers.
+    relays.set(.silent, for: hkOrigin)
+    relays.set(.silent, for: main)
+    await setup.host.drop()
+
+    // Round 1 starts hk-1 (silent) and times out before stagger reaches sh-1. hk-1 must cool down
+    // so Round 2 starts sh-1 first instead of retrying hk-1 forever.
+    try await recorder.until {
+      $0.reaches.last == .relay(origin: shOrigin, region: "Shanghai", own: false) && $0.states.last == .connected
+    }
+    #expect(recorder.reaches.last == .relay(origin: shOrigin, region: "Shanghai", own: false))
+    #expect(await service.isCoolingDown(hkOrigin))
+    let pinned = try #require(relays.opened.last { $0.host() == "203.0.113.7" })
+    #expect(relays.pins[pinned] == file.regions.list.regions.first { $0.id == "sh-1" }?.pin)
+    #expect(try await channel.request("echo", 9) == 9)
+    await channel.stop()
+  }
+
+  @Test func relayDialReportsUnsettledStartedEndpointsOnTimeoutButNotOnExternalCancel() async throws {
+    let hk = "https://hk-1.relay.kettu.test"
+    let main = "https://relay.kettu.test"
+    let sh = "https://203.0.113.7:7443"
+    let endpoints = [RelayEndpoint(origin: hk), RelayEndpoint(origin: main), RelayEndpoint(origin: sh)]
+    let relays = FakeRelays()
+    relays.set(.silent, for: hk)
+    relays.set(.silent, for: main)
+    relays.set(.silent, for: sh)
+
+    // Timeout after first relay started (before stagger opens the second or third).
+    let timedOutAttempts = Mutex<[(String, RelayAttempt)]>([])
+    let result = try await Relay.dial(
+      relays: endpoints, id: Relay.hostId(publicKey: Data(repeating: 5, count: 32)), token: { "kr1.1" },
+      timeout: .milliseconds(80), stagger: .seconds(5),
+      open: relays.open,
+      attempted: { origin, outcome in timedOutAttempts.withLock { $0.append((origin, outcome)) } })
+    if case .unreachable = result {} else { Issue.record("Expected .unreachable, got \(result)") }
+    let recorded = timedOutAttempts.withLock { $0 }
+    #expect(recorded.count == 1)
+    #expect(recorded.first?.0 == hk)
+    #expect(recorded.first?.1 == .unreachable)
+
+    // External cancellation before timeout must not mark the in-flight relay unreachable.
+    let cancelAttempts = Mutex<[(String, RelayAttempt)]>([])
+    let opened = Mutex(false)
+    let task = Task {
+      try await Relay.dial(
+        relays: endpoints, id: Relay.hostId(publicKey: Data(repeating: 5, count: 32)), token: { "kr1.1" },
+        timeout: .seconds(5), stagger: .seconds(5),
+        open: { url, pin in
+          opened.withLock { $0 = true }
+          return try relays.open(url, pin)
+        },
+        attempted: { origin, outcome in cancelAttempts.withLock { $0.append((origin, outcome)) } })
+    }
+    try await waitFor { opened.withLock { $0 } }
+    task.cancel()
+    _ = try? await task.value
+    #expect(cancelAttempts.withLock { $0 }.isEmpty)
+  }
+
+  @Test func relayDialNeverDoubleReportsUnreachableWhenFailureRacesTimeout() async throws {
+    final class FailingOnDelaySocket: RelaySocket {
+      let delay: Duration
+      init(delay: Duration) { self.delay = delay }
+      func open() async throws {
+        try? await Task.sleep(for: delay)
+        throw URLError(.cannotConnectToHost)
+      }
+      func send(_ message: RelaySocketMessage) {}
+      func receive() async throws -> RelaySocketMessage { throw URLError(.cancelled) }
+      func drained(below limit: Int) async {}
+      func close() {}
+    }
+
+    let hk = "https://hk-1.relay.kettu.test"
+    let endpoints = [RelayEndpoint(origin: hk)]
+    let hostId = Relay.hostId(publicKey: Data(repeating: 9, count: 32))
+
+    // Run repeated tight timeout races where open() throws right around the dial deadline; each
+    // attempt must be reported at most once so a single timeout cannot trigger repeat cooldown.
+    for _ in 0..<20 {
+      let recorded = Mutex<[(String, RelayAttempt)]>([])
+      let result = try await Relay.dial(
+        relays: endpoints, id: hostId, token: { "kr1.1" },
+        timeout: .milliseconds(10), stagger: .seconds(5),
+        open: { _, _ in FailingOnDelaySocket(delay: .milliseconds(10)) },
+        attempted: { origin, outcome in recorded.withLock { $0.append((origin, outcome)) } })
+      if case .unreachable = result {} else { Issue.record("Expected .unreachable, got \(result)") }
+      let attempts = recorded.withLock { $0 }
+      #expect(attempts.count == 1)
+      #expect(attempts.first?.0 == hk)
+      #expect(attempts.first?.1 == .unreachable)
+    }
+  }
+
+  @Test func rotatesCoolingDownRegionsIncludingUnknownHostLegWhenAllCoolDown() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    regions.state.withLock { state in
+      state.pings = [
+        regions.origin("main"): 20, regions.origin("hk-1"): 30, regions.origin("sh-1"): 10,
+      ]
+    }
+    let service = regions.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 3 }
+    _ = await service.token(refused: nil)
+
+    let main = file.regions.main
+    let hk = regions.origin("hk-1")
+    let sh = regions.origin("sh-1")
+    let hostId = Relay.hostId(publicKey: Data(repeating: 6, count: 32))
+    let hostRelay = HostRelay(id: hostId, urls: [main])
+    await service.hostRegions(hostId, message: file.channel.regions.valid[0])
+    #expect(await service.ranked(hostId)?.map(\.id) == ["hk-1", "main", "sh-1"])
+
+    // Once all three enter cooldown (frozen clock), the least recently failed must go first even
+    // though sh-1 has no host-leg RTT (fullScore == nil).
+    await service.failed(origin: main)
+    await service.failed(origin: hk)
+    await service.failed(origin: sh)
+    #expect(
+      await service.rankedEndpoints(for: hostId, hostRelay: hostRelay, includeOfficial: true).map(\.origin)
+        == [main, hk, sh])
+    await service.failed(origin: main)
+    await service.failed(origin: hk)
+    #expect(
+      await service.rankedEndpoints(for: hostId, hostRelay: hostRelay, includeOfficial: true).map(\.origin)
+        == [sh, main, hk])
+    #expect(await service.ranked(hostId)?.map(\.id) == ["sh-1", "main", "hk-1"])
   }
 
   @Test func ranksOwnRelaysRespectsPreferenceAndProbesOwnRelaysWhileOfficialIsOff() async throws {
@@ -2593,5 +2874,134 @@ private final class TokenAsk: Sendable {
     try await recorder2.until { $0.reaches.last == .relay(origin: main, region: nil, own: false) }
     #expect(recorder2.states == [.connecting, .connected])
     await channel2.stop()
+  }
+
+  @Test func turningOffRelayDuringTokenLookupDiscardsTheResult() async throws {
+    let relays = FakeRegionRelays(try #require(RegionVectors.file))
+    let service = relays.service()
+    await service.setActive(true)
+    relays.account.shut()
+    defer { relays.account.open() }
+    let request = TokenAsk(service)
+    try await waitFor { relays.account.held == 1 }
+    await service.setActive(false)
+    relays.account.open()
+    try await waitFor { request.isAnswered }
+    #expect(request.token == nil)
+    #expect(relays.exchanges == 0)
+  }
+
+  @Test func inactiveServiceNeverLeaksFullAccessTokenToRelay() async throws {
+    let file = try #require(RegionVectors.file)
+    let accessCalls = Mutex(0)
+    let service = RelayRegionService(
+      main: file.regions.main,
+      keys: file.keys,
+      file: nil,
+      accessToken: { _ in
+        accessCalls.withLock { $0 += 1 }
+        return "full-oauth-access-token"
+      },
+      exchange: {
+        RelayToken(token: "kr1.scoped", expiresAt: Date().addingTimeInterval(3600))
+      },
+      fetch: { request in
+        let data = try JSONEncoder().encode(
+          JSONValue.object([
+            "relay": "kettu", "protocol": 1, "regions": [],
+            "features": ["hosts", "regions", "relay-tokens"],
+          ]))
+        return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+      })
+
+    // Default `active == false` must never fall back to the full OAuth access token.
+    #expect(await service.token(refused: nil) == nil)
+    #expect(accessCalls.withLock { $0 } == 0)
+
+    // Once activated, it exchanges and returns the short-lived relay-scoped token.
+    await service.setActive(true)
+    #expect(await service.token(refused: nil) == "kr1.scoped")
+    #expect(accessCalls.withLock { $0 } == 1)
+
+    // Deactivating again clears the relay token and refuses to hand out any token.
+    await service.setActive(false)
+    #expect(await service.token(refused: nil) == nil)
+    #expect(accessCalls.withLock { $0 } == 1)
+  }
+
+  @Test func standaloneActivatedServiceExchangesRelayTokenAndPreservesPinnedRegionalDial() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let regionsFile = FileManager.default.temporaryDirectory.appending(path: "yuyu-standalone-\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: regionsFile) }
+
+    // Seed persisted verified signed regions on disk from a prior foreground session.
+    let prior = relays.service(file: regionsFile)
+    await prior.setActive(true)
+    await prior.setForeground(true)
+    try await waitFor { await prior.snapshot.serial == 42 }
+    await prior.setForeground(false)
+
+    // Cold standalone background wake (`foreground == false`, `active: true`) loads persisted
+    // regions and activates without starting foreground polling.
+    let shOrigin = relays.origin("sh-1")
+    let shPin = try #require(file.regions.list.regions.first { $0.id == "sh-1" }?.pin)
+    let main = file.regions.main
+    let standalone = RelayRegionService(
+      main: main,
+      keys: file.keys,
+      file: regionsFile,
+      accessToken: { _ in "full-oauth-access-token" },
+      exchange: {
+        let now = relays.clock.withLock { $0 }
+        return RelayToken(
+          token: "kr1.bg-scoped", expiresAt: now.addingTimeInterval(3600),
+          nodeTokens: nodeTokens(["sh-1"], at: now))
+      },
+      fetch: { request in
+        let data = try JSONEncoder().encode(
+          JSONValue.object([
+            "relay": "kettu", "protocol": 1, "regions": [],
+            "features": ["hosts", "regions", "relay-tokens"],
+          ]))
+        return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+      },
+      now: { relays.clock.withLock { $0 } },
+      preference: .official(id: "sh-1"),
+      active: true)
+
+    let setup = await Setup(addresses: [])
+    let relayId = Relay.hostId(publicKey: setup.host.key.publicKey)
+    let hostRelay = HostRelay(id: relayId, urls: [main, shOrigin])
+    await setup.host.useRelay(hostRelay)
+    await setup.host.speak(3)
+
+    // Relay server ONLY accepts the short-lived relay-scoped token (rejects full OAuth access token).
+    let fakeRelays = FakeRelays()
+    fakeRelays.online(relayId, host: setup.host)
+    fakeRelays.accept(nodeToken("sh-1"))
+
+    var known = setup.known
+    known.relay = hostRelay
+    let access = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await standalone.token(refused: $0) },
+      regions: standalone,
+      open: fakeRelays.open)
+
+    let channel = RemoteChannel(
+      host: known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+
+    // Preferred verified pinned regional endpoint was preserved and dialed with its SPKI pin and relay token.
+    #expect(recorder.reaches.last == .relay(origin: shOrigin, region: "Shanghai", own: false))
+    #expect(fakeRelays.pins.values.contains(shPin))
+    await channel.stop()
   }
 }

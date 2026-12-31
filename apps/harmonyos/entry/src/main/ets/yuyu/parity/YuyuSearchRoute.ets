@@ -3,7 +3,6 @@ import { AccountViewState, initialAccountState } from '@yuyu/kit';
 import type { ArtifactSummary } from '@yuyu/kit';
 import { cachedArtifactPreview } from '../../components/ArtifactPreview';
 import { GlassButton } from '../../components/GlassParts';
-import type { HostManageDestination } from '../../pages/HostViewPage';
 import type { YouSubPage } from '../../pages/SettingsPage';
 import { ACCOUNT_STATE_KEY } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
@@ -17,7 +16,7 @@ import type { YuyuStrings } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { CatalogHost } from './YuyuCatalogHost';
 import { SearchArtifactAction } from './YuyuSearchActions';
-import type { SearchNotice, SearchRead, SearchRow, SearchScope } from './YuyuSearchModel';
+import type { SearchDestination, SearchNotice, SearchRead, SearchRow, SearchScope } from './YuyuSearchModel';
 import { YuyuSearchPage } from './YuyuSearchPage';
 
 interface LocalPreview {
@@ -40,16 +39,17 @@ export struct YuyuSearchRoute {
   onSettings: (page: YouSubPage) => void = () => {};
   onOpenComputers: () => void = () => {};
   onOpenRoutines: () => void = () => {};
-  onHostSettings: (hostId: string, page: HostManageDestination | 'host', agentId: string) => void = () => {};
-  onOpenSession: (id: string, entryId: string, pos?: number) => void = () => {};
+  onHostSettings: (hostId: string, page: SearchDestination, agentId: string) => void = () => {};
+  onOpenSession: (id: string, entryId: string) => void = () => {};
   onOpenBot: (hostId: string, id: string) => void = () => {};
   onOpenBotChat: (hostId: string, botId: string, chatId: string, hit: SearchHit) => void = () => {};
   onOpenProject: (hostId: string, path: string) => void = () => {};
+  onOpenArchived: (hostId: string, path: string) => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
   onOpenRoutine: (hostId: string, id: string) => void = () => {};
 
   @State private reads: SearchRead[] = [];
-  @State private preview?: LocalPreview;
+  @State private preview: LocalPreview | undefined = undefined;
   @State private showingPreview: boolean = false;
   private hosts: Map<string, CatalogHost> = new Map();
   private artifactAction: SearchArtifactAction = new SearchArtifactAction();
@@ -135,8 +135,10 @@ export struct YuyuSearchRoute {
   private settings(row: SearchRead, files: boolean): void {
     const id = row.hostId;
     const store = this.store;
-    const links: HostManageDestination[] = ['agents', 'providers', 'general', 'remoteAccess', 'report', 'memory',
-      'ssh', 'archived', 'artifactsPermissions', 'sharing', 'terminal', 'mobileDevices', 'diagnostics'];
+    const links: SearchDestination[] = ['agents', 'providers', 'general', 'remoteAccess', 'report', 'memory',
+      'ssh', 'archived', 'artifactsPermissions', 'sharing', 'terminal', 'mobileDevices', 'diagnostics',
+      'network', 'permissions', 'developerTools'];
+    if (store.hostDetailsByHost[id]?.configSync) links.push('sync');
     if (files) links.push('files');
     if (store.hosts.find(h => h.id === id)?.pushSupported) links.push('notifications');
     if (store.hostUpdateSupportedByHost[id]) links.push('updates');
@@ -252,7 +254,7 @@ export struct YuyuSearchRoute {
       onCancel: this.onCancel, onCreate: this.onCreate, onMarket: this.onMarket, onSettings: this.onSettings,
       onOpenComputers: this.onOpenComputers, onOpenRoutines: this.onOpenRoutines, onHostSettings: this.onHostSettings,
       onOpenSession: this.onOpenSession, onOpenBot: this.onOpenBot, onOpenBotChat: this.onOpenBotChat,
-      onOpenProject: this.onOpenProject, onOpenRoutine: this.onOpenRoutine,
+      onOpenArchived: this.onOpenArchived, onOpenProject: this.onOpenProject, onOpenRoutine: this.onOpenRoutine,
       onOpenArtifact: (row: SearchRow): boolean => this.artifactAction.open(this.store, this.hosts.get(row.hostId),
         this.reads.find(read => read.hostId === row.hostId), row, this.strings.language, this.onOpenArtifact,
         (art: ArtifactSummary): boolean => this.showLocalPreview(art)),

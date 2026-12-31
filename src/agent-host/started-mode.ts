@@ -8,16 +8,13 @@
 //   workflows, or unranked harnesses), Full access is never inherited automatically and the child
 //   stays capped to STARTED_MAX (3) and the target agent's configured start mode.
 
-import {
-  ANTIGRAVITY_FULL_ACCESS,
-  FULL_ACCESS_MODES,
-  isFullAccessMode,
-  type HarnessId,
-} from '@shared/agents'
+import { ANTIGRAVITY_FULL_ACCESS, QODER_MODES, type HarnessId } from '@shared/agents'
 import {
   FULL_ACCESS_RANK,
   fullAccessModeId,
   isRankedHarness,
+  isUnrankedFullAccessMode,
+  safeUnrankedModeFrom,
   normalizeModeAlias,
   permissionModeRank,
   type ModeRank,
@@ -41,6 +38,14 @@ import {
 import { named, translateEnglish } from './i18n'
 import { DEFAULT_OMP_MODE, OMP_MODE_KEYS, OMP_MODES, type OmpMode } from './acp/omp-access'
 import { DEFAULT_PI_MODE, PI_MODE_KEYS, PI_MODES, type PiMode } from './pi/options'
+
+export {
+  isSafeUnrankedMode,
+  isUnrankedFullAccessMode,
+  safeUnrankedModeFrom,
+  starterRank,
+  unrankedModeAllowed,
+} from '@shared/permission-modes'
 
 export { FULL_ACCESS_RANK, fullAccessModeId, normalizeModeAlias, type ModeRank, type RankedHarness }
 
@@ -88,6 +93,19 @@ const AGY_KEYS: Record<AgyMode, 'default' | 'acceptEdits' | 'auto' | 'plan' | 'f
   [ANTIGRAVITY_FULL_ACCESS]: 'fullAccess',
 }
 
+// CodeBuddy Code's ACP permission modes, ordered narrow to wide.
+const CODEBUDDY_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const
+const CODEBUDDY_MODE_KEYS = {
+  default: 'default',
+  acceptEdits: 'acceptEdits',
+  plan: 'plan',
+  auto: 'auto',
+  dontAsk: 'dontAsk',
+  bypassPermissions: 'bypassPermissions',
+  fullAccess: 'fullAccess',
+} as const
+type CodebuddyMode = keyof typeof CODEBUDDY_MODE_KEYS
+
 // Grok 经 ACP 扩展通知与 session/set_mode 托管的四档权限模式。
 const GROK_MODES = ['default', 'auto', 'plan', 'bypassPermissions'] as const
 
@@ -96,6 +114,9 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
   'claude-code': availableModes(true),
   codex: CODEX_MODES.map((mode) => mode.id),
   deepseek: DSH_MODES,
+  codebuddy: CODEBUDDY_MODES,
+  qoder: QODER_MODES,
+  'qoder-cn': QODER_MODES,
   antigravity: AGY_MODES,
   grok: GROK_MODES,
   pi: PI_MODES,
@@ -104,27 +125,6 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
 
 // A plan mode ends its turn waiting for the user to approve the plan.
 const PLAN_MODE = 'plan'
-
-// Unranked asking/read-only mode ids considered safe below Full access, ordered by clamping priority
-// (preferring non-plan asking modes over plan when both are offered).
-const SAFE_UNRANKED_ASKING_MODES: readonly string[] = [
-  'default',
-  'ask',
-  'read-only',
-  'read_only',
-  'readonly',
-]
-const SAFE_UNRANKED_MODES: readonly string[] = [...SAFE_UNRANKED_ASKING_MODES, PLAN_MODE]
-
-const UNRANKED_FULL_ACCESS_ALIASES: ReadonlySet<string> = new Set([
-  ...FULL_ACCESS_MODES.map((mode) => mode.toLowerCase()),
-  'full_access',
-  'fullaccess',
-  'full access',
-  'always-approve',
-  'always_approve',
-  'bypass',
-])
 
 export function isRanked(harness: HarnessId): harness is RankedHarness {
   return isRankedHarness(harness)
@@ -143,60 +143,9 @@ export function unrankedCeiling(
   return Math.min(starter ?? maxRank, maxRank) as ModeRank
 }
 
-/** Whether a raw mode value names a Full access / never-ask mode on an unranked harness. */
-export function isUnrankedFullAccessMode(mode: string): boolean {
-  const trimmed = mode.trim()
-  return isFullAccessMode(trimmed) || UNRANKED_FULL_ACCESS_ALIASES.has(trimmed.toLowerCase())
-}
-
-/** Whether an unranked harness mode id is an explicit read-only or asking mode. */
-export function isSafeUnrankedMode(mode: string): boolean {
-  return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
-}
-
-/**
- * Whether an unranked harness mode id is allowed under `ceiling`:
- * - At `FULL_ACCESS_RANK` (same-scope Full access or unranked owner starter), every advertised
- *   mode is allowed.
- * - Below `FULL_ACCESS_RANK` (restricted rank 1..3 callers or any `cross-scope` caller), only
- *   explicit asking/read-only modes (`default`, `ask`, `read-only`, `plan`) are allowed so
- *   callers cannot escalate unranked harnesses into `yolo`, `act`, `build`, or write modes.
- */
-export function unrankedModeAllowed(mode: string, ceiling: ModeRank): boolean {
-  if (ceiling >= FULL_ACCESS_RANK) return true
-  if (isUnrankedFullAccessMode(mode)) return false
-  return isSafeUnrankedMode(mode)
-}
-
-/**
- * Picks the safest offered mode from an unranked harness's choices when clamping a restricted
- * sub-session (preferring non-plan asking modes such as `default`/`ask`/`read-only` over `plan`).
- */
-export function safeUnrankedModeFrom(choices: readonly string[]): string | null {
-  for (const preferred of SAFE_UNRANKED_MODES) {
-    const matched = choices.find((choice) => choice.trim().toLowerCase() === preferred)
-    if (matched !== undefined) return matched
-  }
-  return null
-}
-
 /** A mode's rank, or null for one Kettu does not know. */
 export function modeRank(harness: RankedHarness, mode: string): ModeRank | null {
   return permissionModeRank(harness, mode)
-}
-
-/**
- * The rank a starter's mode holds the sessions it starts to: planning, a missing mode and one Kettu
- * does not know count as asking. Null for a starter whose modes Kettu cannot rank.
- */
-export function starterRank(
-  harness: HarnessId,
-  mode: string | undefined,
-  planning: boolean,
-): ModeRank | null {
-  if (!isRanked(harness)) return null
-  if (planning || mode === undefined) return 1
-  return modeRank(harness, mode) ?? 1
 }
 
 /**
@@ -295,6 +244,10 @@ export function defaultMode(harness: RankedHarness): string {
       return CODEX_DEFAULT
     case 'deepseek':
       return DSH_DEFAULT
+    case 'qoder':
+    case 'qoder-cn':
+    case 'codebuddy':
+      return 'default'
     case 'antigravity':
       return 'default'
     case 'grok':
@@ -311,7 +264,7 @@ export function defaultMode(harness: RankedHarness): string {
 /** The rank a session the user starts has: that of `own`, or of its harness's default mode. */
 export function ownRank(harness: HarnessId, own: string | null | undefined): ModeRank {
   if (isRanked(harness)) return modeRank(harness, own ?? defaultMode(harness)) ?? 1
-  return own != null && isUnrankedFullAccessMode(own) ? FULL_ACCESS_RANK : STARTED_MAX
+  return own != null && isUnrankedFullAccessMode(own, harness) ? FULL_ACCESS_RANK : STARTED_MAX
 }
 
 /** `mode` as it is up to `limit`, and otherwise the widest one the harness has under that. */
@@ -325,7 +278,7 @@ export function narrowedMode(
     const rank = modeRank(harness, mode)
     return rank !== null && rank > limit ? startedMode(harness, mode, limit) : mode
   }
-  if (limit >= FULL_ACCESS_RANK || !isUnrankedFullAccessMode(mode)) return mode
+  if (limit >= FULL_ACCESS_RANK || !isUnrankedFullAccessMode(mode, harness)) return mode
   return safeUnrankedModeFrom(choices.map((choice) => choice.value)) ?? mode
 }
 
@@ -335,8 +288,15 @@ export interface ModeLabel {
 }
 
 /** Harnesses whose mode menu Kettu words from its own catalog, in the language of the moment. */
-export function hasWordedModes(harness: HarnessId): harness is 'claude-code' | 'codex' | 'grok' {
-  return harness === 'claude-code' || harness === 'codex' || harness === 'grok'
+export function hasWordedModes(
+  harness: HarnessId,
+): harness is 'claude-code' | 'codex' | 'grok' | 'codebuddy' {
+  return (
+    harness === 'claude-code' ||
+    harness === 'codex' ||
+    harness === 'grok' ||
+    harness === 'codebuddy'
+  )
 }
 
 /**
@@ -385,6 +345,27 @@ function modeKeys(
       return isClaudeMode(mode)
         ? { name: `claude.mode.${mode}.name`, description: `claude.mode.${mode}.description` }
         : null
+    case 'qoder':
+    case 'qoder-cn':
+      if (mode === 'yolo')
+        return {
+          name: 'codebuddy.mode.fullAccess.name',
+          description: 'codebuddy.mode.fullAccess.description',
+        }
+      if (mode !== 'default' && mode !== 'acceptEdits' && mode !== 'auto' && mode !== 'dontAsk')
+        return null
+      return {
+        name: `codebuddy.mode.${mode}.name`,
+        description: `codebuddy.mode.${mode}.description`,
+      }
+    case 'codebuddy': {
+      if (!Object.hasOwn(CODEBUDDY_MODE_KEYS, mode)) return null
+      const key = CODEBUDDY_MODE_KEYS[mode as CodebuddyMode]
+      return {
+        name: `codebuddy.mode.${key}.name`,
+        description: `codebuddy.mode.${key}.description`,
+      }
+    }
     case 'codex': {
       const known = codexModeOf(mode)?.id
       return known

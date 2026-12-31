@@ -88,7 +88,11 @@ export class VolcengineVoiceInput implements VoiceEngine {
       }
       this.mic = mic;
       mic.on('readData', (buffer: ArrayBuffer): void => this.append(new Uint8Array(buffer)));
-      mic.on('audioInterrupt', (): void => { if (!this.finishing) this.abort(); });
+      mic.on('audioInterrupt', (): void => {
+        if (this.finishing) return;
+        if (this.listener?.interrupted) this.listener.interrupted();
+        else this.abort();
+      });
       await mic.start();
       if (this.current()) this.listener?.started();
     } catch {

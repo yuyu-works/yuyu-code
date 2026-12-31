@@ -1,11 +1,16 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.binaryUploadRef
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -21,6 +26,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -58,8 +64,13 @@ class PathMovesTest {
         var loss = 0
         var trialDelay: Long? = null
         var loseEvery = 0
+        val uploads = BinaryUploadStreamTest.MockHostUploads()
+        var protocol = PROTOCOL_VERSION
+        var withholdReplies = false
+        var pauseWriter = false
         var joins = 0
         var hellos = 0
+        var onHello: (suspend (MemoryTransport) -> Boolean)? = null
 
         /** The computer's end of its last connection. */
         lateinit var end: MemoryTransport
@@ -90,6 +101,157 @@ class PathMovesTest {
     private var standby = false
     private var demand = 0
     private lateinit var channel: RemoteChannel
+
+    @Test
+    fun `upload frames stay unchanged on direct and main routes and before keepalive`() {
+        for (line in listOf(lan, there, here)) onTestClock {
+            if (line == here) line.protocol = KEEPALIVE_VERSION - 1
+            if (line == lan) connect(ADDRESS, by = lan) else connect(by = line)
+            delay(200)
+            val pings = line.pinged.size
+            val start = currentTime
+            val bytes = ByteArray(65_513) { it.toByte() }
+            channel.sendBinary("file", bytes)
+            assertEquals(listOf(
+                "stream.open:1:65513", "bytes:1:65512", "bytes:1:1", "stream.end:1", "request:attachments.upload",
+            ), line.uploads.wireOrder)
+            assertEquals(pings, line.pinged.size)
+            assertEquals(line.ms, currentTime - start)
+        }
+    }
+
+    @Test
+    fun `a short request passes an upload on a community relay`() = onTestClock {
+        connect()
+        delay(200)
+        val sending = async { channel.sendBinary("file", ByteArray(300_000)) }
+        delay(10)
+        channel.request("sessions.list", jsonObj())
+        sending.await()
+        val wire = here.uploads.wireOrder
+        assertTrue(wire.indexOf("request:sessions.list") in 1 until wire.indexOf("stream.end:1"), wire.toString())
+        assertEquals("bytes:1:8185", wire[1])
+    }
+
+    @Test
+    fun `two uploads share turns and cancelling one lets the other continue`() = onTestClock {
+        connect()
+        delay(200)
+        val first = async { channel.sendBinary("a", ByteArray(300_000)) }
+        val second = async {
+            channel.request("attachments.add", jsonObj("bytes" to binaryUploadRef("b")), mapOf("b" to ByteArray(100_000)))
+        }
+        delay(10)
+        val wire = here.uploads.wireOrder
+        assertEquals(listOf("bytes:1:8185"), wire.filter { it.startsWith("bytes:") })
+        first.cancel()
+        first.join()
+        delay(25)
+        assertTrue(wire.contains("bytes:3:8185"))
+        second.await()
+        assertEquals(1, wire.count { it.startsWith("bytes:1:") })
+        assertEquals(listOf(1u), here.uploads.cancelledStreams)
+        assertEquals("request:attachments.add", wire.last())
+    }
+
+    @Test
+    fun `twenty uploads open in order as each reply frees a slot`() = onTestClock {
+        connect(by = there)
+        delay(200)
+        val calls = List(20) { async { channel.sendBinary("file", byteArrayOf(it.toByte())) } }
+        delay(10)
+        assertEquals(6, there.uploads.entries.size)
+        withTimeout(2_000) { calls.forEach { it.await() } }
+        assertEquals((1..39 step 2).map { it.toUInt() }, there.uploads.entries.keys.toList())
+        assertTrue(there.uploads.entries.values.all { it.ended })
+    }
+
+    @Test
+    fun `six uploads reserve capacity until replies or thirty seconds after posting`() = onTestClock {
+        connect()
+        delay(200)
+        here.withholdReplies = true
+        val calls = List(8) { async { channel.sendBinary("file", ByteArray(0)) } }
+        delay(29_999)
+        assertEquals(6, here.uploads.entries.size)
+        calls[6].cancel()
+        here.withholdReplies = false
+        delay(200)
+        assertEquals(7, here.uploads.entries.size)
+        assertTrue(calls.take(6).all { it.isActive })
+        calls.last().await()
+        calls.forEach { it.cancel() }
+    }
+
+    @Test
+    fun `a dropped relay replays the entire pending upload once on the next connection`() = onTestClock {
+        connect()
+        delay(200)
+        val bytes = ByteArray(300_000) { it.toByte() }
+        val sending = async { channel.sendBinary("file", bytes) }
+        delay(10)
+        here.end.close()
+        withTimeout(10_000) { sending.await() }
+        assertEquals(1, here.uploads.entries.getValue(1u).chunks.size)
+        assertArrayEquals(bytes, there.uploads.entries.getValue(3u).buffer.toByteArray())
+        assertEquals(1, there.uploads.wireOrder.count { it == "request:attachments.upload" })
+    }
+
+    @Test
+    fun `a manual move restarts a waiting upload on the chosen own relay`() = onTestClock {
+        val own = Line("https://own.example.com", 20)
+        relays = listOf(here, own)
+        connect(relay = HostRelay(id = relayId, urls = listOf(here.name), own = OwnRelayEndpoint(own.name)))
+        delay(200)
+        val bytes = ByteArray(1_000_000) { it.toByte() }
+        val sending = async { channel.sendBinary("file", bytes) }
+        delay(10)
+        channel.setRelayRoutePreference(HostRelayPreference.OWN)
+        withTimeout(10_000) { sending.await() }
+        assertEquals(own.name, path())
+        assertFalse(here.uploads.entries.getValue(1u).ended)
+        val replay = own.uploads.entries.getValue(3u)
+        assertEquals(8185, replay.chunks.first().size)
+        assertArrayEquals(bytes, replay.buffer.toByteArray())
+        assertEquals(1, own.uploads.wireOrder.count { it == "request:attachments.upload" })
+    }
+
+    @Test
+    fun `a standby promotion replays the upload stalled in the old transport`() = onTestClock {
+        standby = true
+        lan.pauseWriter = true
+        connect(ADDRESS, by = lan, relay = HostRelay(id = relayId, urls = listOf(here.name)))
+        until { here.joins == 1 }
+        delay(200)
+        val standbySocket = here.end
+        val bytes = ByteArray(300_000) { it.toByte() }
+        val sending = async { channel.sendBinary("file", bytes) }
+        delay(10)
+        lan.end.close()
+        withTimeout(10_000) { sending.await() }
+        assertTrue(standbySocket === here.end)
+        assertEquals(here.name, path())
+        assertEquals(1, lan.uploads.entries.getValue(1u).chunks.size)
+        assertArrayEquals(bytes, here.uploads.entries.getValue(3u).buffer.toByteArray())
+        assertEquals(1, here.uploads.wireOrder.count { it == "request:attachments.upload" })
+    }
+
+    @Test
+    fun `relay uploads preserve empty frame and twenty MiB boundaries`() = onTestClock {
+        connect()
+        delay(200)
+        for (size in listOf(0, RemoteChannel.BYTES_PER_FRAME, MAX_UPLOAD_BYTES)) {
+            val bytes = ByteArray(size) { it.toByte() }
+            channel.sendBinary("file", bytes)
+            val entry = here.uploads.entries.values.last()
+            assertTrue(entry.ended)
+            assertArrayEquals(bytes, entry.buffer.toByteArray())
+        }
+        val oversized = runCatching { channel.sendBinary("file", ByteArray(MAX_UPLOAD_BYTES + 1)) }
+        val error = oversized.exceptionOrNull() as HostRpcException
+        assertEquals("invalid_params", error.code)
+        assertEquals(3, here.uploads.entries.size)
+    }
 
     @Test
     fun `moves no more than thrice an hour between two bad lines`() = onTestClock {
@@ -1253,6 +1415,47 @@ class PathMovesTest {
         assertEquals(there.name, path())
     }
 
+    @Test
+    fun `compares again right away when a desktop closes during a move that then fails`() = onTestClock {
+        here.ms = 400
+        there.ms = 20
+        connect()
+        val desktop = openDesktop()
+        channel.comparePaths()
+        delay(1_000)
+        assertEquals(0, there.dials)
+
+        val enteredMove = CompletableDeferred<Unit>()
+        val failMove = CompletableDeferred<Unit>()
+        there.onHello = {
+            if (there.hellos == 1) {
+                enteredMove.complete(Unit)
+                failMove.await()
+                true
+            } else {
+                false
+            }
+        }
+
+        // Trigger an unwaitable comparison while the desktop is still open.
+        here.hangs = true
+        backgroundScope.launch { runCatching { channel.request("sessions.list", JsonObject(emptyMap())) } }
+        withTimeout(15_000) { enteredMove.await() }
+        assertEquals(1, there.dials)
+
+        // Restore the current relay so it stays online, then close the desktop mid-move.
+        here.hangs = false
+        here.say(NEWS)
+        channel.cancelRdRelay(desktop)
+        runCurrent()
+
+        // Fail the in-flight move handshake; the deferred comparison must run right away.
+        failMove.complete(Unit)
+        delay(2_000)
+        assertEquals(2, there.dials)
+        assertEquals(there.name, path())
+    }
+
     /**
      * The most seconds until the session leaves [here] once a round trip there goes from [from] ms to
      * [to], whenever that is between two pings.
@@ -1359,6 +1562,7 @@ class PathMovesTest {
         psk: ByteArray? = null,
     ): MemoryTransport {
         val (device, end) = MemoryTransport.pair()
+        if (line.pauseWriter) device.pause()
         line.dials += 1
         line.end = end
         backgroundScope.launch {
@@ -1409,14 +1613,21 @@ class PathMovesTest {
                     }
                     hello = next()
                 }
-                if (hello.str("type") == "hello") line.hellos++
-                val resumed = if (hello.obj("resume") == null) null else 0
+                if (hello.str("type") == "hello") {
+                    line.hellos++
+                    if (line.onHello?.invoke(end) == true) {
+                        end.close()
+                        return@runCatching
+                    }
+                }
+                val resumed = if (hello.obj("resume") != null || hello.str("type") == "standby.promote") 0 else null
                 val features = buildList {
                     addAll(FEATURES)
                     if (trials) add(PATH_TRIAL_FEATURE)
                     if (standby) add(STANDBY_FEATURE)
                 }
-                val welcome = peer.welcomeJson(resumedRequest = resumed, features = features, addresses = addresses)
+                val greeting = peer.welcomeJson(resumedRequest = resumed, features = features, addresses = addresses)
+                val welcome = JsonObject(greeting + ("protocol" to JsonPrimitive(line.protocol)))
                 val reply = if (relay == null) welcome else {
                     val named = Json.encodeToJsonElement(HostRelay.serializer(), relay)
                     JsonObject(welcome + ("relay" to named))
@@ -1439,7 +1650,24 @@ class PathMovesTest {
                     }
                 }
                 while (true) {
-                    val message = next() as? JsonObject ?: continue
+                    val uploads = line.uploads
+                    val message = when (val frame = wire.open(end.receive())) {
+                        is NoiseChannel.Message.Bytes -> {
+                            uploads.bytes(frame.stream, frame.data)
+                            continue
+                        }
+                        is NoiseChannel.Message.Json -> frame.value as? JsonObject ?: continue
+                        null -> continue
+                    }
+                    when (message.str("type")) {
+                        "stream.open" -> uploads.open(message.long("stream")!!, message.int("size")!!)
+                        "stream.end" -> uploads.end(message.long("stream")!!.toUInt())
+                        "stream.cancel" -> uploads.cancel(message.long("stream")!!.toUInt())
+                        "request" -> {
+                            uploads.wireOrder.add("request:${message.str("method")}")
+                            if (line.withholdReplies) continue
+                        }
+                    }
                     val answer = when (message.str("type")) {
                         "ping" -> {
                             line.pinged += currentTime
@@ -1456,8 +1684,17 @@ class PathMovesTest {
                         else -> continue
                     }
                     val resend = if (line.loss > 0 && random.nextInt(100) < line.loss) line.ms + 200 else 0L
-                    delay(line.takes() + resend)
-                    say(NoiseChannel.Message.Json(answer))
+                    val latency = line.takes() + resend
+                    if (message.str("type") == "ping" && uploads.entries.isNotEmpty()) {
+                        // Keep reading the upload while its pong travels back.
+                        launch {
+                            delay(latency)
+                            say(NoiseChannel.Message.Json(answer))
+                        }
+                    } else {
+                        delay(latency)
+                        say(NoiseChannel.Message.Json(answer))
+                    }
                 }
             }
         }

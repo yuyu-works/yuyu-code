@@ -1,4 +1,5 @@
 import type { ExpiryItem } from '@shared/subscription-expiry'
+import { requestMessage, requestParts, requestText } from '../agent-host/attention'
 import { expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostActivitySnapshot } from '@shared/host-control'
@@ -43,6 +44,55 @@ function makeDevice(
 describe('Notifier reminders', () => {
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('only pushes protected command text to notifications and live activities', () => {
+    vi.useFakeTimers()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [makeDevice()],
+      showing: () => false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+    const permission = {
+      requestId: 'req',
+      options: [{ id: 'once', name: 'Allow', kind: 'allow_once' as const }],
+    }
+    const rawInput = "env PKG_AUTH='hidden 中文' curl --token hidden\npwd"
+    const tool = {
+      id: 't',
+      kind: 'tool',
+      toolKind: 'execute',
+      status: 'pending',
+      title: rawInput,
+      rawInput,
+      locations: [],
+      content: [],
+      permission,
+      permissionResult: null,
+    } satisfies import('@shared/thread').ToolEntry
+    const message = requestMessage(tool, '/repo')
+    const parts = requestParts(tool, '/repo')
+    notifier.attention(
+      parseAttention({
+        kind: 'permission',
+        sessionId: 's',
+        requestId: permission.requestId,
+        title: 'Session',
+        body: requestText(tool, '/repo'),
+        parts,
+        bodyTemplate: typeof message === 'string' ? undefined : message,
+        front: { any: false, local: false, devices: [] },
+      })!,
+    )
+    notifier.setWaiting({ s: ['req'] })
+    vi.advanceTimersByTime(100)
+    for (const type of ['alert', 'activity']) {
+      const sent = jobs.filter((job) => job.type === type)
+      expect(sent.length).toBeGreaterThan(0)
+      expect(JSON.stringify(sent)).not.toContain('hidden')
+    }
   })
 
   it('follows the switch of requests, waits while the user is away long, and goes once handled', () => {
@@ -677,16 +727,24 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
         activity: { start: START_TOKEN, update: UPDATE_TOKEN, version: LIVE_ACTIVITY_V2 },
       },
     })
+    const devices = vi.fn(() => [device])
     const jobs: PushJob[] = []
     const notifier = new Notifier({
-      devices: () => [device],
+      devices,
       showing: () => false,
       send: (job) => jobs.push(job),
       mergeMs: 10,
     })
+    const activeJobs: PushJob[] = []
+    const activeNotifier = new Notifier({
+      devices: () => [device],
+      showing: () => false,
+      send: (job) => activeJobs.push(job),
+      mergeMs: 10,
+    })
 
     const now = Date.now()
-    notifier.setActivity({
+    const endedActivity = {
       ...EMPTY_ACTIVITY,
       ended: [
         {
@@ -696,16 +754,23 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
           endedAt: now,
         },
       ],
-    })
+    }
+    notifier.setActivity(endedActivity)
+    activeNotifier.setActivity(endedActivity)
     vi.advanceTimersByTime(20)
     expect(jobs).toHaveLength(1)
-    expect(vi.getTimerCount()).toBe(1)
+    expect(activeJobs).toHaveLength(1)
 
     notifier.stop()
-    expect(vi.getTimerCount()).toBe(0)
+    const readsAfterStop = devices.mock.calls.length
 
     vi.advanceTimersByTime(20 * 60_000)
+    // Without stop(), the expiry timer fires and sends end; stop() cancelled it cleanly.
+    expect(activeJobs).toHaveLength(2)
+    expect(activeJobs[1]).toMatchObject({ type: 'activity', action: 'end' })
     expect(jobs).toHaveLength(1)
+    expect(devices).toHaveBeenCalledTimes(readsAfterStop)
+    activeNotifier.stop()
   })
 
   it('keeps an active phone-owned Live Activity updating when returning to desktop under onlyAway, and ends once idle (D1)', () => {

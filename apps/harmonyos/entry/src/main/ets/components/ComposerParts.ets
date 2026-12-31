@@ -1,12 +1,186 @@
 // Shared parts of the composer's floating menu cards, ported from Kettu for iOS
 // (MenuCard.swift, ComposerParts.swift, ComposerTray.swift): the folder marks, the tray item,
-// menu rows and rules, the segmented control and the agent online mark.
+// menu rows and rules, a model's line and menu row, the segmented control and the agent online mark.
 
-import { LengthMetricsUnit } from '@kit.ArkUI';
+import { LengthMetrics, LengthMetricsUnit } from '@kit.ArkUI';
+import { fitModelLine, modelLine, originText } from '@yuyu/kit';
+import type { ModelLinePart, ModelLineSlot, ModelWords } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
+
+interface LinePart {
+  part: ModelLinePart;
+  text: string;
+  color: string;
+  weight: FontWeight;
+  /** A dot between this part and the next, which stays when the part is cut. */
+  dot: boolean;
+}
+
+const PART_GAP: number = 4;
+/** The letters a part that is cut keeps before the ellipsis. */
+const PART_LEAST: number = 3;
+
+/** The parts of a model's line, each a text and the dot after it, in the widths `fitModelLine` gives. */
+@Component
+struct FittedLine {
+  @Prop parts: LinePart[] = [];
+  @Prop textSize: number = 14;
+
+  private leastWidth(part: LinePart | undefined): number {
+    if (part === undefined) return 0;
+    const ui = this.getUIContext();
+    const size = ui.getMeasureUtils().measureTextSize({
+      textContent: `${part.text.slice(0, PART_LEAST)}…`, fontSize: this.textSize, fontWeight: part.weight, maxLines: 1,
+    });
+    return ui.px2vp(Number(size.width)) + 1;
+  }
+
+  onMeasureSize(_self: GeometryInfo, children: Array<Measurable>, constraint: ConstraintSizeOptions): SizeResult {
+    const measure = (child: number, width: number): SizeResult =>
+      children[child].measure({ minWidth: 0, maxWidth: width, minHeight: 0, maxHeight: constraint.maxHeight });
+    const whole = 10000;
+    const texts: number[] = [];
+    const dots: number[] = [];
+    for (let at = 0; at < children.length; at += 2) {
+      texts.push(measure(at, whole).width);
+      const dot = this.parts[at / 2]?.dot === true ? measure(at + 1, whole).width : 0;
+      dots.push(dot > 0 ? dot + PART_GAP : 0);
+    }
+    const slots = texts.map((width: number, at: number): ModelLineSlot =>
+      ({ part: this.parts[at]?.part ?? 'name', width: width + dots[at], least: this.leastWidth(this.parts[at]) + dots[at] }));
+    const room = typeof constraint.maxWidth === 'number' ? constraint.maxWidth : whole;
+    const fitted = fitModelLine(slots, room, PART_GAP);
+    let width = 0;
+    let height = 0;
+    for (let at = 0; at < fitted.length; at++) {
+      // A text measured to the width it was measured at is cut when that was rounded.
+      const free = fitted[at] >= slots[at].width ? texts[at] + 1 : fitted[at] - dots[at];
+      const size = measure(at * 2, Math.max(0, free));
+      const dot = measure(at * 2 + 1, fitted[at] > 0 && dots[at] > 0 ? dots[at] : 0);
+      if (size.width <= 0) continue;
+      width += size.width + (dot.width > 0 ? PART_GAP + dot.width : 0) + (width > 0 ? PART_GAP : 0);
+      height = Math.max(height, size.height);
+    }
+    return { width: Math.min(width, room), height };
+  }
+
+  onPlaceChildren(self: GeometryInfo, children: Array<Layoutable>, _constraint: ConstraintSizeOptions): void {
+    let x = 0;
+    for (const child of children) {
+      child.layout({ x, y: (self.height - child.measureResult.height) / 2 });
+      if (child.measureResult.width > 0) x += child.measureResult.width + PART_GAP;
+    }
+  }
+
+  build() {
+    ForEach(this.parts, (part: LinePart) => {
+      this.Part(part, part.text);
+      this.Part(part, part.dot ? '·' : '');
+    }, (part: LinePart): string =>
+      `${part.part}:${part.text}:${part.color}:${part.weight}:${part.dot}:${this.textSize}`);
+  }
+
+  @Builder
+  private Part(part: LinePart, text: string) {
+    Text(text)
+      .fontSize(this.textSize)
+      .fontWeight(part.weight)
+      .fontColor(part.color)
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis });
+  }
+}
+
+/**
+ * A model on one line: `source · upstream` muted before its name, an agent before them and a note,
+ * such as the effort, after them. In a narrow space the source is cut first and then left out, next
+ * goes the note, then the upstream is cut, and the name last.
+ */
+@Component
+export struct ModelNameLine {
+  @Prop words: ModelWords;
+  @Prop agentName: string = '';
+  @Prop note: string = '';
+  @Prop textSize: number = 14;
+  @Prop nameWeight: FontWeight = FontWeight.Normal;
+  @Prop nameColor: string = '';
+  @Prop originColor: string = '';
+  /** A dot before the name and the note too, where their color does not set them apart. */
+  @Prop dotted: boolean = false;
+
+  private lineParts(): LinePart[] {
+    const parts: LinePart[] = [];
+    const add = (part: ModelLinePart, text: string, color: string, weight: FontWeight, dot: boolean): void => {
+      if (text.length > 0) parts.push({ part, text, color, weight, dot });
+    };
+    const named = this.words.name.length > 0;
+    add('agent', this.agentName, this.nameColor, this.nameWeight, named);
+    add('source', this.words.source, this.originColor, FontWeight.Normal, this.dotted || this.words.upstream.length > 0);
+    add('upstream', this.words.upstream, this.originColor, FontWeight.Normal, this.dotted);
+    add('name', this.words.name, this.nameColor, this.nameWeight, this.dotted && this.note.length > 0);
+    add('note', this.note, this.originColor, FontWeight.Normal, false);
+    return parts;
+  }
+
+  build() {
+    Row() {
+      FittedLine({ parts: this.lineParts(), textSize: this.textSize });
+    }
+    .accessibilityGroup(true)
+    .accessibilityText([this.agentName, modelLine(this.words), this.note]
+      .filter((part: string): boolean => part.length > 0).join(' · '));
+  }
+}
+
+/** A model's row in a system menu: its name, where it comes from under it, and a tick at the end. */
+@Component
+struct ModelMenuRow {
+  @Prop agentName: string = '';
+  @Prop words: ModelWords;
+  @Prop selected: boolean = false;
+  @Prop palette: ThemePalette;
+
+  private line(origin: string): string {
+    return [this.agentName, origin, this.words.name].filter((part: string): boolean => part.length > 0).join(' · ');
+  }
+
+  build() {
+    Flex({ alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween, space: { main: LengthMetrics.vp(12) } }) {
+      Column({ space: 1 }) {
+        Text(this.line(''))
+          .fontSize(16)
+          .fontColor(this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (originText(this.words).length > 0) {
+          Text(originText(this.words))
+            .fontSize(12.5)
+            .fontColor(this.palette.ink3)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .flexShrink(1);
+      if (this.selected) {
+        YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.control }).flexShrink(0);
+      }
+    }
+    .constraintSize({ minWidth: 200, maxWidth: 340, minHeight: 48 })
+    .padding({ left: 16, right: 14, top: 7, bottom: 7 })
+    .accessibilityGroup(true)
+    .accessibilityText(this.line(originText(this.words)))
+    .accessibilitySelected(this.selected);
+  }
+}
+
+@Builder
+export function ModelMenuItem(agentName: string, words: ModelWords, selected: boolean, palette: ThemePalette) {
+  ModelMenuRow({ agentName, words, selected, palette });
+}
 
 /** A project's folder in the system's two blues, with a white git-branch mark for repos. */
 @Component
@@ -173,7 +347,7 @@ export struct MenuRule {
 
 /**
  * The kit's segmented control (`.seg`): a gray track with the chosen segment lifted on it,
- * small as the model menu's effort dial.
+ * small as the model menu's effort dial, or a round 40 high for the views of a page.
  */
 @Component
 export struct YuyuSegmented {
@@ -182,6 +356,8 @@ export struct YuyuSegmented {
   @Prop selection: string = '';
   @Prop palette: ThemePalette;
   @Prop dimmed: boolean = false;
+  @Prop round: boolean = false;
+  @Prop textSizeIndex: number = 2;
   onPick: (value: string) => void = () => {};
 
   build() {
@@ -189,28 +365,30 @@ export struct YuyuSegmented {
       ForEach(this.options, (value: string, index: number) => {
         Row() {
           Text(index < this.names.length ? this.names[index] : value)
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
+            .fontSize(this.round ? scaledFont(15, this.textSizeIndex) : 13)
+            .fontWeight(this.round && this.selection === value ? 600 : FontWeight.Medium)
             .fontColor(this.selection === value ? this.palette.ink : this.palette.ink2)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
         }
         .layoutWeight(1)
-        .height(28)
+        .height(this.round ? 34 : 28)
         .justifyContent(FlexAlign.Center)
-        .borderRadius(9)
+        .borderRadius(this.round ? 17 : 9)
         .padding({ left: 4, right: 4 })
         .backgroundColor(this.selection === value ? this.palette.raised : Color.Transparent)
-        .shadow(this.selection === value ? { radius: 1, color: '#19000000', offsetY: 1 } : { radius: 0 })
+        .shadow(this.selection === value ? { radius: this.round ? 4 : 1, color: '#19000000', offsetY: 1 } : { radius: 0 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilitySelected(this.selection === value)
         .onClick(() => {
           if (!this.dimmed) this.onPick(value);
         });
       }, (value: string): string => value);
     }
     .width('100%')
-    .padding(2)
-    .borderRadius(11)
-    .backgroundColor(this.palette.subtle)
+    .padding(this.round ? 3 : 2)
+    .borderRadius(this.round ? 20 : 11)
+    .backgroundColor(this.round ? this.palette.selected : this.palette.subtle)
     .opacity(this.dimmed ? 0.45 : 1);
   }
 }

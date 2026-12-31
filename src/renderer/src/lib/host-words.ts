@@ -7,7 +7,13 @@ import type { BotRequest } from '@shared/bots'
 import type { MessageTemplate } from '@shared/message-templates'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
 import { codedText, listText, marketReason, ruleText, templateText } from '@shared/template-text'
-import type { ConfigOption, PermissionOption, ToolContent, TurnWaitState } from '@shared/thread'
+import type {
+  ConfigOption,
+  PermissionOption,
+  ToolContent,
+  ToolKind,
+  TurnWaitState,
+} from '@shared/thread'
 import type { WorkflowProblem } from '@shared/workflow'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from './i18n'
@@ -89,9 +95,17 @@ export function optionName(
 }
 
 /** What a tool's call is titled, by Kettu's own tools or by the agent. */
-export function toolTitle(tool: { title: string; titleTemplate?: MessageTemplate | null }): string {
+export function toolTitle(tool: {
+  title: string
+  titleTemplate?: MessageTemplate | null
+  toolKind?: ToolKind | null
+  rawInput?: string
+}): string {
   const locale = currentLocale()
-  return templateText(tool.titleTemplate, locale) ?? displayToolTitle(tool.title, locale)
+  return (
+    templateText(tool.titleTemplate, locale) ??
+    displayToolTitle(tool.title, locale, { toolKind: tool.toolKind, rawInput: tool.rawInput })
+  )
 }
 
 /** What a Bot's job waits on the user for, or null for one that says nothing. */

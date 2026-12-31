@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildAnswerDiscoveryRequest,
   buildPendingDiscoveryRequest,
+  discoveryEndsAt,
   fetchPendingDiscovery,
   formatDiscoveryCode,
   groupCodeOf,
@@ -575,4 +576,57 @@ test('PairingRequestQueue builds notification summary and countdown seconds accu
   assert.equal(summary.totalPendingCards, 1);
   assert.equal(queue.remainingSeconds(summary.cardKey, now), 96);
   assert.equal(queue.remainingSeconds(summary.cardKey, now + 100_000), 0);
+});
+
+// This phone five minutes ahead of the computer, five behind, and right (#309).
+const DIFFERENCES = [300_000, -300_000, 0];
+const NOW = 1_790_000_000_000;
+
+function askedAt(hostNow, remainingMs) {
+  return parseDiscoveryRequestEvent({
+    requestId: 1,
+    request: {
+      state: 'confirm',
+      device: { name: "Sam's iPad", model: 'iPad Pro', kind: 'ios', platform: 'iPadOS 26.1', known: false },
+      code: '482915',
+      startedAt: hostNow,
+      expiresAt: hostNow + 300_000,
+      deviceConfirmed: false,
+      ...(remainingMs === undefined ? {} : { remainingMs }),
+    },
+  });
+}
+
+test('a device to confirm ends when the computer ends it, whichever clock is ahead', () => {
+  for (const ahead of DIFFERENCES) {
+    const endsAt = (left) => discoveryEndsAt(askedAt(NOW - ahead, left).request, NOW);
+    // Just asked, then heard again with a minute left.
+    assert.equal(endsAt(300_000), NOW + 300_000);
+    assert.equal(endsAt(60_000), NOW + 60_000);
+    assert.equal(endsAt(0), NOW);
+    // Never longer than a request lasts.
+    assert.equal(endsAt(900_000), NOW + 300_000);
+    // An older computer does not say, and its own time counts.
+    for (const unsaid of [undefined, null, '300000', -1]) {
+      assert.equal(endsAt(unsaid), NOW - ahead + 300_000);
+    }
+  }
+});
+
+test('a request stays in the queue as long as the computer says', async () => {
+  const host = { hostId: 'h1', hostName: 'Studio', platform: 'darwin' };
+  for (const ahead of DIFFERENCES) {
+    const queue = new PairingRequestQueue();
+    await queue.applyEvent(host, askedAt(NOW - ahead, 300_000), NOW);
+    assert.equal(queue.nextExpiryMs(), NOW + 300_000);
+    assert.equal(queue.remainingSeconds(undefined, NOW), 300);
+
+    // Heard again with a minute left.
+    const later = NOW + 240_000;
+    await queue.applyEvent(host, askedAt(NOW - ahead, 60_000), later);
+    queue.pruneExpired(later + 59_000);
+    assert.equal(queue.size, 1);
+    queue.pruneExpired(later + 60_000);
+    assert.equal(queue.size, 0);
+  }
 });

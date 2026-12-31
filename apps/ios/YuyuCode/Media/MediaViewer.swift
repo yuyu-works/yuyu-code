@@ -61,8 +61,10 @@ struct MediaViewer: View {
   @State private var videos: [MediaItem.Source: VideoModel] = [:]
   /// Playback positions remembered when swiping away from a video and restored on return.
   @State private var videoTimes: [MediaItem.Source: CMTime] = [:]
-  /// Temporary folders written for sharing, removed when the viewer closes.
-  @State private var tempFolders: [URL] = []
+  /// Staged temporary files written for sharing, removed when the viewer closes.
+  @State private var stagedFiles: [StagedTempMediaFile] = []
+  // yuyu: Both file.read and the legacy media.read downloader own their temporary directories.
+  @State private var downloadedVideoFiles: [(file: URL, prefix: String)] = []
   /// The screen's safe area and the bars' heights, so media sits between the bars and controls stay clear.
   @State private var safeArea = EdgeInsets()
   @State private var topBarHeight: CGFloat = 0
@@ -71,7 +73,7 @@ struct MediaViewer: View {
   /// Token unlocking landscape rotation while a video is active (`ios#76`).
   @State private var orientationToken = UUID()
   @State private var landscapeUnlocked = false
-  @State private var downloadingVideo = false
+  @State private var videoExportTask: Task<Void, Never>?
   @State private var videoDownloadProgress: Double?
   @State private var sharedVideo: SharedFileItem?
   @State private var videoExportError: String?
@@ -180,6 +182,7 @@ struct MediaViewer: View {
       }
       .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: photoToast?.id)
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .onGeometryChange(for: EdgeInsets.self) {
       $0.safeAreaInsets
     } action: { next in
@@ -212,6 +215,9 @@ struct MediaViewer: View {
     .failureAlert($videoExportError)
     .photosPermissionAlert($photoPermissionDenied)
     .onDisappear {
+      videoExportTask?.cancel()
+      videoExportTask = nil
+      videoDownloadProgress = nil
       savedResetTask?.cancel()
       savedResetTask = nil
       if landscapeUnlocked {
@@ -223,11 +229,16 @@ struct MediaViewer: View {
       videos.values.forEach { $0.stop() }
       videos = [:]
       videoTimes = [:]
-      let folders = tempFolders
-      tempFolders = []
-      if !folders.isEmpty {
+      let staged = stagedFiles
+      stagedFiles = []
+      let downloaded = downloadedVideoFiles
+      downloadedVideoFiles = []
+      if !staged.isEmpty || !downloaded.isEmpty {
         Task.detached(priority: .utility) {
-          for folder in folders { try? FileManager.default.removeItem(at: folder) }
+          for entry in staged { TemporaryFiles.remove(entry) }
+          for (file, prefix) in downloaded {
+            MediaTempStorage.removeVerifiedTempFile(file, expectedDirectoryPrefix: prefix)
+          }
         }
       }
     }
@@ -261,10 +272,11 @@ struct MediaViewer: View {
           .accessibilityLabel("Rotate screen")
         }
         Button {
-          Task { await exportCurrentVideo(item) }
+          guard videoExportTask == nil else { return }
+          videoExportTask = Task { await exportCurrentVideo(item) }
         } label: {
           Group {
-            if downloadingVideo {
+            if videoExportTask != nil {
               if let progress = videoDownloadProgress {
                 Text("\(Int(progress * 100))%")
                   .font(.system(size: 11, weight: .semibold).monospacedDigit())
@@ -277,7 +289,7 @@ struct MediaViewer: View {
           }
           .frame(width: 40, height: 40)
         }
-        .disabled(downloadingVideo)
+        .disabled(videoExportTask != nil)
         .yuyuGlass(in: Circle(), interactive: true, fallback: .darkOverlay)
         .accessibilityLabel("Save or share video")
       } else if let item, isDrawn(item) {
@@ -331,6 +343,7 @@ struct MediaViewer: View {
     .padding(.leading, 20)
     .padding(.trailing, 12)
     .padding(.top, 6)
+    .kettuClearsWindowControls()
   }
 
   /// Show in Files for a project's picture, then one strip: the previous and next item with the
@@ -452,11 +465,13 @@ struct MediaViewer: View {
   /// Downloads the active video to a temp file via `file.read` (falling back to `media.read`) and
   /// opens the iOS share sheet so users can Save Video to Photos or Save to Files (`ios#76`).
   private func exportCurrentVideo(_ media: MediaItem) async {
-    downloadingVideo = true
+    guard !Task.isCancelled, let task = videoExportTask else { return }
     videoDownloadProgress = 0
     defer {
-      downloadingVideo = false
-      videoDownloadProgress = nil
+      if videoExportTask == task {
+        videoExportTask = nil
+        videoDownloadProgress = nil
+      }
     }
     do {
       let fileURL: URL
@@ -465,35 +480,55 @@ struct MediaViewer: View {
         let progress: @Sendable (Int, Int) -> Void = { received, total in
           guard total > 0 else { return }
           let ratio = min(1, Double(received) / Double(total))
-          Task { @MainActor in self.videoDownloadProgress = ratio }
+          Task { @MainActor in
+            if self.videoExportTask == task { self.videoDownloadProgress = ratio }
+          }
         }
-        if let url = try await host.client.downloadFileIfAvailable(
+        let prefix: String
+        if let url = try await host.client.downloadUnlessLegacy(
           path: path, projectPath: projectPath, onProgress: progress)
         {
           fileURL = url
+          prefix = "kettu-dl-"
         } else {
+          try Task.checkCancellation()
           do {
             fileURL = try await host.client.downloadMediaToTemp(
               name: media.name, projectPath: projectPath, path: path, sessionId: sessionId, onProgress: progress)
+            prefix = "kettu-vid-"
           } catch let error as HostRequestError where error.code == "incomplete_download" {
             throw HostRequestError(code: "unavailable", message: String(localized: "Couldn't download this video."))
           }
         }
+        // The last write can finish before cancellation reaches the downloader.
+        guard !Task.isCancelled else {
+          Task.detached(priority: .utility) {
+            MediaTempStorage.removeVerifiedTempFile(fileURL, expectedDirectoryPrefix: prefix)
+          }
+          return
+        }
+        downloadedVideoFiles.append((fileURL, prefix))
       case .blob(let sessionId, let hash):
         let blob = try await host.client.blob(sessionId, hash: hash)
-        fileURL = try TemporaryFiles.write(blob.bytes, name: media.name)
+        try Task.checkCancellation()
+        let staged = try TemporaryFiles.writeStaged(blob.bytes, name: media.name, fallback: "video.mp4")
+        stagedFiles.append(staged)
+        fileURL = staged.file
       case .carried(let key):
         guard let bytes = await CarriedBytes.dataAsync(key) else {
           throw MediaFailure.unreadable
         }
-        fileURL = try TemporaryFiles.write(bytes, name: media.name)
+        try Task.checkCancellation()
+        let staged = try TemporaryFiles.writeStaged(bytes, name: media.name, fallback: "video.mp4")
+        stagedFiles.append(staged)
+        fileURL = staged.file
       case .draft:
         throw MediaFailure.notMedia(.video)
       }
-      tempFolders.append(fileURL.deletingLastPathComponent())
       sharedVideo = SharedFileItem(url: fileURL, name: media.name)
     } catch is CancellationError {
     } catch {
+      guard !Task.isCancelled else { return }
       videoExportError = error.localizedDescription
     }
   }
@@ -723,7 +758,7 @@ struct MediaViewer: View {
         decode: { try await MediaLoading.picture($0, label: item.label) },
         file: { try await shareableFile($0, name: item.name) },
         show: { pictures[item.source] = .ready($0, file: $1) })
-    } catch is CancellationError {
+    } catch is CancellationError where Task.isCancelled {
       if case .loading = pictures[item.source] {
         pictures[item.source] = nil
       }
@@ -731,21 +766,23 @@ struct MediaViewer: View {
       let failure = error as? MediaFailure
       // Without an answer from the computer, the copy already on the page is as good as before.
       if failure == nil, case .ready = pictures[item.source] { return }
-      pictures[item.source] = .failed(failure, error.localizedDescription)
+      // yuyu: If the reader stopped but this page is still open, offer a manual retry.
+      let message =
+        error is CancellationError ? MediaFailure.unreadable.localizedDescription : error.localizedDescription
+      pictures[item.source] = .failed(failure, message)
     }
   }
 
   /// Writes the picture's temporary file off the main thread, so that a large one never stalls the
   /// screen. It goes when the viewer closes.
   private func shareableFile(_ picture: LoadedPicture, name: String) async throws -> URL {
-    let file = try await MediaLoading.shareableAsync(picture, name: name)
-    let folder = file.deletingLastPathComponent()
+    let staged = try await MediaLoading.shareableStagedAsync(picture, name: name)
     guard !Task.isCancelled else {
-      Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
+      Task.detached(priority: .utility) { TemporaryFiles.remove(staged) }
       throw CancellationError()
     }
-    tempFolders.append(folder)
-    return file
+    stagedFiles.append(staged)
+    return staged.file
   }
 }
 

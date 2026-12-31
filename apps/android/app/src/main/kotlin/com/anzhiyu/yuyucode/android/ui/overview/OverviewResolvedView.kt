@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AgentInboxStore
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
@@ -64,6 +67,7 @@ import java.util.Locale
  */
 @Composable
 internal fun OverviewResolvedView(
+    inbox: AgentInboxStore,
     entries: List<OverviewResolvedEntry>,
     busyItemId: String?,
     showHostName: Boolean,
@@ -112,7 +116,8 @@ internal fun OverviewResolvedView(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 820.dp),
+                .widthIn(max = 820.dp)
+                .navigationBarsPadding(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -165,6 +170,7 @@ internal fun OverviewResolvedView(
                                 val isToday = dayGroup.bucket == ResolvedDayBucket.TODAY
                                 when (entry) {
                                     is OverviewResolvedEntry.OnHost -> ResolvedHistoryRow(
+                                        inbox = inbox,
                                         entry = entry,
                                         isToday = isToday,
                                         showHostName = showHostName,
@@ -274,6 +280,7 @@ private val HandledDevice.outcome: String
 
 @Composable
 private fun ResolvedHistoryRow(
+    inbox: AgentInboxStore,
     entry: OverviewResolvedEntry.OnHost,
     isToday: Boolean,
     showHostName: Boolean,
@@ -288,6 +295,7 @@ private fun ResolvedHistoryRow(
     val outcomeLabel: String
     val declined: Boolean
     val note: String?
+    val draft: String?
     val agentId: String?
     val botId: String?
     val agentLabel: String
@@ -304,6 +312,7 @@ private fun ResolvedHistoryRow(
             outcomeLabel = localizedInboxOutcomeLabel(rawOutcome)
             declined = msg.done?.answer is AgentInboxAnswer.Decline
             note = (msg.done?.answer as? AgentInboxAnswer.Response)?.text
+            draft = inbox.draft(entry.hostId, msg.id).text
             agentId = msg.agentId
             botId = msg.botId
             agentLabel = bot?.name
@@ -321,6 +330,7 @@ private fun ResolvedHistoryRow(
             outcomeLabel = localizedInboxOutcomeLabel(rec.answerLabel)
             declined = rec.declined
             note = rec.note
+            draft = rec.draftKey?.let { inbox.draft(entry.hostId, it, blocking = true).text }
             agentId = rec.agentId
             botId = rec.botId
             agentLabel = bot?.name
@@ -404,6 +414,15 @@ private fun ResolvedHistoryRow(
                     )
                 }
 
+                if (!draft.isNullOrBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = YuyuStrings.t("Draft") + " · " + draft,
+                            style = YuyuType.facts.copy(fontSize = 12.sp),
+                            color = colors.ink2,
+                        )
+                    }
+                }
                 if (!note.isNullOrBlank()) {
                     Text(
                         text = YuyuStrings.tf("Note: %@", note),

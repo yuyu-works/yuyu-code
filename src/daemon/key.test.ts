@@ -1,16 +1,32 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { importRelayKey, relayHostId } from '@shared/remote/relay'
 import {
+  checkDataFolder,
+  checkLogFolder,
+  DataFolderError,
   keyIsPrivate,
   loadDeviceHostKey,
   loadHostKey,
   loadRelayHostKey,
   newHostKey,
   newRelayHostKey,
+  prepareDaemonLogFolder,
   prepareDataFolder,
+  privateFolder,
 } from './key'
 
 // Unix modes mean nothing on Windows, which the daemon does not run on.
@@ -52,6 +68,128 @@ describeUnix('prepareDataFolder', () => {
       'The data folder /sys/kettu-test cannot be created: EPERM: refused',
     )
   })
+
+  it('wraps folder chmod failures in DataFolderError with actionable advice and does not proceed', async () => {
+    const data = path.join(dir, 'shared')
+    await mkdir(data, { mode: 0o755 })
+    await chmod(data, 0o755)
+    const eperm = () =>
+      Promise.reject(Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }))
+
+    const err = await prepareDataFolder(data, undefined, { chmod: eperm }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DataFolderError)
+    const message = (err as Error).message
+    expect(message).not.toContain('\n')
+    expect(message).toContain(data)
+    expect(message).toContain('cannot be made private')
+    expect(message).toContain('EPERM')
+    expect(message).toContain('ownership')
+    expect(message).toContain('KETTU_DAEMON_DATA')
+    // Must not silently proceed or claim success; folder mode remains unchanged.
+    expect(await mode(data)).toBe(0o755)
+
+    const subErr = await privateFolder(data, { chmod: eperm }).catch((e: unknown) => e)
+    expect(subErr).toBeInstanceOf(DataFolderError)
+    expect((subErr as Error).message).toContain('KETTU_DAEMON_DATA')
+  })
+})
+
+describeUnix('prepareDaemonLogFolder', () => {
+  it('tightens Kettu state and log layers without altering shared .local/.local/state or following symlinks', async () => {
+    const local = path.join(dir, '.local')
+    const state = path.join(local, 'state')
+    const kettuState = path.join(state, 'kettu')
+    const logDir = path.join(kettuState, 'logs')
+    const outside = path.join(dir, 'outside')
+    await mkdir(logDir, { recursive: true, mode: 0o755 })
+    await mkdir(outside, { mode: 0o755 })
+    for (const folder of [local, state, kettuState, logDir, outside]) {
+      await chmod(folder, 0o755)
+    }
+
+    const daemonLog = path.join(logDir, 'daemon.log')
+    const agentLog = path.join(logDir, 'agent-host.log')
+    const outsideLog = path.join(outside, 'other.log')
+    const linkedLog = path.join(logDir, 'linked.log')
+    for (const file of [daemonLog, agentLog, outsideLog]) {
+      await writeFile(file, 'line\n', 'utf8')
+      await chmod(file, 0o644)
+    }
+    await symlink(outsideLog, linkedLog)
+
+    await prepareDaemonLogFolder({ platform: 'linux', env: {} }, logDir)
+
+    expect(await mode(local)).toBe(0o755)
+    expect(await mode(state)).toBe(0o755)
+    expect(await mode(kettuState)).toBe(0o700)
+    expect(await mode(logDir)).toBe(0o700)
+    expect(await mode(daemonLog)).toBe(0o600)
+    expect(await mode(agentLog)).toBe(0o600)
+    expect((await lstat(linkedLog)).isSymbolicLink()).toBe(true)
+    expect(await mode(outsideLog)).toBe(0o644)
+
+    // macOS layout only tightens the Kettu Daemon folder itself, not ~/Library/Logs.
+    const libraryLogs = path.join(dir, 'Library', 'Logs')
+    const macLogDir = path.join(libraryLogs, 'Kettu Daemon')
+    await mkdir(libraryLogs, { recursive: true, mode: 0o755 })
+    await chmod(libraryLogs, 0o755)
+    await prepareDaemonLogFolder({ platform: 'darwin', env: {} }, macLogDir)
+    expect(await mode(libraryLogs)).toBe(0o755)
+    expect(await mode(macLogDir)).toBe(0o700)
+
+    // When Kettu's own state folder is a symlink, never follow it to modify targets elsewhere.
+    const linkedKettuState = path.join(state, 'kettu-sym')
+    await symlink(outside, linkedKettuState)
+    await prepareDaemonLogFolder(
+      { platform: 'linux', env: {} },
+      path.join(linkedKettuState, 'logs'),
+    )
+    expect(await mode(outside)).toBe(0o755)
+  })
+})
+
+describeUnix('checkDataFolder and checkLogFolder', () => {
+  it('accepts an existing readable folder and a not-yet-created path', async () => {
+    await expect(checkDataFolder(dir)).resolves.toBeUndefined()
+    await expect(checkDataFolder(path.join(dir, 'does-not-exist'))).resolves.toBeUndefined()
+    await expect(checkLogFolder(path.join(dir, 'missing-logs'))).resolves.toBeUndefined()
+  })
+
+  it('rejects a regular file, a path beneath a regular file, and a broken symlink with DataFolderError', async () => {
+    const file = path.join(dir, 'datafile')
+    await writeFile(file, 'x')
+
+    const directErr = await checkDataFolder(file).catch((err: unknown) => err)
+    expect(directErr).toBeInstanceOf(DataFolderError)
+    expect((directErr as Error).message).toContain('is not a folder')
+    expect((directErr as Error).message).toContain('KETTU_DAEMON_DATA')
+
+    const nestedErr = await checkDataFolder(path.join(file, 'nested')).catch((err: unknown) => err)
+    expect(nestedErr).toBeInstanceOf(DataFolderError)
+    expect((nestedErr as Error).message).toContain('not a folder')
+
+    const logErr = await checkLogFolder(path.join(file, 'logs')).catch((err: unknown) => err)
+    expect(logErr).toBeInstanceOf(DataFolderError)
+    expect((logErr as Error).message).toContain('log folder')
+
+    const broken = path.join(dir, 'broken-link')
+    await symlink(path.join(dir, 'nonexistent-target'), broken)
+    const linkErr = await checkDataFolder(broken).catch((err: unknown) => err)
+    expect(linkErr).toBeInstanceOf(DataFolderError)
+    expect((linkErr as Error).message).toContain('broken symbolic link')
+  })
+
+  it.skipIf(process.getuid?.() === 0)('rejects an unreadable folder', async () => {
+    const locked = path.join(dir, 'locked')
+    await mkdir(locked, { mode: 0o000 })
+    try {
+      const err = await checkDataFolder(locked).catch((thrown: unknown) => thrown)
+      expect(err).toBeInstanceOf(DataFolderError)
+      expect((err as Error).message).toContain('no permission')
+    } finally {
+      await chmod(locked, 0o700)
+    }
+  })
 })
 
 describeUnix('loadHostKey', () => {
@@ -85,6 +223,26 @@ describeUnix('loadHostKey', () => {
     await loadHostKey(dir, (message) => warnings.push(message))
     expect(await mode(keyFile())).toBe(0o600)
     expect(warnings).toEqual([`Others could read ${keyFile()}; it is readable only by you again`])
+  })
+
+  it('wraps key file chmod failure in DataFolderError instead of proceeding', async () => {
+    await loadHostKey(dir, () => {})
+    await chmod(keyFile(), 0o644)
+    const warnings: string[] = []
+    const eperm = () =>
+      Promise.reject(Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }))
+
+    const err = await loadHostKey(dir, (message) => warnings.push(message), {
+      chmod: eperm,
+    }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DataFolderError)
+    const message = (err as Error).message
+    expect(message).not.toContain('\n')
+    expect(message).toContain(keyFile())
+    expect(message).toContain('cannot be made private')
+    expect(message).toContain('ownership')
+    expect(message).toContain('KETTU_DAEMON_DATA')
+    expect(warnings).toEqual([])
   })
 
   it("refuses a key the system encrypted, as in the app's data folder copied over", async () => {
@@ -131,6 +289,44 @@ describeUnix('loadRelayHostKey', () => {
 })
 
 describeUnix('loadDeviceHostKey', () => {
+  it.each(['', '{', '{}'])(
+    'quarantines a damaged daemon device key on startup (%j)',
+    async (text) => {
+      const remote = path.join(dir, 'remote')
+      await mkdir(remote)
+      const file = path.join(remote, 'device-key.json')
+      await writeFile(file, text)
+      const key = await loadDeviceHostKey(dir, () => {})
+      expect(key.plainText).toBe(true)
+      expect(Buffer.from(key.privateKey, 'base64')).toHaveLength(32)
+      expect(await mode(file)).toBe(0o600)
+      expect(await loadDeviceHostKey(dir, () => {})).toEqual(key)
+      const copy = (await readdir(remote)).find((name) =>
+        /^device-key\.corrupt-\d+\.json$/.test(name),
+      )
+      expect(copy).toBeDefined()
+      expect(await readFile(path.join(remote, copy!), 'utf8')).toBe(text)
+    },
+  )
+
+  it('preserves a directory, read failure or future daemon device key on startup', async () => {
+    const file = path.join(dir, 'remote', 'device-key.json')
+    const load = () => loadDeviceHostKey(dir, () => {})
+    await mkdir(file, { recursive: true })
+    await expect(load()).rejects.toThrow('Could not read')
+    expect(await readdir(file)).toEqual([])
+    await rm(file, { recursive: true })
+    await symlink(file, file)
+    await expect(load()).rejects.toThrow('Could not read')
+    expect((await lstat(file)).isSymbolicLink()).toBe(true)
+    await rm(file)
+    const text = JSON.stringify({ version: 2 })
+    await writeFile(file, text)
+    await expect(load()).rejects.toThrow('newer version')
+    expect(await readFile(file, 'utf8')).toBe(text)
+    expect(await readdir(path.dirname(file))).toEqual(['device-key.json'])
+  })
+
   it('生成独立的 0600 出向设备私钥，重置入向主机身份时保持不变，并自动收紧过宽权限', async () => {
     const hostFirst = await loadHostKey(dir, () => {})
     const deviceFirst = await loadDeviceHostKey(dir, () => {})
@@ -150,5 +346,26 @@ describeUnix('loadDeviceHostKey', () => {
     await loadDeviceHostKey(dir, (message) => warnings.push(message))
     expect(await mode(file)).toBe(0o600)
     expect(warnings).toEqual([`Others could read ${file}; it is readable only by you again`])
+  })
+
+  it('wraps device key file chmod failure in DataFolderError instead of proceeding', async () => {
+    await loadDeviceHostKey(dir, () => {})
+    const file = path.join(dir, 'remote', 'device-key.json')
+    await chmod(file, 0o644)
+    const warnings: string[] = []
+    const eperm = () =>
+      Promise.reject(Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }))
+
+    const err = await loadDeviceHostKey(dir, (message) => warnings.push(message), {
+      chmod: eperm,
+    }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DataFolderError)
+    const message = (err as Error).message
+    expect(message).not.toContain('\n')
+    expect(message).toContain(file)
+    expect(message).toContain('cannot be made private')
+    expect(message).toContain('ownership')
+    expect(message).toContain('KETTU_DAEMON_DATA')
+    expect(warnings).toEqual([])
   })
 })

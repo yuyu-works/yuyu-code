@@ -4,6 +4,8 @@ import Foundation
 /// Code, Codex, and Yuyu Code. Unknown or dynamic rule IDs return `nil` so callers fall back to
 /// the host-supplied `option.name` and `option.description`.
 public enum PermissionOptionCopy {
+  private static let stepReadOnlyOptionId = "__kettu_allow_read_only__"
+
   /// Truthful generic label derived solely from `kind`.
   private static func kindTitle(_ kind: PermissionKind, isEdit: Bool) -> String {
     switch kind {
@@ -111,6 +113,12 @@ public enum PermissionOptionCopy {
       return known
     }
     if fallback == nil, let resolved = option.resolvedLocalizedName {
+      if option.id == stepReadOnlyOptionId {
+        guard option.kind == .allowAlways else { return kindTitle(option.kind, isEdit: isEdit) }
+        if let scope = description(for: option), !scope.isEmpty {
+          return "\(VisibleText.marked(resolved))\n\(VisibleText.marked(scope))"
+        }
+      }
       return VisibleText.marked(resolved)
     }
     let rawCandidate = fallback ?? option.name
@@ -121,7 +129,7 @@ public enum PermissionOptionCopy {
     if fallback == nil, isKnownDynamicRuleId, option.kind == .allowAlways,
       normalized.hasPrefix("always allow ")
     {
-      return marked
+      return option.id == "allow-with-updates" ? YuyuBrand.brandRuleCodeSnippets(marked) : marked
     }
     let scopeTitle = fallbackScopeTitle(for: option, isEdit: isEdit)
     if marked.isEmpty || normalized == scopeTitle.lowercased() {
@@ -164,6 +172,8 @@ public enum PermissionOptionCopy {
   ) -> String? {
     guard let optionId else { return nil }
     switch optionId {
+    case stepReadOnlyOptionId where kind == .allowAlways:
+      return ty("Read-only for this step")
     case "allow_for_session", "allow_session", "allow_permissions_session",
       "allow_permissions_turn", "cancel", "dismiss",
       "exit-plan-auto", "exit-plan-accept-edits", "exit-plan-default":
@@ -216,7 +226,29 @@ public enum PermissionOptionCopy {
     case ("exit-plan-default", "Asks before it changes a file or runs a command"):
       return t("Asks before it changes a file or runs a command")
     default:
+      if option.id == kettuAllowBotMcpOptionId, let description = option.description {
+        return brandBotMcpDescription(description)
+      }
       return option.description
     }
+  }
+
+  private static func brandBotMcpDescription(_ description: String) -> String {
+    let enPrefix = "Always allow MCP tool kettu · "
+    let enSuffix = " for this Bot across sessions"
+    if description.hasPrefix(enPrefix), description.hasSuffix(enSuffix),
+      description.count > enPrefix.count + enSuffix.count
+    {
+      let start = description.index(description.startIndex, offsetBy: enPrefix.count)
+      let end = description.index(description.endIndex, offsetBy: -enSuffix.count)
+      let tool = YuyuBrand.builtinToolName(String(description[start..<end]))
+      return "Always allow MCP tool \(YuyuBrand.name) · \(tool)\(enSuffix)"
+    }
+    let zhPrefix = "在本 Bot 的所有会话中始终允许使用 MCP 工具 kettu · "
+    if description.hasPrefix(zhPrefix), description.count > zhPrefix.count {
+      let tool = YuyuBrand.builtinToolName(String(description.dropFirst(zhPrefix.count)))
+      return "在本 Bot 的所有会话中始终允许使用 MCP 工具 \(YuyuBrand.chineseName) · \(tool)"
+    }
+    return description
   }
 }

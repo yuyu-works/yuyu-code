@@ -27,6 +27,10 @@
     "reconnect": "Reconnect",
     "disconnect": "Disconnect",
     "readOnly": "Read-only",
+    "privacyScreen": "Privacy screen",
+    "privacyScreenHint": "Cover {{host}}’s screen so people nearby can’t see it",
+    "privacyScreenRestricted": "Only the device in control can uncover it",
+    "privacyScreenFailed": "Couldn’t cover {{host}}’s screen. People nearby can still see it.",
     "controlling": "Controlling",
     "captureShortcuts": "Capture shortcuts",
     "captureShortcutsHint": "Forward system shortcuts such as Cmd/Ctrl+W, Tab, and Escape to the remote computer",
@@ -149,6 +153,7 @@
       "active": "Kettu couldn’t close it. The picture appears by itself when it ends."
     },
     "closed": {
+      "user_disconnected": "You disconnected the remote desktop.",
       "host_disconnected": "The remote desktop session was disconnected from the host computer.",
       "kicked_by_owner": "Disconnected by the computer owner.",
       "plugin_stopped": "The Remote Desktop helper stopped on the host computer.",
@@ -223,8 +228,8 @@
       "activeNotice": "The top-of-screen indicator bar stays visible while any device is connected.",
       "disconnectAll": "Disconnect all",
       "manage": "Settings ›",
-      "allowRemoteAgent": "Allow paired computers’ Agents to automate this computer",
-      "allowRemoteAgentDesc": "Off by default and changeable only on this computer. Lets local Agents on paired computers call Computer use here with blocked apps and top-bar notice enforced."
+      "allowRemoteAgent": "Allow paired computers’ agents to automate this computer",
+      "allowRemoteAgentDesc": "Off by default and changeable only on this computer. Lets local agents on paired computers call Computer use here with blocked apps and top-bar notice enforced."
     },
     "state": {
       "live": "Live",

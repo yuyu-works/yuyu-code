@@ -30,6 +30,17 @@ public enum RawFileRead: Hashable, Sendable {
     default: self = .unsupported(kind: kind)
     }
   }
+
+  /// Why a download stops at an answer that carries no bytes.
+  fileprivate var failure: HostRequestError {
+    switch self {
+    case .isDirectory: HostRequestError(code: "invalid_params", message: t("That path is a folder."))
+    case .forbidden: HostRequestError(code: "forbidden", message: t("Access to this file was refused."))
+    case .unsupported(let kind):
+      HostRequestError(code: "unsupported", message: "Unsupported file read result: \(kind)")
+    case .notFound, .granted: HostRequestError(code: "not_found", message: t("File not found on the host."))
+    }
+  }
 }
 
 /// `file.archive`: live-streamed ZIP archive returned over Control Lane.
@@ -89,10 +100,21 @@ public struct HostFsRootsResult: Codable, Hashable, Sendable {
   public var sep: String
   public var roots: [HostFsRoot]
 
-  public init(home: String, sep: String, roots: [HostFsRoot]) {
+  public init(home: String, sep: String = "/", roots: [HostFsRoot] = []) {
     self.home = home
     self.sep = sep
     self.roots = roots
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case home, sep, roots
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    home = try c.decode(String.self, forKey: .home)
+    sep = try c.decodeIfPresent(String.self, forKey: .sep) ?? "/"
+    roots = try c.decodeIfPresent([HostFsRoot].self, forKey: .roots) ?? []
   }
 }
 
@@ -126,6 +148,23 @@ public struct HostFsEntry: Codable, Hashable, Sendable, Identifiable {
     self.readable = readable
     self.writable = writable
   }
+
+  private enum CodingKeys: String, CodingKey {
+    case name, path, kind, targetKind, size, mtimeMs, hidden, readable, writable
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    name = try c.decode(String.self, forKey: .name)
+    path = try c.decode(String.self, forKey: .path)
+    kind = try c.decode(String.self, forKey: .kind)
+    targetKind = try c.decodeIfPresent(String.self, forKey: .targetKind)
+    size = try c.decodeIfPresent(Int.self, forKey: .size) ?? 0
+    mtimeMs = try c.decodeIfPresent(Double.self, forKey: .mtimeMs) ?? 0
+    hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+    readable = try c.decodeIfPresent(Bool.self, forKey: .readable) ?? true
+    writable = try c.decodeIfPresent(Bool.self, forKey: .writable) ?? true
+  }
 }
 
 public struct HostFsListDirResult: Codable, Hashable, Sendable {
@@ -139,6 +178,18 @@ public struct HostFsListDirResult: Codable, Hashable, Sendable {
     self.parent = parent
     self.entries = entries
     self.truncated = truncated
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case path, parent, entries, truncated
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    path = try c.decode(String.self, forKey: .path)
+    parent = try c.decodeIfPresent(String.self, forKey: .parent)
+    entries = try c.decodeIfPresent([HostFsEntry].self, forKey: .entries) ?? []
+    truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
   }
 }
 
@@ -182,13 +233,11 @@ extension HostClient {
     let first: RawFileRead
     do {
       first = try await readRawFile(path: path, projectPath: projectPath, offset: 0, length: chunkSize)
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch {
+    } catch let error as HostRequestError where error.unknownMethod {
       try Task.checkCancellation()
       return nil
     }
-    guard case .granted = first else { return nil }
+    try Task.checkCancellation()
     return try await downloadFileToTemp(
       first: first, path: path, projectPath: projectPath, chunkSize: chunkSize, onProgress: onProgress
     ).url
@@ -198,26 +247,18 @@ extension HostClient {
     first: RawFileRead, path: String, projectPath: String?, chunkSize: Int,
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> (url: URL, name: String, size: Int) {
-    guard case .granted(let name, let totalSize, _, _, let firstBytes) = first else {
-      switch first {
-      case .notFound: throw HostRequestError(code: "not_found", message: t("File not found on the host."))
-      case .isDirectory: throw HostRequestError(code: "invalid_params", message: t("That path is a folder."))
-      case .forbidden: throw HostRequestError(code: "forbidden", message: t("Access to this file was refused."))
-      case .unsupported(let kind):
-        throw HostRequestError(code: "unsupported", message: "Unsupported file read result: \(kind)")
-      case .granted: fatalError()
-      }
-    }
-    let safeName = name.isEmpty ? FilePath.name(path) : name
+    guard case .granted(let name, let totalSize, _, _, let firstBytes) = first else { throw first.failure }
+    let fallback = FilePath.name(path.replacingOccurrences(of: "\\", with: "/"))
     let url = try await saveDownload(
-      name: safeName, prefix: "kettu-dl-", size: totalSize, chunkSize: chunkSize, first: firstBytes,
+      name: name, fallback: fallback, prefix: "kettu-dl-", size: totalSize, chunkSize: chunkSize, first: firstBytes,
       onProgress: onProgress
     ) { offset, length in
       let next = try await readRawFile(path: path, projectPath: projectPath, offset: offset, length: length)
-      guard case .granted(_, _, _, _, let bytes) = next else { return nil }
+      if case .notFound = next { throw incompleteDownload() }
+      guard case .granted(_, _, _, _, let bytes) = next else { throw next.failure }
       return bytes
     }
-    return (url, safeName, totalSize)
+    return (url, url.lastPathComponent, totalSize)
   }
 
   public func downloadMediaToTemp(
@@ -229,7 +270,7 @@ extension HostClient {
       projectPath: projectPath, path: path, sessionId: sessionId, offset: 0, length: chunkSize)
     guard case .granted(let info, _, _, let bytes) = first.read else { throw incompleteDownload() }
     return try await saveDownload(
-      name: name, prefix: "kettu-vid-", size: info.size, chunkSize: chunkSize, first: bytes,
+      name: name, fallback: "video.mp4", prefix: "kettu-vid-", size: info.size, chunkSize: chunkSize, first: bytes,
       onProgress: onProgress
     ) { offset, length in
       let next = try await readMedia(
@@ -347,14 +388,16 @@ private func readDownload(
 }
 
 private func saveDownload(
-  name: String, prefix: String, size: Int, chunkSize: Int, first: Data,
+  name: String, fallback: String, prefix: String, size: Int, chunkSize: Int, first: Data,
   onProgress: (@Sendable (Int, Int) -> Void)?, read: (Int, Int) async throws -> Data?
 ) async throws -> URL {
   let files = FileManager.default
   let folder = files.temporaryDirectory.appending(path: prefix + UUID().uuidString, directoryHint: .isDirectory)
   try files.createDirectory(at: folder, withIntermediateDirectories: false)
   do {
-    let url = folder.appending(path: name)
+    // Download names are literal components. Keep valid names such as "take..2.mp4".
+    let safeName = [name, fallback].first(where: MediaFileSafety.isSafeSingleComponent) ?? "download"
+    let url = folder.appending(component: safeName, directoryHint: .notDirectory)
     try Data().write(to: url, options: .withoutOverwriting)
     let handle = try FileHandle(forWritingTo: url)
     do {

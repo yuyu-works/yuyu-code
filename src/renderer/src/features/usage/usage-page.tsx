@@ -48,6 +48,7 @@ import {
 import { currenciesOf, partsIn, unpricedTokensOf } from '@shared/usage-currency'
 import { usageLogHarnesses } from '@shared/usage-merge'
 import { countedSpan } from '@shared/plan-quota'
+import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -166,6 +167,7 @@ import {
   type QuotaAccount,
 } from './quota-windows'
 import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
+import { SubscriptionEdits } from './use-subscription-edit'
 import { usageAgentName } from './series'
 import { dayText, momentText, useRangeText } from './text'
 import { TimeOfDay } from './time-of-day'
@@ -514,6 +516,7 @@ function Page() {
         <div className="k-u-tiles" role="tablist" aria-label={t('tabs.label')}>
           <UsageSummaryTile
             tile={tile}
+            today={day}
             loading={!tile && !unavailable && !empty && !error && !away}
             selected={view === 'usage'}
             id={usageTabId}
@@ -579,7 +582,11 @@ function Page() {
           aria-labelledby={view === 'usage' ? usageTabId : quotaTabId}
           className="k-u__content"
         >
-          {panelBody}
+          {SUBSCRIPTION_ACCOUNTS ? (
+            <SubscriptionEdits key={quota.scope}>{panelBody}</SubscriptionEdits>
+          ) : (
+            panelBody
+          )}
         </div>
       </div>
     </div>
@@ -599,10 +606,12 @@ const NO_TILE_DAYS: readonly number[] = Array.from({ length: TILE_SPARK_DAYS }, 
 
 /**
  * Usage summary tile: today's tokens, last-30-days total and est. cost, and a 30-day sparkline. The
- * day under the pointer takes the place of today and of the total.
+ * day under the pointer takes the place of today and of the total. Figures read on an earlier day
+ * give its date, until today's arrive.
  */
 function UsageSummaryTile({
   tile,
+  today,
   loading,
   selected,
   id,
@@ -612,6 +621,7 @@ function UsageSummaryTile({
   onKeyDown,
 }: {
   tile: UsageTileSnapshot | null
+  today: number
   loading: boolean
   selected: boolean
   id: string
@@ -649,6 +659,7 @@ function UsageSummaryTile({
     const last30Tokens = tile?.last30Tokens ?? 0
     const last30Cost = tile?.last30Cost ?? null
     const { num: digits, unit } = splitCompactCount(tokens(read?.tokens ?? todayCount, tokenUnit))
+    const shownDay = read?.day ?? tile?.today ?? today
 
     num = (
       <>
@@ -656,7 +667,7 @@ function UsageSummaryTile({
           {digits}
           {unit && <small>{unit}</small>}
         </span>
-        <em>{read && read.day !== tile?.today ? dayText(read.day) : t('tabs.todayTokens')}</em>
+        <em>{shownDay === today ? t('tabs.todayTokens') : dayText(shownDay)}</em>
       </>
     )
     if (read) {

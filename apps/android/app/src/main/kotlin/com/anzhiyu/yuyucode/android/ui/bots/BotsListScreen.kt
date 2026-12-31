@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,7 +20,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.platform.LocalDensity
+import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -81,7 +84,11 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.PinActionRunner
+import com.anzhiyu.yuyucode.android.ui.common.PinPlacesBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.PinSheetRequest
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
+import com.anzhiyu.yuyucode.android.ui.common.showsComputerPinPlace
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
@@ -89,8 +96,14 @@ import com.anzhiyu.yuyucode.kit.model.BotAvatarPalette
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
 import com.anzhiyu.yuyucode.kit.model.BotChannelView
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotPin
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlace
+import com.anzhiyu.yuyucode.kit.model.PinPlaceOption
+import com.anzhiyu.yuyucode.kit.model.PinTargetKind
+import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 
 /** Aggregated Bot item paired with its owning Home Host state, channels, pin state, and activity time. */
 internal data class ScopedBotItem(
@@ -101,6 +114,7 @@ internal data class ScopedBotItem(
     val lastConversationAt: Double? = null,
     val isPinned: Boolean = false,
     val isPersonalAgent: Boolean = false,
+    val hostPin: BotPin? = null,
 ) {
     val stableKey: String get() = botPinKey(host.id, bot.id)
     val displayTimestamp: Double get() = lastConversationAt ?: bot.sortTimestamp
@@ -115,6 +129,7 @@ internal fun buildOrderedScopedBots(
     pinnedBots: Set<String>,
     sortMode: BotSortMode,
 ): List<ScopedBotItem> {
+    val effectivePinnedKeys = HashSet<String>(pinnedBots)
     val entries = scopedHostPairs.flatMap { (host, st) ->
         st.bots.map { bot ->
             val lastConversationAt = resolveBotLastConversationAt(
@@ -122,7 +137,9 @@ internal fun buildOrderedScopedBots(
                 sessions = st.sessions,
                 requests = st.botRequests,
             )
-            val pinned = isBotPinned(pinnedBots, host.id, bot.id)
+            val hostPin = st.botPins[bot.id]
+            val pinned = hostPin != null || isBotPinned(pinnedBots, host.id, bot.id)
+            if (pinned) effectivePinnedKeys.add(botPinKey(host.id, bot.id))
             val isPersonal = st.isPersonalBot(bot.id)
             BotSortEntry(
                 hostId = host.id,
@@ -137,11 +154,12 @@ internal fun buildOrderedScopedBots(
                     lastConversationAt = lastConversationAt,
                     isPinned = pinned,
                     isPersonalAgent = isPersonal,
+                    hostPin = hostPin,
                 ),
             )
         }
     }
-    return orderBots(entries = entries, pinnedBotKeys = pinnedBots, sortMode = sortMode).map { it.payload }
+    return orderBots(entries = entries, pinnedBotKeys = effectivePinnedKeys, sortMode = sortMode).map { it.payload }
 }
 
 /**
@@ -175,6 +193,51 @@ fun BotsListScreen(
     val canCreate = primaryOnlineHost != null
     var actionSheetTarget by remember { mutableStateOf<ScopedBotItem?>(null) }
     var deleteTarget by remember { mutableStateOf<Pair<HostModel, BotView>?>(null) }
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
+    val showComputerPlace = appState.showsComputerPinPlace()
+
+    fun openBotPinPlaces(target: ScopedBotItem) {
+        val spec = buildPinMenuSpec(
+            kind = PinTargetKind.BOT,
+            isPinned = target.isPinned,
+            rawScope = target.hostPin?.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = target.hostState.supportsSidebarPins,
+        )
+        val placesSpec = when (spec) {
+            is PinMenuSpec.Places -> spec
+            is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                showUnpin = spec.isPinned,
+                currentPlace = if (spec.isPinned) spec.targetPlace else null,
+            )
+        }
+        pinSheetRequest = PinSheetRequest(
+            title = target.bot.name,
+            hostName = target.hostState.name,
+            spec = placesSpec,
+            onPickPlace = { place ->
+                PinActionRunner.pinBot(
+                    app = app,
+                    host = target.host,
+                    botId = target.bot.id,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+            onUnpin = {
+                PinActionRunner.pinBot(
+                    app = app,
+                    host = target.host,
+                    botId = target.bot.id,
+                    place = null,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+        )
+    }
 
     fun openNewBot(template: BotStarterTemplate? = null) {
         val host = primaryOnlineHost
@@ -221,11 +284,17 @@ fun BotsListScreen(
             .forEach { it.first.scheduleRefresh() }
     }
 
+    val closedBottomSafe = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
+    val largeText = LocalDensity.current.fontScale > 1.3f
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(if (isTabRoot) colors.app else colors.desk)
-            .then(if (isTabRoot) Modifier else Modifier.navigationBarsPadding()),
+            .then(
+                if (isTabRoot) Modifier
+                else Modifier.bottomSafeInsetPadding().then(if (largeText) Modifier.padding(bottom = 8.dp) else Modifier),
+            ),
     ) {
         if (isTabRoot) {
             // Inline tab-root header matching sibling primary tabs (YuyuAppRoot draws top & bottom bars).
@@ -290,7 +359,7 @@ fun BotsListScreen(
                             .clickable { openNewBot(template = null) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Plus, size = 16.dp, tint = Color.White)
+                        YuyuIconView(icon = YuyuIcon.Plus, size = 16.dp, tint = colors.onFill)
                     }
                 }
             }
@@ -337,7 +406,7 @@ fun BotsListScreen(
                                     .clickable { openNewBot(template = null) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                YuyuIconView(icon = YuyuIcon.Plus, size = 17.dp, tint = Color.White)
+                                YuyuIconView(icon = YuyuIcon.Plus, size = 17.dp, tint = colors.onFill)
                             }
                         }
                     }
@@ -351,7 +420,7 @@ fun BotsListScreen(
                 canCreate = canCreate,
                 onCreateWithTemplate = { tpl -> openNewBot(template = tpl) },
                 onCreateBlank = { openNewBot(template = null) },
-                bottomPadding = if (isTabRoot) 108.dp else 24.dp,
+                bottomPadding = if (isTabRoot) closedBottomSafe + 108.dp else 24.dp,
                 modifier = Modifier.weight(1f),
             )
         } else {
@@ -361,7 +430,7 @@ fun BotsListScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = if (isTabRoot) 8.dp else 14.dp,
-                    bottom = if (isTabRoot) 112.dp else 32.dp,
+                    bottom = if (isTabRoot) closedBottomSafe + 112.dp else 32.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -375,7 +444,7 @@ fun BotsListScreen(
                         },
                         onTogglePin = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            app.togglePinBot(item.host.id, item.bot.id)
+                            openBotPinPlaces(item)
                         },
                         onLongPress = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -392,10 +461,28 @@ fun BotsListScreen(
 
     actionSheetTarget?.let { target ->
         val liveItem = botItems.firstOrNull { it.stableKey == target.stableKey } ?: target
+        val botPinSpec = buildPinMenuSpec(
+            kind = PinTargetKind.BOT,
+            isPinned = liveItem.isPinned,
+            rawScope = liveItem.hostPin?.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = liveItem.hostState.supportsSidebarPins,
+        )
         BotActionSheet(
             item = liveItem,
+            pinSpec = botPinSpec,
             onDismiss = { actionSheetTarget = null },
-            onTogglePin = { app.togglePinBot(liveItem.host.id, liveItem.bot.id) },
+            onOpenPinPlaces = { openBotPinPlaces(liveItem) },
+            onPinDirect = { place ->
+                PinActionRunner.pinBot(
+                    app = app,
+                    host = liveItem.host,
+                    botId = liveItem.bot.id,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
             onTogglePersonalAgent = if (liveItem.hostState.supportsPersonalAgent) {
                 {
                     val makePersonal = !liveItem.isPersonalAgent
@@ -430,6 +517,13 @@ fun BotsListScreen(
         )
     }
 
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
+        )
+    }
+
     deleteTarget?.let { (targetHost, targetBot) ->
         BotDeleteSheet(
             bot = targetBot,
@@ -447,7 +541,7 @@ fun BotsListScreen(
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-private fun BotDirectoryCard(
+internal fun BotDirectoryCard(
     item: ScopedBotItem,
     showHostName: Boolean,
     onOpenChat: () -> Unit,
@@ -492,12 +586,7 @@ private fun BotDirectoryCard(
         borderColor = if (bot.needsYouCount > 0) colors.attRing else colors.line,
         padding = PaddingValues(14.dp),
     ) {
-        // Header row: avatar, name + @handle, agent/host/time meta, pin button, active/pause switch
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        val identity: @Composable RowScope.(Boolean) -> Unit = { stacked ->
             BotAvatarView(
                 avatar = bot.avatar,
                 name = bot.name,
@@ -524,14 +613,14 @@ private fun BotDirectoryCard(
                             text = bot.name,
                             style = YuyuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.ink,
-                            maxLines = 1,
+                            maxLines = if (stacked) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.weight(1f, fill = stacked),
                         )
                     }
                     // The handle gives way first beside a badge, so the name stays readable.
                     val handleGivesWay = item.hostState.supportsPersonalAgent
-                    if (handleGivesWay) {
+                    if (handleGivesWay && !stacked) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -544,7 +633,7 @@ private fun BotDirectoryCard(
                     } else {
                         name()
                     }
-                    if (bot.handle.isNotBlank()) {
+                    if (!stacked && bot.handle.isNotBlank()) {
                         Text(
                             text = "@${bot.handle}",
                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
@@ -576,6 +665,8 @@ private fun BotDirectoryCard(
                     )
                 }
             }
+        }
+        val controls: @Composable () -> Unit = {
             val pinLabel = if (item.isPinned) YuyuStrings.t("Unpin Bot") else YuyuStrings.t("Pin Bot")
             Box(
                 modifier = Modifier
@@ -585,21 +676,45 @@ private fun BotDirectoryCard(
                         role = Role.Button
                     }
                     .clip(CircleShape)
-                    .background(if (item.isPinned) colors.usageOrange.copy(alpha = 0.14f) else colors.subtle)
+                    .background(if (item.isPinned) colors.controlTint else colors.subtle)
                     .clickable(onClick = onTogglePin),
                 contentAlignment = Alignment.Center,
             ) {
                 YuyuIconView(
                     icon = YuyuIcon.Pin,
                     size = 15.dp,
-                    tint = if (item.isPinned) colors.usageOrange else colors.ink3,
+                    tint = if (item.isPinned) colors.control else colors.ink3,
                 )
             }
             YuyuSwitch(
                 checked = !bot.paused,
                 enabled = isOnline,
                 onCheckedChange = { active -> onTogglePaused(!active) },
+                label = bot.name,
             )
+        }
+
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // Leave room for the avatar, pin, switch and a readable name at this text size.
+            val stacked = maxWidth < 148.dp + 134.dp * LocalDensity.current.fontScale
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    identity(stacked)
+                    if (!stacked) controls()
+                }
+                if (stacked) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            if (item.isPersonalAgent) PersonalAgentBadgePill()
+                            if (bot.handle.isNotBlank()) {
+                                Text("@${bot.handle}", style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
+                                    color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        controls()
+                    }
+                }
+            }
         }
 
         // Description
@@ -632,8 +747,8 @@ private fun BotDirectoryCard(
                 if (bot.activeCount > 0) {
                     BotMetricPill(
                         text = YuyuStrings.tf("%lld active", bot.activeCount),
-                        bg = colors.primaryBg,
-                        fg = colors.primaryInk,
+                        bg = colors.attTint,
+                        fg = colors.att,
                     )
                 }
                 if (bot.pendingHostCount > 0) {

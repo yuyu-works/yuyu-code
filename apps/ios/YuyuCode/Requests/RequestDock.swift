@@ -51,16 +51,19 @@ struct RequestDock: View {
           tool: tool, drafts: drafts, answerer: answerer, agentName: agentName, pager: { pager }, answered: $answered)
       case .sshAccess(let entry):
         SshAccessDock(
-          entry: entry, drafts: drafts, answerer: answerer, agentName: agentName, computer: computer,
+          entry: entry, drafts: drafts, answerer: answerer.reviewing(request), agentName: agentName, computer: computer,
           trail: { trail }, answered: $answered)
+        .id(request.scrollKey)
       case .sshExec(let entry):
         SshExecDock(
-          entry: entry, drafts: drafts, answerer: answerer, trail: { trail }, answered: $answered
+          entry: entry, drafts: drafts, answerer: answerer.reviewing(request), trail: { trail }, answered: $answered
         )
         .id(entry.id)
+        .id(request.scrollKey)
       case .sshRollout(let entry):
         SshRolloutDock(
-          entry: entry, answerer: answerer, trail: { trail }, answered: $answered)
+          entry: entry, answerer: answerer.reviewing(request), trail: { trail }, answered: $answered)
+        .id(request.scrollKey)
       case .mcpAsk, .publish, .report, .suggestion, .genui, .decision:
         own?(request) ?? AnyView(EmptyView())
       default:
@@ -72,19 +75,22 @@ struct RequestDock: View {
               Button {
                 shown = OpenedSubject(requestKey: request.scrollKey, subject: AskedSubject(tool, folder: folder))
               } label: {
-                headline.frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+                headline().frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
                   .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineRoom = $0 }
                   .background {
-                    headline.lineLimit(1).fixedSize()
-                      .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineWidth = $0 }
-                      .hidden()
-                      .accessibilityHidden(true)
+                    ZStack {
+                      headline(forApprovalLayout: true).lineLimit(1).fixedSize()
+                      headline().lineLimit(1).fixedSize()
+                    }
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineWidth = $0 }
+                    .hidden()
+                    .accessibilityHidden(true)
                   }
               }
               .buttonStyle(.plain)
               .accessibilityHint(Text("Shows all of it"))
             } else {
-              headline
+              headline()
             }
           } trail: {
             trail
@@ -95,7 +101,7 @@ struct RequestDock: View {
               Button {
                 shown = OpenedSubject(requestKey: request.scrollKey, subject: AskedSubject(tool, folder: folder))
               } label: {
-                headline
+                headline()
                   .font(Typography.scaled(15, relativeTo: .subheadline))
                   .foregroundStyle(Palette.ink)
                   .lineLimit(3)
@@ -106,7 +112,7 @@ struct RequestDock: View {
               .buttonStyle(.plain)
               .accessibilityHint(Text("Shows all of it"))
             } else {
-              headline
+              headline()
                 .font(Typography.scaled(15, relativeTo: .subheadline))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(3)
@@ -119,7 +125,9 @@ struct RequestDock: View {
         }
       }
     }
-    .disabled(!connected)
+    .id(app?.lock.locked == true)
+    .disabled(!connected || app?.lock.locked == true)
+    .onChange(of: app?.lock.locked) { _, _ in shown = nil }
     .environment(\.requestFoldGate, foldGate)
     .onChange(of: request.drawerKey) { _, currentKey in
       foldGate.reset(keeping: currentKey)
@@ -181,7 +189,7 @@ struct RequestDock: View {
       if let page, page.count > 1 {
         pager
       } else if let expiresAt = request.expiresAt {
-        DockCountdown(expiresAt: expiresAt, closes: isSettings)
+        DockCountdown(expiresAt: expiresAt, clock: answerer.host.clock, closes: isSettings)
       } else if let replyInstead {
         Button(action: replyInstead) {
           HStack(spacing: 6) {
@@ -256,7 +264,7 @@ struct RequestDock: View {
     case .botChange(let entry):
       DockScroll(scrollKey: request.scrollKey) { BotChangeDock(entry: entry, host: answerer.host) }
         .id(request.scrollKey)
-    case .botTargetAccess(let entry) where entry.unregisterProjectOnly:
+    case .botTargetAccess(let entry) where entry.unregisterProjectOnly || entry.handoff != nil:
       DockScroll(scrollKey: request.scrollKey) {
         RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
       }
@@ -269,17 +277,11 @@ struct RequestDock: View {
     case .routineChange(let entry):
       DockScroll(scrollKey: request.scrollKey) { RoutineChangeDock(entry: entry, host: answerer.host) }
         .id(request.scrollKey)
-    case .memory(let entry) where entry.layer == .global && !whole:
-      HStack {
-        Text("Global memory always asks")
-          .font(Typography.scaled(11, .medium, relativeTo: .caption2))
-          .foregroundStyle(Palette.ink3)
-          .padding(.horizontal, 7)
-          .padding(.vertical, 2.5)
-          .background(Palette.subtle, in: Capsule())
-        Spacer(minLength: 0)
+    case .memory:
+      DockScroll(scrollKey: request.scrollKey) {
+        RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
       }
-      .padding(.top, 2)
+      .id(request.scrollKey)
     default:
       if whole {
         DockScroll(scrollKey: request.scrollKey) {
@@ -293,11 +295,12 @@ struct RequestDock: View {
   private var icon: ImageResource { request.icon }
 
   /// What is asked, short enough for one line.
-  private var headline: Text {
+  private func headline(forApprovalLayout: Bool = false) -> Text {
     if case .projectMcp(let e) = request, e.isFolderTrust {
       return Text("Let \(agentName) trust this folder?", tableName: "Yuyu")
     }
-    return request.short ?? request.headline(computer: computer, folder: folder, mono: 14.5)
+    return request.short
+      ?? request.headline(computer: computer, folder: folder, mono: 14.5, forApprovalLayout: forApprovalLayout)
   }
 
   /// Shows all of a request that is not allowed on the line itself.
@@ -445,11 +448,12 @@ struct AnswerField: View {
 struct DockCountdown: View {
   /// The host's milliseconds since 1970.
   let expiresAt: Double
+  let clock: HostClock
   var closes = false
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { context in
-      let left = max(0, Int((expiresAt / 1000 - context.date.timeIntervalSince1970).rounded(.up)))
+      let left = Int(clock.secondsLeft(until: expiresAt, at: context.date).rounded(.up))
       let time = Text(verbatim: String(format: "%d:%02d", left / 60, left % 60)).monospacedDigit()
       Group {
         if closes { Text("Closes in \(time)") } else { Text("Auto-deny in \(time)") }
@@ -590,7 +594,7 @@ private struct QuestionDock<Pager: View>: View {
                   font: Typography.scaled(15, relativeTo: .callout),
                   color: Palette.ink
                 ) {
-                  Pill(Text("Recommended"), tone: .fox)
+                  Pill(Text("Recommended"), tone: .blue)
                 }
                 if let description = choice.description, !description.isEmpty {
                   Text(verbatim: description)

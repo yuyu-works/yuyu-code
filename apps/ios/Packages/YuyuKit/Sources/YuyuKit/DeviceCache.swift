@@ -22,6 +22,8 @@ public struct CachedLists: Codable, Hashable, Sendable {
   /// Whether the host has Personal Agent, which its Bots alone do not say. Nil in what a version
   /// from before it saved.
   public var personalAgent: Bool?
+  /// Nil in what a version from before Bot pins saved.
+  public var botPins: [String: BotPin]?
   /// Nil in what a version from before it saved, and for a host that does not keep one.
   public var botOrder: [String]?
   public var noProject: NoProject?
@@ -33,7 +35,7 @@ public struct CachedLists: Codable, Hashable, Sendable {
     agentOptions: [AgentOptions], tasks: [TaskSummary] = [], bots: [BotView] = [],
     botRequests: [BotRequest] = [], botChannels: [BotChannelView] = [],
     personalBotId: String? = nil, botRoutingMode: BotRoutingMode? = nil, personalAgent: Bool? = nil,
-    botOrder: [String]? = nil, noProject: NoProject? = nil, known: Set<HostList>? = nil
+    botOrder: [String]? = nil, botPins: [String: BotPin]? = nil, noProject: NoProject? = nil, known: Set<HostList>? = nil
   ) {
     self.savedAt = savedAt
     self.sessions = sessions
@@ -48,6 +50,7 @@ public struct CachedLists: Codable, Hashable, Sendable {
     self.botRoutingMode = botRoutingMode
     self.personalAgent = personalAgent
     self.botOrder = botOrder
+    self.botPins = botPins
     self.noProject = noProject
     self.known = known
   }
@@ -105,7 +108,7 @@ extension HostCache {
       agentOptions: agentOptions, tasks: Array(tasks.values), bots: Array(bots.values),
       botRequests: Array(botRequests.values), botChannels: botChannels,
       personalBotId: personalBotId, botRoutingMode: botRoutingMode, personalAgent: personalAgent,
-      botOrder: botOrder, noProject: noProject, known: known)
+      botOrder: botOrder, botPins: botPins, noProject: noProject, known: known)
   }
 
   /// Starts from the lists this device saved, before the host sends its own.
@@ -116,6 +119,7 @@ extension HostCache {
       bots: BotList(
         bots: cached.bots ?? [], requests: cached.botRequests ?? [], channels: cached.botChannels ?? [],
         personalBotId: cached.personalBotId, routingMode: cached.botRoutingMode, order: cached.botOrder))
+    load(botPins: cached.botPins ?? [:])
     load(noProject: cached.noProject)
     known = cached.known ?? Set(HostList.allCases)
     // Disk cache does not persist the host's live revision, so the first live sync fetches a full baseline (since=0).
@@ -191,6 +195,8 @@ public final class DeviceCache: Sendable {
     var lastSave = DispatchTime.now()
     var generations: [String: Int] = [:]
     var cleared = 0
+    var usageCleared = 0
+    var usageVersions: [String: Int] = [:]
     /// How many times each file was saved or removed.
     var changes: [URL: Int] = [:]
     /// What is known of each host's saved threads, by the names of their files, once read.
@@ -550,6 +556,144 @@ public final class DeviceCache: Sendable {
     }
   }
 
+  // MARK: Usage
+
+  /// Capture before asking the computer. Clearing the cache must also invalidate a late reply.
+  public struct UsageAccess: Sendable {
+    fileprivate let cache: DeviceCache
+    fileprivate let host: String
+    let file: URL
+    fileprivate let generation: Int
+    fileprivate let cleared: Int
+    fileprivate let usageCleared: Int
+    fileprivate let change: Int
+
+    // Kept outside the usage directory so a file left behind by a failed delete
+    // cannot be mistaken for a current reading, even after restarting.
+    private var receipt: URL { cache.usageReceipt(for: cache.hostFolder(host)) }
+
+    public var isCurrent: Bool {
+      cache.state.withLock {
+        !$0.discarded && $0.cleared == cleared && $0.usageCleared == usageCleared
+          && $0.generations[host, default: 0] == generation && $0.usageVersions[host, default: 0] == change
+      }
+    }
+
+    public func load() async -> SavedUsageFigures? {
+      await withCheckedContinuation { result in
+        cache.queue.async {
+          guard isCurrent, let saved = cache.read(SavedUsageFigures.self, from: file), saved.valid,
+            let stamp = try? Data(contentsOf: receipt), stamp == saved.receipt, isCurrent
+          else { result.resume(returning: nil); return }
+          result.resume(returning: saved)
+        }
+      }
+    }
+
+    public func save(_ page: UsagePage, at date: Date, allTime: Bool = false) {
+      cache.queue.async {
+        guard isCurrent, !page.isPreview else { return }
+        let figures = SavedUsageFigures(page, at: date, allTime: allTime)
+        guard figures.valid, let data = try? JSONEncoder().encode(File(content: figures)), isCurrent else { return }
+        do {
+          try cache.write(data, to: file)
+          try cache.write(figures.receipt, to: receipt)
+        } catch {
+          Logger.cache.error("Could not write usage figures")
+        }
+      }
+    }
+  }
+
+  public func usage(on hostId: String, owner: PairingAccount) -> UsageAccess {
+    usage(on: hostId, accountId: owner.id)
+  }
+
+  func usage(on hostId: String, accountId: String?) -> UsageAccess {
+    let scope = accountId.map { Self.fileName($0) } ?? "local"
+    let file = hostFolder(hostId).appending(path: "usage/\(scope).json")
+    return state.withLock {
+      UsageAccess(
+        cache: self, host: hostId, file: file, generation: $0.generations[hostId, default: 0],
+        cleared: $0.cleared, usageCleared: $0.usageCleared, change: $0.usageVersions[hostId, default: 0])
+    }
+  }
+
+  /// Sign-out leaves other host files alone. A deleted usage record invalidates just its host.
+  public func removeUsage(on hostId: String? = nil) {
+    let target = hostId.map { hostFolder($0) }
+    state.withLock { state in
+      if let hostId {
+        state.usageVersions[hostId, default: 0] += 1
+      } else {
+        state.usageCleared += 1
+      }
+    }
+    queue.async {
+      let folders = target.map { [$0] }
+        ?? (try? FileManager.default.contentsOfDirectory(at: self.folder, includingPropertiesForKeys: nil)) ?? []
+      for folder in folders {
+        self.invalidateUsage(in: folder)
+        try? FileManager.default.removeItem(at: folder.appending(path: "usage"))
+      }
+    }
+  }
+
+  private func usageReceipt(for host: URL) -> URL {
+    folder.appending(path: "usage-receipts/\(host.lastPathComponent)")
+  }
+
+  private func invalidateUsage(in host: URL) {
+    let receipt = usageReceipt(for: host)
+    do {
+      try FileManager.default.removeItem(at: receipt)
+    } catch {
+      if FileManager.default.fileExists(atPath: receipt.path) {
+        try? write(Data(), to: receipt)
+      }
+    }
+  }
+
+  // MARK: Bots' pictures
+
+  /// A Bot's avatar file as this device last read it from the host.
+  public func avatar(_ file: String, of botId: String, on hostId: String) -> Data? {
+    try? Data(contentsOf: avatarFile(file, of: botId, on: hostId))
+  }
+
+  /// Keeps a Bot's avatar file, so the next launch draws it before the host answers.
+  public func save(avatar data: Data, as file: String, of botId: String, on hostId: String) {
+    let target = avatarFile(file, of: botId, on: hostId)
+    let (generation, cleared) = state.withLock { ($0.generations[hostId, default: 0], $0.cleared) }
+    queue.async {
+      guard self.state.withLock({
+        !$0.discarded && $0.generations[hostId, default: 0] == generation && $0.cleared == cleared
+      }) else {
+        return
+      }
+      do {
+        try self.write(data, to: target)
+      } catch {
+        Logger.cache.error("Could not write a Bot's picture: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Deletes a Bot's avatar files but `kept`, the ones its avatar still uses.
+  public func removeAvatars(of botId: String, on hostId: String, except kept: Set<String> = []) {
+    let target = avatarFolder(of: botId, on: hostId)
+    let names = Set(kept.map(Self.fileName))
+    queue.async {
+      guard !self.state.withLock({ $0.discarded }) else { return }
+      let files = try? FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)
+      for file in files ?? [] where !names.contains(file.lastPathComponent) {
+        try? FileManager.default.removeItem(at: file)
+      }
+    }
+  }
+
+  // MARK: Removing
+
   /// Deletes all this device saved of the host, and what was still waiting to be written.
   public func remove(_ hostId: String) {
     state.withLock { state in
@@ -561,6 +705,7 @@ public final class DeviceCache: Sendable {
     queue.sync {
       state.withLock { $0.notes[hostId] = nil }
       guard FileManager.default.fileExists(atPath: target.path) else { return }
+      invalidateUsage(in: target)
       do {
         try FileManager.default.removeItem(at: target)
       } catch {
@@ -581,6 +726,9 @@ public final class DeviceCache: Sendable {
     queue.sync {
       state.withLock { $0.notes = [:] }
       guard FileManager.default.fileExists(atPath: target.path) else { return }
+      for host in (try? FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)) ?? [] {
+        invalidateUsage(in: host)
+      }
       do {
         try FileManager.default.removeItem(at: target)
       } catch {
@@ -610,7 +758,7 @@ public final class DeviceCache: Sendable {
     }
   }
 
-  /// The bytes the saved lists and threads take on disk.
+  /// The bytes the saved lists, threads and pictures take on disk.
   public func size() -> Int64 {
     KeptCopies(folders: [folder]).size()
   }
@@ -861,6 +1009,14 @@ public final class DeviceCache: Sendable {
   }
 
   private static func name(of file: URL) -> String { file.deletingPathExtension().lastPathComponent }
+
+  private func avatarFolder(of botId: String, on hostId: String) -> URL {
+    hostFolder(hostId).appending(path: "avatars/\(Self.fileName(botId))", directoryHint: .isDirectory)
+  }
+
+  private func avatarFile(_ file: String, of botId: String, on hostId: String) -> URL {
+    avatarFolder(of: botId, on: hostId).appending(path: Self.fileName(file))
+  }
 
   /// Ids come from the host, so they name no file directly.
   private static func fileName(_ id: String) -> String {

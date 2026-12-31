@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LISTING_LINE_CHARS, PUBLISH_LIMITS } from '@shared/market-publish'
 import { THEME_PACKAGE_MAX_BYTES, THEME_PACKAGE_MAX_FILES } from '@shared/themes'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import { png } from '../plugins/icon-fixture'
 import {
   checkFolder,
@@ -536,6 +537,26 @@ steps:
       const plainCheck = await checkFolder(plainDir, APP)
       expect(plainCheck.problems).toEqual([])
       expect(plainCheck.locales).toBeNull()
+      expect(plainCheck.minKettuVersion).toBeNull()
+    })
+
+    it('sets minKettuVersion to SINCE_KETTU_0_1_109 when workflow.yaml configures limits.parallel', async () => {
+      const parallelWorkflow = `format: 2
+name: Parallel Check
+description: Runs five branches concurrently.
+limits:
+  parallel: 5
+steps:
+  - id: run
+    name: Run
+    prompt: Work in parallel.
+    next: done
+`
+      const dir = await put({ 'workflow.yaml': parallelWorkflow }, path.join(root, 'parallel-wf'))
+      const check = await checkFolder(dir, APP)
+      expect(check.problems).toEqual([])
+      expect(check.kind).toBe('workflow')
+      expect(check.minKettuVersion).toBe(SINCE_KETTU_0_1_109)
     })
   })
 

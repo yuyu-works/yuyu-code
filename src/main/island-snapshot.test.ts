@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import type { PendingRequest } from '@shared/pending-requests'
+import samples from '@shared/yuyu/tool-name-samples.json'
 import type { LimitView } from '@shared/plan-limits'
 import { AgentHost } from '../agent-host/host'
 import { LiveActivityReport } from '../agent-host/live-activity'
@@ -1248,11 +1249,19 @@ describe('IslandBridge snapshot integration across platforms', () => {
                 }),
               ]
             : [],
+        unarchivedSessionIds: () => (runningCount > 0 ? ['s-live-1'] : []),
         has: () => false,
         summary: () => null,
       },
       tasks: {
         activityViews: () => [],
+        activeTaskIds: () => [],
+      },
+      bots: {
+        activityBots: () => [],
+      },
+      projects: {
+        activeNamed: () => [],
       },
       options: {
         send: (msg: unknown) => sent.push(msg),
@@ -1277,3 +1286,30 @@ describe('IslandBridge snapshot integration across platforms', () => {
     })
   })
 })
+
+it.each([...samples.flatOthers, 'kettu_tidy__sort'])(
+  'keeps the activity identifier %s',
+  (title) => {
+    const session = makeSession({
+      id: 'tool',
+      agentId: 'opencode',
+      status: 'running',
+      phase: 'execute',
+      activity: { entryId: 'call', toolKind: 'other', title, detail: null, startedAt: NOW },
+    })
+    const snapshot = buildIslandSnapshot({
+      appVersion: '0.1.64',
+      now: NOW,
+      quotaDisplayMode: 'used',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Local',
+          platform: 'darwin',
+          sessions: new Map([[session.id, session]]),
+        }),
+      ],
+    })
+    expect(snapshot.activeSessions[0]?.activity).toBe(title)
+  },
+)

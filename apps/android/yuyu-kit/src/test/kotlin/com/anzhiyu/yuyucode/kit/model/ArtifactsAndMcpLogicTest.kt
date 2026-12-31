@@ -1,12 +1,51 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.artifacts
+import com.anzhiyu.yuyucode.kit.client.readArtifact
 
 class ArtifactsAndMcpLogicTest {
+
+    @Test
+    fun artifactListDistinguishesSyncedAndPendingProjectFiles() = runBlocking {
+        val hash = "a".repeat(64)
+        val channel = FixtureChannel()
+        channel.handle("artifacts.list") {
+            ModelJson.parseToJsonElement(
+                """
+                [
+                  {"id":"a","title":"A","project":"/p","version":1,"projectFile":"a.md"},
+                  {"id":"b","title":"B","project":"/p","version":2,"projectFile":null,
+                   "projectFilePending":{"path":"b.md","reason":"changed","currentHash":"$hash"}},
+                  {"id":"c","title":"C","project":"/p","version":3,"projectFile":null,
+                   "projectFilePending":{"path":"c.md","reason":"unverified"}},
+                  {"id":"d","title":"D","project":"/p","version":1}
+                ]
+                """.trimIndent(),
+            )
+        }
+        val summaries = HostClient(channel).artifacts()
+        assertEquals(4, summaries.size)
+        assertEquals("a.md", summaries[0].projectFile)
+        assertNull(summaries[0].projectFilePending)
+        assertNull(summaries[1].projectFile)
+        assertEquals("b.md", summaries[1].projectFilePending?.path)
+        assertEquals("changed", summaries[1].projectFilePending?.reason)
+        assertEquals(hash, summaries[1].projectFilePending?.currentHash)
+        assertEquals("unverified", summaries[2].projectFilePending?.reason)
+        assertNull(summaries[2].projectFilePending?.currentHash)
+        assertNull(summaries[3].projectFilePending)
+    }
 
     @Test
     fun artifactCopyablePathPrefersOfficeAndProjectFileAndNeverReturnsTitle() {
@@ -99,5 +138,212 @@ class ArtifactsAndMcpLogicTest {
 
         val preselected = preselectSafeChangedTools(diffs, tagsByTool)
         assertEquals(setOf("list_issues", "get_issue"), preselected)
+    }
+
+    @Test
+    fun unrecognizedArtifactTypeResolvesToUnknownWhileMissingTypeStaysWebOrCanvas() {
+        val legacyWeb = ArtifactSummary(id = "w1", title = "Legacy", project = "/p", type = null)
+        assertEquals(ArtifactKind.WEB, legacyWeb.kind)
+        assertFalse(legacyWeb.isUnknownType)
+        assertNull(legacyWeb.unknownTypeName)
+
+        val blankTypeWeb = ArtifactSummary(id = "w2", title = "Blank", project = "/p", type = "   ")
+        assertEquals(ArtifactKind.WEB, blankTypeWeb.kind)
+        assertFalse(blankTypeWeb.isUnknownType)
+
+        val legacyCanvas = ArtifactSummary(id = "c1", title = "Board", project = "/p", canvas = true, type = null)
+        assertEquals(ArtifactKind.CANVAS, legacyCanvas.kind)
+        assertFalse(legacyCanvas.isUnknownType)
+
+        val doc = ArtifactSummary(id = "d1", title = "Doc", project = "/p", type = "document")
+        assertEquals(ArtifactKind.DOCUMENT, doc.kind)
+        assertFalse(doc.isUnknownType)
+
+        val slides = ArtifactSummary(id = "s1", title = "Deck", project = "/p", type = "slides")
+        assertEquals(ArtifactKind.SLIDES, slides.kind)
+        assertFalse(slides.isUnknownType)
+
+        val sheet = ArtifactSummary(id = "sh1", title = "Sheet", project = "/p", type = "sheet")
+        assertEquals(ArtifactKind.SHEET, sheet.kind)
+        assertFalse(sheet.isUnknownType)
+
+        // Any non-blank type outside ArtifactTypeName is treated as unknown without needing an app update.
+        val futureTyped = ArtifactSummary(id = "u1", title = "Future", project = "/p", type = "future_kind")
+        assertEquals(ArtifactKind.UNKNOWN, futureTyped.kind)
+        assertTrue(futureTyped.isUnknownType)
+        assertEquals("future_kind", futureTyped.unknownTypeName)
+
+        val diagram = ArtifactSummary(id = "u2", title = "Flow", project = "/p", type = "diagram")
+        assertEquals(ArtifactKind.DIAGRAM, diagram.kind)
+        assertFalse(diagram.isUnknownType)
+        assertNull(diagram.unknownTypeName)
+        assertTrue("diagram" in ArtifactTypeName.knownRawValues)
+
+        assertEquals(ArtifactKind.WEB, ArtifactKind.fromWireKind(null))
+        assertEquals(ArtifactKind.WEB, ArtifactKind.fromWireKind("web"))
+        assertEquals(ArtifactKind.CANVAS, ArtifactKind.fromWireKind("canvas"))
+        assertEquals(ArtifactKind.DOCUMENT, ArtifactKind.fromWireKind("document"))
+        assertEquals(ArtifactKind.DIAGRAM, ArtifactKind.fromWireKind("diagram"))
+        assertEquals(ArtifactKind.UNKNOWN, ArtifactKind.fromWireKind("whiteboard"))
+    }
+
+    @Test
+    fun artifactContentUnknownDetectionCoversTypesFormatsMissingEntryAndLegacyResponses() {
+        // Legacy hosts that omit `files` and `type` still render as web pages.
+        val legacy = ArtifactContent(title = "Old", version = 1, html = "<h1>Hi</h1>", files = emptyList(), type = null)
+        assertFalse(legacy.isUnknown)
+
+        // Plain web page with index.html.
+        val web = ArtifactContent(
+            title = "Web",
+            version = 1,
+            html = "<h1>Hi</h1>",
+            files = listOf(ArtifactFileInfo("index.html", 11, "text/html"), ArtifactFileInfo("app.css", 8, "text/css")),
+            type = null,
+        )
+        assertFalse(web.isUnknown)
+
+        // Canvas document without index.html is known.
+        val canvas = ArtifactContent(
+            title = "Board",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("canvas.json", 32, "application/json"), ArtifactFileInfo("home.html", 12, "text/html")),
+            type = null,
+        )
+        assertFalse(canvas.isUnknown)
+
+        // Known typed artifact at matching format version.
+        val knownSlides = ArtifactContent(
+            title = "Deck",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("slides.json", 64, "application/json")),
+            type = ArtifactTypeInfo("slides", 1),
+        )
+        assertFalse(knownSlides.isUnknown)
+
+        // Known typed artifact at an unsupported newer format version.
+        val newerSlides = ArtifactContent(
+            title = "Deck v2",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("slides.json", 64, "application/json")),
+            type = ArtifactTypeInfo("slides", 2),
+        )
+        assertTrue(newerSlides.isUnknown)
+        assertEquals("slides", newerSlides.unknownTypeName)
+
+        // Unknown declared type name.
+        val unknownType = ArtifactContent(
+            title = "Whiteboard",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("board.json", 48, "application/json")),
+            type = ArtifactTypeInfo("whiteboard", 1),
+        )
+        assertTrue(unknownType.isUnknown)
+        assertEquals("whiteboard", unknownType.unknownTypeName)
+
+        // Known diagram artifact at matching format version.
+        val knownDiagram = ArtifactContent(
+            title = "Flow",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("diagram.json", 128, "application/json")),
+            type = ArtifactTypeInfo("diagram", 1),
+        )
+        assertFalse(knownDiagram.isUnknown)
+
+        // Host stripped an unrecognized type to null, leaving only its non-HTML entry file.
+        val strippedUnknown = ArtifactContent(
+            title = "Future Board",
+            version = 1,
+            html = "",
+            files = listOf(ArtifactFileInfo("future.json", 128, "application/json")),
+            type = null,
+        )
+        assertTrue(strippedUnknown.isUnknown)
+        assertNull(strippedUnknown.unknownTypeName)
+    }
+
+    @Test
+    fun hostClientAdvertisesKnownArtifactTypesOnListAndRead() = runBlocking {
+        val channel = FixtureChannel()
+        var listTypes: List<String>? = null
+        var readTypes: List<String>? = null
+        channel.handle("artifacts.list") { params ->
+            listTypes = (params["types"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }
+            JsonArray(emptyList())
+        }
+        channel.handle("artifacts.read") { params ->
+            readTypes = (params["types"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }
+            JsonObject(
+                mapOf(
+                    "title" to JsonPrimitive("Demo"),
+                    "version" to JsonPrimitive(1),
+                    "html" to JsonPrimitive("<h1>ok</h1>"),
+                    "files" to JsonArray(emptyList()),
+                ),
+            )
+        }
+        val client = HostClient(channel)
+        client.artifacts(deleted = false)
+        client.readArtifact("art_1")
+
+        assertEquals(ArtifactTypeName.knownRawValues, listTypes)
+        assertEquals(ArtifactTypeName.knownRawValues, readTypes)
+    }
+
+    @Test
+    fun mcpImportKeepsEditingAnAppNameWhileTypingItsReplacement() {
+        val row = McpDiscoveryRow(id = "server", name = "yuyu", spec = McpSpec(JsonObject(emptyMap())))
+        val pick = McpImportPlan.picks(listOf(row), add = true).single()
+        assertTrue(McpImportPlan.needsNameField(row, pick))
+        assertNull(McpImportPlan.choices(listOf(pick), add = true, keptNames = emptyList()))
+
+        val replacement = "myserver"
+        for (length in 1..replacement.length) {
+            val renamed = pick.copy(name = replacement.take(length))
+            assertTrue(McpImportPlan.needsNameField(row, renamed))
+            assertFalse(McpImportPlan.isReservedName(renamed.name))
+        }
+        val renamed = pick.copy(name = replacement)
+        assertEquals(replacement, McpImportPlan.choices(listOf(renamed), add = true, keptNames = emptyList())?.single()?.name)
+        assertNull(McpImportPlan.choices(listOf(renamed.copy(name = "yuyu-code")), add = true, keptNames = emptyList()))
+
+        val ordinary = row.copy(name = "github")
+        val initial = McpImportPick.from(ordinary, checked = true)
+        assertFalse(McpImportPlan.needsNameField(ordinary, initial))
+        assertTrue(McpImportPlan.needsNameField(ordinary.copy(nameConflict = true), renamed))
+        assertTrue(McpImportPlan.needsNameField(ordinary, renamed.copy(copy = true)))
+    }
+
+    @Test
+    fun mcpImportPlanAndMarketServerReserveAllAppNames() {
+        val reservedNames = listOf("kettu", "yuyu", "yuyu-code", "yuyu_code")
+        for (reserved in reservedNames) {
+            assertTrue(McpImportPlan.isReservedName(reserved), "$reserved should be reserved")
+            assertFalse(McpImportPlan.validName(reserved), "$reserved should be rejected")
+            assertEquals("$reserved-2", MarketServer.nameFor(reserved, emptyList()))
+
+            val row = McpDiscoveryRow(id = "row-$reserved", name = reserved, spec = McpSpec(JsonObject(emptyMap())))
+            val pick = McpImportPick.from(row, checked = true)
+            assertEquals("", pick.name)
+            assertFalse(pick.checked)
+
+            val forcedPick = McpImportPick(
+                rowId = row.id,
+                sourceId = null,
+                name = reserved,
+                agents = MarketAgents.All,
+                checked = true,
+            )
+            assertNull(McpImportPlan.choices(listOf(forcedPick), add = true, keptNames = emptyList()))
+        }
+
+        assertEquals("yuyu-code-2", MarketServer.nameFor("org/mcp-yuyu-code", emptyList()))
+        assertTrue(McpImportPlan.validName("github"))
+        assertFalse(McpImportPlan.isReservedName("github"))
     }
 }

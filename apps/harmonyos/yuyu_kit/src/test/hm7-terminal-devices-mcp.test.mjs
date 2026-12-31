@@ -955,7 +955,7 @@ test('pending and stopped previews keep device text until a working preview send
   let resolve;
   const pending = new Promise(r => { resolve = r; });
   const { calls, page, event, tick } = await devicePage(t, { pending });
-  const keyboard = () => page.moreMenu().find(item => item.value === page.copy().typeOnDevice);
+  const keyboard = () => page.moreMenuItems().find(item => item.label === page.copy().typeOnDevice);
   page.textDraft = 'keep me';
   page.sendText();
   assert.equal(page.textDraft, 'keep me');

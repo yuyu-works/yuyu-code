@@ -10,7 +10,7 @@ interface Span {
 interface DraftText {
   text: string
   /** By message: how long it was when put back, and where what is left of it stands. */
-  messages: Map<string, { length: number; spans: Span[] }>
+  messages: Map<string | symbol, { length: number; spans: Span[] }>
 }
 
 const byDraft = new Map<string, DraftText>()
@@ -76,10 +76,13 @@ function editPlace(
   return best
 }
 
-/** The draft's text is `next` now. */
-export function noteDraftText(draft: string, next: string): void {
+export const PENDING_TEXT = Symbol('pending-send')
+
+/** Record the edit and report whether it removed any part of the pending message. */
+export function noteDraftText(draft: string, next: string): boolean {
   const held = byDraft.get(draft)
-  if (!held || held.text === next) return
+  if (!held || held.text === next) return false
+  const pending = held.messages.get(PENDING_TEXT)
   const { text } = held
   const shorter = Math.min(text.length, next.length)
   let start = 0
@@ -101,6 +104,37 @@ export function noteDraftText(draft: string, next: string): void {
   }
   held.text = next
   if (held.messages.size === 0) byDraft.delete(draft)
+  return !!pending && sizeOf(pending.spans) < pending.length
+}
+
+// A side command stays in place until acknowledged. A later command supersedes this mark.
+const SIDE_COMMAND = Symbol('side-command')
+
+export function trackSideCommand(draft: string, text: string) {
+  return trackDraftText(draft, text, SIDE_COMMAND)
+}
+
+/** Track the original text at the top of a draft, excluding any later message below it. */
+export function trackDraftText(draft: string, text: string, key: symbol, length = text.length) {
+  noteDraftText(draft, text)
+  const held: DraftText = byDraft.get(draft) ?? { text, messages: new Map() }
+  const mark = { length, spans: [{ from: 0, to: length }] }
+  held.messages.set(key, mark)
+  byDraft.set(draft, held)
+  const owns = () => held.messages.get(key) === mark && byDraft.get(draft) === held
+  const intact = (now: string) => {
+    noteDraftText(draft, now)
+    return owns() && mark.spans.length === 1 && sizeOf(mark.spans) === mark.length
+  }
+  return {
+    intact,
+    cut: (now: string) => (intact(now) ? cutReturnedText(draft, key) : null),
+    release() {
+      if (!owns()) return
+      held.messages.delete(key)
+      if (held.messages.size === 0) byDraft.delete(draft)
+    },
+  }
 }
 
 /** Message `id` is about to be put in `draft` above what is `written` there, as `textAbove` does. */
@@ -126,7 +160,7 @@ export function returnedTextRewritten(draft: string, id: string): boolean {
  * The draft's text without message `id`, and without the blank line that set it apart; what the
  * user wrote into it stays. Null when none of it is there. The caller writes it to the draft.
  */
-export function cutReturnedText(draft: string, id: string): string | null {
+export function cutReturnedText(draft: string, id: string | symbol): string | null {
   const held = byDraft.get(draft)
   const message = held?.messages.get(id)
   if (!held || !message) return null

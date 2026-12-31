@@ -25,7 +25,8 @@ import {
   stepWrites,
   type Shell,
 } from '../command-safety'
-import { t } from '../i18n'
+import { builtinToolName, builtinToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale, t } from '../i18n'
 import { SERVICE_NAME } from '../service-name'
 import { withoutEnvironmentReads } from './agy-inline-env'
 import { ENV_ASSIGN, SAFE_ENV_VAR, withoutHarmlessAssignments } from './agy-shell-variables'
@@ -158,9 +159,13 @@ const SENSITIVE_HOME_FILES = new Set([
   '.bash_profile',
   '.profile',
   '.gitconfig',
-  '.bash_history',
-  '.zsh_history',
 ])
+
+/**
+ * What shells, interpreters and database clients keep of what was typed, in the home folder.
+ * Keep it one pattern: with such files named one by one, antivirus software flags the whole app.
+ */
+const HISTORY_FILE = /^\.\w+_history$/
 
 /** 写入时保护的系统根目录前缀（POSIX 与 Windows）。 */
 const SYSTEM_WRITE_ROOTS_POSIX = ['/etc', '/system', '/library', '/usr', '/bin', '/sbin', '/boot']
@@ -645,6 +650,23 @@ function isSensitiveReadNormalized(
   return false
 }
 
+// Check each wildcard component against the same credential names as literal reads.
+// Prefix both operands so a leading dot isn't hidden from the matcher.
+export function sensitiveReadGlob(pattern: string): boolean {
+  return pattern
+    .toLowerCase()
+    .split(/[/\\]/)
+    .some((part) => {
+      if (part === '*' || part === '**' || !/[*?[]/.test(part)) return false
+      if (part.length > 256 || part.includes('{')) return true
+      const matches = (name: string) => path.posix.matchesGlob('x' + name, 'x' + part)
+      return (
+        matches('.env') ||
+        [...SENSITIVE_DIR_SEGMENTS, ...SENSITIVE_FILENAMES, ...SENSITIVE_EXTENSIONS].some(matches)
+      )
+    })
+}
+
 /** 判断路径是否属于高敏感凭据/私钥路径（读操作也须拦截）。 */
 export function isSensitiveReadPath(
   rawPath: string,
@@ -683,7 +705,9 @@ function isSensitiveWriteNormalized(
   // Top-level shell, git, and agent config files inside the user's home directory.
   if (isInsideDir(norm, normHome, platform)) {
     const rel = compareKey(norm, platform).slice(compareKey(normHome, platform).length + 1)
-    if (SENSITIVE_HOME_FILES.has(rel)) return { sensitive: true, label: `~/${name}` }
+    if (SENSITIVE_HOME_FILES.has(rel) || HISTORY_FILE.test(rel)) {
+      return { sensitive: true, label: `~/${name}` }
+    }
     if (
       rel === '.gemini/antigravity-cli/settings.json' ||
       rel === '.gemini/settings.json' ||
@@ -1504,11 +1528,12 @@ export function evaluateAgyCommand(
   }
 
   const forms =
-    shell === 'posix' && !ctx.exportsAssignments
+    shell === 'posix'
       ? withoutHarmlessAssignments(
           parsed,
           ctx.platform ?? process.platform,
           ctx.homeDir ?? os.homedir(),
+          Boolean(ctx.exportsAssignments),
         )
       : null
   return (forms ?? [parsed])
@@ -4247,6 +4272,11 @@ function hintsFromToolCall(toolCall: acp.ToolCallUpdate): McpToolHints | undefin
   }
 }
 
+function formatMcpDisplayLabel(server: string, tool: string, fallback: string): string {
+  if (!server) return fallback
+  return server === SERVICE_NAME ? builtinToolTitle(tool, currentLocale()) : `${server}/${tool}`
+}
+
 /** 评估外部/第三方 MCP 工具在 Auto 模式下的安全性。 */
 function evaluateExternalMcp(
   agyName: string,
@@ -4257,7 +4287,7 @@ function evaluateExternalMcp(
   const { server, tool } = unresolved
     ? { server: '', tool: agyName.slice('mcp_'.length) }
     : (ctx.mcp ?? agyMcpOrigin(toolCall) ?? splitMcpName(agyName))
-  const displayLabel = server ? `${server}/${tool}` : agyName
+  const displayLabel = formatMcpDisplayLabel(server, tool, agyName)
   const tokens = tokenizeToolName(tool)
   const hints = ctx.mcpHints?.get(agyName) ?? hintsFromToolCall(toolCall)
 
@@ -4571,7 +4601,7 @@ function decideAgyPermission(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
         action: 'ask',
         risk: 'risky',
         reason: t('antigravity.auto.reason.writeArtifactData'),
-        sessionGrant: { kind: 'mcp_tool', tool: name, label: ownTool },
+        sessionGrant: { kind: 'mcp_tool', tool: name, label: builtinToolName(ownTool) },
       }
     }
     return { action: 'ask', risk: 'risky', sessionGrant: null }
@@ -4776,11 +4806,15 @@ function evaluateAskMetadata(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
   if ((externalOrigin !== null || name.startsWith('mcp_')) && !isAgyOwnKettuTool(toolCall)) {
     const ext = evaluateExternalMcp(name, toolCall, ctx)
     if (ext.action === 'ask') return ext
-    const { server, tool } = externalOrigin ?? splitMcpName(name)
+    const { server, tool } = ctx.mcp ?? externalOrigin ?? splitMcpName(name)
     return {
       action: 'ask',
       risk: 'safe',
-      sessionGrant: { kind: 'mcp_tool', tool: name, label: server ? `${server}/${tool}` : name },
+      sessionGrant: {
+        kind: 'mcp_tool',
+        tool: name,
+        label: formatMcpDisplayLabel(server, tool, name),
+      },
     }
   }
   return { action: 'ask', risk: 'safe', sessionGrant: null }

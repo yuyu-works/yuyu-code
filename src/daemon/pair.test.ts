@@ -12,6 +12,7 @@ import {
   type PairingDevice,
 } from '@shared/remote/pairing'
 import { keyFingerprint } from '@shared/yuyu/key-fingerprint'
+import { PairingCodes } from '../remote-host/pairing'
 import { HELP, parseCommand } from './args'
 import {
   connectControl,
@@ -34,12 +35,12 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-function samplePairingLink(): string {
+function samplePairingLink(host = '192.168.1.20'): string {
   return pairingLink({
     version: PAIRING_VERSION,
     hostKey: new Uint8Array(32).fill(7),
     secret: new Uint8Array(32).fill(5),
-    addresses: [{ host: '192.168.1.20', port: 4567 }],
+    addresses: [{ host, port: 4567 }],
     relay: {
       id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa',
       urls: ['https://relay.kettu.sh'],
@@ -859,6 +860,479 @@ describe('kettu pair and the 8-character code', () => {
     await running({ createShortCode, revokeShortCode })
     expect(createShortCode).toHaveBeenCalledTimes(1)
     expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']])
+  })
+
+  const directLink = (host: string): string =>
+    pairingLink({
+      version: PAIRING_VERSION,
+      hostKey: new Uint8Array(32).fill(7),
+      secret: new Uint8Array(32).fill(5),
+      addresses: [{ host, port: 4567 }],
+    })
+
+  async function changingNetwork(
+    options: Parameters<typeof pairDevice>[3] = {},
+    ask: Parameters<typeof pairDevice>[1]['ask'] = async () => null,
+    expectedExit = 130,
+  ) {
+    let connection: ControlConnection | undefined
+    const waiting = (link: string) =>
+      connection?.notify({
+        type: 'pairing',
+        codeId: 7,
+        pairing: { state: 'waiting', link, expiresAt: 300_000 },
+      })
+    const linkFor = options.watchDiscovery ? samplePairingLink : directLink
+    const first = linkFor('192.168.1.20')
+    const second = linkFor('192.168.2.20')
+    const socketPath = await startControl({
+      'requests.subscribe': async () => null,
+      'requests.answer': async () => null,
+      'pair.open': async (_, conn) => {
+        connection = conn
+        waiting(first)
+        return { codeId: 7 }
+      },
+    })
+    const written: string[] = []
+    const stop = new AbortController()
+    const done = pairDevice(
+      await connectControl(socketPath),
+      { ...AT_TERMINAL, write: (text) => written.push(text), ask },
+      stop.signal,
+      { now: () => 0, ...options },
+    )
+    const close = async () => {
+      if (stop.signal.aborted) return
+      stop.abort()
+      expect(await done).toBe(expectedExit)
+    }
+    cleanups.push(close)
+    return {
+      first,
+      second,
+      waiting,
+      output: () => written.join(''),
+      close,
+      done,
+      connection: () => connection!,
+    }
+  }
+
+  it('redraws a direct pairing QR only when the waiting link changes', async () => {
+    const { first, second, waiting, output } = await changingNetwork()
+    await vi.waitFor(() => expect(output()).toContain(first))
+    waiting(first)
+    waiting(second)
+    await vi.waitFor(() => expect(output()).toContain(second))
+    for (const link of [first, second]) {
+      expect(output().split(terminalQr(link))).toHaveLength(2)
+      expect(output().split(link)).toHaveLength(2)
+    }
+  })
+
+  it('revokes the displayed short code when the direct address changes', async () => {
+    const createShortCode = vi.fn(async () => 'WXYZ-1234').mockResolvedValueOnce('ABCD-EFGH')
+    const revokeShortCode = vi.fn(async () => {})
+    const { first, second, waiting, output } = await changingNetwork({
+      createShortCode,
+      revokeShortCode,
+    })
+    await vi.waitFor(() => expect(output()).toContain('ABCD-EFGH'))
+    waiting(first)
+    waiting(second)
+    await vi.waitFor(() => expect(output()).toContain('WXYZ-1234'))
+    expect(createShortCode).toHaveBeenCalledTimes(2)
+    expect(output().split('ABCD-EFGH')).toHaveLength(2)
+    expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']])
+  })
+
+  it.each(['rejected', 'cancelled', 'withdrawn', 'added', 'expired', 'expires while minting'])(
+    'restores only a live replacement link after a discovery interruption (%s)',
+    async (end) => {
+      let now = 0
+      const pending = Promise.withResolvers<string>()
+      const retry = Promise.withResolvers<string>()
+      const createShortCode = vi
+        .fn(async () => retry.promise)
+        .mockResolvedValueOnce('ABCD-EFGH')
+        .mockReturnValueOnce(pending.promise)
+      const revokeShortCode = vi.fn(async () => {})
+      const approved = end === 'added' || end === 'cancelled'
+      const { first, second, waiting, output, connection, done } = await changingNetwork(
+        {
+          now: () => now,
+          watchDiscovery: true,
+          discoverable: true,
+          yes: approved,
+          createShortCode,
+          revokeShortCode,
+        },
+        async () => {
+          if (end === 'withdrawn') return new Promise<string>(() => {})
+          if (end === 'expired') now = 300_000
+          return 'n'
+        },
+        end === 'added' ? 0 : 130,
+      )
+      await vi.waitFor(() => expect(output()).toContain('ABCD-EFGH'))
+      waiting(second)
+      await vi.waitFor(() => expect(createShortCode).toHaveBeenCalledTimes(2))
+      connection().notify({
+        type: 'discovery',
+        event: {
+          requestId: 9,
+          request: {
+            state: 'confirm',
+            device: sampleDevice(),
+            code: '314159',
+            startedAt: 0,
+            expiresAt: 120_000,
+            deviceConfirmed: false,
+            transcript: { hash: 'a', hostNonce: 'b', deviceNonce: 'c' },
+          },
+        },
+      })
+      if (approved || end === 'withdrawn') {
+        const prompt = approved ? 'Approved' : 'Verification code:'
+        await vi.waitFor(() => expect(output()).toContain(prompt))
+        expect(createShortCode).toHaveBeenCalledTimes(2)
+        connection().notify({
+          type: 'discovery',
+          event: {
+            requestId: 9,
+            request: { state: 'closed', reason: end === 'added' ? 'added' : 'cancelled' },
+          },
+        })
+        if (end === 'added') expect(await done).toBe(0)
+      } else {
+        await vi.waitFor(() => expect(output()).toContain('Turned down'))
+      }
+      pending.resolve('LATE-CODE')
+      await vi.waitFor(() => expect(revokeShortCode).toHaveBeenCalledWith('LATE-CODE'))
+      expect(revokeShortCode).toHaveBeenCalledWith('ABCD-EFGH')
+      expect(output()).not.toContain('LATE-CODE')
+      expect(output()).not.toContain(second)
+      if (end === 'expired' || end === 'added') {
+        expect(createShortCode).toHaveBeenCalledTimes(2)
+        return
+      }
+      await vi.waitFor(() =>
+        expect(createShortCode.mock.calls).toEqual([
+          [first, 300_000],
+          [second, 300_000],
+          [second, 300_000],
+        ]),
+      )
+      if (end === 'expires while minting') now = 300_000
+      retry.resolve('WXYZ-1234')
+      if (now === 300_000) {
+        await vi.waitFor(() => expect(revokeShortCode).toHaveBeenCalledWith('WXYZ-1234'))
+        expect(output()).not.toContain(second)
+        expect(output()).not.toContain('WXYZ-1234')
+        return
+      }
+      await vi.waitFor(() => expect(output()).toContain('WXYZ-1234'))
+      expect(output().split(terminalQr(second))).toHaveLength(2)
+      expect(output().split(second)).toHaveLength(2)
+    },
+  )
+
+  it('discards a late short code after the direct pairing address changes', async () => {
+    const pending = Promise.withResolvers<string>()
+    const createShortCode = vi.fn(async () => 'WXYZ-1234').mockReturnValueOnce(pending.promise)
+    const revokeShortCode = vi.fn(async () => {})
+    const { first, second, waiting, output, close } = await changingNetwork({
+      createShortCode,
+      revokeShortCode,
+    })
+    await vi.waitFor(() => expect(createShortCode.mock.calls).toEqual([[first, 300_000]]))
+    waiting(first)
+    waiting(second)
+    await vi.waitFor(() => expect(output()).toContain(second))
+    pending.resolve('ABCD-EFGH')
+    await vi.waitFor(() => expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']]))
+    await close()
+    expect(createShortCode).toHaveBeenCalledTimes(2)
+    expect(output()).not.toContain(first)
+    expect(output()).not.toContain('ABCD-EFGH')
+    expect(output()).toContain('WXYZ-1234')
+    expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH'], ['WXYZ-1234']])
+  })
+})
+
+describe('Pair per-attempt binding and re-prompting', () => {
+  it('cancels an open prompt when the code returns to waiting, rejects stale attempts, and re-prompts for the new device', async () => {
+    let pairConn: ControlConnection | null = null
+    const answered: unknown[] = []
+    const pairing = new PairingCodes({
+      hostKey: new Uint8Array(32).fill(7),
+      addresses: () => [{ host: '192.168.1.20', port: 4567 }],
+      send: (codeId, state) => pairConn?.notify({ type: 'pairing', codeId, pairing: state }),
+    })
+
+    const socketPath = await startControl({
+      'pair.open': async (_, conn) => {
+        pairConn = conn
+        queueMicrotask(() => pairing.open(1))
+        return { codeId: 1 }
+      },
+      'pair.answer': async (params) => {
+        answered.push(params)
+        pairing.answer(params.codeId, {
+          add: params.add,
+          name: params.name,
+          attempt: params.attempt ?? '',
+        })
+        return null
+      },
+    })
+
+    const written: string[] = []
+    const prompts: {
+      question: string
+      initial?: string
+      signal?: AbortSignal
+      resolve: (value: string | null) => void
+    }[] = []
+    const ask = (
+      question: string,
+      initial?: string,
+      signal?: AbortSignal,
+    ): Promise<string | null> =>
+      new Promise((resolve) => {
+        prompts.push({ question, initial, signal, resolve })
+      })
+
+    const client = await connectControl(socketPath)
+    const done = pairDevice(
+      client,
+      { ...AT_TERMINAL, write: (text) => written.push(text), ask },
+      new AbortController().signal,
+      { now: () => 0 },
+    )
+
+    await vi.waitFor(() => expect(written.join('')).toContain('Waiting for a device'))
+
+    // First device claims the code and prompts the owner.
+    const code = pairing.current()!
+    const attempt1 = pairing.claim(code)!
+    const firstAsk = pairing.ask(attempt1, sampleDevice({ name: "Owner's iPhone" }), '111222')
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    expect(prompts[0]!.question).toBe('Add this device? [y/N] ')
+    expect(written.join('')).toContain('111 222')
+    expect(prompts[0]!.signal?.aborted).toBe(false)
+
+    // First device disconnects before the owner answers; code returns to waiting.
+    pairing.release(attempt1)
+    expect(await firstAsk).toBeNull()
+    await vi.waitFor(() => expect(prompts[0]!.signal?.aborted).toBe(true))
+
+    // Second device claims the same code with a new verification code and attempt id.
+    const attempt2 = pairing.claim(code)!
+    expect(attempt2.id).not.toBe(attempt1.id)
+    const secondAsk = pairing.ask(attempt2, sampleDevice({ name: 'Other Device' }), '999888')
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]!.question).toBe('Add this device? [y/N] ')
+    expect(written.join('')).toContain('999 888')
+    expect(written.join('')).toContain('Other Device')
+
+    // A stale answer for attempt1 is rejected by the host, and a late reply to prompt 1 is ignored.
+    expect(pairing.answer(1, { add: true, name: "Owner's iPhone", attempt: attempt1.id })).toBe(
+      false,
+    )
+    prompts[0]!.resolve('y')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(answered).toEqual([])
+
+    // Answering the new prompt sends attempt2 and adds the second device.
+    prompts[1]!.resolve('y')
+    await vi.waitFor(() => expect(prompts).toHaveLength(3))
+    expect(prompts[2]!.question).toBe('Name: ')
+    expect(prompts[2]!.initial).toBe('Other Device')
+    prompts[2]!.resolve('Approved Device')
+
+    expect(await secondAsk).toEqual({
+      add: true,
+      name: 'Approved Device',
+      attempt: attempt2.id,
+    })
+    pairing.added(attempt2, {
+      id: '0123456789abcdef0123456789abcdef',
+      publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+      name: 'Approved Device',
+      kind: 'web',
+      model: 'Edge',
+      platform: 'Mac',
+      addedAt: 1,
+      lastConnectedAt: null,
+      account: null,
+    })
+
+    expect(await done).toBe(0)
+    expect(answered).toEqual([
+      { codeId: 1, add: true, name: 'Approved Device', attempt: attempt2.id },
+    ])
+  })
+
+  it('cancels an open Name prompt on a new confirm without waiting and re-prompts for the new device', async () => {
+    const link = samplePairingLink()
+    let pairConn: ControlConnection | null = null
+    const answered: unknown[] = []
+
+    const socketPath = await startControl({
+      'pair.open': async (_, conn) => {
+        pairConn = conn
+        queueMicrotask(() => {
+          conn.notify({
+            type: 'pairing',
+            codeId: 5,
+            pairing: { state: 'waiting', link, expiresAt: 300_000 },
+          })
+        })
+        return { codeId: 5 }
+      },
+      'pair.answer': async (params) => {
+        answered.push(params)
+        pairConn?.notify({
+          type: 'pairing',
+          codeId: params.codeId,
+          pairing: {
+            state: 'added',
+            device: {
+              id: '0123456789abcdef0123456789abcdef',
+              publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+              name: params.name,
+              kind: 'web',
+              model: 'Edge',
+              platform: 'Mac',
+              addedAt: 1,
+              lastConnectedAt: null,
+              account: null,
+            },
+          },
+        })
+        return null
+      },
+    })
+
+    const written: string[] = []
+    const prompts: {
+      question: string
+      signal?: AbortSignal
+      resolve: (value: string | null) => void
+    }[] = []
+    const ask = (
+      question: string,
+      _initial?: string,
+      signal?: AbortSignal,
+    ): Promise<string | null> =>
+      new Promise((resolve) => {
+        prompts.push({ question, signal, resolve })
+      })
+
+    const done = pairDevice(
+      await connectControl(socketPath),
+      { ...AT_TERMINAL, write: (text) => written.push(text), ask },
+      new AbortController().signal,
+      { now: () => 0 },
+    )
+
+    await vi.waitFor(() => expect(written.join('')).toContain('Waiting for a device'))
+
+    pairConn!.notify({
+      type: 'pairing',
+      codeId: 5,
+      pairing: {
+        state: 'confirm',
+        device: sampleDevice({ name: 'First Device' }),
+        code: '111222',
+        attempt: 'att_first',
+      },
+    })
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    prompts[0]!.resolve('y')
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]!.question).toBe('Name: ')
+
+    // New confirm arrives directly while waiting on Name: for the first device.
+    pairConn!.notify({
+      type: 'pairing',
+      codeId: 5,
+      pairing: {
+        state: 'confirm',
+        device: sampleDevice({ name: 'Second Device' }),
+        code: '999888',
+        attempt: 'att_second',
+      },
+    })
+    await vi.waitFor(() => {
+      expect(prompts[1]!.signal?.aborted).toBe(true)
+      expect(prompts).toHaveLength(3)
+    })
+    expect(prompts[2]!.question).toBe('Add this device? [y/N] ')
+    expect(written.join('')).toContain('999 888')
+    expect(written.join('')).toContain('Second Device')
+
+    // Late resolution of the cancelled Name prompt does nothing.
+    prompts[1]!.resolve('First Device')
+    prompts[2]!.resolve('y')
+    await vi.waitFor(() => expect(prompts).toHaveLength(4))
+    prompts[3]!.resolve('Second Device')
+
+    expect(await done).toBe(0)
+    expect(answered).toEqual([
+      { codeId: 5, add: true, name: 'Second Device', attempt: 'att_second' },
+    ])
+  })
+
+  it('aborts an open TTY terminalQuestions prompt cleanly and ignores stray lines typed between prompts', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true })
+    const output = Object.assign(new PassThrough(), { isTTY: true })
+    const questions = terminalQuestions(input, output)
+    try {
+      const firstAbort = new AbortController()
+      const first = questions.ask('Name: ', 'Old Device', firstAbort.signal)
+      firstAbort.abort()
+      expect(await first).toBeNull()
+
+      // A stray line arriving on a TTY while no prompt is open must not auto-answer the next prompt.
+      input.write('y\n')
+      await new Promise<void>((resolve) => setImmediate(resolve))
+
+      const secondAbort = new AbortController()
+      const second = questions.ask('Add this device? [y/N] ', undefined, secondAbort.signal)
+      let resolved = false
+      void second.then(() => {
+        resolved = true
+      })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(resolved).toBe(false)
+
+      input.write('n\n')
+      expect(await second).toBe('n')
+    } finally {
+      questions.close()
+    }
+  })
+
+  it('rejects malformed attempt ids on control socket pair.answer', async () => {
+    const socketPath = await startControl({
+      'pair.answer': async () => null,
+    })
+    const client = await connectControl(socketPath)
+    try {
+      await expect(
+        client.call('pair.answer', { codeId: 1, add: true, name: 'Phone', attempt: '' }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(
+        client.call('pair.answer', { codeId: 1, add: true, name: 'Phone', attempt: 'bad id' }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+    } finally {
+      client.close()
+    }
   })
 })
 

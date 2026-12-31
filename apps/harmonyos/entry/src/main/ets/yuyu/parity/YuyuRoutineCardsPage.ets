@@ -11,7 +11,6 @@ import { HostIcon } from '../../components/HostIcon';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
 import { openRequestHeadline } from '../../components/RequestCopy';
 import { YuyuIcon } from '../../components/YuyuIcon';
-import { NewSessionPage } from '../../pages/NewSessionPage';
 import { ACCOUNT_STATE_KEY } from '../../state/AccountState';
 import { parseBotView } from '../../state/BotProtocol';
 import { AppStore } from '../../state/AppStore';
@@ -38,7 +37,7 @@ import { answerChoices, choosePermissions } from './YuyuNeedActions';
 import { batchIdentity } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 import { YuyuBotRoutinesPage } from './YuyuBotRoutinesPage';
-import { routineAt, routineRevision } from './YuyuRoutineActions';
+import { routineAt, routineRepairDraftOptions, routineRevision } from './YuyuRoutineActions';
 import {
   RoutineCardAvatar, RoutineCardButtons, RoutineCardLine, RoutineCardSide, RoutineCardSwitch, routineCadence, routineAgentLabel, routineLargeText,
 } from './YuyuRoutineCardParts';
@@ -78,6 +77,7 @@ export struct RoutineChecklist {
   onScopeChange: (hostId: string) => void = () => {};
   onReadHistory: (hostId: string, routineId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onRepair: (hostId: string, projectPath: string | null) => void = () => {};
   onOpenRequest: (hostId: string, requestId: string) => void = () => {};
   onRunNow: (hostId: string, routineId: string) => void = () => {};
   onToggle: (hostId: string, routineId: string, enabled: boolean) => void = () => {};
@@ -89,17 +89,19 @@ export struct RoutineChecklist {
   @State private menuOpen: boolean = false;
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   private menuKey: string = '';
+  private menuRevision: string = '';
+  private menuPrompt: string = '';
   private requested: Set<string> = new Set<string>();
 
   @StorageProp(INSTANCE_STATE_KEY) private instance: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageProp(ACCOUNT_STATE_KEY) private account: AccountViewState = initialAccountState();
+  @Prop root: boolean = true;
   @Prop @Watch('update') onlyHostId: string = '';
   @State private list: RoutineCardList = { on: 0, entries: [] };
   @State private searching: boolean = false;
   @State private query: string = '';
   @State private refreshing: boolean = false;
   @State private answering: string = '';
-  @State private repair: Routine | null = null;
   @State private now: number = Date.now();
   @State private hour24: boolean = true;
   @State private toggleRevision: number = 0;
@@ -126,7 +128,6 @@ export struct RoutineChecklist {
   private closeOverlay(): void {
     backSteps.close(this.back);
     this.back = 0;
-    this.repair = null;
     this.searching = false;
     this.query = '';
   }
@@ -162,7 +163,13 @@ export struct RoutineChecklist {
       this.requested.clear();
       this.onScopeChange(this.scope());
     }
-    if (this.menuOpen && this.menuKey && !this.current()?.host.online) this.dismissMenu();
+    if (this.menuKey) {
+      const target = this.current();
+      if (!target || !target.host.online || routineRevision(target.routine) !== this.menuRevision ||
+        target.routine.prompt !== this.menuPrompt) {
+        this.dismissMenu();
+      }
+    }
     if (!this.view.notes.some(note => note.state === 'reading')) this.refreshing = false;
     const sources: RoutineCardSource[] = [];
     const results = new Map<string, RoutineResult>();
@@ -211,8 +218,8 @@ export struct RoutineChecklist {
     if (session?.routine && (session.routine.routineId !== card.routine.id ||
       session.routine.runId !== card.routine.activeRun?.id)) return false;
     const online = (id: string): () => boolean => (): boolean => this.store.isHostConnected(id);
-    return choosePermissions(this.store, items, true, this.language, online).length === 1 &&
-      choosePermissions(this.store, items, false, this.language, online).length === 1;
+    return choosePermissions(this.store, items, true, this.language, online, showPrevious).length === 1 &&
+      choosePermissions(this.store, items, false, this.language, online, showPrevious).length === 1;
   }
 
   private stillWaiting(source: RoutineCardSource): boolean {
@@ -236,7 +243,7 @@ export struct RoutineChecklist {
     this.answering = source.card.key;
     try {
       const sid = source.card.sessionId;
-      if (this.store.pendingAsksBySession[sid]?.loading) {
+      if (this.store.readingPendingAsks(sid)) {
         const error = await this.store.waitForPendingAsks(sid);
         if (error) {
           if (active()) this.store.showToast(error, '', undefined, 'alert');
@@ -285,11 +292,10 @@ export struct RoutineChecklist {
       this.store.showToast(words.draftBusy, '', undefined, 'alert');
       return;
     }
-    this.store.setDraftOptions(draft, { hostId: r.hostId, agentId: r.agentId, projectPath: r.projectPath, noProject: !r.projectPath });
+    this.store.setDraftOptions(draft, routineRepairDraftOptions(this.store, r));
     this.store.setDraft(draft, prompt);
-    this.closeOverlay();
-    this.repair = r;
-    this.back = backSteps.open((): void => this.closeOverlay(), true, true);
+    this.dismissMenu();
+    this.onRepair(r.hostId, r.projectPath || null);
   }
 
   private readHistory(row: RoutineCard): void {
@@ -299,7 +305,11 @@ export struct RoutineChecklist {
   }
 
   private showMenu(row?: RoutineCard): void {
-    if (row && !row.host.online) return;
+    if (row) {
+      const latest = routineAt(this.store, row.host.id, row.routine.id);
+      if (!row.host.online || !latest || routineRevision(latest) !== routineRevision(row.routine) ||
+        latest.prompt !== row.routine.prompt) return;
+    }
     const ui = this.getUIContext();
     const utils = ui.getComponentUtils();
     const stage = utils.getRectangleById('routines-stage');
@@ -307,6 +317,8 @@ export struct RoutineChecklist {
     const button = utils.getRectangleById(trigger);
     if (!stage.size.width || !stage.size.height || !button.size.width || !button.size.height) return;
     this.menuKey = row?.key ?? '';
+    this.menuRevision = row ? routineRevision(row.routine) : '';
+    this.menuPrompt = row ? row.routine.prompt : '';
     this.anchor = {
       id: trigger, x: ui.px2vp(button.windowOffset.x - stage.windowOffset.x),
       y: ui.px2vp(button.windowOffset.y - stage.windowOffset.y),
@@ -319,22 +331,31 @@ export struct RoutineChecklist {
 
   private contextChanged(): void {
     this.dismissMenu();
-    if (this.repair) this.closeOverlay();
     this.update();
   }
 
   private dismissMenu(): void {
     this.menuOpen = false;
     this.menuKey = '';
+    this.menuRevision = '';
+    this.menuPrompt = '';
   }
 
   private current(): RoutineCard | undefined {
     return this.view.rows.find((row: RoutineCard): boolean => row.key === this.menuKey);
   }
 
-  private perform(key: string, action: RoutineAction, enabled: boolean): void {
+  private perform(key: string, revision: string, prompt: string, action: RoutineAction, enabled: boolean): void {
     const row = this.current();
-    if (!row || row.key !== key || !row.host.online || !row.actions.includes(action)) return;
+    if (!row || row.key !== key || !revision || this.menuRevision !== revision || this.menuPrompt !== prompt ||
+      !row.host.online || !row.actions.includes(action)) return;
+    const latest = routineAt(this.store, row.host.id, row.routine.id);
+    if (!latest || routineRevision(row.routine) !== revision || routineRevision(latest) !== revision ||
+      row.routine.prompt !== prompt || latest.prompt !== prompt) {
+      this.dismissMenu();
+      return;
+    }
+    this.dismissMenu();
     const host = row.host.id;
     const id = row.routine.id;
     if (action === 'run' && row.canRun) this.onRunNow(host, id);
@@ -346,13 +367,15 @@ export struct RoutineChecklist {
   private entries(): PopEntry[] {
     if (!this.menuKey) return this.hostsMenu();
     const row = this.current();
-    if (!row) return [];
+    const revision = this.menuRevision;
+    const prompt = this.menuPrompt;
+    if (!row || !revision || routineRevision(row.routine) !== revision || row.routine.prompt !== prompt) return [];
     const c = routineCopy(this.language);
     const enabled = row.routine.enabled;
     const generation = this.actionGeneration;
     const entries = row.actions.map((action: RoutineAction): PopEntry => {
       const tap = (): void => {
-        if (generation === this.actionGeneration) this.perform(row.key, action, enabled);
+        if (generation === this.actionGeneration) this.perform(row.key, revision, prompt, action, enabled);
       };
       if (action === 'run') return PopEntry.row(c.runNow, 'play', tap).enabled(row.canRun);
       if (action === 'toggle') return PopEntry.row(enabled ? c.turnOff : c.turnOn, 'power', tap).enabled(row.host.online);
@@ -363,7 +386,11 @@ export struct RoutineChecklist {
     entries.unshift(PopEntry.head(project ? project + ' · ' + row.host.name : row.host.name));
     if (row.sessionId) {
       entries.splice(1, 0, PopEntry.row(c.openRun, 'routines', (): void => {
-        if (generation === this.actionGeneration && this.current()?.sessionId === row.sessionId) {
+        const latest = routineAt(this.store, row.host.id, row.routine.id);
+        if (generation === this.actionGeneration && this.menuRevision === revision && this.menuPrompt === prompt &&
+          latest && routineRevision(latest) === revision && latest.prompt === prompt &&
+          this.current()?.sessionId === row.sessionId) {
+          this.dismissMenu();
           this.onOpenSession(row.host.id, row.sessionId);
         }
       }));
@@ -371,7 +398,11 @@ export struct RoutineChecklist {
     if (row.need?.request) {
       const id = row.need.request.id;
       entries.splice(1, 0, PopEntry.row(routineCardWords(this.language).review, 'open', (): void => {
-        if (generation === this.actionGeneration && this.current()?.need?.request?.id === id) {
+        const latest = routineAt(this.store, row.host.id, row.routine.id);
+        if (generation === this.actionGeneration && this.menuRevision === revision && this.menuPrompt === prompt &&
+          latest && routineRevision(latest) === revision && latest.prompt === prompt &&
+          this.current()?.need?.request?.id === id) {
+          this.dismissMenu();
           this.onOpenRequest(row.host.id, id);
         }
       }));
@@ -714,7 +745,7 @@ export struct RoutineChecklist {
         Button(routineCopy(this.language).cancel).height(44).fontColor(this.palette.control)
           .backgroundColor(this.palette.desk).onClick((): void => this.search());
       } else {
-        if (this.onlyHostId) {
+        if (!this.root || this.onlyHostId) {
           GlassButton({ icon: 'back', label: stringsFor(this.language).back, buttonSize: 44,
             palette: this.palette, isDark: this.isDark, onTap: this.onLeave });
         } else {
@@ -946,15 +977,6 @@ export struct RoutineChecklist {
         textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu, reduceMotion: this.reduceMotion,
         open: this.menuOpen, onClose: (): void => { this.menuOpen = false; },
       });
-      if (this.repair !== null) {
-        NewSessionPage({ store: this.store, hosts: this.store.hosts, palette: this.palette, strings: stringsFor(this.language),
-          isDark: this.isDark, topInset: this.topInset, bottomInset: this.bottomInset,
-          initialHostId: this.repair.hostId, initialProjectPath: this.repair.projectPath ?? '', initialNoProject: !this.repair.projectPath,
-          onBack: (): void => this.closeOverlay(), onCreated: (id: string): void => {
-            this.closeOverlay();
-            this.onOpenSession(id.split('/')[0], id);
-          } });
-      }
     }.id('routines-stage').width('100%').height('100%').backgroundColor(this.palette.desk)
     .onSizeChange((_, next): void => { this.narrow = (next.width ?? 400) < 355; this.dismissMenu(); });
   }
@@ -979,6 +1001,7 @@ export struct YuyuRoutineCardsPage {
   onScopeChange: (hostId: string) => void = () => {};
   onReadHistory: (hostId: string, routineId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onRepair: (hostId: string, projectPath: string | null) => void = () => {};
   onOpenRequest: (hostId: string, requestId: string) => void = () => {};
   onRunNow: (hostId: string, routineId: string) => void = () => {};
   onToggle: (hostId: string, routineId: string, enabled: boolean) => void = () => {};
@@ -986,10 +1009,11 @@ export struct YuyuRoutineCardsPage {
   onConfirmDelete: (hostId: string, routineId: string) => void = () => {};
   @Prop actionGeneration: number = 0;
 
+  @Prop root: boolean = true;
   @Prop onlyHostId: string = '';
 
   build() {
-    if (BuildProfile.DEBUG === true && routineGalleryScene(AppStorage.get<string>('kettu_demo_launch'))) {
+    if (BuildProfile.DEBUG && routineGalleryScene(AppStorage.get<string>('kettu_demo_launch'))) {
       YuyuRoutineCardsGallery({
         palette: this.palette, language: this.language, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
         topInset: this.topInset, bottomInset: this.bottomInset, reduceMotion: this.reduceMotion, onLeave: this.onLeave,
@@ -999,10 +1023,10 @@ export struct YuyuRoutineCardsPage {
       RoutineChecklist({
         store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
         textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
-        actionGeneration: this.actionGeneration, onlyHostId: this.onlyHostId, onLeave: this.onLeave,
+        actionGeneration: this.actionGeneration, root: this.root, onlyHostId: this.onlyHostId, onLeave: this.onLeave,
         onRefresh: this.onRefresh, onScopeChange: this.onScopeChange, onReadHistory: this.onReadHistory,
         onAddComputer: this.onAddComputer, onNewRoutine: this.onNewRoutine, onOpenRoutine: this.onOpenRoutine,
-        onOpenSession: this.onOpenSession, onOpenRequest: this.onOpenRequest, onRunNow: this.onRunNow,
+        onOpenSession: this.onOpenSession, onRepair: this.onRepair, onOpenRequest: this.onOpenRequest, onRunNow: this.onRunNow,
         onToggle: this.onToggle, onDuplicate: this.onDuplicate, onConfirmDelete: this.onConfirmDelete,
       });
     }

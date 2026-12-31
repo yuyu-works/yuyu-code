@@ -25,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.model.MarketAgents
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketDirectorySort
 import com.anzhiyu.yuyucode.kit.model.MarketServer
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.McpCheck
 import com.anzhiyu.yuyucode.kit.model.McpImportChoice
 import com.anzhiyu.yuyucode.kit.model.McpSpec
@@ -37,6 +38,91 @@ import com.anzhiyu.yuyucode.kit.model.SessionMcpRunState
  * 验证 Marketplace v2 新增 MCP 托管、终端接管、工具变更审阅与插件管理 RPC 的协议契约。
  */
 class HostClientMarketMcpTest {
+
+    @Test
+    fun `changing a skill switch retains its project scope and host fields`() = runTest {
+        val settings = """
+            {"marketplace":{"skills":[{
+                "id":"local:12345678-1234-1234-1234-1234567890ab","source":"local","origin":"/work/demo",
+                "name":"demo","displayName":"Demo skill","description":"Example","version":null,
+                "on":true,"agents":"all","projects":{"mode":"only","paths":["/work/app"]},"future":true
+            }]}}
+        """.trimIndent()
+        val channel = FixtureChannel()
+            .respondJson("settings.get", settings)
+            .handle("settings.update") { params ->
+                val patch = params["patch"]!!.jsonObject["marketplace"]!!.jsonObject
+                val items = patch["skillsEdit"]!!.jsonObject["put"]!!.jsonArray
+                val row = items.single().jsonObject
+                assertEquals(false, row.bool("on"))
+                assertEquals("Demo skill", row.str("displayName"))
+                val projects = row["projects"]!!.jsonObject
+                assertEquals("only", projects.str("mode"))
+                assertEquals(JsonPrimitive("/work/app"), projects["paths"]!!.jsonArray.single())
+                assertEquals(true, row.bool("future"))
+                buildJsonObject { put("marketplace", buildJsonObject { put("skills", items) }) }
+            }
+        val client = HostClient(channel)
+        val skill = client.marketplace().skills.single()
+        val updated = client.editMarketSkills(put = listOf(skill.copy(on = false)))
+        assertFalse(updated.skills.single().on)
+        assertEquals(listOf("settings.get", "settings.update"), channel.recorded.map { it.method })
+    }
+
+    @Test
+    fun `skill changes send just the requested ids and keep new entries on older hosts`() = runTest {
+        val other = """{"id":"other","name":"other","source":"local","future":true}"""
+        val skill = MarketSkill("one", "one", source = "local")
+        val channel = FixtureChannel()
+            .respondJson("settings.get", """{"marketplace":{"skills":[$other,{"id":"old","name":"old","source":"local"}]}}""")
+            .handle("settings.update") { params ->
+                val patch = params["patch"]!!.jsonObject["marketplace"]!!.jsonObject
+                patch["skillsEdit"]?.let {
+                    assertEquals(setOf("skillsEdit"), patch.keys)
+                    assertEquals("one", it.jsonObject["put"]!!.jsonArray.single().jsonObject.str("id"))
+                    assertEquals(JsonPrimitive("old"), it.jsonObject["remove"]!!.jsonArray.single())
+                    throw HostRpcException("invalid_params", """Unknown setting "marketplace.skillsEdit"""")
+                }
+                val skills = patch["skills"]!!.jsonArray
+                assertEquals(JsonPrimitive(true), skills.first().jsonObject["future"])
+                buildJsonObject { put("marketplace", patch) }
+            }
+        val result = HostClient(channel).editMarketSkills(put = listOf(skill), remove = listOf("old"))
+        assertEquals(listOf("other", "one"), result.skills.map { it.id })
+        assertEquals(listOf("settings.update", "settings.get", "settings.update"), channel.recorded.map { it.method })
+    }
+
+    @Test
+    fun `a dismissed installation stops at the legacy read`() = runTest {
+        var current = true
+        val channel = FixtureChannel()
+            .fail("settings.update", "invalid_params", """Unknown setting "marketplace.mcpEdit"""")
+            .handle("settings.get") {
+                current = false
+                buildJsonObject { put("marketplace", buildJsonObject { put("mcp", JsonArray(emptyList())) }) }
+            }
+        val attempt = runCatching { HostClient(channel).editMarketServers(remove = listOf("old"), isCurrent = { current }) }
+        assertTrue(attempt.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(listOf("settings.update", "settings.get"), channel.recorded.map { it.method })
+    }
+
+    @Test
+    fun `skill edits require an explicit unsupported field and a complete list before fallback`() = runTest {
+        for ((code, field, reads) in listOf(
+            Triple("invalid_params", "skillsEdit.put[0].agents", 0),
+            Triple("forbidden", "skillsEdit", 0),
+            Triple("invalid_params", "skillsEdit", 1),
+        )) {
+            val channel = FixtureChannel()
+                .fail("settings.update", code, """Unknown setting "marketplace.$field"""")
+                .respondJson("settings.get", """{"marketplace":{"mcp":[]}}""")
+            val attempt = runCatching { HostClient(channel).editMarketSkills(remove = listOf("old")) }
+            assertTrue(attempt.isFailure)
+            assertEquals(reads, channel.recorded.count { it.method == "settings.get" })
+            assertEquals(1, channel.recorded.count { it.method == "settings.update" })
+        }
+    }
+
 
     @Test
     fun `public listing links only ask for a name and keep taken down separate`() = runTest {
@@ -204,6 +290,34 @@ class HostClientMarketMcpTest {
     }
 
     @Test
+    fun `a key edit uses the target version from the opened settings and never retries a refusal`() = runTest {
+        val market = """{"mcp":[{"id":"one","name":"notes","spec":{"type":"http"}}]}"""
+        val channel = FixtureChannel()
+            .respondJson("settings.get", """{"marketplace":$market,"mcpKeyTargetVersions":{"one":"before"}}""")
+            .respondJson("settings.update", """{"marketplace":$market,"mcpKeyTargetVersions":{"one":"after"}}""")
+            .fail("marketplace.setKeys", "invalid_params", "Check the server again")
+        val client = HostClient(channel)
+        val opened = client.marketplace()
+        val server = opened.mcp.single()
+        val updated = client.editMarketServers(put = listOf(server.copy(on = false)))
+        assertEquals("after", updated.mcpKeyTargetVersions[server.id])
+        assertEquals(setOf("marketplace"), channel.lastRequest!!.params["patch"]!!.jsonObject.keys)
+        val attempt = runCatching {
+            client.setMarketKeys(server.id, mapOf("TOKEN" to null), opened.mcpKeyTargetVersions[server.id])
+        }
+        assertEquals("invalid_params", (attempt.exceptionOrNull() as HostRpcException).code)
+        val save = channel.recorded.single { it.method == "marketplace.setKeys" }.params
+        assertEquals("before", save.str("expectedTargetVersion"))
+        assertEquals(setOf("serverId", "values"), save["patch"]!!.jsonObject.keys)
+
+        channel.respondJson("settings.get", """{"marketplace":$market}""")
+        channel.respondJson("marketplace.setKeys", "{}")
+        val legacy = client.marketplace()
+        client.setMarketKeys(server.id, mapOf("TOKEN" to null), legacy.mcpKeyTargetVersions[server.id])
+        assertEquals(setOf("patch"), channel.lastRequest!!.params.keys)
+    }
+
+    @Test
     fun `a server whose saved keys wait to be confirmed is told from one that fails`() = runTest {
         val waits = """{ "state": "error", "reason": "missing-variable", "detail": "NOTES_TOKEN", "held": true }"""
         val fails = """{ "state": "error", "reason": "missing-variable", "detail": "NOTES_TOKEN" }"""
@@ -261,6 +375,10 @@ class HostClientMarketMcpTest {
                 """[{"id":"bk-1","at":1700000000000,"reason":"takeover","servers":2,"first":true}]""",
             )
             .respondOk("market.mcpTerminalRestore")
+            .respondJson(
+                "settings.get",
+                """{"marketplace":{"mcp":[{"id":"other","name":"other","title":"Other","source":"manual","spec":{"type":"http"},"extra":1}]}}""",
+            )
             .handle("settings.update") { params ->
                 if (firstSettingsCall) {
                     firstSettingsCall = false
@@ -304,9 +422,12 @@ class HostClientMarketMcpTest {
             source = "manual",
             spec = McpSpec(buildJsonObject { put("type", "http"); put("url", "https://a.test") }),
         )
-        val updated = client.editMarketServers(put = listOf(s1.copy(on = false)), kept = listOf(s1))
-        assertEquals(1, updated.mcp.size)
-        assertEquals(false, updated.mcp.first().on)
+        val updated = client.editMarketServers(put = listOf(s1.copy(on = false)))
+        assertEquals(listOf("other", "s1"), updated.mcp.map { it.id })
+        assertEquals(false, updated.mcp.last().on)
+        assertEquals(listOf("settings.update", "settings.get", "settings.update"), channel.recorded.takeLast(3).map { it.method })
+        val rowsWritten = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["mcp"]!!.jsonArray
+        assertEquals(JsonPrimitive(1), rowsWritten.first().jsonObject["extra"])
     }
 
     @Test
@@ -548,7 +669,7 @@ class HostClientMarketMcpTest {
             rest = mapOf("futureFlag" to JsonPrimitive("keep")),
         )
 
-        val updated = client.editMarketServers(put = listOf(srv.withTerminal(false)), kept = listOf(srv))
+        val updated = client.editMarketServers(put = listOf(srv.withTerminal(false)))
         assertEquals(1, settingsUpdateCalls)
         assertEquals(false, lastPutTerminal)
         assertEquals("keep", lastPutExtra)
@@ -564,7 +685,7 @@ class HostClientMarketMcpTest {
         val legacyClient = HostClient(legacyChannel)
         val thrown = assertThrows(HostRpcException::class.java) {
             kotlinx.coroutines.runBlocking {
-                legacyClient.editMarketServers(put = listOf(srv.withTerminal(false)), kept = listOf(srv))
+                legacyClient.editMarketServers(put = listOf(srv.withTerminal(false)))
             }
         }
         assertEquals(1, legacyCalls)

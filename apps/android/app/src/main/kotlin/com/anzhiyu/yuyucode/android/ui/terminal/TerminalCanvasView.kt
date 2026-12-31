@@ -208,7 +208,7 @@ internal object TerminalNerdFontFallback {
     }
 }
 
-private const val CARET_BG_ARGB: Int = 0xFFF2581B.toInt()
+private const val CARET_BG_ARGB: Int = 0xFF5B9AFF.toInt()
 private const val CARET_FG_ARGB: Int = 0xFFFFFFFF.toInt()
 
 /**

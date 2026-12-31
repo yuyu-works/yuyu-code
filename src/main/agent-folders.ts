@@ -3,7 +3,7 @@
 // on a device. A folder belongs to one agent, and an agent keeps its folder; only main, or the
 // daemon, writes the paths into the settings.
 
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   chmod,
   cp,
@@ -19,6 +19,7 @@ import {
 import os from 'node:os'
 import { join, relative, isAbsolute } from 'node:path'
 import { detachSharedAgyConfig, ensureSharedAgyConfig } from '@shared/antigravity-config-link'
+import type { AgentStatus } from '@shared/agent-host'
 import type { AddedAgent } from '@shared/settings'
 import {
   addedAgentId,
@@ -56,6 +57,25 @@ async function isMissing(folder: string): Promise<boolean> {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'
   }
+}
+
+/** Phones use the vendor id when available, otherwise their existing session login digest. */
+function matchesLogin(status: AgentStatus, expected: unknown): boolean {
+  if (typeof expected !== 'string' || !expected || !status.registered) return false
+  if (status.signInPending || status.signInWaits) return false
+  if (status.account?.id) return status.account.id === expected
+  const email = status.account?.email?.trim()
+  const label = status.account?.label?.trim() || status.name?.trim()
+  // A provider label alone can be identical for different signed-in accounts.
+  if (!email && (!label || status.signIn === 'signed-in' || status.account?.kind === 'account')) {
+    return false
+  }
+  const login = email ? `email:${email}` : `name:${label}`
+  const hash = createHash('sha256').update(`${status.id}\n${login}`).digest()
+  return (
+    expected === `legacy:${hash.toString('base64')}` ||
+    expected === `legacy:${hash.toString('hex')}`
+  )
 }
 
 export class AgentFolders {
@@ -230,11 +250,23 @@ export class AgentFolders {
    * Trashing runs before unregistering the agent from settings so a failed trash leaves the agent
    * registered and retryable instead of stranding its managed folder on disk.
    */
-  async remove(agentId: unknown, trash: unknown): Promise<void> {
+  async remove(
+    agentId: unknown,
+    trash: unknown,
+    expectedLoginId?: unknown,
+    statuses?: () => Promise<AgentStatus[]>,
+  ): Promise<void> {
     if (!isAgentId(agentId)) throw new SettingsError(`Unknown agent "${String(agentId)}"`)
     if (typeof trash !== 'boolean') throw new SettingsError('"trash" must be a boolean')
-    const agent = this.settings.get().addedAgents.find((candidate) => candidate.id === agentId)
+    const before = this.settings.get()
+    const agent = before.addedAgents.find((candidate) => candidate.id === agentId)
     if (!agent && !isHarnessId(agentId)) throw new SettingsError(`No added agent "${agentId}"`)
+    if (expectedLoginId !== undefined) {
+      const status = (await statuses?.())?.find((item) => item.id === agentId)
+      if (!status || !matchesLogin(status, expectedLoginId) || this.settings.get() !== before) {
+        throw new SettingsError('The account changed. Refresh and confirm again.')
+      }
+    }
     if (trash && agent?.created && this.inRoot(agent.configDir)) {
       if (!(await isMissing(agent.configDir))) {
         let detachedSharedAgyConfig = false

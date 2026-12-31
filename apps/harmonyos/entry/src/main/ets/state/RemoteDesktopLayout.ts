@@ -191,6 +191,15 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   };
 }
 
+// The top inset depends on whether the latency label is visible above the picture.
+export function desktopNoticeBounds(plan: DesktopLayout, panelOpen: boolean): DesktopRect {
+  const free = plan.free;
+  const right = panelOpen && plan.aside ? plan.panel.x : free.x + free.width;
+  const room = Math.max(0, right - free.x);
+  const width = clamp(room - 24, 0, 480);
+  return rect(free.x + (room - width) / 2, free.y, width, free.height);
+}
+
 // Tiles that do not all fit leave half of one at the edge, which tells that there are more. Larger
 // text makes them wider, so that a long word stays whole.
 export function desktopTileWidth(panel: number, count: number, textScale: number): number {

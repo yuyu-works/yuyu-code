@@ -354,12 +354,8 @@
   font-size: var(--text-caption);
   font-weight: var(--weight-semibold);
   letter-spacing: 0;
-  color: var(--control-on);
-  background: var(--control-on-tint);
-}
-.kob-badge[data-tone='quiet'] {
-  color: var(--shell-text);
-  background: var(--bg-hover);
+  color: var(--text-secondary);
+  background: var(--bg-selected);
 }
 .kob-agents {
   padding: 5px;
@@ -784,7 +780,7 @@
   height: calc(28px * var(--ui-scale));
   border-radius: 50%;
   color: var(--on-fill);
-  background: var(--send);
+  background: var(--control-on);
 }
 .kob-pic--menu {
   display: flex;
@@ -871,7 +867,7 @@
   justify-content: center;
   margin-top: 4px;
   color: var(--on-fill);
-  background: var(--send);
+  background: var(--control-on);
 }
 .kob-pic__ways {
   display: flex;
@@ -994,18 +990,9 @@
   font-weight: var(--weight-semibold);
 }
 .kob-relay small {
-  display: flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
+  display: block;
   font-size: var(--text-small);
   color: var(--shell-muted);
-}
-.kob-live {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--thread-done);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--thread-done) 18%, transparent);
 }
 .kob-tag {
   display: inline-flex;

@@ -226,7 +226,12 @@ export function SshExecApprovalCard({
         : t('ssh.exec.runOne')
 
   return (
-    <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={card}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="command-approval" scope="thread" elevated>
         <RequestFoldsContext value={folds}>
           <section
@@ -274,7 +279,7 @@ export function SshExecApprovalCard({
                   })}
                 </p>
               </div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--attention)_8%,var(--bg-surface))] px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-attention">
                 {t('status.needsApproval')}
               </span>
             </div>
@@ -546,7 +551,12 @@ function SshCanaryReviewCard({
     hasMarkedHiddenLines(preview, canary?.error)
 
   return (
-    <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={card}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="command-approval" scope="thread" elevated>
         <section
           aria-label={t('ssh.canary.cardLabel')}
@@ -592,7 +602,7 @@ function SshCanaryReviewCard({
                 })}
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--attention)_8%,var(--bg-surface))] px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-attention">
               {t('status.needsApproval')}
             </span>
           </div>

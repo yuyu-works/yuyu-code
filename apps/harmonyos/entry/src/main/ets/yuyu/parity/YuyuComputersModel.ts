@@ -1,8 +1,21 @@
-import { isOwnRelayDiscoveredHost, isRelayHostId } from '../../../../../../yuyu_kit/src/main/ets/index';
+import { isOwnRelayDiscoveredHost, isRelayHostId, syncPendingAttentionCount } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
   AccountComputer, DesktopEvent, EffectiveInstancePolicy, HostDetails, HostSettings, HostSummary,
-  SessionSummary, SavedInstanceRecord, TeamDeskState,
+  RichAgentStatus, SessionSummary, SavedInstanceRecord, TeamDeskState,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
+import { reportedPlans } from '../../state/UsageLimitsFeed';
+import { usageLimitsDate, usageLimitsMoney } from '../../state/UsageLimitsFormat';
+import { formattedPlanPercent, shownPlanShare, usageLimitsTightest } from '../../state/UsageLimitsModel';
+import type {
+  PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsProviderUsage, UsageLimitsWindow,
+} from '../../state/UsageLimitsModel';
+import { parseArtifactConsents } from '../../state/ArtifactsProtocol';
+import { parseMemoryOverview } from '../../state/MemoryProtocol';
+import { parseMobileDeviceAllowed } from '../../state/MobileDeviceProtocol';
+import { parseHostConfigSyncState } from '../../state/RemoteFilesSyncProtocol';
+import { syncNotSyncedText, syncStanding, syncUnknownText, syncWaitingText } from '../YuyuCloudSyncText';
+import type { SyncStanding } from '../YuyuCloudSyncText';
+import { parseSshVaultSnapshot } from '../../state/SshVaultProtocol';
 import { storageDestination } from '../../state/HostStorageProtocol';
 import { desktopSetup } from '../../state/RemoteDesktopViewer';
 import type { TeamPickerRow } from '../YuyuTeamViewText';
@@ -17,8 +30,200 @@ export type ComputerDestination =
   | 'computerUse' | 'details' | 'newSession';
 export type ComputerAction = ComputerDestination | 'rename' | 'retry' | 'remove';
 export type ComputersDestination = 'add' | 'back' | 'damaged' | 'updates' | 'usage' | 'network'
-  | 'otherAccounts' | 'ownRelay' | 'overSsh' | 'download' | 'servers' | 'invite';
+  | 'otherAccounts' | 'ownRelay' | 'download' | 'servers' | 'invite';
 export type ComputersLink = ComputersDestination | 'refresh' | 'scan' | 'code';
+
+interface QuotaReport {
+  id: string;
+  account?: AccountTag;
+  balance?: UsageLimitsProviderUsage | null;
+  limitsError?: string;
+}
+
+interface AccountTag {
+  id?: string;
+  email?: string;
+  label?: string;
+}
+
+export interface ComputerQuota {
+  hostId: string;
+  agentId: string;
+  account: string;
+  limits: UsageLimitsWindow[];
+  balance?: UsageLimitsBalance;
+}
+
+export interface ComputerRecording {
+  host: string;
+  attempt: number;
+  locks: number;
+  startedAt: number;
+  sessionId?: string;
+}
+
+export function computerOfflineTime(since: number | undefined, language: string, now: number): string {
+  if (!since || !Number.isFinite(since) || since <= 0 || since > now) return '';
+  return usageLimitsDate(since, language);
+}
+
+export interface ComputerSummary {
+  lastOnline?: number;
+  diagnostics?: number;
+  devices?: number;
+  bytes?: number;
+  sync?: SyncStanding;
+  pending?: number;
+  quotas?: ComputerQuota[];
+  memoryOn?: boolean;
+  memories?: number;
+  vaultOn?: boolean;
+  servers?: number;
+  leases?: number;
+  pages?: number;
+  devicesAllowed?: number;
+}
+
+interface MemoryReport {
+  enabled?: boolean;
+  global?: Object[];
+  projects?: ProjectCount[];
+}
+
+interface ProjectCount {
+  count: number;
+  countUnknown?: boolean;
+}
+
+interface VaultReport {
+  enabled?: boolean;
+  vault?: VaultReport;
+}
+
+interface DeviceItem {
+  id: string;
+}
+
+interface RemoteReport {
+  devices?: DeviceItem[];
+}
+
+interface CloudReport {
+  status?: string;
+  keyInitialized?: boolean;
+}
+
+export function computerSyncDetail(standing: SyncStanding, language: string): string {
+  if (standing === 'notSynced') return syncNotSyncedText(language);
+  if (standing === 'waiting') return syncWaitingText(language);
+  return syncUnknownText(language);
+}
+
+interface DeviceAccess {
+  deviceIds?: string[];
+}
+
+// The settings decoders accept partial replies. Never turn a missing list into a measured zero.
+export function applyComputerReport(summary: ComputerSummary, method: string, raw: Object): void {
+  if (method === 'remote.status') {
+    const devices = (raw as RemoteReport).devices;
+    if (Array.isArray(devices) && devices.every(item => typeof item.id === 'string' && item.id.length > 0)) {
+      summary.devices = devices.length;
+    }
+  } else if (method === 'sync.status') {
+    const fields = raw as CloudReport;
+    if (typeof fields.status !== 'string' || !fields.status) return;
+    if ((fields.status === 'locked' || fields.status === 'disabled') && typeof fields.keyInitialized !== 'boolean') return;
+    const sync = parseHostConfigSyncState(raw);
+    summary.sync = syncStanding(sync);
+    summary.pending = syncPendingAttentionCount(sync);
+  } else if (method === 'memory.overview') {
+    const report = raw as MemoryReport;
+    if (typeof report.enabled !== 'boolean') return;
+    summary.memoryOn = report.enabled;
+    if (!report.enabled || !Array.isArray(report.global) || !Array.isArray(report.projects)) return;
+    const overview = parseMemoryOverview(raw);
+    if (overview.global.length !== report.global.length || overview.projects.length !== report.projects.length ||
+      !report.projects.every(project => !project.countUnknown && Number.isSafeInteger(project.count) && project.count >= 0)) return;
+    let total = overview.global.length;
+    for (const project of overview.projects) total += project.count;
+    if (Number.isSafeInteger(total)) summary.memories = total;
+  } else if (method === 'sshVault.get') {
+    const report = raw as VaultReport;
+    const vault = report.vault ?? report;
+    if (typeof vault.enabled !== 'boolean') return;
+    summary.vaultOn = vault.enabled;
+    if (!vault.enabled) return;
+    const snapshot = parseSshVaultSnapshot(raw);
+    summary.servers = snapshot.servers.filter(server => server.deletedAt === undefined).length;
+    const leases = snapshot.activeLeasesCount;
+    if (leases !== undefined && Number.isSafeInteger(leases) && leases >= 0) summary.leases = leases;
+  } else if (method === 'artifacts.consents' && Array.isArray(raw)) {
+    const pages = parseArtifactConsents(raw);
+    if (pages.length === raw.length) summary.pages = pages.length;
+  } else if (method === 'devices.allowed') {
+    const devices = (raw as DeviceAccess).deviceIds;
+    if (Array.isArray(devices) && parseMobileDeviceAllowed(raw).length === devices.length &&
+      devices.every(id => id.trim().length > 0)) {
+      summary.devicesAllowed = devices.length;
+    }
+  }
+}
+
+export interface ComputerFigure {
+  text: string;
+  share?: number;
+}
+
+function quotaAccount(id?: string, email?: string, label?: string): string {
+  const address = email?.trim().toLowerCase() ?? '';
+  return JSON.stringify([id ?? '', address, id || address ? '' : label ?? '']);
+}
+
+// Keep the reading tied to the agent's account at the time of the list reply.
+export function computerQuotas(hostId: string, reply: Object): ComputerQuota[] {
+  const out: ComputerQuota[] = [];
+  if (!Array.isArray(reply)) return out;
+  for (const row of reply as QuotaReport[]) {
+    try {
+      if (row.limitsError?.trim()) continue;
+      const card = reportedPlans(hostId, [row]).cards.find(item => !item.provider && item.state === 'ready');
+      // The host can retain the previous balance in an unsuccessful vendor report.
+      const report = row.balance;
+      const vendor = report?.state === 'ready' && Array.isArray(report.balances) ? report.balances[0] : undefined;
+      const balance = card?.balances[0] ?? vendor;
+      const valid = balance && Number.isFinite(balance.amount) && typeof balance.currency === 'string' &&
+        balance.currency.trim().length > 0 && (balance.expiresAt == null || Number.isFinite(balance.expiresAt));
+      if (!card && !valid) continue;
+      out.push({ hostId, agentId: row.id, account: quotaAccount(row.account?.id, row.account?.email, row.account?.label),
+        limits: card?.limits ?? [], balance: valid ? balance : undefined });
+    } catch {
+      // A malformed account must not suppress other agents' readings.
+    }
+  }
+  return out;
+}
+
+export function computerFigure(hostId: string, summary: ComputerSummary | undefined, agent: RichAgentStatus, mode: PlanLimitDisplayMode,
+  language: string, now: number): ComputerFigure | undefined {
+  if (agent.enabled === false || agent.signIn === 'required' || agent.signIn === 'expired' || agent.credentialExpired) return undefined;
+  const account = quotaAccount(agent.account?.id, agent.account?.email, agent.account?.label);
+  const quota = summary?.quotas?.find(item => item.hostId === hostId && item.agentId === agent.id && item.account === account);
+  if (!quota) return undefined;
+  // An elapsed window is not a report of a full allowance.
+  const window = usageLimitsTightest(quota.limits.filter(item => (item.resetsAt ?? Infinity) > now), now);
+  if (window) {
+    const remaining = formattedPlanPercent(window.percent, 'left', window.reached);
+    const left = language === 'zh-CN' ? '剩余 ' + remaining : remaining + ' left';
+    const value = formattedPlanPercent(window.percent, 'used', window.reached);
+    const used = language === 'zh-CN' ? '已用 ' + value : value + ' used';
+    const text = mode === 'used' ? used + ' · ' + left : left;
+    return { text, share: shownPlanShare(window.percent, mode, window.reached) };
+  }
+  const balance = quota.balance;
+  if (!balance || (balance.expiresAt != null && balance.expiresAt <= now)) return undefined;
+  return { text: usageLimitsMoney(balance, language) };
+}
 
 /** Results of probes owned by the route. Never carry capabilities across a reconnect. */
 export interface ComputerFacts {
@@ -30,6 +235,8 @@ export interface ComputerFacts {
   recovered?: boolean;
   sessionsIssue?: 'failed' | 'unsupported';
   detailsFailed?: boolean;
+  roleCount?: number;
+  summary?: ComputerSummary;
   desktop?: DesktopEvent;
 }
 
@@ -41,6 +248,7 @@ export interface ComputersSource {
   unreadableHostIds: string[];
   failedListHosts: string[];
   hostUpdateSupportedByHost: Record<string, boolean>;
+  hostRichAgents(id: string): RichAgentStatus[];
   hostConnectionGeneration(id: string): number;
   desktopReachable(id: string): boolean;
   isHostLoadSupported(id: string): boolean;
@@ -64,6 +272,8 @@ export interface ComputerRow {
   host: HostSummary;
   state: ComputerState;
   detailsFailed?: boolean;
+  roleCount?: number;
+  summary?: ComputerSummary;
   online: boolean;
   removed: boolean;
   generation: number;
@@ -108,7 +318,7 @@ function computerRow(source: ComputersSource, host: HostSummary, counts: Counts 
   const failed = (source.failedListHosts.includes(id) && !current?.recovered) || current?.sessionsIssue === 'failed';
   const row: ComputerRow = {
     id, host, online, removed, generation, status: [], quick: [], sections: [], menu: ['remove'],
-    detailsFailed: current?.detailsFailed,
+    detailsFailed: current?.detailsFailed, roleCount: current?.roleCount, summary: current?.summary,
     state: removed || signal === 'offline' || signal === 'unreachable' ? 'offline' :
       !online ? 'reading' : failed ? 'failed' : current?.sessionsIssue === 'unsupported' ? 'unsupported' :
         !current?.sessionsRead ? 'reading' : counts ? 'ready' : 'empty',
@@ -117,6 +327,7 @@ function computerRow(source: ComputersSource, host: HostSummary, counts: Counts 
   if (!failed && row.state !== 'unsupported' && (counts || current?.sessionsRead)) row.counts = counts ?? { total: 0, running: 0, waiting: 0 };
   if (!online) {
     if (row.state === 'offline') row.menu.unshift('retry');
+    if (mine && row.state === 'offline') row.status.push('diagnostics');
     row.sections.push({ group: 'sessions', actions: ['saved'] });
     if (mine) row.sections.push({ group: 'computer', actions: ['details'] });
     const later: ComputerAction[] = ['agents', 'ssh', 'remoteAccess'];
@@ -175,6 +386,39 @@ export function tabComputers(hosts: HostSummary[]): HostSummary[] {
   return hosts.filter(host => host.connectionReason !== 'other_account');
 }
 
+export function hasUpdatableAgents(agents: RichAgentStatus[]): boolean {
+  return agents.some(agent => agent.installed && !agent.custom && !agent.uninstalled);
+}
+
+interface StoredChoice {
+  scope: string;
+  id: string;
+  pairing?: string;
+}
+
+function readChoices(value: string): StoredChoice[] {
+  try {
+    const list = JSON.parse(value) as StoredChoice[];
+    if (!Array.isArray(list)) return [];
+    return list.filter(row => row && typeof row.scope === 'string' && typeof row.id === 'string');
+  } catch {
+    return [];
+  }
+}
+
+export function rememberComputer(value: string, scope: string, host: HostSummary | undefined, pairing: string): string {
+  const next: StoredChoice = { scope, id: host?.id ?? '', pairing };
+  const rows = readChoices(value).filter(item => item.scope !== scope);
+  return JSON.stringify([next].concat(rows.slice(0, 31)));
+}
+
+export function restoreComputer(value: string, scope: string, hosts: HostSummary[],
+  pairingKey: (id: string) => string): string | undefined {
+  const chosen = readChoices(value).find(item => item.scope === scope);
+  if (chosen?.id === '') return '';
+  return hosts.find(host => host.id === chosen?.id && pairingKey(host.id) === chosen?.pairing)?.id;
+}
+
 export function chosenComputer(hosts: HostSummary[], choice: string): string {
   return hosts.length === 1 ? hosts[0].id : hosts.some(host => host.id === choice) ? choice : '';
 }
@@ -194,7 +438,8 @@ export function computersModel(source: ComputersSource, read: boolean, choice: s
   const failed = source.hostsUnread || source.hostStorageError || source.unreadableHostIds.length > 0;
   const across: ComputersLink[] = [];
   if (rows.length > 0) {
-    if (rows.some(row => row.sections.some(section => section.actions.includes('updates')))) across.push('updates');
+    if (rows.some(row => row.sections.some(section => section.actions.includes('updates')) ||
+      (row.online && hasUpdatableAgents(source.hostRichAgents(row.id))))) across.push('updates');
     across.push('usage', 'network');
   }
   return {
@@ -214,6 +459,34 @@ export interface ComputerDiscovery {
   account: AccountComputer[];
   own: AccountComputer[];
   group: AccountComputer[];
+}
+
+export const MAX_COMPUTER_PICKS: number = 16;
+
+export function pairingScope(owner: string, server: string, epoch: number, locks: number): string {
+  return owner ? JSON.stringify([owner, server, epoch, locks]) : '';
+}
+
+export function computerPickKey(row: AccountComputer): string {
+  if (row.state.kind !== 'connect') return '';
+  return JSON.stringify([row.id, row.state.host.relayId, row.state.host.publicKey]);
+}
+
+// Resolve the exact choices against the refreshed account list, in selection order.
+export function selectedComputers(keys: string[], discovery: ComputerDiscovery): AccountComputer[] {
+  if (!keys.length || keys.length > MAX_COMPUTER_PICKS || new Set<string>(keys).size !== keys.length) return [];
+  const current = new Map<string, AccountComputer>();
+  for (const row of discovery.account) {
+    const key = computerPickKey(row);
+    if (key) current.set(key, row);
+  }
+  const picks: AccountComputer[] = [];
+  for (const key of keys) {
+    const row = current.get(key);
+    if (!row) return [];
+    picks.push(row);
+  }
+  return picks;
 }
 
 export function computerDiscovery(owner: string, devices: DiscoverySource, relay: DiscoverySource,
@@ -238,7 +511,7 @@ export function computerDiscovery(owner: string, devices: DiscoverySource, relay
         result.account.push(row);
       }
       result.state = result.account.length ? 'ready' : 'empty';
-      if (result.group.length < 2 || result.group.length > 16) result.group = [];
+      if (result.group.length < 2 || result.group.length > MAX_COMPUTER_PICKS) result.group = [];
     }
   }
   if (relay.status === 'ready') {
@@ -256,7 +529,7 @@ export function computerDiscovery(owner: string, devices: DiscoverySource, relay
 
 export function addComputerLinks(policy: EffectiveInstancePolicy, installed: boolean): ComputersLink[] {
   if (installed) return ['scan', 'code', 'ownRelay'];
-  return policy.allowOfficialWebsiteLinks ? ['overSsh', 'download'] : ['overSsh'];
+  return policy.allowOfficialWebsiteLinks ? ['download'] : [];
 }
 
 export function computerTeams(enabled: boolean, state: TeamDeskState | null, servers: SavedInstanceRecord[],

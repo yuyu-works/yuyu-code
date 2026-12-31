@@ -90,7 +90,7 @@ function HeldGrantRow({ bot, hold }: { bot: BotView; hold: BotGrantHold }) {
   const lower = () => {
     if (hold.kind === 'ssh') {
       const kept = bot.grants.filter((g) => g.kind !== 'ssh' || g.serverId !== hold.serverId)
-      return update(bot.id, { grants: kept })
+      return update(bot.id, { grants: kept }, bot.grants)
     }
     if (hold.kind === 'channel') {
       return bindChannel(bot.id, hold.channelKey, lowerHeldChannelPatch(bot, hold.channelKey))

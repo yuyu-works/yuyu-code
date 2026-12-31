@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Member lanes timeline card for the Swarm panel:
 /// - Responsive name column: 48 pt avatar-only (<= 520 pt), 180 pt name+model (521..<700 pt),
@@ -10,6 +10,8 @@ import SwiftUI
 struct SwarmLanesView: View {
   let title: String
   let lanes: SwarmLanesResult
+  /// What each member runs, by its id.
+  let models: [String: RanModel]
   let spanMs: Double
   let availableWidth: CGFloat
   let focusMemberId: String?
@@ -37,6 +39,12 @@ struct SwarmLanesView: View {
       case .wide: 200
       }
     }
+  }
+
+  /// Room for the source before a model's name.
+  private var nameColumnWidth: CGFloat {
+    let named = layout != .compact && models.values.contains { $0.title.origin != nil }
+    return layout.nameColumnWidth + (named ? 58 : 0)
   }
 
   private var layout: ColumnLayout {
@@ -70,12 +78,20 @@ struct SwarmLanesView: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    let waiting = lanes.tasks.filter { $0.status == .waiting }
+    let byAgent = Dictionary(grouping: waiting, by: \.agentId)
+    let overlapping = waiting.filter { (byAgent[$0.agentId]?.count ?? 0) > 1 }.compactMap(\.approval)
     VStack(spacing: 0) {
       headerBar
       Rectangle()
         .fill(SwarmPalette.laneLine)
         .frame(height: 0.5)
       lanesBody
+      if !overlapping.isEmpty {
+        SwarmThreadApprovalRows(approvals: overlapping) { openedTaskId = $0.id }
+          .padding(.horizontal, 14)
+          .padding(.bottom, 12)
+      }
     }
     .background(SwarmPalette.lanesCard, in: shape)
     .overlay(shape.strokeBorder(SwarmPalette.laneLine, lineWidth: 0.5))
@@ -129,9 +145,9 @@ struct SwarmLanesView: View {
       }
       if lanes.needsYouCount > 0 {
         HStack(spacing: 5) {
-          SwarmPulseDot(color: SwarmPalette.laneWarnFg)
+          SwarmPulseDot(color: SwarmPalette.laneAskFg)
           Text(SwarmHeaderChip.needsYouLabel(lanes.needsYouCount))
-            .foregroundStyle(SwarmPalette.laneWarnFg)
+            .foregroundStyle(SwarmPalette.laneAskFg)
         }
       }
       if lanes.workingCount == 0 && lanes.needsYouCount == 0 {
@@ -158,7 +174,7 @@ struct SwarmLanesView: View {
       VStack(spacing: 0) {
         ForEach(lanes.agents) { agent in
           agentLabelRow(agent)
-            .frame(width: layout.nameColumnWidth, height: Self.rowHeight)
+            .frame(width: nameColumnWidth, height: Self.rowHeight)
         }
       }
       .padding(.top, 26)
@@ -182,8 +198,11 @@ struct SwarmLanesView: View {
               ForEach(Array(lanes.agents.enumerated()), id: \.element.id) { index, agent in
                 let faded = focusMemberId != nil && focusMemberId != agent.id
                 let agentTasks = visibleTasks.filter { $0.agentId == agent.id }
+                // Open requests share the same right edge. Anchor the popover to the selected one.
+                let waiting = agentTasks.filter { $0.status == .waiting }
+                let active = waiting.first { $0.id == openedTaskId } ?? waiting.first
                 ZStack(alignment: .topLeading) {
-                  ForEach(agentTasks) { task in
+                  ForEach(agentTasks.filter { $0.status != .waiting || $0.id == active?.id }) { task in
                     taskBlock(task, agent: agent, trackWidth: trackWidth)
                   }
                 }
@@ -238,22 +257,25 @@ struct SwarmLanesView: View {
               let isWaiting = activeTask?.status == .waiting
               Text(isWaiting ? "Needs you" : "Idle")
                 .font(Typography.scaled(11, .medium, relativeTo: .caption2))
-                .foregroundStyle(isWaiting ? SwarmPalette.laneWarnFg : Palette.ink2)
+                .foregroundStyle(isWaiting ? SwarmPalette.laneAskFg : Palette.ink2)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(
-                  isWaiting ? SwarmPalette.laneWarnBg : SwarmPalette.laneFill,
+                  isWaiting ? SwarmPalette.laneAskBg : SwarmPalette.laneFill,
                   in: RoundedRectangle(cornerRadius: 4, style: .continuous)
                 )
                 .fixedSize()
             }
           }
-          if let model = agent.model, !model.isEmpty {
-            Text(verbatim: model)
-              .font(Typography.scaled(12, relativeTo: .caption))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(1)
-              .truncationMode(.tail)
+          if let model = models[agent.id] {
+            OriginLead(origin: model.title.origin, quiet: Palette.ink3) { _ in
+              Text(verbatim: model.title.name).foregroundStyle(Palette.ink2)
+            }
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: model.words))
           }
         }
         Spacer(minLength: 0)
@@ -323,8 +345,9 @@ struct SwarmLanesView: View {
   // MARK: - Handoff Curves
 
   private func handoffCurvesCanvas(trackWidth: CGFloat, totalHeight: CGFloat) -> some View {
-    let rowIndexByAgent = Dictionary(uniqueKeysWithValues: lanes.agents.enumerated().map { ($1.id, $0) })
-    let taskById = Dictionary(uniqueKeysWithValues: lanes.tasks.map { ($0.id, $0) })
+    let rowIndexByAgent = Dictionary(
+      lanes.agents.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let taskById = Dictionary(lanes.tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
     return Canvas { context, _ in
       for task in visibleTasks where !task.handoffTo.isEmpty {
@@ -451,12 +474,12 @@ struct SwarmLanesView: View {
   private func waitingFlag(compact: Bool) -> some View {
     HStack(spacing: 3) {
       SwarmTriangleMark()
-        .fill(SwarmPalette.laneWarnFg)
+        .fill(SwarmPalette.laneAskFg)
         .frame(width: 8, height: 7)
       if !compact {
         Text("Needs you")
           .font(Typography.scaled(11, .medium, relativeTo: .caption2))
-          .foregroundStyle(SwarmPalette.laneWarnFg)
+          .foregroundStyle(SwarmPalette.laneAskFg)
       }
     }
     .padding(.horizontal, compact ? 4 : 6)
@@ -587,7 +610,7 @@ struct SwarmLanesView: View {
     switch status {
     case .done: SwarmPalette.laneDoneBg
     case .running: SwarmPalette.laneRunBg
-    case .waiting: SwarmPalette.laneWarnBg
+    case .waiting: SwarmPalette.laneAskBg
     case .failed: SwarmPalette.laneDangerBg
     }
   }
@@ -596,7 +619,7 @@ struct SwarmLanesView: View {
     switch status {
     case .done: Palette.ink2
     case .running: SwarmPalette.laneRunFg
-    case .waiting: SwarmPalette.laneWarnFg
+    case .waiting: SwarmPalette.laneAskFg
     case .failed: SwarmPalette.laneDangerFg
     }
   }

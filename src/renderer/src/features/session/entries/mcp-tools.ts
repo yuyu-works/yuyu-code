@@ -4,7 +4,8 @@
 
 import type session from '@shared/locales/en/session.json'
 import { displayMcpCallsOf, KETTU_SERVER, mcpToolSummaryOf, type McpCall } from '@shared/mcp-call'
-import { builtinToolName } from '@shared/yuyu/tool-labels'
+import { joinedToolName, KETTU_TOOLS } from '@shared/yuyu/joined-tools'
+import { builtinToolName, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { isPluginToolName } from '@shared/plugins'
 import type { ToolEntry } from '@shared/thread'
 import { relativePath } from '@renderer/lib/format'
@@ -58,6 +59,7 @@ const TARGETS = {
   stop_session: [{ session: 'id' }],
   request_decision: ['title'],
   post_inbox: ['title'],
+  save_card: ['name', 'id'],
   request_file_access: [],
   set_plan: [],
   report_problem: ['title'],
@@ -276,16 +278,27 @@ export function mcpLabel(
   projectPath: string,
   names?: CallNames,
 ): { verb: string | null; target: string | null; kind: 'tool' | 'title' } | null {
-  const resolved = displayMcpCallsOf(entry.title, entry.rawInput)
+  let title = entry.title
+  if (title.includes('kettu_')) {
+    const parts = title.split(',')
+    for (const [index, part] of parts.entries()) {
+      const joined = joinedToolName(part.trim().replace(/^run\s+/i, ''))
+      if (!joined || KETTU_TOOLS.has(joined)) continue
+      if (!isPluginToolName(joined)) {
+        return { verb: displayToolTitle(title, i18n.language), target: null, kind: 'tool' }
+      }
+      parts[index] = `mcp__kettu__${joined}`
+    }
+    title = parts.join(',')
+  }
+  const resolved = displayMcpCallsOf(title, entry.rawInput)
   if (!resolved) return null
   const { calls, allowKettuLookup, unwrappedArgs } = resolved
   const [call] = calls
   if (calls.length > 1 || call!.server !== KETTU_SERVER || !allowKettuLookup) {
     if (calls.length === 1 && call!.direct) {
       const labelName =
-        call!.server === KETTU_SERVER && !allowKettuLookup
-          ? i18n.t('session:tool.mcp', { server: call!.server, tool: call!.tool })
-          : nameOf(call!, names)
+        call!.server === KETTU_SERVER && !allowKettuLookup ? call!.tool : nameOf(call!, names)
       const summary = mcpToolSummaryOf(entry.rawInput, [call!.tool, labelName])
       if (summary) return { verb: labelName, target: summary, kind: 'tool' }
       return { verb: null, target: labelName, kind: 'title' }

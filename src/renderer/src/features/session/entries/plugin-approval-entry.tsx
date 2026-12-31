@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
 import { APPROVES_ROW } from '@renderer/features/marketplace/plugin-model'
+import { displayExplicitToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -33,14 +35,17 @@ export const PluginApprovalEntry = memo(function PluginApprovalEntry({
         <Trans
           t={t}
           i18nKey="pluginApproval.text"
-          values={{ plugin: entry.plugin, request: entry.request }}
+          values={{
+            plugin: entry.plugin,
+            request: displayExplicitToolTitle(entry.request, currentLocale()),
+          }}
           components={{
             plugin: (
               <PluginNameLink
                 sessionId={sessionId}
                 pluginId={entry.pluginId}
                 row={APPROVES_ROW}
-                className="rounded-sm font-medium outline-none hover:underline focus-visible:focus-ring"
+                className="inline rounded-sm font-medium outline-none hover:underline focus-visible:focus-ring"
               />
             ),
             b: <b className="font-medium" dir="auto" />,

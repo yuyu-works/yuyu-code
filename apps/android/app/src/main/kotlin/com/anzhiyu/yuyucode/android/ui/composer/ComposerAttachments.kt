@@ -77,6 +77,7 @@ import com.anzhiyu.yuyucode.android.ui.session.computeInSampleSize
 import com.anzhiyu.yuyucode.android.ui.session.decodeImageDataUrl
 import com.anzhiyu.yuyucode.android.ui.session.isImageAttachment
 import com.anzhiyu.yuyucode.kit.model.Attachment
+import com.anzhiyu.yuyucode.android.ui.common.readStreamAtMost
 import com.anzhiyu.yuyucode.kit.remote.MAX_UPLOAD_BYTES
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -680,21 +681,9 @@ internal fun buildCameraUploadRequest(
 }
 
 /** Reads up to [maxBytes] from [input], throwing before buffering unbounded data in memory. */
-internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    val buffer = ByteArray(16 * 1024)
-    var total = 0
-    while (true) {
-        val read = input.read(buffer)
-        if (read < 0) break
-        total += read
-        if (total > maxBytes) {
-            throw IllegalStateException(YuyuStrings.t("Attachment exceeds the 20 MB limit."))
-        }
-        out.write(buffer, 0, read)
-    }
-    return out.toByteArray()
-}
+internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray =
+    readStreamAtMost(input, maxBytes)
+        ?: throw IllegalStateException(YuyuStrings.t("Attachment exceeds the 20 MB limit."))
 
 /**
  * Resolves the attachment MIME type using magic bytes for model-supported image formats
@@ -1361,7 +1350,7 @@ private fun UploadingAttachmentCard(count: Int) {
         ) {
             DotMatrix(
                 size = 14.dp,
-                color = colors.fox,
+                color = colors.ink3,
                 animated = true,
             )
             Text(

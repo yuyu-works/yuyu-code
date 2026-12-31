@@ -104,9 +104,15 @@ now does not show as out of reach.
 What was checked stays in `TeamStore`, encrypted, so that a team can be read without its server. The keys are
 in a store of their own for each server. Neither is part of a backup (`CredentialBackupTest`). Both are cleared
 when the checked records say that this phone is out of the team, and when the server has no such team for this
-account. In the second case `TeamDirectory` first asks whether the server is being put back from a backup, and
-keeps everything while it is. It goes on waiting for the team for a week after that, or until this account has
-taken up another invitation to it. A request of this phone to be let in is kept as well until the server is back.
+account. A team record read that returns HTTP 409 with `restore_replay_mode` keeps that team's data intact.
+For older servers, a missing team still triggers the server-wide restore probe. The phone keeps the last
+restore date until the team's records catch up. Signed removals take effect immediately. For a missing
+member, the phone waits a week from the last restore reply. After a restart it corrects any future date
+and requires two checks at least ten minutes apart before acting on a continued absence.
+
+The week and the ten minutes between automatic retries use elapsed time, including sleep. Other teams
+keep their usual schedule. Automatic reads pause in the background or offline and resume immediately
+in the foreground with a connection. Manual refreshes and changes bypass the retry delay.
 
 What the user does in a team also begins at `TeamDirectory`: joining it, asking for this phone to be let in,
 comparing digits, letting in or revoking a device, changing a key. A call ends with null, or with the
@@ -156,13 +162,22 @@ and writes their names into `ui/bots/BotFigureText.kt`. `bot-felt.mjs` paints th
 `host-messages.mjs` writes the words for what a computer sends into the iPhone kit, from where the
 build of `yuyu-kit` copies them.
 
+The Android sync uses the checked-in Kotlin table, including Yuyu Code's translations.
+Use `node ../../tools/yuyu/android-strings.mjs --check` to check branding and
+`node tools/l10n/check-zh.mjs` to find missing Chinese keys. The upstream generator
+accepts a local iOS source directory and `--check` to compare unbranded output.
+
 ## Texts with a Count
 
-Pass the count to `YuyuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt`. CI refuses a text without one, and a count put into a text by hand:
+Pass the count to `YuyuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt`. Check for missing forms and manually interpolated counts with the following command.
 
 ```sh
 node tools/l10n/check-counts.mjs
 ```
+
+## A Computer's Times
+
+The times a computer sends are its own clock's, which may be minutes off the phone's. `HostUiState.clockOffsetMs` is the difference, read from session snapshots. Read such a time with `phoneTime()` before it is compared with now, or compare it with `hostNow()`. A request to confirm a device says how long it has left instead (`DiscoveryConfirm.endsAt`).
 
 ## Terminals
 

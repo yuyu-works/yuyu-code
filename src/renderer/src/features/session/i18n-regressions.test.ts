@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BotHandoffView, BotRequest, BotView } from '@shared/bots'
+import type { RoundView, TaskView, WireWorkflowEntry, Workflow } from '@shared/workflow'
 import { PortRequestError } from '@shared/port-rpc'
 import {
   MAX_PROJECT_SCRIPTS,
@@ -11,9 +12,24 @@ import {
   type ProjectScriptErrorCode,
 } from '@shared/project-scripts'
 import type { SshAuditRecord } from '@shared/ssh-vault'
-import type { BotReceiptJob, SshAccessEntry, SshExecEntry } from '@shared/thread'
+import type {
+  BotReceiptJob,
+  FromYuyuEvent,
+  SessionView,
+  SshAccessEntry,
+  SshExecEntry,
+  ThreadEntry,
+  ToolEntry,
+  ToolKind,
+} from '@shared/thread'
+import toolSamples from '@shared/yuyu/tool-name-samples.json'
 import { ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { HandoffTaskRow } from '@renderer/features/bots/bot-handoff-task-row'
+import { useNotCarried } from '@renderer/features/bots/bot-not-carried'
+import { WorkflowNeeds } from '@renderer/features/marketplace/workflow-parts'
+import { WorkflowSteps } from '@renderer/features/marketplace/workflow-steps'
+import { RoundCard } from '@renderer/features/tasks/timeline'
+import { StepTile } from '@renderer/features/tasks/workflow-chart'
 import { botErrorOneLine } from '@renderer/features/bots/bot-tasks'
 import { disconnectLocalRemoteDesktopViewers } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
@@ -33,11 +49,31 @@ import {
 import { CustomModelOptionButton } from '@renderer/features/session/new-session/agent-menu'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
 import { SessionWorkspacePopoverContent } from '@renderer/features/session/session-workspace-chip'
+import { ElicitationSettled } from '@renderer/features/session/entries/elicitation-card'
+import { EndedAsk } from '@renderer/features/session/entries/ended-ask'
+import { ListPart } from '@renderer/features/session/composer/usage'
+import {
+  labelText,
+  plainOptionName,
+  toolLabel,
+  toolStep,
+} from '@renderer/features/session/entries/helpers'
+import { PermissionEntry } from '@renderer/features/session/entries/permission-card'
+import { PluginApprovalEntry } from '@renderer/features/session/entries/plugin-approval-entry'
+import { PluginDenialEntry } from '@renderer/features/session/entries/plugin-denial-entry'
+import { OptionQuestionCard, QuestionCard } from '@renderer/features/session/entries/question-card'
+import { YuyuEventLine } from '@renderer/features/session/entries/session-origin'
+import { stepFacts } from '@renderer/features/session/entries/tool-call-model'
+import { QueueStack } from '@renderer/features/session/queue-stack'
+import { sideChatStepLabel } from '@renderer/features/session/export-conversation'
+import { BotMcpToolGrants } from '@renderer/features/settings/bot-mcp-tools'
 import { SshAuditRecordRow } from '@renderer/features/settings/ssh-servers/ssh-audit-page'
+import { toolTitle } from '@renderer/lib/host-words'
 import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { projectScriptErrorDescriptor, upsertProjectScript } from '@renderer/lib/workspace-popover'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
+import { useThreadsStore } from '@renderer/stores/threads'
 import {
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
@@ -75,12 +111,14 @@ const initialLocale = currentLocale()
 const initialRemoteDesktopState = { ...useRemoteDesktopSessionsStore.getInitialState() }
 const initialBotsState = { ...useBotsStore.getInitialState() }
 const initialHostsState = { ...useHostsStore.getInitialState() }
+const initialThreadsState = { ...useThreadsStore.getInitialState() }
 
 afterEach(() => {
   applyLanguage(initialLocale)
   Object.assign(useRemoteDesktopSessionsStore.getInitialState(), initialRemoteDesktopState)
   Object.assign(useBotsStore.getInitialState(), initialBotsState)
   Object.assign(useHostsStore.getInitialState(), initialHostsState)
+  Object.assign(useThreadsStore.getInitialState(), initialThreadsState)
   vi.unstubAllGlobals()
 })
 
@@ -384,7 +422,7 @@ describe('renderer i18n regressions', () => {
     [
       'zh-CN',
       'permissions_missing',
-      '该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）。',
+      '该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）。',
     ],
     [
       'en',
@@ -915,6 +953,932 @@ describe('a job handed to a Bot that brought nothing back', () => {
         expect(copy.failed.some((word) => failed.includes(word))).toBe(true)
         expect(failed).not.toContain(copy.cancelled)
       }
+    },
+  )
+
+  it.each([
+    ['en', 'Yuyu Code'],
+    ['zh-CN', '鱼鱼 Code'],
+  ] as const)(
+    'brands waitingTitleTemplate in HandoffTaskRow in %s (#2227)',
+    (language, appName) => {
+      applyLanguage(language)
+      const html = render(
+        createElement(
+          HandoffTaskRow,
+          seed(
+            {
+              status: 'waiting_user',
+              escalatedEntryId: 'e-1',
+              waitingTitle: 'kettu: browser_tabs',
+              waitingTitleTemplate: {
+                key: 'codex.approval.mcpToolTitle',
+                params: { server: 'kettu', tool: 'browser_tabs' },
+              },
+            },
+            { assistant: true, handoff: { status: 'running', endedAt: null } },
+          ),
+        ),
+      )
+      const text = html.replace(/<[^>]+>/g, '')
+      expect(text).toContain(appName)
+      expect(text).toContain('browser_tabs')
+      expect(text).not.toMatch(/kettu/i)
+    },
+  )
+})
+
+describe('built-in tool and server display branding (#2227)', () => {
+  it.each([
+    ['en', 'zh-CN', 'Yuyu Code', '鱼鱼 Code'],
+    ['zh-CN', 'en', '鱼鱼 Code', 'Yuyu Code'],
+  ] as const)(
+    'exports real Codex sideStep from %s host in %s viewer language (#2227)',
+    async (hostLocale, viewerLocale, hostAppName, viewerAppName) => {
+      // Load host modules via variables so tsconfig.web.json stays isolated from agent-host.
+      const CODEX_MODULE = '../../../../agent-host/codex/connection'
+      const HOST_I18N_MODULE = '../../../../agent-host/i18n'
+      const { sideStep } = (await import(CODEX_MODULE)) as {
+        sideStep(
+          item: Record<string, unknown>,
+        ): { kind: 'read' | 'search' | 'run' | 'other'; title: string } | null
+      }
+      const { currentLocale: hostCurrentLocale, setLocale: setHostLocale } = (await import(
+        HOST_I18N_MODULE
+      )) as {
+        currentLocale(): string
+        setLocale(locale: 'en' | 'zh-CN'): void
+      }
+      const prevHost = hostCurrentLocale()
+      try {
+        setHostLocale(hostLocale)
+        const step = sideStep({
+          type: 'mcpToolCall',
+          id: 'i1',
+          server: 'kettu',
+          tool: 'read_kettu_guide',
+          status: 'completed',
+          arguments: {},
+          result: null,
+          error: null,
+        })
+        expect(step).toEqual({ kind: 'other', title: 'kettu read_kettu_guide' })
+
+        applyLanguage(viewerLocale)
+        const exported = sideChatStepLabel(step!)
+        expect(exported).toContain(viewerAppName)
+        expect(exported).toContain('read_guide')
+        expect(exported).not.toContain(hostAppName)
+        expect(exported).not.toMatch(/kettu/i)
+      } finally {
+        setHostLocale(prevHost === 'zh-CN' ? 'zh-CN' : 'en')
+      }
+    },
+  )
+
+  it.each([
+    ['en', 'Yuyu Code'],
+    ['zh-CN', '鱼鱼 Code'],
+  ] as const)(
+    'routes host workAskEvent through YuyuEventLine and QueueStack without branding execute kettu_sync in %s',
+    async (language, appName) => {
+      applyLanguage(language)
+      // Load host workAskEvent by variable so tsconfig.web.json stays isolated from agent-host.
+      const WORK_PERMISSIONS_MODULE = '../../../../agent-host/bots/work-permissions'
+      const { workAskEvent } = (await import(WORK_PERMISSIONS_MODULE)) as {
+        workAskEvent(snapshot: Record<string, unknown>): FromYuyuEvent
+      }
+      const makeSnapshot = (toolKind: ToolKind, toolTitle: string) => ({
+        workSessionId: 'ws-1',
+        botId: 'bot-1',
+        requestId: `req-${toolKind}-${toolTitle}`,
+        agentId: 'claude-code',
+        reason: 'permission',
+        toolKind,
+        toolTitle,
+        locations: [],
+        permission: {
+          requestId: `req-${toolKind}-${toolTitle}`,
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+        },
+      })
+
+      const execEvent = workAskEvent(makeSnapshot('execute', 'kettu_sync'))
+      const otherEvent = workAskEvent(makeSnapshot('other', 'kettu_browser_tabs'))
+      expect(execEvent).toEqual({ kind: 'work_asks', ask: 'permission', label: 'kettu_sync' })
+      expect(otherEvent).toEqual({
+        kind: 'work_asks',
+        ask: 'permission',
+        label: 'kettu: browser_tabs',
+      })
+
+      const renderBoth = (event: FromYuyuEvent) => {
+        const from = { sessionId: 'ws-1', title: 'Work' }
+        const lineText = render(
+          createElement(YuyuEventLine, {
+            from,
+            event: event as Extract<FromYuyuEvent, { kind: 'work_asks' }>,
+          }),
+        ).replace(/<[^>]+>/g, '')
+        const sessionView = {
+          id: 's-chat',
+          agentId: 'claude-code',
+          projectPath: '/repo',
+          scratch: false,
+          title: 'Bot chat',
+          status: 'running',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 0,
+          updatedAt: 0,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+          swarm: null,
+          config: [],
+          commands: [],
+          usage: null,
+          error: null,
+          turnStartedAt: 0,
+          turnStartUsed: null,
+          subagent: null,
+          queue: [
+            {
+              id: 'q-1',
+              content: [{ type: 'text', text: '' }],
+              from: { ...from, event },
+              kettu: true,
+            },
+          ],
+          queuePaused: false,
+        } as unknown as SessionView
+        const queueText = render(
+          createElement(QueueStack, { session: sessionView, error: null, onError: () => {} }),
+        ).replace(/<[^>]+>/g, '')
+        return { lineText, queueText }
+      }
+
+      const execRendered = renderBoth(execEvent)
+      for (const text of [execRendered.lineText, execRendered.queueText]) {
+        expect(text).toContain('kettu_sync')
+        expect(text).not.toContain(appName)
+      }
+
+      const otherRendered = renderBoth(otherEvent)
+      for (const text of [otherRendered.lineText, otherRendered.queueText]) {
+        expect(text).toContain(appName)
+        expect(text).toContain('browser_tabs')
+        expect(text).not.toMatch(/kettu/i)
+      }
+    },
+  )
+
+  it.each([
+    ['en', 'Yuyu Code'],
+    ['zh-CN', '鱼鱼 Code'],
+  ] as const)(
+    'brands BotMcpToolGrants, ElicitationSettled, EndedAsk, toolLabel, and sideChatStepLabel in %s',
+    (language, appName) => {
+      applyLanguage(language)
+
+      const bot = {
+        id: 'bot-mcp-brand',
+        name: 'Helper',
+        avatar: 'fox',
+        grants: [
+          { kind: 'mcp_tool', server: 'kettu', tool: 'read_kettu_guide', grantedAt: 1 },
+          { kind: 'mcp_tool', server: 'kettu-fork', tool: 'browser_click', grantedAt: 2 },
+        ],
+      } as unknown as BotView
+      Object.assign(useBotsStore.getInitialState(), {
+        byId: { [bot.id]: bot },
+        homes: { [bot.id]: null },
+      })
+      const grantsHtml = render(createElement(BotMcpToolGrants))
+      expect(grantsHtml).toContain(appName)
+      expect(grantsHtml).toContain('read_guide')
+      expect(grantsHtml).toContain('kettu-fork · browser_click')
+      expect(grantsHtml).not.toContain('kettu ·')
+
+      const ownElicitation: ToolEntry = {
+        kind: 'tool',
+        id: 'elicit-own',
+        title: 'kettu',
+        toolKind: 'other',
+        status: 'completed',
+        locations: [],
+        content: [],
+        elicitation: { kind: 'form', server: 'kettu' },
+        permission: null,
+        permissionResult: { optionId: 'accept', kind: 'allow_once' },
+      }
+      const ownElicitHtml = render(
+        createElement(ElicitationSettled, { sessionId: 's-1', entry: ownElicitation }),
+      )
+      expect(ownElicitHtml).toContain(appName)
+      expect(ownElicitHtml).not.toMatch(/kettu/i)
+
+      const forkElicitation: ToolEntry = {
+        ...ownElicitation,
+        id: 'elicit-fork',
+        title: 'kettu-fork',
+        elicitation: { kind: 'form', server: 'kettu-fork' },
+      }
+      const forkElicitHtml = render(
+        createElement(ElicitationSettled, { sessionId: 's-1', entry: forkElicitation }),
+      )
+      expect(forkElicitHtml).toContain('kettu-fork')
+      expect(forkElicitHtml).not.toContain(appName)
+
+      const ended: ToolEntry = {
+        kind: 'tool',
+        id: 'ended-1',
+        title: 'kettu: read_kettu_guide',
+        toolKind: 'other',
+        status: 'completed',
+        locations: [],
+        content: [],
+        permission: null,
+        permissionResult: 'cancelled',
+      }
+      const endedHtml = render(createElement(EndedAsk, { entry: ended }))
+      expect(endedHtml).toContain(appName)
+      expect(endedHtml).toContain('read_guide')
+      expect(endedHtml).not.toMatch(/kettu/i)
+
+      const mixedLabel = labelText(
+        toolLabel(
+          {
+            title: 'Run kettu.a_tool_added_later, github.search_issues',
+            toolKind: 'execute',
+            status: 'completed',
+            locations: [],
+            rawInput: '{"a":1}',
+            content: [],
+          },
+          '/repo',
+        ),
+      )
+      expect(mixedLabel).toContain(appName)
+      expect(mixedLabel).toContain('a_tool_added_later')
+      expect(mixedLabel).toContain('github: search_issues')
+      expect(mixedLabel).not.toMatch(/kettu/i)
+
+      // Execute calls with JSON input and a server:tool title never gain a Run prefix after branding.
+      const runVerb = language === 'zh-CN' ? '运行' : 'Run'
+      const browserTabsLabel = toolLabel(
+        {
+          title: 'kettu: browser_tabs',
+          toolKind: 'execute',
+          locations: [],
+          rawInput: '{"tab":1}',
+        },
+        '/repo',
+      )
+      expect(browserTabsLabel.verb).not.toBe(runVerb)
+      expect(labelText(browserTabsLabel)).not.toContain(runVerb)
+      expect(labelText(browserTabsLabel)).not.toMatch(/kettu/i)
+
+      const brandedColonLabel = toolLabel(
+        {
+          title: 'kettu: BrowserTabs',
+          titleTemplate: {
+            key: 'codex.approval.mcpToolTitle',
+            params: { server: 'kettu', tool: 'browser_tabs' },
+          },
+          toolKind: 'execute',
+          locations: [],
+          rawInput: '{"tab":1}',
+        },
+        '/repo',
+      )
+      expect(brandedColonLabel).toEqual({
+        verb: null,
+        target: language === 'zh-CN' ? '鱼鱼 Code：browser_tabs' : 'Yuyu Code: browser_tabs',
+        kind: 'title',
+      })
+      expect(labelText(brandedColonLabel)).not.toContain(runVerb)
+
+      // Plugin approval and denial thread rows may carry raw commands; only explicit built-in
+      // tool names are branded, keeping commands like kettu_sync and kettu/log verbatim.
+      const pluginEntries: Record<string, ThreadEntry> = {
+        'pa-sync': {
+          kind: 'plugin_approval',
+          id: 'pa-sync',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'kettu_sync',
+          after: null,
+        },
+        'pa-log': {
+          kind: 'plugin_approval',
+          id: 'pa-log',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'kettu/log',
+          after: null,
+        },
+        'pa-mcp': {
+          kind: 'plugin_approval',
+          id: 'pa-mcp',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'mcp__kettu__browser_tabs',
+          after: null,
+        },
+        'pd-sync': {
+          kind: 'plugin_denial',
+          id: 'pd-sync',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'kettu_sync',
+          reason: 'blocked',
+          after: null,
+        },
+        'pd-log': {
+          kind: 'plugin_denial',
+          id: 'pd-log',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'kettu/log',
+          reason: 'blocked',
+          after: null,
+        },
+        'pd-mcp': {
+          kind: 'plugin_denial',
+          id: 'pd-mcp',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'mcp__kettu__browser_tabs',
+          reason: 'blocked',
+          after: null,
+        },
+      }
+      Object.assign(useThreadsStore.getInitialState(), {
+        replicas: {
+          's-plugin-brand': {
+            state: { byId: pluginEntries },
+          } as unknown as (typeof initialThreadsState.replicas)[string],
+        },
+      })
+      for (const [id, kept] of [
+        ['pa-sync', 'kettu_sync'],
+        ['pa-log', 'kettu/log'],
+      ] as const) {
+        const html = render(
+          createElement(PluginApprovalEntry, { sessionId: 's-plugin-brand', entryId: id }),
+        )
+        expect(html, id).toContain(kept)
+        expect(html, id).not.toContain(appName)
+      }
+      for (const [id, kept] of [
+        ['pd-sync', 'kettu_sync'],
+        ['pd-log', 'kettu/log'],
+      ] as const) {
+        const html = render(
+          createElement(PluginDenialEntry, { sessionId: 's-plugin-brand', entryId: id }),
+        )
+        expect(html, id).toContain(kept)
+        expect(html, id).not.toContain(appName)
+      }
+      for (const html of [
+        render(
+          createElement(PluginApprovalEntry, { sessionId: 's-plugin-brand', entryId: 'pa-mcp' }),
+        ),
+        render(
+          createElement(PluginDenialEntry, { sessionId: 's-plugin-brand', entryId: 'pd-mcp' }),
+        ),
+      ]) {
+        expect(html).toContain(appName)
+        expect(html).toContain('browser_tabs')
+        expect(html).not.toMatch(/kettu/i)
+      }
+
+      // Question cards render agent-authored option copy verbatim (never branding backticked ids).
+      const optionQuestionEntry: ToolEntry = {
+        kind: 'tool',
+        id: 'q-opt',
+        title: 'Question',
+        toolKind: 'other',
+        status: 'in_progress',
+        locations: [],
+        content: [],
+        question: 'Which tool should I mention?',
+        permission: {
+          requestId: 'req-q-opt',
+          options: [
+            { id: 'o1', name: 'Use `mcp__kettu__x`', kind: 'allow_once' },
+            { id: 'o2', name: 'Skip `mcp__kettu__x`', kind: 'reject_once' },
+          ],
+        },
+        permissionResult: null,
+      }
+      const optionQuestionText = render(
+        createElement(OptionQuestionCard, {
+          ref: null,
+          sessionId: 's-1',
+          entry: optionQuestionEntry,
+          agentName: 'Claude',
+          agentIdOverride: 'claude-code',
+          hostIdOverride: null,
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(optionQuestionText).toContain('Use mcp__kettu__x')
+      expect(optionQuestionText).toContain('Skip mcp__kettu__x')
+      expect(optionQuestionText).not.toContain(appName)
+
+      const structuredQuestionEntry: ToolEntry = {
+        ...optionQuestionEntry,
+        id: 'q-struct',
+        permission: {
+          requestId: 'req-q-struct',
+          options: [],
+          questions: [
+            {
+              header: 'Choice',
+              question: 'Pick one',
+              options: [{ label: 'Keep `mcp__kettu__x`' }],
+              multiSelect: false,
+              allowsText: false,
+              secret: false,
+            },
+          ],
+        },
+      }
+      const structuredQuestionText = render(
+        createElement(QuestionCard, {
+          ref: null,
+          sessionId: 's-1',
+          entry: structuredQuestionEntry,
+          agentName: 'Claude',
+          agentIdOverride: 'claude-code',
+          hostIdOverride: null,
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(structuredQuestionText).toContain('mcp__kettu__x')
+      expect(structuredQuestionText).not.toContain(appName)
+
+      // Antigravity's `Run mcp_kettu_*` titles show only the tool name for listed tools.
+      // Unlisted tools keep the entire title verbatim.
+      const legacyAgyOwn = toolLabel(
+        {
+          title: 'Run mcp_kettu_list_sessions',
+          toolKind: 'execute',
+          locations: [],
+          rawInput: '{}',
+        },
+        '/repo',
+      )
+      expect(legacyAgyOwn).toEqual({ verb: null, target: 'list_sessions', kind: 'title' })
+      expect(labelText(legacyAgyOwn)).not.toMatch(/kettu/i)
+      expect(labelText(legacyAgyOwn)).not.toContain(appName)
+
+      const legacyAgyEvil = toolLabel(
+        {
+          title: 'Run mcp_kettu_evil_foo',
+          toolKind: 'execute',
+          locations: [],
+          rawInput: '{}',
+        },
+        '/repo',
+      )
+      expect(legacyAgyEvil).toEqual({ verb: 'Run mcp_kettu_evil_foo', target: null, kind: 'tool' })
+      expect(labelText(legacyAgyEvil)).toBe('Run mcp_kettu_evil_foo')
+      expect(labelText(legacyAgyEvil)).not.toContain(appName)
+
+      const legacyAgyFork = labelText(
+        toolLabel(
+          {
+            title: 'Run mcp_kettu-fork_browser_tabs',
+            toolKind: 'execute',
+            locations: [],
+            rawInput: '{}',
+          },
+          '/repo',
+        ),
+      )
+      expect(legacyAgyFork).toContain('kettu-fork')
+      expect(legacyAgyFork).toContain('browser_tabs')
+      expect(legacyAgyFork).not.toContain(appName)
+
+      const ownStep = sideChatStepLabel({ kind: 'other', title: 'kettu read_kettu_guide' })
+      expect(ownStep).toContain(appName)
+      expect(ownStep).toContain('read_guide')
+      expect(ownStep).not.toMatch(/kettu/i)
+      const runStep = sideChatStepLabel({ kind: 'run', title: 'kettu browser_tabs --help' })
+      expect(runStep).toContain('kettu browser_tabs --help')
+      expect(runStep).not.toContain(appName)
+
+      // Approval button text must keep user scripts, commands, and paths verbatim while branding
+      // explicit built-in mcp__kettu__ tool ids.
+      const prefix = language === 'zh-CN' ? '始终允许本项目中的 ' : 'Always allow in this project '
+      for (const kept of ['kettu_sync', 'kettu.sh', 'kettu/build']) {
+        const plain = plainOptionName(`${prefix}\`${kept}\``)
+        expect(plain, kept).toBe(`${prefix}${kept}`)
+        expect(plain, kept).not.toContain(appName)
+      }
+      const clickPlain = plainOptionName(`${prefix}\`mcp__kettu__browser_click\``)
+      expect(clickPlain).toContain(appName)
+      expect(clickPlain).toContain('browser_click')
+      expect(clickPlain).not.toMatch(/kettu/i)
+      const guidePlain = plainOptionName(`${prefix}\`mcp__kettu__read_kettu_guide\``)
+      expect(guidePlain).toContain(appName)
+      expect(guidePlain).toContain('read_guide')
+      expect(guidePlain).not.toMatch(/kettu/i)
+
+      // Rule 1: toolTitle, toolLabel, and PermissionEntry respect toolKind and rawInput across
+      // all shared `kinds` samples so commands, paths, and URLs are never clipped by mcpLabel.
+      for (const item of toolSamples.kinds) {
+        const kind = item.kind as ToolKind
+        const rawInput = 'rawInput' in item ? item.rawInput : undefined
+        const shown = toolTitle({
+          title: item.title,
+          toolKind: kind,
+          ...(rawInput !== undefined ? { rawInput } : {}),
+        })
+        const entry: ToolEntry = {
+          kind: 'tool',
+          id: `kind-${kind}-${item.title}`,
+          title: item.title,
+          toolKind: kind,
+          status: 'pending',
+          locations: [],
+          content: [],
+          ...(rawInput !== undefined ? { rawInput } : {}),
+          permission: {
+            requestId: `req-${kind}-${item.title}`,
+            options: [
+              { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+              { id: 'deny', name: 'Deny', kind: 'reject_once' },
+            ],
+          },
+          permissionResult: null,
+        }
+        const rowLabel = labelText(toolLabel(entry, '/repo'))
+        const cardText = render(
+          createElement(PermissionEntry, {
+            ref: null,
+            sessionId: 's-1',
+            entry,
+            projectPath: '/repo',
+            agentName: 'Claude',
+            media: [],
+            agentIdOverride: 'claude-code',
+            hostIdOverride: null,
+            hideStepCard: true,
+          }),
+        ).replace(/<[^>]+>/g, '')
+
+        if ('shows' in item && item.shows) {
+          expect(shown, `${kind}:${item.title}`).toContain(appName)
+          expect(shown, `${kind}:${item.title}`).not.toMatch(/kettu/i)
+          expect(rowLabel, `toolLabel ${kind}:${item.title}`).not.toMatch(/kettu/i)
+          expect(cardText, `PermissionEntry ${kind}:${item.title}`).toContain(appName)
+          expect(cardText, `PermissionEntry ${kind}:${item.title}`).not.toMatch(/kettu/i)
+          for (const part of item.shows) {
+            expect(shown).toContain(part)
+            expect(cardText).toContain(part)
+          }
+        } else {
+          expect(shown, `${kind}:${item.title}`).toBe(item.title)
+          expect(shown, `${kind}:${item.title}`).not.toContain(appName)
+          expect(rowLabel, `toolLabel ${kind}:${item.title}`).toContain(item.title)
+          expect(rowLabel, `toolLabel ${kind}:${item.title}`).not.toContain(appName)
+          expect(cardText, `PermissionEntry ${kind}:${item.title}`).toContain(item.title)
+          expect(cardText, `PermissionEntry ${kind}:${item.title}`).not.toContain(appName)
+        }
+      }
+
+      // Leading `Run ` prefix on ambiguous non-MCP titles must stay unclipped as well.
+      for (const [kind, title, expected, rawInput] of [
+        ['read', 'Run kettu.log', 'kettu.log', undefined],
+        ['execute', 'Run kettu/log', 'kettu/log', '{"command":"kettu/log"}'],
+        ['fetch', 'Run kettu.dev', 'kettu.dev', undefined],
+        ['execute', 'Run kettu_sync', 'kettu_sync', undefined],
+      ] as const) {
+        const entry: ToolEntry = {
+          kind: 'tool',
+          id: `run-${kind}-${expected}`,
+          title,
+          toolKind: kind,
+          status: 'pending',
+          locations: [],
+          content: [],
+          ...(rawInput !== undefined ? { rawInput } : {}),
+          permission: {
+            requestId: `req-run-${kind}-${expected}`,
+            options: [{ id: 'deny', name: 'Deny', kind: 'reject_once' }],
+          },
+          permissionResult: null,
+        }
+        const rowLabel = labelText(toolLabel(entry, '/repo'))
+        expect(rowLabel, `toolLabel ${kind}:${title}`).toContain(expected)
+        expect(rowLabel, `toolLabel ${kind}:${title}`).not.toContain(appName)
+        const cardText = render(
+          createElement(PermissionEntry, {
+            ref: null,
+            sessionId: 's-1',
+            entry,
+            projectPath: '/repo',
+            agentName: 'Claude',
+            media: [],
+            agentIdOverride: 'claude-code',
+            hostIdOverride: null,
+            hideStepCard: true,
+          }),
+        ).replace(/<[^>]+>/g, '')
+        expect(cardText, `PermissionEntry ${kind}:${title}`).toContain(expected)
+        expect(cardText, `PermissionEntry ${kind}:${title}`).not.toContain(appName)
+      }
+
+      // Execute command `kettu_sync` keeps its execute step kind, command icon, and "Run command"
+      // action rather than being misclassified as an MCP tool call.
+      const plainExecEntry: ToolEntry = {
+        kind: 'tool',
+        id: 'exec-plain',
+        title: 'ls',
+        toolKind: 'execute',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission: {
+          requestId: 'req-exec-plain',
+          options: [{ id: 'deny', name: 'Deny', kind: 'reject_once' }],
+        },
+        permissionResult: null,
+      }
+      const kettuSyncEntry: ToolEntry = {
+        ...plainExecEntry,
+        id: 'exec-kettu-sync',
+        title: 'kettu_sync',
+        permission: {
+          requestId: 'req-exec-kettu-sync',
+          options: [{ id: 'deny', name: 'Deny', kind: 'reject_once' }],
+        },
+      }
+      expect(toolStep(kettuSyncEntry).toolKind).toBe('execute')
+      expect(stepFacts('s-1', kettuSyncEntry)?.glyph).toBe(stepFacts('s-1', plainExecEntry)?.glyph)
+      const kettuSyncCard = render(
+        createElement(PermissionEntry, {
+          ref: null,
+          sessionId: 's-1',
+          entry: kettuSyncEntry,
+          projectPath: '/repo',
+          agentName: 'Claude',
+          media: [],
+          agentIdOverride: 'claude-code',
+          hostIdOverride: null,
+          hideStepCard: true,
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(kettuSyncCard).toContain(
+        language === 'zh-CN' ? '想要运行命令' : 'wants to run a command',
+      )
+      expect(kettuSyncCard).toContain('kettu_sync')
+      expect(kettuSyncCard).not.toContain(appName)
+
+      // Redundant toolSummary deduplication compares only original titles, not branded text.
+      const brandedSummary =
+        language === 'zh-CN' ? '鱼鱼 Code：browser_tabs' : 'Yuyu Code: browser_tabs'
+      const summaryKept = toolLabel(
+        {
+          title: 'kettu: BrowserTabs',
+          titleTemplate: {
+            key: 'codex.approval.mcpToolTitle',
+            params: { server: 'kettu', tool: 'browser_tabs' },
+          },
+          toolKind: 'execute',
+          locations: [],
+          rawInput: JSON.stringify({ toolSummary: brandedSummary }),
+        },
+        '/repo',
+      )
+      expect(summaryKept).toEqual({
+        verb: brandedSummary,
+        target: brandedSummary,
+        kind: 'tool',
+      })
+
+      // Rule 3: MCP Tools list checks server detail first (incl. Codex kettu-kettu-2), while
+      // non-MCP lists (Skills, Custom Agents) never treat detail="kettu" as the built-in server.
+      for (const item of toolSamples.context) {
+        const html = render(
+          createElement(ListPart, {
+            list: {
+              name: 'MCP Tools',
+              items: [{ name: item.name, detail: item.server, tokens: '100' }],
+            },
+            open: true,
+            onOpenChange: () => {},
+          }),
+        )
+        const text = html.replace(/<[^>]+>/g, '')
+        if ('shows' in item && item.shows) {
+          expect(text, `${item.server ?? 'null'}:${item.name}`).toContain(appName)
+          expect(text, `${item.server ?? 'null'}:${item.name}`).not.toMatch(/kettu/i)
+          for (const part of item.shows) expect(text).toContain(part)
+        } else {
+          expect(text, `${item.server ?? 'null'}:${item.name}`).not.toContain(appName)
+          for (const keep of item.keeps ?? []) expect(text).toContain(keep)
+        }
+      }
+      const codexListText = render(
+        createElement(ListPart, {
+          list: {
+            name: 'MCP tools',
+            items: [
+              { name: 'browser_tabs', detail: 'kettu-kettu', tokens: '50' },
+              { name: 'read_kettu_guide', detail: 'kettu-kettu-2', tokens: '50' },
+              { name: 'kettu', detail: null, tokens: '8k tokens' },
+              { name: 'kettu-kettu-2', detail: null, tokens: '1k tokens' },
+            ],
+          },
+          open: true,
+          onOpenChange: () => {},
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(codexListText).toContain(appName)
+      expect(codexListText).toContain('read_guide')
+      expect(codexListText).not.toMatch(/kettu/i)
+
+      const otherServerOnlyText = render(
+        createElement(ListPart, {
+          list: {
+            name: 'MCP tools',
+            items: [
+              { name: 'github', detail: null, tokens: '1k tokens' },
+              { name: 'kettu-fork', detail: null, tokens: '1k tokens' },
+            ],
+          },
+          open: true,
+          onOpenChange: () => {},
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(otherServerOnlyText).toContain('github')
+      expect(otherServerOnlyText).toContain('kettu-fork')
+      expect(otherServerOnlyText).not.toContain(appName)
+
+      for (const listName of ['Skills', 'Custom Agents']) {
+        const nonMcpText = render(
+          createElement(ListPart, {
+            list: {
+              name: listName,
+              items: [
+                { name: 'browser_tabs', detail: 'kettu', tokens: '50' },
+                { name: 'kettu_sync', detail: 'kettu', tokens: '50' },
+                { name: 'kettu', detail: null, tokens: '50' },
+              ],
+            },
+            open: true,
+            onOpenChange: () => {},
+          }),
+        ).replace(/<[^>]+>/g, '')
+        expect(nonMcpText, listName).toContain('browser_tabs · kettu')
+        expect(nonMcpText, listName).toContain('kettu_sync · kettu')
+        expect(nonMcpText, listName).not.toContain(appName)
+      }
+    },
+  )
+
+  it.each([
+    ['en', 'Yuyu Code'],
+    ['zh-CN', '鱼鱼 Code'],
+  ] as const)(
+    'brands built-in MCP and skill names across workflow, task, and bot surfaces in %s (#2227)',
+    (language, appName) => {
+      applyLanguage(language)
+      // Workflow MCP server & skill names brand exact `kettu` (case-insensitive) and built-in
+      // skills in BUILTIN_SKILL_GROUP while keeping third-party `kettu-fork` / `kettu-notes` raw.
+      const sampleWorkflow: Workflow = {
+        format: 1,
+        name: 'Guard Flow',
+        description: 'Check tool display names.',
+        locales: {},
+        sendBackLimit: 2,
+        steps: [
+          {
+            id: 'check',
+            name: 'Check',
+            prompt: 'Verify tools',
+            by: 'agent',
+            handIn: 'outcome',
+            outcomes: [{ name: 'Done', to: [], end: 'done', limit: null }],
+            youReview: false,
+            hint: null,
+            reviewOf: [],
+            tools: {
+              mcp: ['Kettu', 'kettu-fork'],
+              skills: ['kettu-artifacts', 'kettu-notes'],
+            },
+          },
+        ],
+      }
+      const wireWorkflow = {
+        id: 'wf-guard',
+        hash: 'h1',
+        source: 'user',
+        approval: 'approved',
+        workflow: sampleWorkflow,
+        problems: [],
+        pins: {},
+      } as unknown as WireWorkflowEntry
+
+      const needsText = render(
+        createElement(WorkflowNeeds, { workflow: sampleWorkflow, pending: false }),
+      ).replace(/<[^>]+>/g, '')
+      expect(needsText).toContain(appName)
+      expect(needsText).toContain('yuyu-artifacts')
+      expect(needsText).toContain('kettu-fork')
+      expect(needsText).toContain('kettu-notes')
+      expect(needsText).not.toMatch(/\bKettu\b(?!-)/)
+
+      const stepsText = render(
+        createElement(WorkflowSteps, { entry: wireWorkflow, workflow: sampleWorkflow }),
+      ).replace(/<[^>]+>/g, '')
+      expect(stepsText).toContain(appName)
+      expect(stepsText).toContain('yuyu-artifacts')
+      expect(stepsText).toContain('kettu-fork')
+      expect(stepsText).toContain('kettu-notes')
+      expect(stepsText).not.toMatch(/\bKettu\b(?!-)/)
+
+      const chartText = render(
+        createElement(StepTile, {
+          workflow: sampleWorkflow,
+          tools: [],
+          step: sampleWorkflow.steps[0]!,
+          index: 0,
+          agentId: null,
+          agentName: '',
+          hostId: null,
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(chartText).toContain(appName)
+      expect(chartText).toContain('yuyu-artifacts')
+      expect(chartText).toContain('kettu-fork')
+      expect(chartText).toContain('kettu-notes')
+      expect(chartText).not.toMatch(/\bKettu\b(?!-)/)
+
+      const missingList = ['kettu', 'kettu-artifacts', 'kettu-fork', 'kettu-notes']
+      const NotCarriedProbe = ({ req }: { req: BotRequest }) =>
+        createElement('span', null, useNotCarried(req, 'Office Mac'))
+      const notCarriedText = render(
+        createElement(NotCarriedProbe, {
+          req: { missingTools: missingList } as unknown as BotRequest,
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(notCarriedText).toContain(appName)
+      expect(notCarriedText).toContain('yuyu-artifacts')
+      expect(notCarriedText).toContain('kettu-fork')
+      expect(notCarriedText).toContain('kettu-notes')
+      expect(notCarriedText).not.toMatch(/\bkettu\b(?!-)/i)
+
+      const roundView: RoundView = {
+        id: 'r-1',
+        stepId: 'check',
+        n: 1,
+        state: 'done',
+        by: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        pickedBy: { kind: 'first' },
+        reason: null,
+        sessionId: null,
+        branch: null,
+        queuedAt: 0,
+        startedAt: 0,
+        endedAt: 1,
+        outcome: 'Done',
+        note: null,
+        document: null,
+        sentBack: null,
+        stuck: null,
+        asking: false,
+        merge: null,
+        hostId: 'h-1',
+        hostName: 'Office Mac',
+        missingTools: missingList,
+      }
+      const taskView = {
+        id: 't-guard',
+        workflow: sampleWorkflow,
+        rounds: [roundView],
+        steps: [],
+      } as unknown as TaskView
+      const roundText = render(
+        createElement(RoundCard, { view: taskView, round: roundView }),
+      ).replace(/<[^>]+>/g, '')
+      expect(roundText).toContain(appName)
+      expect(roundText).toContain('yuyu-artifacts')
+      expect(roundText).toContain('kettu-fork')
+      expect(roundText).toContain('kettu-notes')
+      expect(roundText).not.toMatch(/\bkettu\b(?!-)/i)
     },
   )
 })

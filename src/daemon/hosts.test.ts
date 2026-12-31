@@ -25,6 +25,7 @@ import type {
 } from '@shared/host-control'
 import type { PairedDevice } from '@shared/remote/device'
 import { encodeRelayBytes } from '@shared/remote/relay'
+import { BOT_MOVE_VERIFIED_SINCE } from '@shared/bot-move'
 import type { HostStatus } from '@shared/remote/hosts'
 import { generateKeyPair } from '@shared/remote/noise'
 import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
@@ -35,7 +36,6 @@ import {
   type TerminalCall,
   type TerminalCallAnswer,
 } from '@shared/terminal-agent'
-import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { t } from '../main/i18n'
 import { OwnRelayCapabilities } from '../main/webhook-route'
 import type { ForkedHost } from './forked-host'
@@ -157,6 +157,30 @@ const sampleMoveBundle: BotMoveBundle = {
 }
 
 describe('Daemon Hosts.runBotRemoteCall', () => {
+  it('keeps readable hosts available but requires a complete list to infer unpairing', async () => {
+    const hosts = makeDaemonHosts()
+    const internal = hosts as unknown as HostsTestView
+    const known = makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online')
+    const unreadable = makeRemoteHost(HOST_OFFLINE, 'Sleepy Mac', 'offline')
+    const withdraw = () =>
+      hosts.runBotRemoteCall({
+        kind: 'has_bot',
+        hostId: HOST_OFFLINE,
+        botId: sampleMoveBundle.bot.id,
+        moveId: 'abcd1234-1234-1234-1234-123456789abc',
+      })
+    expect(hosts.knownHostsSnapshot()).toBeNull()
+    internal.receiveRemote({
+      type: 'remote-host:hosts',
+      hosts: [known, { ...unreadable, version: 'v'.repeat(65) }],
+    })
+    expect(hosts.knownHostsSnapshot()?.map((host) => host.id)).toEqual([HOST_ONLINE])
+    await expect(withdraw()).resolves.toMatchObject({ ok: false, code: 'offline' })
+
+    internal.receiveRemote({ type: 'remote-host:hosts', hosts: [known] })
+    await expect(withdraw()).resolves.toEqual({ ok: true, data: { unpaired: true } })
+  })
+
   it('routes all remote Bot calls and preserves the requester', async () => {
     const hosts = makeDaemonHosts(async () => 'daemon-access-token')
     const internal = hosts as unknown as HostsTestView
@@ -221,7 +245,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
           })
           return
         case 'bots.list':
-          remote.send({ type: 'response', id: msg.id, result: { requests: [] } })
+          remote.send({ type: 'response', id: msg.id, result: { bots: [], requests: [] } })
           return
         case 'bots.checkFolder':
           remote.send({
@@ -316,7 +340,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       hosts: [
         {
           ...makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online'),
-          version: SINCE_KETTU_0_1_107,
+          version: BOT_MOVE_VERIFIED_SINCE ?? '99.0.0',
         },
         makeRemoteHost(HOST_OFFLINE, 'Sleepy Mac', 'offline'),
       ],
@@ -432,6 +456,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         botId: 'bot-1',
         requestId: 'req-1',
       },
+      has_bot: { kind: 'has_bot', hostId: HOST_ONLINE, botId: 'bot-1' },
       count_bot_requests: { kind: 'count_bot_requests', hostId: HOST_ONLINE },
       move_bot: {
         kind: 'move_bot',
@@ -453,7 +478,12 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])
+      if (kind === 'move_bot' && BOT_MOVE_VERIFIED_SINCE === null) {
+        expect(answer).toMatchObject({ ok: false, code: 'outdated', unsent: true })
+        continue
+      }
       expect(answer.ok, `Daemon runBotRemoteCall(${kind}) 应成功`).toBe(true)
+      if (kind === 'has_bot') expect(answer).toEqual({ ok: true, data: false })
       if (kind === 'confirm_full_access') expect(answer).toEqual({ ok: true, data: null })
       if (kind === 'check_send') {
         expect(answer).toEqual({ ok: true, data: { arrived: false } })
@@ -534,7 +564,9 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       sessionId: 'work-remote-1',
       cascade: true,
     })
-    expect(received.find((r) => r.method === 'bots.moveIn')?.params).toEqual(sampleMoveBundle)
+    expect(received.find((r) => r.method === 'bots.moveIn')?.params).toEqual(
+      BOT_MOVE_VERIFIED_SINCE === null ? undefined : sampleMoveBundle,
+    )
     expect(received.find((r) => r.method === 'sessions.botWorkDelivery')?.params).toEqual({
       sessionId: 'work-remote-1',
       op: 'clean',
@@ -1811,5 +1843,65 @@ describe('Daemon Hosts terminal-host and device-host exit cleanup and call timeo
         endedSessionIds: ['s-orphan'],
       }),
     )
+  })
+
+  it('waits for a starting agent host in externalMcpStatus and never sends rotateToken on timeout', async () => {
+    const hosts = makeDaemonHosts()
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+    const agentView = internal.agent as unknown as ForkedHostTestView<MainToHost, HostToMain> & {
+      waiters: Array<{ resolve: () => void; reject: (err: Error) => void }>
+    }
+    vi.spyOn(agentView, 'spawn').mockResolvedValue(undefined)
+    const startSpy = vi.spyOn(internal.agent, 'start')
+
+    // Idle host must not be started prematurely when waiting for ready.
+    expect(await hosts.externalMcpStatus(false, 200, false, 100)).toBeNull()
+    expect(startSpy).not.toHaveBeenCalled()
+
+    // Starting host that becomes ready before waitForReadyMs succeeds and replies.
+    const child = new FakeForkedChild(4601)
+    agentView.child = child
+    agentView.status = 'starting'
+    const pendingLive = hosts.externalMcpStatus(false, 500, false, 500)
+
+    await Promise.resolve()
+    agentView.status = 'ready'
+    for (const waiter of agentView.waiters.splice(0)) waiter.resolve()
+
+    await vi.waitFor(() =>
+      expect(child.sent).toContainEqual(
+        expect.objectContaining({ type: 'host:external-mcp-status-request' }),
+      ),
+    )
+    const req = child.sent.find(
+      (m) => (m as { type?: string }).type === 'host:external-mcp-status-request',
+    ) as { requestId: number }
+    const liveStatus = {
+      enabled: true,
+      httpEnabled: true,
+      configuredPort: 18998,
+      httpUrl: 'http://127.0.0.1:18998/mcp',
+      httpPort: 18998,
+      httpToken: 'tok_test',
+      httpError: null,
+      bridgeCommand: 'kettu',
+      bridgeArgs: ['mcp', 'connect', 'kettu'],
+      toolCount: 5,
+      activeConnections: 0,
+    }
+    internal.receive({
+      type: 'host:external-mcp-status',
+      requestId: req.requestId,
+      status: liveStatus,
+    })
+    await expect(pendingLive).resolves.toEqual(liveStatus)
+
+    // Starting host that times out never receives rotateToken request.
+    child.sent.length = 0
+    agentView.status = 'starting'
+    const timedOut = await hosts.externalMcpStatus(true, 500, false, 30)
+    expect(timedOut).toBeNull()
+    expect(child.sent).toEqual([])
   })
 })

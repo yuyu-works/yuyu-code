@@ -48,6 +48,7 @@ import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
+import { createValidators } from '../validate'
 import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
 
@@ -131,6 +132,43 @@ async function makeProjectOfTwo(): Promise<ProjectFolder> {
   return { dir, repo, repos }
 }
 
+/** A project folder with two repositories, each with its own bare remote and peer clone. */
+async function makeProjectOfTwoWithRemotes() {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-work-sweep-')))
+  cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const repo = path.join(dir, 'app')
+  const repos = ['api', 'web'] as const
+  const elsewhere = new Map<string, string>()
+  for (const name of repos) {
+    const bare = path.join(dir, `origin-${name}.git`)
+    const local = path.join(repo, name)
+    const peer = path.join(dir, `elsewhere-${name}`)
+    await mkdir(local, { recursive: true })
+    git(dir, 'init', '-q', '--bare', '-b', 'main', bare)
+    git(local, 'init', '-q', '-b', 'main')
+    await writeFile(path.join(local, 'notes.txt'), `${name}\n`)
+    git(local, 'add', '.')
+    git(local, 'commit', '-q', '-m', 'first')
+    git(local, 'remote', 'add', 'origin', bare)
+    git(local, 'push', '-q', '-u', 'origin', 'main')
+    git(local, 'push', '-q', 'origin', 'main:dev')
+    git(dir, 'clone', '-q', '-b', 'dev', bare, peer)
+    elsewhere.set(name, peer)
+  }
+  return {
+    dir,
+    repo,
+    repos: [...repos],
+    mergeInto(name: (typeof repos)[number], into: 'dev' | 'main', branch: string): void {
+      const peer = elsewhere.get(name)!
+      git(peer, 'fetch', '-q')
+      git(peer, 'switch', '-q', into)
+      git(peer, 'merge', '-q', '--no-ff', '--no-edit', `origin/${branch}`)
+      git(peer, 'push', '-q', 'origin', into)
+    },
+  }
+}
+
 /** Another computer, by what it answers here and what it was asked. */
 function anotherComputer() {
   const far = {
@@ -194,9 +232,18 @@ async function startHost(
   await projects.add(repo)
   const damaged = new DamagedRecords(dir, () => {})
   await damaged.load()
+  const exec = createExec(() => GIT_ENV).exec
   const worktrees = new WorktreeManager({
     git: createWorktreeGit({
-      exec: createExec(() => GIT_ENV).exec,
+      exec: async (file, args, options) => {
+        if (
+          (args[0] === 'merge-tree' && seen.failMergeTree) ||
+          (args[0] === 'remote' && seen.failRemoteAt > 0 && --seen.failRemoteAt === 0)
+        ) {
+          return { code: null, stdout: '', stderr: '', failure: 'timeout', message: 'timed out' }
+        }
+        return exec(file, args, options)
+      },
       platform: PLATFORM,
       homeDir: dir,
     }),
@@ -223,6 +270,18 @@ async function startHost(
     },
   ]
   const turns: ((stopReason?: StopReason) => void)[] = []
+  const turnWaiters: (() => void)[] = []
+  const summaryListeners = new Set<(summary: SessionSummary) => void>()
+  const inFlight = new Set<Promise<void>>()
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    const done = promise.then(
+      () => undefined,
+      () => undefined,
+    )
+    inFlight.add(done)
+    void done.finally(() => inFlight.delete(done))
+    return promise
+  }
   let acp = 0
   const connection: Partial<AgentConnection> = {
     isClosed: false,
@@ -236,6 +295,7 @@ async function startHost(
     prompt: () =>
       new Promise<PromptResult>((resolve) => {
         turns.push((stopReason = 'end_turn') => resolve({ stopReason, tokens: null, models: [] }))
+        for (const notify of turnWaiters.splice(0)) notify()
       }),
     cancel: async () => turns.shift()?.('cancelled'),
     register: () => {},
@@ -261,12 +321,15 @@ async function startHost(
   })
   const events = {
     summary: (summary: SessionSummary) => {
-      void bots.onLocalSessionUpdate({
-        sessionId: summary.id,
-        ...stateOf(summary),
-        branch: summary.branch,
-        origin: summary.origin,
-      })
+      for (const listener of [...summaryListeners]) listener(summary)
+      void track(
+        bots.onLocalSessionUpdate({
+          sessionId: summary.id,
+          ...stateOf(summary),
+          branch: summary.branch,
+          origin: summary.origin,
+        }),
+      )
     },
   }
   const sessions: SessionManager = new SessionManager({
@@ -312,6 +375,8 @@ async function startHost(
   const seen = {
     hold: null as string | null,
     terminal: false,
+    failMergeTree: false,
+    failRemoteAt: 0,
     /** Whether something else here waits on it, as an open inbox card does. */
     waited: false,
     state: {} as Partial<BotWorkSessionState>,
@@ -321,15 +386,17 @@ async function startHost(
     git: null as GitServiceApi | null,
   }
   const reports: string[] = []
+  const reportWaiters: (() => void)[] = []
   const bridge = {
     createMainSession: async () => ({ sessionId: 'main-1' }),
     createWorkSession: (params) => sessions.createBotWorkSession(params),
     sendMessage: async (id, content) => {
       reports.push(`${id} ${JSON.stringify(content)}`)
+      for (const notify of reportWaiters.splice(0)) notify()
     },
     addNotice: () => {},
     readLatestReply: async () => 'Done.',
-    archiveSession: (id) => sessions.archive(id, true),
+    archiveSession: (id) => track(sessions.archive(id, true)),
     stopSession: (id) => sessions.cancel(id),
     deleteSession: async () => {},
     countBotWorkSessions: () => 0,
@@ -351,8 +418,9 @@ async function startHost(
     addHandoffEntry: () => null,
     updateHandoffEntry: () => {},
     worktreeState: (id) => sessions.worktreeState(id),
+    worktreeRepositories: (id) => sessions.worktreeRepositories(id),
     isBotWorktreeMerged: (...args) => sessions.isBotWorktreeMerged(...args),
-    removeBotWorktree: (...args) => sessions.removeBotWorktree(...args),
+    removeBotWorktree: (...args) => track(sessions.removeBotWorktree(...args)),
   } as BotSessionBridge
   const bots: BotManager = new BotManager({
     userDataPath: dir,
@@ -380,6 +448,52 @@ async function startHost(
     remote: async (call: BotRemoteCall) => far.answer(call),
     now,
   } as unknown as BotManagerDeps)
+  const internal = bots as unknown as {
+    deliveryActions: {
+      sweepDeliveries(): Promise<void>
+      cleanUpDelivery(request: BotRequest, options?: { recheckSiblings?: boolean }): Promise<void>
+      cleanUpUndelivered(
+        request: BotRequest,
+        reason?: string,
+        left?: { turnEndedAt?: number },
+      ): Promise<boolean>
+      maybeAutoArchiveFinishedWork(request: BotRequest, late?: boolean): Promise<boolean>
+      archiveFinishedWork(): Promise<void>
+      heldCleanups: { arm(): void; stop(): void }
+    }
+    flushMainReports(botId: string): Promise<void>
+    deliveryCleaning: Set<string>
+    finishingRequests: Map<string, symbol>
+    autoArchivingWork: Set<string>
+    flushingReports: Map<string, number>
+    reportingRequests: Map<string, number>
+    deliveryRechecks: Map<string, boolean>
+  }
+  // The tests move `clock` by hand and drive sweeps through `round()`; keep the 5 s real-time
+  // held-cleanup timer from firing behind that clock on a busy machine.
+  const heldCleanupTimer = vi
+    .spyOn(internal.deliveryActions.heldCleanups, 'arm')
+    .mockImplementation(() => {})
+  const wrapTracked = <T extends object, K extends keyof T>(
+    target: T,
+    key: K,
+  ): { mockRestore(): void } => {
+    const original = target[key] as unknown as (...args: unknown[]) => Promise<unknown>
+    return vi.spyOn(target, key as never).mockImplementation(function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      return track(original.apply(this, args))
+    } as never)
+  }
+  const trackedSpies = [
+    wrapTracked(internal.deliveryActions, 'cleanUpDelivery'),
+    wrapTracked(internal.deliveryActions, 'cleanUpUndelivered'),
+    wrapTracked(internal.deliveryActions, 'maybeAutoArchiveFinishedWork'),
+    wrapTracked(internal.deliveryActions, 'archiveFinishedWork'),
+    wrapTracked(internal, 'flushMainReports'),
+  ]
+
   await sessions.load()
   await bots.load()
   const sends = new BotWorkUserSends(sessions, bots, now)
@@ -388,7 +502,10 @@ async function startHost(
   const stop = async (): Promise<number> => {
     if (stopped) return clock
     stopped = true
+    heldCleanupTimer.mockRestore()
+    for (const spy of trackedSpies) spy.mockRestore()
     await bots.dispose()
+    await Promise.allSettled([...inFlight])
     sessions.shutdown()
     await sessions.flush()
     await projects.flush()
@@ -397,35 +514,69 @@ async function startHost(
   }
   cleanups.push(async () => void (await stop()))
 
-  const internal = bots as unknown as {
-    deliveryActions: { sweepDeliveries(): Promise<void> }
-    deliveryCleaning: Set<string>
-    finishingRequests: Set<string>
-    autoArchivingWork: Set<string>
+  const hasPendingWork = () =>
+    inFlight.size > 0 ||
+    internal.deliveryCleaning.size +
+      internal.finishingRequests.size +
+      internal.autoArchivingWork.size +
+      internal.flushingReports.size +
+      internal.reportingRequests.size +
+      internal.deliveryRechecks.size >
+      0
+  const quiet = async (): Promise<void> => {
+    while (inFlight.size > 0) await Promise.allSettled([...inFlight])
+    if (hasPendingWork()) {
+      await vi.waitFor(() => expect(hasPendingWork()).toBe(false), PATIENT)
+    }
+    while (inFlight.size > 0) await Promise.allSettled([...inFlight])
   }
-  const quiet = () =>
-    vi.waitFor(() => {
-      const { deliveryCleaning, finishingRequests, autoArchivingWork } = internal
-      expect(deliveryCleaning.size + finishingRequests.size + autoArchivingWork.size).toBe(0)
-    }, PATIENT)
-  const running = () => vi.waitFor(() => expect(turns.length).toBeGreaterThan(0), PATIENT)
+  const running = (): Promise<void> => {
+    if (turns.length > 0) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      turnWaiters.push(resolve)
+    })
+  }
+  const waitForSummary = (
+    sessionId: string,
+    match: (summary: SessionSummary) => boolean,
+  ): Promise<void> => {
+    if (sessions.has(sessionId) && match(sessions.summary(sessionId))) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      const listener = (summary: SessionSummary) => {
+        if (summary.id !== sessionId || !match(summary)) return
+        summaryListeners.delete(listener)
+        resolve()
+      }
+      summaryListeners.add(listener)
+    })
+  }
   /** Waits for the report of work that ends, and for what the host does after it. */
   const reported = async (ends: () => unknown): Promise<void> => {
     const before = reports.length
+    const waitReport = new Promise<void>((resolve) => {
+      const check = () => {
+        if (reports.length > before) resolve()
+        else reportWaiters.push(check)
+      }
+      reportWaiters.push(check)
+    })
     clock += MINUTE
     await ends()
-    await vi.waitFor(() => expect(reports.length).toBeGreaterThan(before), PATIENT)
+    if (reports.length <= before) await waitReport
     await quiet()
   }
   return {
     now,
     sessions,
+    worktrees,
     bots,
     settings,
     seen,
     far,
     stop,
+    quiet,
     running,
+    waitForSummary,
     /** The round the host makes every 15 minutes, `later` than now. */
     async round(later = 15 * MINUTE): Promise<void> {
       clock += later
@@ -444,7 +595,7 @@ async function startHost(
       await sessions.queue(work.sessionId, [{ type: 'text', text: 'done' }], 'port')
       await running()
       turns.shift()!()
-      await vi.waitFor(() => expect(sessions.isSessionWorking(work.sessionId)).toBe(false), PATIENT)
+      await waitForSummary(work.sessionId, () => !sessions.isSessionWorking(work.sessionId))
     },
     /** The user writes in the session itself. */
     async say(work: Work): Promise<void> {
@@ -575,7 +726,7 @@ async function cleanedWork(h: Host, project: Project): Promise<Work> {
 }
 
 /** Work that another computer sent here and that ended, and how that one asks to clean it up. */
-async function workSentHere(h: Host, project: Project) {
+async function workSentHere(h: Host, project: ProjectFolder) {
   const bot: BotSessionRef = {
     botId: 'bot-far',
     role: 'work',
@@ -593,7 +744,7 @@ async function workSentHere(h: Host, project: Project) {
   })
   await h.running()
   h.endTurn()
-  await vi.waitFor(() => expect(h.sessions.sessionHoldReason(sessionId)).toBeNull(), PATIENT)
+  await h.waitForSummary(sessionId, () => h.sessions.sessionHoldReason(sessionId) === null)
   const folder = h.sessions.summary(sessionId).worktree!.path
   const work: Work = { botId: bot.botId, id: '', sessionId, folder, branch: branch! }
   const fetched: string[] = []
@@ -673,6 +824,22 @@ describe('work merged into another branch than the project sits on', () => {
     expect(h.left(work)).toEqual(GONE)
     expect((await h.request(work)).archivedAt).not.toBeNull()
     expect(git(project.repo, 'show', 'origin/dev:work.txt')).toBe('work')
+  })
+
+  it('reuses an unmerged local inspection across sweeps but rechecks a new remote tip', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const work = await deliveredWork(h, project, toMergeInto('dev'))
+    const inspect = vi.spyOn(h.worktrees, 'inspect')
+    // Finishing the work can itself have triggered a background check.
+    await h.round(6 * HOUR)
+    expect(inspect).toHaveBeenCalledOnce()
+    await h.round()
+    expect(inspect).toHaveBeenCalledOnce()
+    project.mergeInto('dev', work.branch)
+    await h.round()
+    expect(h.left(work)).toEqual(GONE)
+    expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(true)
   })
 
   it('counts as merged while something still holds its session, and goes after that', async () => {
@@ -785,6 +952,165 @@ describe('work merged into another branch than the project sits on', () => {
     expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(false)
   })
 
+  it('shares one fetch across 50 delivery checks and retries a failed fetch', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const first = await workSentHere(h, project)
+    const second = await workSentHere(h, project)
+    h.seen.terminal = true
+    const count = () => first.fetched.length + second.fetched.length
+    await Promise.all([first.clean(), second.clean()])
+    for (let i = 2; i < 50; i++) await (i % 2 ? first : second).clean()
+    expect(count()).toBe(1)
+    h.pass(MINUTE - 1)
+    await second.clean()
+    expect(count()).toBe(1)
+    h.pass(1)
+    h.seen.fetching = () => {
+      throw new Error('offline')
+    }
+    await first.clean()
+    h.seen.fetching = null
+    await second.clean()
+    expect(count()).toBe(3)
+    await h.sessions.botWorkDelivery(
+      first.work.sessionId,
+      { op: 'clean', why: 'merged', explain: true },
+      'home',
+    )
+    expect(count()).toBe(4)
+  })
+
+  it('fetches again for a new delivery after a sibling checked the same repository', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const first = await workSentHere(h, project)
+    const second = await workSentHere(h, project)
+    await commitWork(first.work, { file: 'other.txt' })
+    await commitWork(second.work)
+    await h.sessions.reportRemoteBotDelivery(first.work.sessionId, reportOf(toMergeInto('dev')))
+    expect(await first.clean()).toEqual({ result: 'kept' })
+    expect(first.fetched).toEqual([project.repo])
+
+    h.pass(1_000)
+    project.mergeInto('dev', second.work.branch)
+    h.seen.git = null
+    await h.sessions.reportRemoteBotDelivery(second.work.sessionId, reportOf(MERGED_INTO_DEV))
+    expect(await second.clean()).toEqual({ result: 'removed' })
+    expect(second.fetched).toEqual([project.repo])
+    expect(existsSync(first.work.folder)).toBe(true)
+    expect(existsSync(second.work.folder)).toBe(false)
+  })
+
+  it('only skips a known unmerged checkout until its inputs change or six hours pass', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    const inspect = vi.spyOn(h.worktrees, 'inspect')
+    const kept = async (calls: number) => {
+      expect(await clean()).toEqual({ result: 'kept' })
+      expect(inspect).toHaveBeenCalledTimes(calls)
+    }
+    await kept(1)
+    h.pass(15 * MINUTE)
+    await kept(1)
+    h.pass(6 * HOUR - 15 * MINUTE)
+    await kept(2)
+    git(project.repo, 'commit', '-q', '--allow-empty', '-m', 'advance base')
+    await kept(3)
+    await commitWork(work, { file: 'more.txt' })
+    await kept(4)
+    h.pass(MINUTE)
+    await kept(5)
+    git(work.folder, 'switch', '-q', '--detach', 'HEAD~')
+    await kept(6)
+    await kept(7)
+  })
+
+  it('checks again on a new turn even when the checkout stays put', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    await clean()
+    h.seen.git = null
+    h.pass(MINUTE)
+    await h.wake(work)
+    const inspect = vi.spyOn(h.worktrees, 'inspect')
+    expect(await clean()).toEqual({ result: 'kept' })
+    expect(inspect).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks the delivery branch after a transient remote lookup failure', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    project.mergeInto('dev', work.branch, 'merge')
+    // The shared refs were read successfully. Fail the remote lookup during inspection.
+    h.seen.failRemoteAt = 2
+    expect(await clean()).toEqual({ result: 'kept' })
+    expect(h.seen.failRemoteAt).toBe(0)
+    expect(await clean()).toEqual({ result: 'removed' })
+  })
+
+  it('retries an inconclusive squash merge check on the next question', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    await commitWork(work, { file: 'second.txt' })
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    project.mergeInto('dev', work.branch, 'squash')
+    h.seen.failMergeTree = true
+    expect(await clean()).toEqual({ result: 'kept' })
+    h.seen.failMergeTree = false
+    expect(await clean()).toEqual({ result: 'removed' })
+  })
+
+  it('checks dirty merged work every time and never skips a discard', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work, { push: false })
+    const inspect = vi.spyOn(h.worktrees, 'inspect')
+    expect(await clean()).toEqual({ result: 'kept' })
+    expect(await clean()).toEqual({ result: 'kept' })
+    expect(inspect).toHaveBeenCalledTimes(1)
+    await h.sessions.botWorkDelivery(work.sessionId, { op: 'clean', why: 'discarded' }, 'home')
+    expect(inspect).toHaveBeenCalledTimes(2)
+    git(project.repo, 'merge', '-q', '--ff-only', work.branch)
+    const draft = path.join(work.folder, 'draft')
+    await writeFile(draft, 'keep')
+    expect(await clean()).toEqual({ result: 'kept' })
+    expect(await clean()).toEqual({ result: 'kept' })
+    expect(inspect).toHaveBeenCalledTimes(4)
+    await rm(draft)
+    expect(await clean()).toEqual({ result: 'removed' })
+  })
+
+  it('checks the remote again immediately before a manual merge', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    expect(await clean()).toEqual({ result: 'kept' })
+    project.mergeInto('dev', work.branch)
+    const params = createValidators('linux')['sessions.botWorkDelivery']({
+      sessionId: work.sessionId,
+      op: 'clean',
+      why: 'merged',
+      fresh: true,
+    })
+    expect(await h.sessions.botWorkDelivery(work.sessionId, params, 'home')).toEqual({
+      result: 'removed',
+    })
+  })
+
   it('goes when the computer that sent it here asks for that', async () => {
     const project = await makeProject()
     const h = await startHost(project)
@@ -793,6 +1119,7 @@ describe('work merged into another branch than the project sits on', () => {
     await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(MERGED_INTO_DEV))
     expect(await clean()).toEqual({ result: 'kept' })
     project.mergeInto('dev', work.branch)
+    h.pass(MINUTE)
     expect(await clean()).toEqual({ result: 'removed' })
     expect(existsSync(work.folder)).toBe(false)
   })
@@ -817,6 +1144,7 @@ describe('work merged into another branch than the project sits on', () => {
     await use(h, work, true)
     expect(await clean()).toEqual({ result: 'kept' })
     project.mergeInto('dev', work.branch)
+    h.pass(MINUTE)
     expect(await clean()).toEqual({ result: 'kept', merged: true })
     expect(existsSync(work.folder)).toBe(true)
     await use(h, work, false)
@@ -882,6 +1210,56 @@ describe('work merged into another branch than the project sits on', () => {
     await h.round()
     await h.round(2 * DAY)
     expect(h.left(work)).toEqual(KEPT)
+  })
+
+  it('fetches every repository in a multi-repository project to see remote merges and clean up', async () => {
+    const project = await makeProjectOfTwoWithRemotes()
+    const h = await startHost(project)
+    const work = await startWork(h, project)
+    for (const name of project.repos) {
+      await commitWork({ folder: path.join(work.folder, name), branch: work.branch })
+    }
+    await h.bots.reportDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    await h.end()
+
+    // Before remote merge, both repositories stay unmerged.
+    await h.round()
+    expect(h.left(work)).toEqual(KEPT)
+    expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(false)
+
+    // Merging only one repository still keeps the multi-repo worktree.
+    project.mergeInto('api', 'dev', work.branch)
+    await h.round()
+    expect(h.left(work)).toEqual(KEPT)
+    expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(false)
+
+    // Once every repository is merged on its remote, one sweep fetches both, removes the worktree,
+    // and marks the delivery merged and cleaned.
+    project.mergeInto('web', 'dev', work.branch)
+    await h.round()
+    expect(h.left(work)).toEqual(GONE)
+    const settled = await h.request(work)
+    expect(botDeliveryMerged(settled.delivery)).toBe(true)
+    expect(settled.delivery?.cleanedAt).toBeDefined()
+    expect(settled.archivedAt).not.toBeNull()
+  })
+
+  it('fetches every repository on the computer that ran multi-repository work from another host', async () => {
+    const project = await makeProjectOfTwoWithRemotes()
+    const h = await startHost(project)
+    const { work, clean, fetched } = await workSentHere(h, project)
+    for (const name of project.repos) {
+      await commitWork({ folder: path.join(work.folder, name), branch: work.branch })
+    }
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(MERGED_INTO_DEV))
+
+    expect(await clean()).toEqual({ result: 'kept' })
+    expect(fetched).toEqual(project.repos.map((name) => path.join(project.repo, name)))
+
+    for (const name of project.repos) project.mergeInto(name as 'api' | 'web', 'dev', work.branch)
+    h.pass(MINUTE)
+    expect(await clean()).toEqual({ result: 'removed' })
+    expect(existsSync(work.folder)).toBe(false)
   })
 })
 
@@ -1281,7 +1659,9 @@ describe('finished work whose worktree is gone', () => {
     const before = await startHost(project)
     const work = await cleanedWork(before, project)
     const h = await startHost(project, { clock: await before.stop(), firstLookMs: 1 })
-    await vi.waitFor(() => expect(h.left(work)).toEqual(GONE), PATIENT)
+    await h.waitForSummary(work.sessionId, (summary) => summary.archivedAt !== null)
+    await h.quiet()
+    expect(h.left(work)).toEqual(GONE)
   })
 
   it('is archived when the user removed the worktree of a change long merged', async () => {

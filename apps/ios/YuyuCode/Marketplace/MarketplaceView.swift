@@ -11,7 +11,7 @@ enum MarketSheet: Identifiable {
   case pluginUpdate(String)
   case serverAgents(MarketServer)
   case skillAgents(MarketSkill)
-  case keys(MarketServer)
+  case keys(MarketServer, targetVersion: String?)
   case addSkill
   case addFromGitHub
   case addPlugin
@@ -45,7 +45,7 @@ enum MarketSheet: Identifiable {
     case .pluginUpdate(let id): "pluginUpdate:\(id)"
     case .serverAgents(let s): "agents:\(s.id)"
     case .skillAgents(let s): "skillAgents:\(s.id)"
-    case .keys(let s): "keys:\(s.id)"
+    case .keys(let s, _): "keys:\(s.id)"
     case .addSkill: "addSkill"
     case .addFromGitHub: "addFromGitHub"
     case .addPlugin: "addPlugin"
@@ -127,7 +127,7 @@ struct MarketplaceView: View {
         "No computer yet", image: .computer, description: Text("Add a computer to install things on it.")
       )
       .deskGround()
-      .navigationTitle(Text("Marketplace"))
+      .yuyuNavigationTitle(Text("Marketplace"), ground: Palette.desk)
       .navigationBarTitleDisplayMode(.inline)
     }
   }
@@ -242,7 +242,7 @@ private struct MarketplacePage: View {
     }
     .deskForm()
     .contentMargins(.top, -4, for: .scrollContent)
-    .safeAreaInset(edge: .top, spacing: 0) {
+    .yuyuSafeAreaBar(edge: .top) {
       if allowsDiscover {
         MarketSpaceBar(space: $model.space, waiting: fleet.needs.count)
       }
@@ -250,7 +250,8 @@ private struct MarketplacePage: View {
     .scrollDismissesKeyboard(.immediately)
     .yuyuNavigationTitle(
       Text("Marketplace"),
-      subtitle: hosts.count > 1 ? Text("All computers") : app.hosts.count > 1 ? Text(verbatim: host.displayName) : nil
+      subtitle: hosts.count > 1 ? Text("All computers") : app.hosts.count > 1 ? Text(verbatim: host.displayName) : nil,
+      ground: Palette.desk
     )
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -424,21 +425,22 @@ private struct MarketFinishingBanners: View {
   }
 }
 
-/// Discover and Installed, held under the navigation bar.
+/// Discover and Installed, floating under the navigation bar.
 private struct MarketSpaceBar: View {
   @Binding var space: MarketSpace
   /// How many installed things wait for the user.
   let waiting: Int
 
   var body: some View {
-    Segmented(selection: $space, options: MarketSpace.allCases, badge: { $0 == .installed ? waiting : 0 }) {
+    Segmented(
+      selection: $space, options: MarketSpace.allCases, glass: true, badge: { $0 == .installed ? waiting : 0 }
+    ) {
       Text(verbatim: $0.name)
     }
     .accessibilityLabel(String(localized: "Marketplace"))
     .padding(.horizontal, 16)
     .padding(.top, 6)
     .padding(.bottom, 10)
-    .background(Palette.desk)
   }
 }
 

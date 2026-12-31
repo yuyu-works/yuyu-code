@@ -26,9 +26,9 @@ import {
   shell,
   systemPreferences,
   webContents,
-  type MessagePortMain,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
+import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
 import { electronApp } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
 import {
@@ -88,9 +88,11 @@ import type { SettingFacts } from '@shared/host-control'
 import {
   DEFAULT_INBOX_DIR_NAME,
   DEFAULT_SETTINGS,
-  marketplaceCatalogEnabled,
+  effectiveDesktopCloudEnabled,
+  isOnboardingModeSelected,
   orderedEnabledOwnRelays,
   resolveEffectiveBrowserProxy,
+  shownReduceMotion,
   stepZoom,
   type SettingsFile,
   type ZoomStep,
@@ -99,12 +101,13 @@ import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import { InstanceManager } from './instances'
 import { TeamManager } from './teams'
-import { TeamTaskDesk } from './team-tasks'
+import { teamConnections, TeamTaskDesk } from './team-tasks'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
 import { AgentHost, followProjectMoves } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
+import { artifactsHostBridge } from './artifacts/host-bridge'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
 import {
@@ -118,6 +121,7 @@ import { renderDecisionHtmlPng } from './genui/render-png'
 import { appPageUrl, appScheme, serveAppPage } from './app-page'
 import { AppStateStore } from './app-state'
 import { cleanStaleMounts } from './appimage'
+import { cleanStaleCrashpadHandlers } from './mac-crashpad'
 import { BetaVerificationService } from './beta-verification'
 import {
   APP_USER_MODEL_ID,
@@ -165,12 +169,12 @@ import { GlobalShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostPort } from './host-port'
-import { HostSessions } from './host-sessions'
+import { createOnDemandHostWaker, HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { MAX_PINNED_MODELS, type HostEvent } from '@shared/agent-host'
 import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
-import type { PortChannel } from '@shared/port-channel'
+import { portChannelOf } from './remote-desktop/message-port'
 import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
@@ -241,15 +245,16 @@ import {
 import { Sharing } from './sharing'
 import { YuyuUnauthorized } from './sharing/yuyu'
 import { onceFetch, type OnceSession } from './sharing/once'
+import { createDesktopNetworkGate, reconcileDesktopAccountChange } from './onboarding-network-gate'
 import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
 import { loadStoredDevices } from './remote-devices'
 import { ScreenWindows } from './remote-desktop/screen-windows'
 import { watchWindowDrag } from './remote-desktop/window-drag'
 import { RemoteHost } from './remote-host'
+import { deviceKeyStore } from './remote-device-key'
 import { RemoteOffers } from './remote-offer'
 import {
-  loadDeviceKey,
   loadIdentity,
   loadRelayKey,
   newIdentity,
@@ -294,6 +299,7 @@ import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized } from './market-api'
 import { guardedMarketCall } from './yuyu/market'
 import { computerModelForRun, readComputerModel as readSystemComputerModel } from './system-model'
+import { permissionHandlers } from './mac-permission-panel'
 import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
 import { devicePlatformForRun, systemReleaseForRun } from './system-name'
@@ -342,7 +348,7 @@ import { BUILTIN_THEME_ID, resolveThemeIcons } from '@shared/themes'
 import type { PowerState } from '@shared/ipc'
 import { YuyuTray } from './tray'
 import { TrayHostAgentsFeed } from './tray-host-agents'
-import { openTrayTarget, TrayPanel } from './tray-panel'
+import { openIslandTarget, openTrayTarget, TrayPanel } from './tray-panel'
 import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
@@ -397,7 +403,6 @@ import {
 import { allowCallStacks, createWindowHangWatch, watchWindowHangs } from './window-hang'
 import { attachWindowShortcuts } from './window-shortcuts'
 
-// Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
 const HIDDEN_REMOTE_PACE_MS = 250
 // 本地桌面窗口隐藏或被完全遮挡时的流式补丁合并节拍（毫秒）；session.summary 不受此限制。
 const HIDDEN_LOCAL_PACE_MS = 2_000
@@ -406,12 +411,10 @@ const log = createLogger('main')
 const actionLog = createLogger('action')
 
 const chromiumFeatures = [
-  // Lets the app refuse a frame the keyboard by its `allow`, which this Chromium has off: a
-  // plugin's page may not take the focus from where the user types.
+  // Enable the frame policy that prevents plugin pages from stealing keyboard focus.
   'BlockingFocusWithoutUserActivation',
-  // Chromium draws classic scrollbars with arrow buttons on Linux; overlay ones take no room and
-  // fade when idle, as on macOS. Windows reads the feature before this code runs, so the renderer
-  // draws its scrollbars there (globals.css).
+  // Linux uses overlay scrollbars like macOS. Windows reads this flag too early,
+  // so its renderer draws the scrollbars in globals.css.
   ...(process.platform === 'linux' ? ['OverlayScrollbar'] : []),
 ]
 app.commandLine.appendSwitch('enable-features', chromiumFeatures.join(','))
@@ -711,9 +714,8 @@ async function start(): Promise<void> {
     teams = new TeamManager({
       userDataPath,
       cipher: desktopCipher(safeStorage),
-      resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+      ...teamConnections(instances),
       readReceiptKeys: (instanceId) => instances.readReceiptKeys(instanceId),
-      listAccounts: () => instances.teamAccounts(),
       changed: (snapshot) => {
         broadcast('teams:changed', snapshot)
         teamTasks?.teamsChanged()
@@ -727,8 +729,9 @@ async function start(): Promise<void> {
       teamTasks = new TeamTaskDesk({
         enabled: true,
         teams,
-        listAccounts: () => instances.teamAccounts(),
-        resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+        userDataPath,
+        removeServer: (id) => instances.removeInstance(id),
+        ...teamConnections(instances),
         connectHost: (events) => agentHost.connectMain(events),
         tell: broadcast,
         log: createLogger('team-tasks'),
@@ -769,14 +772,15 @@ async function start(): Promise<void> {
     await systemProxyReady
     return systemProxySession.resolveProxy(url)
   }
+  const networkGate = createDesktopNetworkGate(() => settings.get(), accountBase)
+  const { modeSelected } = networkGate
   // Personal cloud services stay enabled on unmanaged machines even while viewing a company
   // server, unless the user turns off cloud in Settings or a managed policy disallows personal space.
-  const personalCloudOn = (): boolean =>
-    settings.get().cloud.enabled && instances.allowsPersonalSpace()
+  const personalCloudOn = (): boolean => networkGate.cloudOn() && instances.allowsPersonalSpace()
   // Official egress (marketplace, public updates, official relay probes) stops under internal servers.
-  const cloudOn = (): boolean => settings.get().cloud.enabled && instances.allowsOfficialCloud()
+  const cloudOn = (): boolean => networkGate.cloudOn() && instances.allowsOfficialCloud()
   const marketCatalogOn = (): boolean =>
-    marketplaceCatalogEnabled(settings.get().cloud) && instances.allowsOfficialMarketplace()
+    networkGate.marketCatalogOn() && instances.allowsOfficialMarketplace()
   // The Kettu account's requests and avatars, on a session of their own for the same reasons.
   const accountSession = session.fromPartition('kettu-account')
   let accountProxy = accountSession.setProxy(sessionProxy(settings.get().proxy))
@@ -808,6 +812,15 @@ async function start(): Promise<void> {
     ),
     () => instances.egressState(),
   )
+  networkGate.guardSessions([
+    session.defaultSession,
+    avatarsSession,
+    releaseNotesSession,
+    extensionUpdatesSession,
+    nativePluginsSession,
+    accountSession,
+    marketPublicSession,
+  ])
   const accountAvatars = new Avatars(accountFetch, (url) =>
     instances.allowsExternalAvatars() ? accountAvatarRequestUrl(url, accountBase) : null,
   )
@@ -1005,6 +1018,8 @@ async function start(): Promise<void> {
   setBadgeEnabled(settings.get().notifications.badge)
   // Shown while general.trayIcon is on, whatever closing the window does. The updater is made later.
   let checkForUpdates = (): void => {}
+  // Bound once QuitFlow is constructed so tray, panel, and menu all share one restart path.
+  let restartApp = (): void => {}
   // Bound to hide covering BrowserViews once BrowserViews is created below.
   let reloadAppWindow = (target: BrowserWindow | null): boolean => reloadMainWindow(target)
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
@@ -1015,6 +1030,7 @@ async function start(): Promise<void> {
       ? new TrayPanel({
           systemLocale,
           open: (target) => openTrayTarget(target),
+          restart: () => restartApp(),
           quit: () => app.quit(),
           toggle: (which, action) => {
             if (which === 'island') {
@@ -1065,8 +1081,10 @@ async function start(): Promise<void> {
       target.focus()
       reloadAppWindow(target)
     },
+    restart: () => restartApp(),
     quit: () => app.quit(),
     newSession: () => sendCommand({ kind: 'new-session' }),
+    shortcuts: () => settings.get().shortcuts,
     // As the app menu's item does: Updates shows the answer, the window being closed or not.
     checkForUpdates: () => {
       sendCommand({ kind: 'open-settings', section: 'updates' })
@@ -1122,13 +1140,20 @@ async function start(): Promise<void> {
   let remoteBrowserRef: RemoteBrowser | null = null
   let remoteHostRef: RemoteHost | null = null
   const browserSessionHostOf = (sessionId: string): string | null =>
-    remoteBrowserRef?.hostOf(sessionId) ?? hostSessionsRef.current?.hostOfSession(sessionId) ?? null
+    hostOfSessionKey(sessionId) ??
+    remoteBrowserRef?.hostOf(sessionId) ??
+    hostSessionsRef.current?.hostOfSession(sessionId) ??
+    null
   const hostName = (): string => settings.get().remote.name?.trim() || hostname()
   const onLocalBrowserBound = (sessionId: string): void => {
     if (isDraftBrowserSession(sessionId)) return
     const hostId = browserSessionHostOf(sessionId)
     if (hostId === null) hostRef.current?.browserBound([sessionId])
-    else hostSessionsRef.current?.request(hostId, 'browser.bind', { sessionId })
+    else {
+      hostSessionsRef.current?.request(hostId, 'browser.bind', {
+        sessionId: rawSessionId(sessionId),
+      })
+    }
   }
   const browserTabsReporter = new BrowserTabsReporter({
     hostOf: browserSessionHostOf,
@@ -1136,7 +1161,10 @@ async function start(): Promise<void> {
     reportLocal: (sessionId, tabs) => hostRef.current?.browserTabs(sessionId, tabs),
     syncLocal: (sessions) => hostRef.current?.syncBrowserTabs(sessions),
     reportRemote: (hostId, sessionId, tabs) =>
-      hostSessionsRef.current?.request(hostId, 'browser.reportTabs', { sessionId, tabs }) ?? false,
+      hostSessionsRef.current?.request(hostId, 'browser.reportTabs', {
+        sessionId: rawSessionId(sessionId),
+        tabs,
+      }) ?? false,
   })
   const browserViews = new BrowserViews({
     window: currentWindow,
@@ -1149,6 +1177,7 @@ async function start(): Promise<void> {
       }
     },
     dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
+    navigationNotice: (tabId, message) => browserTools?.navigationNotice(tabId, message),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     overlayRequest: (sessionId, request) => {
@@ -1265,10 +1294,7 @@ async function start(): Promise<void> {
     platform: process.platform,
     arch: process.arch,
     fetch: createInstanceEgressFetch(
-      async (url, init) => {
-        await extensionUpdatesProxy
-        return extensionUpdatesSession.fetch(url, init) as unknown as Promise<Response>
-      },
+      networkGate.sessionFetch(extensionUpdatesSession, () => extensionUpdatesProxy),
       () => instances.egressState(),
     ),
     publicUpdatesAllowed: () => instances.allowsPublicUpdates(),
@@ -1407,11 +1433,11 @@ async function start(): Promise<void> {
     cipher: identityCipher,
     changed: (secrets) => {
       hostRef.current?.pushSshSecrets(secrets)
-      configSyncRef?.localChanged()
+      sshVault.secretsChanged()
     },
     log: createLogger('ssh-secrets'),
   })
-  const sshVault = await SshVault.load({
+  const sshVault: SshVault = await SshVault.load({
     file: sshVaultFile(userDataPath),
     secrets: sshSecrets,
     changed: (snapshot) => {
@@ -1426,6 +1452,7 @@ async function start(): Promise<void> {
   let remoteDesktopRef: RemoteDesktopHostService | null = null
   const computerOverlay = new ComputerOverlay({
     control: (sessionId, action) => agentHost.computerControl(sessionId, action),
+    privacyPass: (pass) => remoteDesktopRef?.privacyPass(pass),
     remoteDesktopControl: (action) => {
       if (action === 'rd-read-only') {
         void remoteDesktopRef?.demoteActiveControllerToReadOnly()
@@ -1450,10 +1477,7 @@ async function start(): Promise<void> {
   const islandLog = createLogger('island')
   const nativePluginsLog = createLogger('native-plugins')
   const nativePluginsFetch = createInstanceEgressFetch(
-    async (url, init) => {
-      await nativePluginsProxy
-      return nativePluginsSession.fetch(url, init) as unknown as Promise<Response>
-    },
+    networkGate.sessionFetch(nativePluginsSession, () => nativePluginsProxy),
     () => instances.egressState(),
   )
   const logNativePlugins: LogFn = (level, message) => nativePluginsLog[level](message)
@@ -1471,7 +1495,7 @@ async function start(): Promise<void> {
         stallTimeoutMs: mirrors.stallTimeoutMs,
       }
     },
-    allowDownloads: () => instances.allowsNativePluginDownloads(),
+    allowDownloads: () => modeSelected() && instances.allowsNativePluginDownloads(),
     fetcher: nativePluginsFetch as unknown as NativePluginFetcher,
     // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
     bundledSource: (id) =>
@@ -1511,8 +1535,9 @@ async function start(): Promise<void> {
         : settings.get().notifications[ATTENTION_SETTING[kind]],
     windowFocused: appFocused,
     colorMode,
-    reduceMotion: () => settings.get().appearance.reduceMotion,
+    reduceMotion: () => shownReduceMotion(settings.get().appearance),
     style: () => settings.get().notifications.islandStyle,
+    allowApprovals: () => settings.get().notifications.islandAllow,
     version: app.getVersion(),
     locale: () => currentLocale(),
     limitView: () => settings.get().usage.limits,
@@ -1534,31 +1559,7 @@ async function start(): Promise<void> {
     callRemote: (hostId, method, params) => hostSessions.call(hostId, method, params),
     openRemotes: () => hostSessions.openHosts(),
     hostOfDevice: (id) => hostOfDevice(remoteHostRef?.devices ?? [], id),
-    open: (target) => {
-      if (target?.kind === 'task') {
-        sendCommand({ kind: 'open-task', taskId: target.taskId })
-        return
-      }
-      if (target?.kind === 'overview-request') {
-        sendCommand({
-          kind: 'open-overview-request',
-          sessionId: target.sessionId,
-          entryId: target.entryId,
-        })
-        return
-      }
-      openTrayTarget(
-        target === null
-          ? { kind: 'app' }
-          : target.kind === 'new-session'
-            ? { kind: 'new-session' }
-            : {
-                kind: 'session',
-                sessionId: target.sessionId,
-                ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
-              },
-      )
-    },
+    open: openIslandTarget,
     updateStatus: () => updaterMade?.getStatus() ?? null,
     pluginLines: () =>
       Object.entries(settings.get().appearance.pluginSlots)
@@ -1633,22 +1634,22 @@ async function start(): Promise<void> {
   let screenLocked = false
   let lockedAt = 0
   let suspended = false
+  const permissions = permissionHandlers(settings, () => remoteDesktopRef)
   const remoteDesktop = new RemoteDesktopHostService({
     supported: remoteDesktopSupported,
     platform: process.platform,
     getSettings: () => settledRemoteDesktop(settings.get()),
     revokeComputerLive: (reason) => hostRef.current?.revokeComputerLive(reason),
-    hasAccessibility: () => systemPreferences.isTrustedAccessibilityClient(false),
-    hasScreenRecording: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
+    ...permissions,
     getComputerUseEnabled: () => settings.get().computerUse.enabled,
     getAllowRemoteAgentAutomation: () => settings.get().computerUse.allowRemoteAgentAutomation,
     getHostName: () => settings.get().remote.name?.trim() || hostname(),
     program: remoteDesktopProgram,
     getComputerHold: () => computerHold,
-    pauseComputerUse: (sessionId) => {
-      agentHost.computerControl(sessionId, 'take-over')
-    },
-    onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
+    pauseComputerUse: (sessionId) => agentHost.computerControl(sessionId, 'take-over'),
+    onIndicatorChange: (...change) => computerOverlay.setRemoteDesktop(...change),
+    onPrivacyInput: () => computerOverlay.revealPrivacy(),
+    onPrivacyApplied: () => computerOverlay.raisePrivacy(),
     onPointerInput: (event, onPrimaryDisplay) =>
       computerOverlay.remotePointerInput(event, onPrimaryDisplay),
     ...hostSystem,
@@ -1659,18 +1660,6 @@ async function start(): Promise<void> {
   })
   remoteDesktopRef = remoteDesktop
   followScreenLock((locked) => remoteDesktop.onScreenLockChanged(locked))
-
-  function portChannelOf<T = unknown>(port: MessagePortMain): PortChannel<T> {
-    return {
-      send: (message) => port.postMessage(message),
-      onMessage: (listener) => {
-        port.on('message', (event) => listener(event.data as T))
-        port.start()
-      },
-      onClose: (listener) => port.on('close', listener),
-      close: () => port.close(),
-    }
-  }
 
   const formerPluginGone = retireFormerPlugin(
     nativePluginsDir,
@@ -1683,26 +1672,20 @@ async function start(): Promise<void> {
     .catch((error: unknown) => {
       nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
     })
-  // 启动后延迟静默检查独立频道原生插件更新，之后每 6 小时周期复查，避免拖慢冷启动。
-  const NATIVE_PLUGINS_UPDATE_INTERVAL_MS = 6 * 60 * 60_000
-  const checkNativePluginUpdates = (): void => {
-    if (!instances.allowsNativePluginDownloads()) return
-    void nativePluginsReady.then(() => nativePlugins.checkForUpdates().catch(() => undefined))
-  }
-  const nativePluginsUpdateTimer = setTimeout(checkNativePluginUpdates, 30_000)
-  nativePluginsUpdateTimer.unref?.()
-  const nativePluginsUpdateInterval = setInterval(
-    checkNativePluginUpdates,
-    NATIVE_PLUGINS_UPDATE_INTERVAL_MS,
-  )
-  nativePluginsUpdateInterval.unref?.()
+  const startNativePluginUpdateChecks = (immediate: boolean): void =>
+    nativePlugins.startBackgroundUpdateChecks({
+      immediate,
+      delayMs: 30_000,
+      intervalMs: 6 * 60 * 60_000,
+      ready: nativePluginsReady,
+    })
+  if (modeSelected()) startNativePluginUpdateChecks(false)
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
   const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
   app.on('will-quit', () => {
     stopWatchingThemes()
-    clearTimeout(nativePluginsUpdateTimer)
-    clearInterval(nativePluginsUpdateInterval)
+    nativePlugins.stopBackgroundUpdateChecks()
     island.quit()
     void nativePlugins.dispose()
   })
@@ -1728,11 +1711,12 @@ async function start(): Promise<void> {
     return keys.default ?? null
   }
   const buildHostSettings = (file: SettingsFile = settings.get()) => {
+    const selected = isOnboardingModeSelected(file.onboarding)
     const keys = ownRelayKeysRef()
     const own = file.remote.ownRelay
     const orderedOwns = orderedEnabledOwnRelays(file.remote)
     const resolved = resolveBotWebhookRoute({
-      cloudEnabled: file.cloud.enabled && instances.allowsPersonalSpace(),
+      cloudEnabled: effectiveDesktopCloudEnabled(file) && instances.allowsPersonalSpace(),
       signedIn: accountSignedInRef(),
       officialRelayEnabled: file.remote.relay,
       officialAccessToken: null,
@@ -1751,7 +1735,7 @@ async function start(): Promise<void> {
       webhookRelayId: file.remote.webhookRelayId,
     })
     return {
-      ...hostSettings(file, systemLocale),
+      ...hostSettings(file, systemLocale, { onboardingPending: !selected }),
       webhookRoute: resolved.info,
     }
   }
@@ -2365,8 +2349,10 @@ async function start(): Promise<void> {
       features: PERSONAL_AGENT_V1 ? [PERSONAL_AGENT_V1_FEATURE] : [],
     },
     hosts: remoteHost.hosts,
+    ...(remoteHost.hostsReadFailed ? { hostsReadFailed: true } : {}),
     plainTextKey: remoteHost.plainTextDeviceKey,
     keyFailed: remoteHost.deviceKeyFailed,
+    keyResettable: remoteHost.deviceKeyResettable,
     otherAccount: remoteHost.otherAccountHosts,
     ...(remoteHost.relayNodes ? { relayNodes: remoteHost.relayNodes } : {}),
   })
@@ -2377,7 +2363,6 @@ async function start(): Promise<void> {
     const status = account.status()
     if (status.state === 'signed-in') {
       facts['account.account'] = status.account.email
-      facts['account.plan'] = status.plan?.name ?? null
       facts['account.subscription'] = status.subscription
       if (ACCOUNT_POINTS) facts['account.points'] = status.points
       if (status.plan && status.usage) {
@@ -2397,9 +2382,8 @@ async function start(): Promise<void> {
     if (hasRelayRegionChoice(regions)) facts['remote.relay-regions'] = regions.length
     const nodes = remoteHost.relayNodes?.official ?? []
     if (hasRelayRegionChoice(nodes)) facts['hosts.relay-nodes'] = nodes.length
-    if (showSponsorNodes(nodes, settings.get().remote.officialNodesOnly)) {
-      facts['hosts.official-nodes-only'] = settings.get().remote.officialNodesOnly
-    }
+    const onlyOfficial = settings.get().remote.officialNodesOnly
+    if (showSponsorNodes(nodes, onlyOfficial)) facts['hosts.official-nodes-only'] = onlyOfficial
     const shared = sharing.status()
     if (canShare(shared.kettu)) {
       facts['sharing.kettu'] = shared.kettu.account?.email ?? null
@@ -2418,9 +2402,7 @@ async function start(): Promise<void> {
     facts['advanced.data-folder'] = app.getPath('userData')
     return facts
   }
-  const hostMedia = new HostMedia((hostId, params) =>
-    hostSessions.call(hostId, 'media.read', params),
-  )
+  const hostMedia = new HostMedia((id, params) => hostSessions.call(id, 'media.read', params))
   const hostSessions: HostSessions = new HostSessions({
     browserCall: (hostId, call) => void remoteBrowser.call(hostId, call),
     selectBrowserTab: (hostId, event) => browserTabsReporter.selectTab(hostId, event),
@@ -2447,7 +2429,11 @@ async function start(): Promise<void> {
         attention,
         settings.get(),
         (sessionId, requestId, optionId) =>
-          hostSessions.request(hostId, 'permissions.respond', { sessionId, requestId, optionId }),
+          hostSessions.request(hostId, 'permissions.respond', {
+            sessionId: rawSessionId(sessionId),
+            requestId,
+            optionId,
+          }),
         { id: hostId, name: hostDisplayName(host) },
       )
     },
@@ -2491,7 +2477,7 @@ async function start(): Promise<void> {
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
-          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s))
+          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s, remoteHost.deviceId))
         }
         if (wantsBridge) {
           agentHost.pushHostBridgeEvent({
@@ -2529,6 +2515,13 @@ async function start(): Promise<void> {
     },
     media: hostMedia,
     directWindowEvents: true,
+    wakeOnDemand: (hostId) => onDemandWaker.trigger(hostId),
+  })
+  const onDemandWaker = createOnDemandHostWaker({
+    hosts: () => remoteHost.hosts,
+    sessions: hostSessions,
+    wakeSsh: (hostId) => remoteHost.manageSshHost(hostId, { kind: 'reconnect' }),
+    wakeWsl: (hostId) => remoteHost.manageWslHost(hostId, { kind: 'wake' }),
   })
   hostSessionsRef.current = hostSessions
   expiry?.connect(agentHost, hostSessions)
@@ -2540,11 +2533,13 @@ async function start(): Promise<void> {
       warn: (message) => log.warn(message),
     })
   }
-  botRemoteHandler = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
-    return handleBotRemoteCall({
+  botRemoteHandler = (call) =>
+    handleBotRemoteCall({
       call,
-      hosts: remoteHost.hosts ?? [],
+      deviceId: remoteHost.deviceId,
+      ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
+      targetSnapshot: (hostId) => island.targetSnapshot(hostId),
       getAccountContext: async () => {
         const current = accountInUse() ? await account.currentToken().catch(() => null) : null
         const file = settings.get()
@@ -2560,7 +2555,7 @@ async function start(): Promise<void> {
               ? await ownRelayCaps.ensure(own.url, own.pin)
               : null
         const resolved = resolveBotWebhookRoute({
-          cloudEnabled: file.cloud.enabled,
+          cloudEnabled: effectiveDesktopCloudEnabled(file) && instances.allowsPersonalSpace(),
           signedIn: signedIn(),
           officialRelayEnabled: file.remote.relay,
           officialAccessToken: current?.token ?? null,
@@ -2587,14 +2582,16 @@ async function start(): Promise<void> {
       },
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
       hostOfDevice: (id) => hostOfDevice(remoteHost.devices, id),
+      ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),
     })
-  }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
     return handleHostBridgeCall({
       call,
-      hosts: remoteHost.hosts ?? [],
+      ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
+      targetSnapshot: (hostId) => island.targetSnapshot(hostId),
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+      ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),
       remoteDesktopAgentCall: (agentCall) =>
         remoteDesktop.handleAgentCall(
           agentCall.deviceId,
@@ -2779,8 +2776,9 @@ async function start(): Promise<void> {
     },
     relayTokenReady: () => relayToken.ready(),
     relayUnauthorized: (token) => relayToken.unauthorized(token),
+    relayReconnect: () => relayToken.reconnect(),
     nodeTokensMissing: () => relayToken.nodeTokensMissing(),
-    deviceKey: () => loadDeviceKey(userDataPath, identityCipher),
+    ...deviceKeyStore(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
     hostsKnown: async () => {
       const read = await readJsonFile(join(userDataPath, ...HOSTS_FILE))
@@ -3146,36 +3144,15 @@ async function start(): Promise<void> {
     })
   const genUiFrames = new GenUiFrames()
   const artifacts = new Artifacts({
-    content: (ref, version) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactContent(id, version)
-        : remoteArtifacts.content(hostId, id, version)
-    },
-    ready: (ref, version, paths) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null ? Promise.resolve() : remoteArtifacts.fetch(hostId, id, version, paths)
-    },
+    ...artifactsHostBridge(agentHost, remoteArtifacts, artifactOn),
     contentDir: join(userDataPath, 'artifacts', 'content'),
     remoteDir: remoteArtifactsDir,
     thumbnailDir: join(userDataPath, 'artifacts', 'thumbnails'),
     importFile: (path, project) => agentHost.artifactImport(path, project),
-    runtime: (ref, message, answer) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactRuntime(id, message, answer)
-        : remoteArtifacts.runtime(hostId, id, message, answer)
-    },
     viewersDir: join(__dirname, '../viewers'),
     shortcuts: () => settings.get().shortcuts.overrides,
     captureArea: () => settings.get().shortcuts.captureArea,
     passesKeys: (frame) => genUiFrames.passesKeys(frame),
-    exportVersion: (ref, version, format, sheet, results) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactExport(id, version, format, sheet, results)
-        : remoteArtifacts.exportVersion(hostId, id, version, format, sheet, results)
-    },
   })
   const resultFiles = new ResultFiles({
     artifact: (id, version) => artifacts.sendable(id, version),
@@ -3199,6 +3176,7 @@ async function start(): Promise<void> {
   // A session of its own, so publishing follows the proxy setting rather than the artifacts'
   // window proxy, and keeps no cookies or storage of its own.
   const sharingSession = session.fromPartition('kettu-sharing')
+  networkGate.guardSessions([sharingSession])
   await sharingSession.setProxy(sessionProxy(settings.get().proxy))
   const sharing = await Sharing.load({
     userDataPath,
@@ -3207,7 +3185,9 @@ async function start(): Promise<void> {
       content: (id, version) => agentHost.artifactContent(id, version),
       artifacts: () => agentHost.artifacts(),
       claimOwner: (id, accountId) => agentHost.claimArtifactOwner(id, accountId),
+      embeddedDiagrams: (id, version) => agentHost.artifactEmbeddedDiagrams(id, version),
     },
+    rasterizeDiagram: (svg, width, height) => artifacts.rasterizeDiagram(svg, width, height),
     kettu: {
       base: accountBase,
       account: () => (cloudOn() ? account.signedIn() : null),
@@ -3280,10 +3260,7 @@ async function start(): Promise<void> {
     releaseNotesCachePath: join(userDataPath, RELEASE_NOTES_CACHE_FILE),
     publicUpdatesAllowed: () => instances.allowsPublicUpdates(),
     fetchReleaseNotes: createInstanceEgressFetch(
-      async (url, init) => {
-        await releaseNotesProxy
-        return releaseNotesSession.fetch(url, init) as unknown as Promise<Response>
-      },
+      networkGate.sessionFetch(releaseNotesSession, () => releaseNotesProxy),
       () => instances.egressState(),
     ),
     changed: (status) => {
@@ -3384,11 +3361,12 @@ async function start(): Promise<void> {
       computerOverlay.setRemoteDesktop(null)
       browserViews.closeAll()
     },
-    onCleanExit: () => {
+    onCleanExit: (reason) => {
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
       windowsSessionEnd?.stop()
-      updater.recordPendingQuitInstall()
+      if (reason === 'restart') updater.skipInstallOnQuit()
+      else updater.recordPendingQuitInstall()
       markCleanExit()
     },
     installUpdate: () => updater.installNow(),
@@ -3404,6 +3382,9 @@ async function start(): Promise<void> {
   })
   const quitFlow = quit
   isAppQuitting = () => quitFlow.quitting
+  restartApp = () => {
+    quitFlow.restart(() => prepareRelaunch(isDebugRun()))
+  }
   configurePageRecovery({
     restart: () => quitFlow.restart(() => prepareRelaunch(isDebugRun(), { pageRecovery: true })),
     quit: () => app.quit(),
@@ -3454,7 +3435,7 @@ async function start(): Promise<void> {
         hostAdmin?.diagnosticsChanged(diagnosticsStatus())
       },
       onRecorded: (span) => sendCommand({ kind: 'report-problem', span }),
-      submit: (upload) => account.submitReport(upload),
+      submit: (upload, offer) => account.submitReport(upload, offer),
       about: async () => {
         const info = await appInfo()
         return { version: info.version, system: info.system }
@@ -3534,10 +3515,10 @@ async function start(): Promise<void> {
     rebuildSearchIndex: () => agentHost.rebuildSearchIndex(),
     log: createLogger('storage-cleanup'),
   })
-
   hostAdmin = new HostAdmin({
     settings,
     agentFolders,
+    agentStatuses: () => agentHost.agentStatuses(),
     platform: process.platform,
     remote: remoteHost,
     remoteStatus,
@@ -3655,6 +3636,7 @@ async function start(): Promise<void> {
       const target = win && !win.isDestroyed() ? win : currentWindow()
       if (target) reloadAppWindow(target)
     },
+    restart: () => restartApp(),
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
     enterThemeSafeMode,
   }
@@ -3693,7 +3675,7 @@ async function start(): Promise<void> {
   const areaCapture = new AreaCapture({
     platform: process.platform,
     tempDir: app.getPath('temp'),
-    mayRecordScreen: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
+    mayRecordScreen: permissions.hasScreenRecording,
     onResult: () => {
       if (isAppQuitting()) return
       if (isAppHidden()) app.show()
@@ -3716,7 +3698,17 @@ async function start(): Promise<void> {
       process.platform === 'darwin' && captureAreaGlobal ? captureArea : '',
     )
   syncCaptureShortcut(settings.get().shortcuts)
-  settings.onChange((next, changed) => {
+  let warnedAboutSettings = false
+  const warnAboutSettings = (): void => {
+    if (warnedAboutSettings || !settings.newerVersion) return
+    warnedAboutSettings = true
+    void dialog.showMessageBox({ type: 'warning', message: t('settings.newerFile') })
+  }
+  warnAboutSettings()
+  settings.onChange((next, changed, uninstalled) => {
+    warnAboutSettings()
+    const transition = networkGate.observeChange(next)
+
     if (changed.has('notifications')) expiry?.changed()
     broadcast('settings:changed', next)
     configSync?.localChanged()
@@ -3738,11 +3730,10 @@ async function start(): Promise<void> {
       remoteHost.localeChanged()
       terminalHost.localeChanged()
       deviceHost.localeChanged()
-    } else if (changed.has('shortcuts')) {
-      // 快捷键覆写变更时立即重建 macOS 原生菜单以同步加速器展示。
-      installMenu(menuDeps)
     }
     if (changed.has('shortcuts')) {
+      if (!localeChanged) installMenu(menuDeps)
+      tray.updateMenu()
       globalToggleShortcut.sync(next.shortcuts.toggleWindow)
       syncCaptureShortcut(next.shortcuts)
     }
@@ -3768,11 +3759,12 @@ async function start(): Promise<void> {
       localeChanged ||
       changed.has('general') ||
       changed.has('remote') ||
-      changed.has('cloud')
+      changed.has('cloud') ||
+      transition.modeSelectionChanged
     ) {
       agentHost.pushSettings(buildHostSettings(next))
     }
-    if (changed.has('marketplace')) marketKeys.prune()
+    if (changed.has('marketplace')) marketKeys.prune(uninstalled)
     if (changed.has('remote')) {
       if (!next.remote.enabled) remoteDesktop.revokeComputerLive('remote_disabled')
       if (orderedEnabledOwnRelays(next.remote).length > 0) {
@@ -3798,10 +3790,8 @@ async function start(): Promise<void> {
       void broadcastInboxChanged()
       hostsChanged()
     }
-    if (changed.has('cloud')) {
-      // The window signs out first, while the service can still be told; this forgets it here.
-      if (!next.cloud.enabled && account.status().state !== 'signed-out') void account.signOut()
-      if (next.cloud.enabled) void account.syncClientName()
+    if (changed.has('cloud') || transition.effectiveCloudChanged) {
+      reconcileDesktopAccountChange(account, next, transition)
       relayToken.update()
       remoteHost.accountChanged()
       remoteHost.relayChanged()
@@ -3809,12 +3799,16 @@ async function start(): Promise<void> {
       agentHost.pushAccount(activeAccountId())
       artifacts.accountChanged()
       sharing.kettuChanged()
+      if (transition.nextCloudOn && transition.effectiveCloudChanged) reconcileSharing?.()
       remoteChanged()
       void remoteOffers.check()
       agentHost.pushMarketAccount(marketAccount())
       void configSync?.onAccountChanged()
       betaVerification.onAccountOrCloudChanged()
     }
+    if (transition.modeJustSelected) startNativePluginUpdateChecks(true)
+    else if (transition.modeSelectionChanged && !transition.nextModeSelected)
+      nativePlugins.stopBackgroundUpdateChecks()
     if (changed.has('terminal')) {
       terminalHost.pushSettings(terminalSettings(next))
     }
@@ -3867,7 +3861,7 @@ async function start(): Promise<void> {
       accountAvatars.resetRetryState()
       void accountProxy.then(() => {
         account.onProxyChanged()
-        relayToken.resume()
+        relayToken.reconnect()
       })
       void browserProxy.sync(next.proxy, next.browser.proxy)
       const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
@@ -3887,7 +3881,7 @@ async function start(): Promise<void> {
     if (changed.has('updates')) {
       betaVerification.onChannelChanged()
     }
-    if (changed.has('updates') || changed.has('cloud')) {
+    if (changed.has('updates') || changed.has('cloud') || transition.modeSelectionChanged) {
       browserExtensionUpdater.settingsChanged()
     }
   })
@@ -3983,7 +3977,6 @@ async function start(): Promise<void> {
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
       account.onProxyChanged()
-      relayToken.resume()
     },
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)
@@ -4210,6 +4203,7 @@ async function start(): Promise<void> {
     broadcastPowerState()
   })
   const resumeConnections = (jumpMs?: number): void => {
+    remoteDesktop.resumePrivacy()
     betaVerification.resume()
     idleSleepBlocker.setOnBattery(readOnBattery())
     broadcastPowerState()
@@ -4219,7 +4213,7 @@ async function start(): Promise<void> {
     account.onResume(jumpMs)
     account.retryAvatar()
     instances.wake()
-    relayToken.resume()
+    relayToken.resume(jumpMs === undefined)
     remoteHost.resume()
     configSync?.resumed()
     externalBrowser.probeExtensionsOnResume()
@@ -4238,11 +4232,9 @@ async function start(): Promise<void> {
   })
 
   agentHost.start()
-  // Only forget a personal sign-in when the user turned off cloud services in Settings,
-  // never merely because they last viewed a company server before restarting.
-  if (!settings.get().cloud.enabled && account.status().state !== 'signed-out') {
+  // While onboarding has not selected a mode yet, leave any stored account untouched and offline.
+  if (modeSelected() && !settings.get().cloud.enabled && account.status().state !== 'signed-out')
     void account.signOut()
-  }
   if (accountInUse()) void account.syncClientName()
   relayToken.update()
   if (start === 'hidden' || start === 'minimized') {
@@ -4279,6 +4271,14 @@ async function start(): Promise<void> {
       void cleanStaleMounts({ log }).catch((error: unknown) =>
         log.warn(`Could not look for mounts left by earlier versions: ${String(error)}`),
       )
+    } else if (process.platform === 'darwin' && app.isPackaged) {
+      void cleanStaleCrashpadHandlers({
+        isPackaged: true,
+        crashDumpsDir: app.getPath('crashDumps'),
+        productName: app.name,
+        currentVersion: app.getVersion(),
+        log,
+      }).catch(() => log.warn('Could not check for stale crashpad handlers from earlier versions'))
     }
     browserExtensionUpdater.start()
     betaVerification.start()

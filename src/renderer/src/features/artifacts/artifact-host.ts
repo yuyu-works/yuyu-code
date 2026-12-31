@@ -5,6 +5,8 @@ import type { ArtifactRecord } from '@shared/remote/host-admin'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { artifactHost } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { olderHostMessage } from '@renderer/lib/older-host'
+import { useHostSupportsSince, useOlderHostMessage } from '@renderer/lib/older-host-state'
 import { isWeb } from '@renderer/lib/platform'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
@@ -97,6 +99,14 @@ export function useArtifactRecord(id: string, record: ArtifactRecord): boolean {
   return isWeb || hostId !== null ? known : true
 }
 
+/** Whether the artifact's host keeps `record`, outside any component. */
+export function hasArtifactRecordNow(id: string, record: ArtifactRecord): boolean {
+  const hostId = artifactHost(id)
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  const known = scope.useInfoStore.getState().info?.artifactRecords?.includes(record) ?? false
+  return isWeb || hostId !== null ? known : true
+}
+
 /** Whether the artifact's host answers now, outside any component. */
 function hostConnected(hostId: string | null): boolean {
   return hostId === null
@@ -142,4 +152,18 @@ export function useArtifactHostName(id: string | null): string | null {
     const host = s.status?.hosts?.find((h) => h.id === hostId)
     return host ? hostDisplayName(host) : null
   })
+}
+
+/** Why editing a diagram on an older host is unavailable, or null when editing is supported. */
+export function useArtifactDiagramEditOff(
+  id: string,
+  proxy: ArtifactReadProxy | null | undefined,
+  hostName: string | null,
+  isDiagram: boolean,
+): string | null {
+  const hostId = proxy ? proxy.viaHostId : artifactHost(id)
+  const supported = useHostSupportsSince(hostId)
+  const fallback = useOlderHostMessage(hostId)
+  if (!isDiagram || supported) return null
+  return hostName ? olderHostMessage(hostName) : fallback
 }

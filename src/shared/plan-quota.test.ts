@@ -66,23 +66,30 @@ function makeCard(
   limits: PlanLimit[],
   overrides: Partial<Pick<SortableQuotaCard, 'tier' | 'state'>> & {
     coveredByCredits?: boolean
+    mainWindows?: readonly string[]
   } = {},
 ): SortableQuotaCard {
-  const { coveredByCredits, ...rest } = overrides
+  const { coveredByCredits, mainWindows, ...rest } = overrides
+  const windows = limits.map((limit) => {
+    const stale = limit.resetsAt !== null && limit.resetsAt <= NOW
+    const percent = stale ? 0 : Math.round(limit.usedPercent ?? 0)
+    return {
+      analysis: analyze(limit, { coveredByCredits }),
+      percent,
+      resetsAt: limit.resetsAt,
+    }
+  })
   return {
     key,
     name,
     tier: rest.tier ?? 'Pro',
     state: rest.state ?? 'ready',
-    windows: limits.map((limit) => {
-      const stale = limit.resetsAt !== null && limit.resetsAt <= NOW
-      const percent = stale ? 0 : Math.round(limit.usedPercent ?? 0)
-      return {
-        analysis: analyze(limit, { coveredByCredits }),
-        percent,
-        resetsAt: limit.resetsAt,
-      }
-    }),
+    windows,
+    ...(mainWindows
+      ? {
+          main: windows.filter((_, index) => mainWindows.includes(limits[index]!.window)),
+        }
+      : {}),
   }
 }
 
@@ -478,14 +485,14 @@ describe('sortQuotaCards and summarizeQuotaCards', () => {
       kind: 'reached',
       reachedCount: 3,
       outCount: 2,
-      nextResetAt: NOW + 27 * MINUTE,
+      nextResetAt: NOW + 27 * HOUR,
     })
 
     const onlyOut = summarizeQuotaCards([cOutSoon, cOutLater, cFine], NOW)
     expect(onlyOut).toEqual({
       kind: 'paceOut',
       outCount: 2,
-      nextResetAt: NOW + 27 * MINUTE,
+      nextResetAt: NOW + 94 * HOUR,
     })
 
     const allOk = summarizeQuotaCards([cFine], NOW)
@@ -494,6 +501,132 @@ describe('sortQuotaCards and summarizeQuotaCards', () => {
       tightestPercent: 37,
       nextResetAt: NOW + 31 * HOUR,
       accountCount: 1,
+    })
+  })
+
+  it('ranks multi-pool risk by main windows while keeping reset order and reached counts across all windows', () => {
+    const antigravity = makeCard(
+      'ag-split',
+      'Antigravity',
+      [
+        makeLimit({
+          window: 'seven_day_gemini',
+          label: 'Weekly · Gemini',
+          usedPercent: 47,
+          resetsAt: NOW + 2 * DAY,
+        }),
+        makeLimit({
+          window: 'five_hour_gemini',
+          label: '5-hour · Gemini',
+          usedPercent: 61,
+          resetsAt: NOW + 1 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_claude',
+          label: 'Weekly · Claude and GPT',
+          usedPercent: 100,
+          state: 'reached',
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'five_hour_claude',
+          label: '5-hour · Claude and GPT',
+          usedPercent: 100,
+          state: 'reached',
+          resetsAt: NOW + 20 * MINUTE,
+        }),
+      ],
+      { mainWindows: ['seven_day_gemini', 'five_hour_gemini'] },
+    )
+    const exhaustedPlan = makeCard('cc-full', 'Claude Code', [
+      makeLimit({
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 100,
+        state: 'reached',
+        resetsAt: NOW + 3 * DAY,
+      }),
+    ])
+
+    expect(sortQuotaCards([antigravity, exhaustedPlan], 'risk', NOW).map((c) => c.key)).toEqual([
+      'cc-full',
+      'ag-split',
+    ])
+    expect(sortQuotaCards([antigravity, exhaustedPlan], 'reset', NOW).map((c) => c.key)).toEqual([
+      'ag-split',
+      'cc-full',
+    ])
+    expect(summarizeQuotaCards([antigravity], NOW)).toEqual({
+      kind: 'reached',
+      reachedCount: 2,
+      outCount: 0,
+      nextResetAt: NOW + 20 * MINUTE,
+    })
+  })
+
+  it('picks nextResetAt from reached or pacing-out windows only when summarizing those states', () => {
+    const reachedLater = makeCard('reached-later', 'Account', [
+      makeLimit({
+        window: 'seven_day_claude',
+        label: 'Weekly · Claude and GPT',
+        usedPercent: 100,
+        state: 'reached',
+        resetsAt: NOW + 2 * HOUR,
+      }),
+      makeLimit({
+        window: 'five_hour_gemini',
+        label: '5-hour · Gemini',
+        usedPercent: 30,
+        resetsAt: NOW + 27 * MINUTE,
+      }),
+    ])
+    expect(summarizeQuotaCards([reachedLater], NOW)).toEqual({
+      kind: 'reached',
+      reachedCount: 1,
+      outCount: 0,
+      nextResetAt: NOW + 2 * HOUR,
+    })
+
+    const reachedNoReset = makeCard('reached-null', 'Account', [
+      makeLimit({
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 100,
+        state: 'reached',
+        resetsAt: null,
+      }),
+      makeLimit({
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 20,
+        resetsAt: NOW + 27 * MINUTE,
+      }),
+    ])
+    expect(summarizeQuotaCards([reachedNoReset], NOW)).toEqual({
+      kind: 'reached',
+      reachedCount: 1,
+      outCount: 0,
+      nextResetAt: null,
+    })
+
+    const paceOutLater = makeCard('pace-later', 'Account', [
+      makeLimit({
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 95,
+        resetsAt: NOW + 4 * DAY,
+      }),
+      makeLimit({
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 15,
+        resetsAt: NOW + 27 * MINUTE,
+      }),
+    ])
+    expect(summarizeQuotaCards([paceOutLater], NOW)).toEqual({
+      kind: 'paceOut',
+      outCount: 1,
+      nextResetAt: NOW + 4 * DAY,
     })
   })
 
@@ -770,5 +903,26 @@ describe('classifyQuotaReadError, extractQuotaErrorHost, and sanitizeQuotaErrorD
       'daily-cloudcode-pa.googleapis.com',
     )
     expect(extractQuotaErrorHost('server_oauth.go failed without url')).toBeNull()
+  })
+})
+
+describe('plan account order', () => {
+  const cards = [
+    { ...makeCard('full', 'D', [makeLimit({ usedPercent: 100 })]) },
+    { ...makeCard('soon', 'C', []), attention: 'soon', expiresOn: '2027-01-31' },
+    { ...makeCard('login', 'B', []), attention: 'login' },
+    { ...makeCard('stop', 'A', []), attention: 'stopped', expiresOn: '2027-02-28' },
+  ] as const
+
+  it('puts account actions before exhausted windows only in risk order', () => {
+    const saved = ['full', 'stop', 'soon', 'login']
+    const keys = (mode: Parameters<typeof sortQuotaCards>[1]) =>
+      sortQuotaCards(cards, mode, NOW, saved).map((card) => card.key)
+    expect(keys('risk')).toEqual(['stop', 'login', 'soon', 'full'])
+    expect(keys('expiry')).toEqual(['soon', 'stop', 'full', 'login'])
+    expect(keys('name')).toEqual(['stop', 'login', 'soon', 'full'])
+    expect(keys('reset')[0]).toBe('full')
+    expect(keys('custom')).toEqual(saved)
+    expect(saved).toEqual(['full', 'stop', 'soon', 'login'])
   })
 })

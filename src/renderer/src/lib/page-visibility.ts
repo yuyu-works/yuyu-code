@@ -1,16 +1,39 @@
-// Tracks `document.hidden` so infinite CSS animations and ticking UI timers pause while a window
-// is hidden or minimized and immediately catch up when it becomes visible again.
+// Tracks `document.hidden` and main-process window-hidden commands so infinite CSS animations,
+// rAF loops, and ticking UI timers pause while a window is hidden or minimized (including macOS
+// hide/hideOnClose where Chromium may leave `document.hidden` false) and catch up when shown again.
 
 const listeners = new Set<(hidden: boolean) => void>()
 let listening = false
+let hostWindowHidden = false
+let lastNotifiedHidden: boolean | null = null
 
-export function isPageHidden(): boolean {
+export function isDocumentHidden(): boolean {
   return typeof document !== 'undefined' && document.hidden === true
 }
 
-function handleVisibilityChange(): void {
+export function isPageHidden(): boolean {
+  return isDocumentHidden() || hostWindowHidden
+}
+
+function notifyVisibility(): void {
   const hidden = isPageHidden()
+  if (lastNotifiedHidden === hidden) return
+  lastNotifiedHidden = hidden
   for (const listener of listeners) listener(hidden)
+}
+
+function handleVisibilityChange(): void {
+  notifyVisibility()
+}
+
+/**
+ * Mirrors main-process surface hide/show (`window-hidden` / `window-shown`) into page visibility
+ * so renderers pause rAF/timer loops even when macOS leaves `document.hidden` false.
+ */
+export function setHostWindowHidden(hidden: boolean): void {
+  if (hostWindowHidden === hidden) return
+  hostWindowHidden = hidden
+  notifyVisibility()
 }
 
 function ensureListener(): void {
@@ -33,9 +56,10 @@ function maybeRemoveListener(): void {
   listening = false
 }
 
-/** Subscribes to page visibility transitions (`document.hidden`). */
+/** Subscribes to page visibility transitions (`document.hidden` or host window hidden). */
 export function subscribePageVisibility(listener: (hidden: boolean) => void): () => void {
   listeners.add(listener)
+  lastNotifiedHidden = isPageHidden()
   ensureListener()
   return () => {
     listeners.delete(listener)
@@ -88,6 +112,7 @@ export function subscribeWindowBlurred(listener: (blurred: boolean) => void): ()
  * Mirrors the window's system focus onto `<html data-window-blurred="">`, which pauses the same
  * decorative loops but the small marks of a running task: while any CSS loop runs the compositor
  * draws every vsync, even at a lower rate. With `backgroundMotion` on the attribute stays off.
+ * `data-window-unfocused` tells the focus alone, for what is drawn gray in a window at the back.
  */
 export function setWindowBlurred(blurred: boolean): void {
   syncWindowBlurred(blurred, backgroundMotion)
@@ -107,6 +132,7 @@ function syncWindowBlurred(unfocused: boolean, keepMotion: boolean): void {
   backgroundMotion = keepMotion
   if (!changed) return
   document.documentElement.toggleAttribute('data-window-blurred', paused)
+  document.documentElement.toggleAttribute('data-window-unfocused', unfocused)
   for (const listener of blurListeners) listener(paused)
 }
 

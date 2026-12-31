@@ -1,11 +1,20 @@
 // Queued prompts and what they hold.
 
+import {
+  formatAgentInboxAnswerNote,
+  withAgentInboxAnswerNote,
+  type AgentInboxCardRef,
+} from '@shared/agent-inbox'
+import { retryTurnId, type RetryTarget } from '@shared/continue-turn'
 import { NOT_QUEUED } from '@shared/agent-host'
 import { findSkillTokens, leadingCommands } from '@shared/slash'
 import {
   isSkillCommand,
   isStackableCommand,
   sessionReportFrom,
+  retryableTurn,
+  trailingRetryableNotice,
+  type EndedTurn,
   type ThreadState,
   type ThreadEntry,
   type InterSessionKind,
@@ -13,11 +22,13 @@ import {
   type QueuedPrompt,
   type UserContent,
 } from '@shared/thread'
+import type { HeldUnqueuedPrompt } from './live'
 import type { PromptBlock } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { combineReportTexts } from '../session-tools/reports'
 import type { SessionRecord } from '../storage'
+import { canSend } from './agent-tasks'
 import { mayShareTurn } from './outside-turns'
 
 /** The error for a queued message that was sent or taken out already. */
@@ -261,7 +272,9 @@ export function interSessionBatch(
 }
 
 /** Builds the wire prompt sent to the agent for an inter-session batch. */
-export function interSessionWireContent(batch: readonly QueuedPrompt[]): UserContent[] {
+export function interSessionWireContent(
+  batch: readonly Pick<QueuedPrompt, 'content'>[],
+): UserContent[] {
   if (batch.length === 1) return batch[0]!.content
   const texts = batch.map((item) =>
     item.content
@@ -270,4 +283,202 @@ export function interSessionWireContent(batch: readonly QueuedPrompt[]): UserCon
       .trim(),
   )
   return [{ type: 'text', text: combineReportTexts(texts) }]
+}
+
+export function queueAnchor(queue: readonly QueuedPrompt[], index: number): QueueAnchor {
+  return { index, beforeId: queue[index + 1]?.id ?? null, afterId: queue[index - 1]?.id ?? null }
+}
+
+/** Include the Undo slot when comparing orders, without publishing or persisting the held prompt. */
+export function queueWithUndo(
+  queue: readonly QueuedPrompt[],
+  held: HeldUnqueuedPrompt | undefined,
+): readonly QueuedPrompt[] {
+  if (!held) return queue
+  const order = [...queue]
+  order.splice(restoreQueueIndex(queue, held), 0, held.item)
+  return order
+}
+
+export function rollbackQueueMove(
+  original: readonly QueuedPrompt[],
+  queue: readonly QueuedPrompt[],
+  held: HeldUnqueuedPrompt | undefined,
+): QueuedPrompt[] {
+  // Undo may have replaced an object or changed which ID is held during the write.
+  // Reorder surviving IDs only, keeping new arrivals in their current slots.
+  const current = queueWithUndo(queue, held)
+  const byId = new Map(current.map((item) => [item.id, item]))
+  const surviving = original.filter((item) => byId.has(item.id))
+  const originalIds = new Set(surviving.map((item) => item.id))
+  let index = 0
+  const restored = current.map((item) =>
+    originalIds.has(item.id) ? byId.get(surviving[index++]!.id)! : item,
+  )
+  if (held) {
+    const slot = restored.indexOf(held.item)
+    Object.assign(held, queueAnchor(restored, slot))
+    restored.splice(slot, 1)
+  }
+  return restored
+}
+
+type Prompt = EndedTurn['prompt']
+
+export function reportBatchAt(
+  batch: readonly QueuedPrompt[],
+  index: number,
+): Prompt['reportBatch'] {
+  if (batch[index]?.from?.ended) return { id: batch[0]!.id, index, size: batch.length }
+}
+
+/**
+ * Takeovers, Git updates and results of workflows never start work. Only a targeted retry can cross
+ * a plan.
+ */
+export function retryTail(thread: ThreadState, targeted: boolean) {
+  return thread.order.findLast((id) => {
+    const kind = thread.byId[id]?.kind
+    if (kind === 'takeover' || kind === 'git' || kind === 'task_delivery') return false
+    return !targeted || kind !== 'plan'
+  })
+}
+
+/** Older hosts stored each report separately, even when several shared a turn. */
+function legacyReportBoundary(thread: ThreadState, prompt: Prompt): 'single' | 'ambiguous' | null {
+  for (let i = thread.order.indexOf(prompt.id) - 1; i >= 0; i--) {
+    const entry = thread.byId[thread.order[i]!]
+    if (entry?.kind === 'turn_end') return 'single'
+    if (entry?.kind === 'user') return 'ambiguous'
+  }
+  return null
+}
+
+/** Do not infer a batch from adjacent reports or matching timestamps. */
+function reportPrompts(
+  thread: ThreadState,
+  record: SessionRecord,
+  prompt: Prompt,
+): Prompt[] | null {
+  const batch = prompt.reportBatch
+  if (!batch) {
+    if (prompt.from?.ended && legacyReportBoundary(thread, prompt) !== 'single') return null
+    return [prompt]
+  }
+  const end = thread.order.indexOf(prompt.id)
+  if (batch.size < 1 || batch.size > end + 1 || batch.index !== batch.size - 1) return null
+  const entries: Prompt[] = []
+  for (let i = end - batch.index; i <= end; i++) {
+    const entry = thread.byId[thread.order[i]!]
+    if (
+      entry?.kind !== 'user' ||
+      !entry.from?.ended ||
+      entry.approval ||
+      entry.steered ||
+      entry.shown ||
+      !mayShareTurn(record, prompt, entry) ||
+      entry.reportBatch?.id !== batch.id ||
+      entry.reportBatch.size !== batch.size ||
+      entry.reportBatch.index !== entries.length
+    )
+      return null
+    entries.push(entry)
+  }
+  return entries
+}
+
+export function retryNeedsEarlierEntries(thread: ThreadState, targeted: boolean): boolean {
+  const prompt = retryableTurn(thread)?.prompt
+  if (!prompt) return targeted && trailingRetryableNotice(thread) !== null
+  if (!prompt.reportBatch) {
+    return !!prompt.from?.ended && legacyReportBoundary(thread, prompt) === null
+  }
+  return targeted && thread.order.indexOf(prompt.id) < prompt.reportBatch.index
+}
+
+/** Resolve a notice before entering either the resend or account handoff path. */
+export function retrySource(
+  thread: ThreadState,
+  record: SessionRecord,
+  target: RetryTarget | undefined,
+  botWork = false,
+) {
+  const ready = canSend(thread.session.status)
+  const failed = ready ? retryableTurn(thread, botWork) : null
+  const trailing = ready && !failed ? trailingRetryableNotice(thread, botWork) : null
+  if (
+    target &&
+    (!failed ||
+      failed.notice.id !== target.noticeId ||
+      retryTurnId(failed.notice, record.lastTurn) !== target.turnId)
+  )
+    return null
+  // The shared lookup already rejects new work. Legacy clients also stop at a later plan.
+  const notice = failed?.notice ?? trailing
+  const acceptsPlan = (state: ThreadState) =>
+    !!target ||
+    !notice ||
+    state.order.findLast((id) => id === notice.id || state.byId[id]?.kind === 'plan') === notice.id
+  if (!acceptsPlan(thread)) return null
+  if (!failed) return { failed: null, trailing }
+  const entries = reportPrompts(thread, record, failed.prompt)
+  if (!entries) return null
+  // A completed handoff adds a takeover marker after the notice. Its caller checks the tail.
+  const unchanged = (state: ThreadState) =>
+    state.byId[failed.notice.id] === failed.notice &&
+    (failed.prompt.reportBatch ||
+      !failed.prompt.from?.ended ||
+      legacyReportBoundary(state, failed.prompt) === 'single') &&
+    entries.every((entry) => state.byId[entry.id] === entry)
+  return {
+    failed: {
+      ...failed,
+      content: interSessionWireContent(entries),
+      unchanged,
+      current(state: ThreadState) {
+        if (!acceptsPlan(state)) return false
+        const latest = retryableTurn(state, botWork)
+        return (
+          latest?.notice === failed.notice && latest.prompt === failed.prompt && unchanged(state)
+        )
+      },
+    },
+    trailing: null,
+  }
+}
+
+/** The handoff history must stop before the entire prompt being resent. */
+export function promptStart(thread: ThreadState, entryId: string): number {
+  const at = thread.order.indexOf(entryId)
+  const entry = thread.byId[entryId]
+  return entry?.kind === 'user' && entry.reportBatch ? at - entry.reportBatch.index : at
+}
+
+export function applyAnswerNote<
+  T extends { content: UserContent[]; from?: QueuedPrompt['from']; at?: number },
+>(item: T, deliveredAt: number, newer: (since: number) => readonly AgentInboxCardRef[]): T {
+  const event = item.from?.event
+  if (!item.from || event?.kind !== 'inbox_answer') return item
+  const answeredAt = event.answeredAt ?? item.at
+  if (answeredAt === undefined) return item
+  const note = formatAgentInboxAnswerNote({
+    answeredAt,
+    deliveredAt,
+    newer: newer(answeredAt),
+  })
+  // In the answer's own text part: agents join the text parts of a message when they replay it, and
+  // its origin is found again only by the same text.
+  const last = item.content.at(-1)
+  const content: UserContent[] =
+    last?.type === 'text'
+      ? [
+          ...item.content.slice(0, -1),
+          { type: 'text', text: withAgentInboxAnswerNote(last.text, note) },
+        ]
+      : [...item.content, { type: 'text', text: note }]
+  return {
+    ...item,
+    content,
+    from: { ...item.from, event: { ...event, answeredAt } },
+  }
 }

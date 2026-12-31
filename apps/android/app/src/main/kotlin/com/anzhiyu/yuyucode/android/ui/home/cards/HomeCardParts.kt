@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -22,7 +23,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -48,8 +48,10 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
+import com.anzhiyu.yuyucode.android.ui.workflow.WorkflowRing
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
 
 private val cardShape = RoundedCornerShape(18.dp)
 
@@ -60,6 +62,9 @@ private fun Modifier.cardSurface(shape: RoundedCornerShape = cardShape): Modifie
 @OptIn(ExperimentalFoundationApi::class)
 private fun Modifier.openRow(onClick: () -> Unit, onLongClick: (() -> Unit)?): Modifier =
     combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
+
+/** What the first words of a card's second line say, which gives them their color. */
+internal enum class HomeLineTone { Plain, Strong, Waiting, Failed }
 
 /** The list supplies 12dp outer gutters and 8dp between cards. */
 @Composable
@@ -73,14 +78,20 @@ internal fun HomeSessionCard(
     unread: Boolean = false,
     waiting: Int = 0,
     running: Boolean = false,
-    failed: Boolean = false,
     stacked: Boolean = false,
+    tone: HomeLineTone = when {
+        waiting > 0 -> HomeLineTone.Waiting
+        running -> HomeLineTone.Strong
+        else -> HomeLineTone.Plain
+    },
+    dimmed: Boolean = false,
     mark: (@Composable () -> Unit)? = null,
     tag: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     children: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val faded = if (dimmed) Modifier.alpha(0.66f) else Modifier
     Box(modifier.fillMaxWidth()) {
         if (stacked) {
             for (layer in 2 downTo 1) {
@@ -97,17 +108,17 @@ internal fun HomeSessionCard(
                     .heightIn(min = 66.dp).padding(start = 13.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(40.dp).then(faded), contentAlignment = Alignment.Center) {
                     if (mark != null) mark() else HomeMarkTile(agentId)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        title, color = colors.ink, fontSize = 16.sp, lineHeight = 21.sp,
+                        title, faded, color = colors.ink, fontSize = 16.sp, lineHeight = 21.sp,
                         fontWeight = if (stacked || unread) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    HomeCardSubtitle(subtitle, waiting > 0, failed, tag, running, stacked)
+                    HomeCardSubtitle(subtitle, tone, tag, if (stacked) homeCountLine(subtitle, running, waiting > 0) else null)
                 }
                 Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
                     if (trailing != null) trailing() else HomeCardStatus(waiting, running, unread)
@@ -127,14 +138,15 @@ internal fun HomeMarkTile(
     channel: String? = null,
     botAvatar: BotAvatar? = null,
     botName: String = "",
-    steps: List<Color> = emptyList(),
+    run: TaskSummary? = null,
+    away: Boolean = false,
     agents: List<String> = emptyList(),
     channelIcon: String? = null,
 ) {
     val colors = Palette.colors
     Box(Modifier.size(40.dp).background(colors.subtle, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
         when {
-            steps.isNotEmpty() -> HomeStepRing(steps)
+            run != null -> WorkflowRing(run, 23.dp, away = away)
             agents.isNotEmpty() -> agents.take(4).forEachIndexed { i, id ->
                 AgentMark(
                     id, size = 15.dp,
@@ -166,7 +178,7 @@ internal fun HomeMarkTile(
                             TelegramPlane()
                         } else {
                             val first = channel.substring(0, channel.offsetByCodePoints(0, 1))
-                            Text(first.uppercase(), fontSize = 11.sp, color = Color.White, maxLines = 1)
+                            Text(first.uppercase(), fontSize = 11.sp, color = Color.White, maxLines = 1) // color-role: the channel logo keeps its white initial
                         }
                     }
                 } else if (botAvatar != null) {
@@ -198,39 +210,31 @@ private fun TelegramPlane() {
     }
 }
 
+/** With large text a card's tag has a line of its own. */
 @Composable
-private fun HomeStepRing(steps: List<Color>) {
-    Canvas(Modifier.size(23.dp)) {
-        val segment = 360f / steps.size
-        val gap = minOf(segment / 3, 22f)
-        val stroke = Stroke(width = minOf(3.dp.toPx(), size.width * 0.85f / steps.size), cap = StrokeCap.Round)
-        steps.forEachIndexed { index, color ->
-            drawArc(color, index * segment - 90f + gap / 2, segment - gap, false, style = stroke)
-        }
-    }
-}
+internal fun homeTagWraps(): Boolean = LocalDensity.current.fontScale > 1.2f
 
+/** [counts] is the line of a stack, which counts what it holds. */
 @Composable
-internal fun HomeCardSubtitle(
+private fun HomeCardSubtitle(
     text: String,
-    waiting: Boolean = false,
-    failed: Boolean = false,
-    tag: (@Composable () -> Unit)? = null,
-    running: Boolean = false,
-    stacked: Boolean = false,
+    tone: HomeLineTone,
+    tag: (@Composable () -> Unit)?,
+    counts: AnnotatedString?,
 ) {
     val colors = Palette.colors
-    val line = if (stacked) homeCountLine(text, running, waiting) else buildAnnotatedString {
+    val stacked = counts != null
+    val line = counts ?: buildAnnotatedString {
         append(text)
-        val color = when {
-            waiting -> colors.att
-            failed -> colors.danger
-            running -> colors.ink
-            else -> colors.ink3
+        val color = when (tone) {
+            HomeLineTone.Plain -> return@buildAnnotatedString
+            HomeLineTone.Strong -> colors.ink
+            HomeLineTone.Waiting -> colors.att
+            HomeLineTone.Failed -> colors.danger
         }
-        addStyle(SpanStyle(color), 0, text.substringBefore(" · ").length)
+        addStyle(SpanStyle(color, fontWeight = FontWeight.Medium), 0, text.substringBefore(" · ").length)
     }
-    if (tag != null && LocalDensity.current.fontScale > 1.2f) {
+    if (tag != null && homeTagWraps()) {
         Text(line, fontSize = 13.5.sp, lineHeight = 18.sp, color = colors.ink3, maxLines = 2, overflow = TextOverflow.Ellipsis)
         tag()
     } else {
@@ -255,6 +259,24 @@ internal fun HomeCardTag(label: String, expanded: Boolean, onClick: () -> Unit) 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, Modifier.weight(1f, false), color = colors.ink2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Disclosure(expanded)
+    }
+}
+
+/** A workflow's place among its steps, which goes on the line it ends and unfolds them. */
+@Composable
+internal fun HomeStepTag(at: Int, total: Int, expanded: Boolean, onClick: () -> Unit) {
+    val spoken = YuyuStrings.tf("Step %lld of %lld", at, total)
+    Row(
+        Modifier.heightIn(min = 20.dp).clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = spoken },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            (if (homeTagWraps()) "" else "· ") + "$at/$total", Modifier.clearAndSetSemantics {},
+            color = Palette.colors.ink3, fontSize = 13.5.sp, lineHeight = 18.sp, maxLines = 1,
+        )
         Disclosure(expanded)
     }
 }
@@ -355,7 +377,13 @@ private fun Disclosure(expanded: Boolean) {
 }
 
 @Composable
-private fun HeaderEnd(waiting: Int, running: Int, label: String, onAdd: (() -> Unit)?) {
+private fun HeaderEnd(
+    waiting: Int,
+    running: Int,
+    label: String,
+    onAdd: (() -> Unit)?,
+    record: (@Composable () -> Unit)? = null,
+) {
     val colors = Palette.colors
     if (waiting > 0) HomeCardStatus(waiting, false, false)
     if (running > 0) {
@@ -367,8 +395,12 @@ private fun HeaderEnd(waiting: Int, running: Int, label: String, onAdd: (() -> U
             color = colors.ink2, fontSize = 15.sp,
         )
     }
+    if (record != null) {
+        Spacer(Modifier.width(8.dp))
+        record()
+    }
     if (onAdd != null) {
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(if (record != null) 2.dp else 6.dp))
         Box(
             Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onAdd),
             contentAlignment = Alignment.Center,
@@ -555,6 +587,7 @@ internal fun HomeFolderHeader(
     joinBottom: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     gesture: Modifier? = null,
+    record: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val top = if (joinTop) 0.dp else 18.dp
@@ -607,7 +640,7 @@ internal fun HomeFolderHeader(
                     Disclosure(expanded)
                 }
             }
-            HeaderEnd(waiting, running, YuyuStrings.tf("New session in %@", name), onAdd)
+            HeaderEnd(waiting, running, YuyuStrings.tf("New session in %@", name), onAdd, record)
         }
     }
 }

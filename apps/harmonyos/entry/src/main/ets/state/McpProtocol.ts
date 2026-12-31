@@ -265,10 +265,13 @@ export function parseMcpLibraryServersFromSettings(rawSettings: unknown): McpLib
   const market = obj(s?.marketplace);
   const list = market?.mcp;
   if (!Array.isArray(list)) return [];
+  const versions = obj(s?.mcpKeyTargetVersions);
   const out: McpLibraryServer[] = [];
   for (let i = 0; i < list.length; i++) {
     const parsed = parseMcpLibraryServer(list[i]);
-    if (parsed !== null) out.push(parsed);
+    if (parsed === null) continue;
+    if (versions) parsed.keyTargetVersion = optStr(versions[parsed.id]);
+    out.push(parsed);
   }
   return out;
 }
@@ -1004,8 +1007,10 @@ export function parseMcpStatus(raw: unknown): McpStatusResult {
 
 // MARK: - Keys, OAuth & Terminal Param Builders
 
-export function buildMarketplaceSetKeysParams(serverId: string, values: Record<string, string | null>): Object {
-  return { patch: { serverId, values } };
+export function buildMarketplaceSetKeysParams(serverId: string, values: Record<string, string | null>,
+  expectedTargetVersion?: string): Object {
+  const patch: WireObject = { serverId, values };
+  return expectedTargetVersion === undefined ? { patch } : { patch, expectedTargetVersion };
 }
 
 export function buildMcpTerminalResolveParams(target: string, choices: Record<string, 'file' | 'kettu'>): Object {

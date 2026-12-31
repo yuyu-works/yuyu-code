@@ -52,6 +52,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
@@ -62,6 +64,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.system.copySensitiveText
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -74,24 +77,23 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
-import com.anzhiyu.yuyucode.kit.client.addSkill
 import com.anzhiyu.yuyucode.kit.client.bundleCancel
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
 import com.anzhiyu.yuyucode.kit.client.communityListing
 import com.anzhiyu.yuyucode.kit.client.communityWorkflow
 import com.anzhiyu.yuyucode.kit.client.discardPlugin
-import com.anzhiyu.yuyucode.kit.client.editMarketServers
+import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketSkills
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
-import com.anzhiyu.yuyucode.kit.client.setMarketKeys
-import com.anzhiyu.yuyucode.kit.client.setMarketSkills
+import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.client.skillFiles
 import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
@@ -106,6 +108,7 @@ import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeMode
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.MarketThemeSummary
@@ -217,7 +220,11 @@ fun MarketItemScreen(
     val state by activeHost.state.collectAsState()
     // Dispose the old preview, file sheets and pending installs together on account changes.
     key(state.marketRoutes) {
-        MarketItemContent(app, activeHost, itemKind, itemId, onBack, onNavigate) { targetHostId = it.id }
+        MarketItemContent(
+            app, activeHost, itemKind, itemId, onBack, onNavigate,
+            isSelectedHost = { targetHostId == activeHost.id && app.hostById(activeHost.id) === activeHost },
+            onSelectHost = { targetHostId = it.id },
+        )
     }
 }
 
@@ -230,6 +237,7 @@ private fun MarketItemContent(
     itemId: String,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    isSelectedHost: () -> Boolean,
     onSelectHost: (HostModel) -> Unit,
 ) {
     val _lang = LocalLanguageVersion.current
@@ -403,6 +411,15 @@ private fun MarketItemContent(
         } else {
             null
         }
+    val cardKey = discoverEntryKey(itemKind, itemId)
+    val market by activeHost.marketplaceState.state.collectAsState()
+    val cardBusy = resolvedKindFilter == DiscoverKindFilter.Skills &&
+        market.routes === routes && cardKey in market.installingKeys
+    val installed = market.lastSkillInstall?.takeIf { market.routes === routes && it.cardKey == cardKey }
+    val installedBefore = remember(routes, cardKey) { installed }
+    LaunchedEffect(installed) {
+        if (installed != null && installed !== installedBefore) settings = installed.settings
+    }
     val installedSkill = when (itemKind) {
         "skill" -> settings.skills.firstOrNull { it.id == itemId }
         "community" -> if (resolvedKindFilter == DiscoverKindFilter.Skills) {
@@ -485,6 +502,27 @@ private fun MarketItemContent(
         }
     }
 
+    fun installSkill(source: SkillSource, name: String) {
+        busy = true
+        error = null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val result = activeHost.marketplaceState.installPageSkill(
+                    activeHost, routes, source, cardKey, fromDetail = true, isSelected = isSelectedHost,
+                ) ?: return@launch
+                result.onSuccess { (updated, saved) ->
+                    settings = updated
+                    snackbarState = saved.installedMessage(name) to { showSkillAgentsSheet = saved.id }
+                    skillFilesData = runCatchingActive {
+                        activeHost.client.skillFiles(saved.id, kind = "installed")
+                    }.getOrNull()
+                }.onFailure { error = skillInstallError(it) }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     fun handleInstallPrimary() {
         if (resolvedKindFilter == DiscoverKindFilter.Themes) {
             when {
@@ -519,40 +557,9 @@ private fun MarketItemContent(
                     website = srv.website,
                 )
             }
-            // Catalog Skill -> one-tap install for all agents + Snackbar with Change
-            skill != null -> {
-                val sk = skill!!
-                busy = true
-                error = null
-                scope.launch {
-                    runCatching {
-                        activeHost.client.addSkill(SkillSource.Catalog(sk.id))
-                        activeHost.marketplaceState.markInstalledDirty()
-                        reload()
-                        snackbarState = YuyuStrings.tf("%@ is installed · all your agents can use it", sk.shownName(locale)) to {
-                            showSkillAgentsSheet = sk.id
-                        }
-                    }.onFailure { error = it.message ?: YuyuStrings.t("Could not install skill") }
-                    busy = false
-                }
-            }
-            // Community Skill -> one-tap install for all agents + Snackbar with Change
-            itemKind == "community" && resolvedKindFilter == DiscoverKindFilter.Skills -> {
-                busy = true
-                error = null
-                scope.launch {
-                    runCatching {
-                        activeHost.client.addSkill(SkillSource.Yuyu(itemId))
-                        activeHost.marketplaceState.markInstalledDirty()
-                        reload()
-                        val keptId = CommunityIds.kept(itemId)
-                        snackbarState = YuyuStrings.tf("%@ is installed · all your agents can use it", title) to {
-                            showSkillAgentsSheet = keptId
-                        }
-                    }.onFailure { error = it.message ?: YuyuStrings.t("Could not install skill") }
-                    busy = false
-                }
-            }
+            skill != null -> installSkill(SkillSource.Catalog(skill!!.id), skill!!.shownName(locale))
+            itemKind == "community" && resolvedKindFilter == DiscoverKindFilter.Skills ->
+                installSkill(SkillSource.Yuyu(itemId), title)
             // Community Workflow -> one-tap install & approve + Snackbar
             itemKind == "community" && resolvedKindFilter == DiscoverKindFilter.Workflows -> {
                 busy = true
@@ -805,6 +812,7 @@ private fun MarketItemContent(
                         Spacer(Modifier.height(16.dp))
 
                         val primaryLabel = when {
+                            cardBusy -> YuyuStrings.t("Installing…")
                             resolvedKindFilter == DiscoverKindFilter.Themes && isThemeActive ->
                                 YuyuStrings.t("Active on this device")
                             resolvedKindFilter == DiscoverKindFilter.Themes && installedTheme != null && hasThemeUpdate ->
@@ -834,7 +842,7 @@ private fun MarketItemContent(
                             text = primaryLabel,
                             variant = primaryVariant,
                             icon = primaryIcon,
-                            loading = busy,
+                            loading = busy || cardBusy,
                             enabled = primaryEnabled,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { handleInstallPrimary() },
@@ -1152,6 +1160,8 @@ private fun MarketItemContent(
     // 3-stage MCP install modal sheet
     installFlowStage?.let { stage ->
         MarketMcpInstallFlowSheet(
+            pageScope = scope,
+            onKeysNeeded = { error = it },
             app = app,
             hosts = appState.hosts,
             activeHost = activeHost,
@@ -1174,6 +1184,9 @@ private fun MarketItemContent(
     // Bundle (.mcpb) form sheet
     bundlePlan?.let { (ci, plan) ->
         BundleConfigSheet(
+            app = app,
+            pageScope = scope,
+            onKeysNeeded = { error = it },
             host = activeHost,
             item = ci,
             plan = plan,
@@ -1183,9 +1196,11 @@ private fun MarketItemContent(
                 plan.token?.let { t -> scope.launch { runCatching { activeHost.client.bundleCancel(t) } } }
             },
             onInstalled = { updated ->
-                bundlePlan = null
                 settings = updated
                 activeHost.marketplaceState.markInstalledDirty()
+            },
+            onComplete = {
+                bundlePlan = null
                 app.showToast(YuyuStrings.tf("%@ installed", ci.name))
                 scope.launch { reload() }
             },
@@ -1251,10 +1266,8 @@ private fun MarketItemContent(
                     showSkillAgentsSheet = null
                     scope.launch {
                         runCatching {
-                            val updatedList = settings.skills.map {
-                                if (it.id == skId) it.copy(agents = nextAgents) else it
-                            }
-                            settings = activeHost.client.setMarketSkills(updatedList)
+                            val updated = currentSkill.copy(agents = nextAgents)
+                            settings = activeHost.client.editMarketSkills(put = listOf(updated))
                             activeHost.marketplaceState.markInstalledDirty()
                             app.showToast(YuyuStrings.t("Saved"))
                         }.onFailure { error = it.message }
@@ -1666,11 +1679,15 @@ private fun buildBeforeYouInstallRows(
             val neededMcp = wf?.steps?.flatMap { it.tools.mcp }?.distinct().orEmpty()
             val neededSkills = wf?.steps?.flatMap { it.tools.skills }?.distinct().orEmpty()
             if (neededMcp.isNotEmpty() || neededSkills.isNotEmpty()) {
+                val zh = YuyuStrings.isChinese()
                 add(
                     BeforeInstallRow(
                         icon = YuyuIcon.Plug,
                         title = YuyuStrings.t("Uses tools from your library"),
-                        subtitle = (neededMcp + neededSkills).joinToString(", "),
+                        subtitle = (
+                            neededMcp.map { YuyuBrand.workflowServerName(it, zh) } +
+                                neededSkills.map { YuyuBrand.workflowSkillName(it) }
+                            ).joinToString(", "),
                     ),
                 )
             }
@@ -1746,10 +1763,10 @@ private fun BeforeInstallRowItem(row: BeforeInstallRow) {
                 .padding(top = 1.dp)
                 .size(30.dp)
                 .clip(CircleShape)
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = row.icon, size = 16.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = row.icon, size = 16.dp, tint = colors.iconInk)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -1816,7 +1833,7 @@ private fun WorkflowPreInstallFlowSection(
                             YuyuIconView(
                                 icon = if (waitsForYou) YuyuIcon.User else YuyuIcon.Auto,
                                 size = 13.dp,
-                                tint = if (waitsForYou) colors.ink else colors.fox,
+                                tint = colors.ink2,
                             )
                             Text(
                                 text = if (waitsForYou) YuyuStrings.t("You") else YuyuStrings.t("Agent"),
@@ -1941,7 +1958,7 @@ private fun PluginPreInstallAddsAndCommands(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Slash, size = 17.dp, tint = colors.primaryInk)
+                            YuyuIconView(icon = YuyuIcon.Slash, size = 17.dp, tint = colors.iconInk)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(text = shown, style = YuyuType.mono, color = colors.ink)
                                 Text(
@@ -2049,6 +2066,8 @@ private fun SkillInstructionsPreviewSection(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MarketMcpInstallFlowSheet(
+    pageScope: CoroutineScope,
+    onKeysNeeded: (String) -> Unit,
     app: AppModel,
     hosts: List<HostModel>,
     activeHost: HostModel,
@@ -2073,8 +2092,13 @@ internal fun MarketMcpInstallFlowSheet(
             hostUi.agents.forEach { put(it.id, true) }
         }
     }
-    val keyInputs = remember(stage) { mutableStateMapOf<String, String>() }
     val routes = hostUi.marketRoutes
+    val install = remember(activeHost, routes, stage.serverId) {
+        MarketServerInstall(activeHost.client, stage.serverId, pageScope) {
+            app.hostById(activeHost.id) === activeHost && activeHost.state.value.marketRoutes === routes
+        }
+    }
+    val keyInputs = remember(install, stage) { mutableStateMapOf<String, String>() }
     var busy by remember(activeHost, routes, stage.serverId) { mutableStateOf(false) }
     var error by remember(activeHost, routes, stage.serverId) { mutableStateOf<String?>(null) }
     var loginResult by remember(activeHost, routes, stage.serverId) { mutableStateOf<McpLoginResult?>(null) }
@@ -2090,7 +2114,9 @@ internal fun MarketMcpInstallFlowSheet(
         }
     }
 
-    val agentSummary = when (stage) {
+    fun agentSummary(): String = install.registeredAgents?.let { agents ->
+        formatAgentScopeSummary(agents, hostUi.agents.associate { it.id to it.name })
+    } ?: when (stage) {
         is McpInstallFlowStage.ConfirmSignIn -> stage.agentSummary
         is McpInstallFlowStage.StartDevice -> stage.agentSummary
         is McpInstallFlowStage.WaitingBrowser -> stage.agentSummary
@@ -2108,7 +2134,7 @@ internal fun MarketMcpInstallFlowSheet(
                 serverId = stage.serverId,
                 title = stage.title,
                 account = account,
-                agentSummary = agentSummary,
+                agentSummary = agentSummary(),
                 tryPrompt = YuyuStrings.tf("Use %@ to help with this project", stage.title),
             ),
         )
@@ -2162,7 +2188,7 @@ internal fun MarketMcpInstallFlowSheet(
                         serverUrl = install?.spec?.url,
                         fallback = domain,
                     ),
-                    agentSummary = agentSummary,
+                    agentSummary = agentSummary(),
                     openedOnHost = start.openedOnHost,
                     isInstallFlow = install != null,
                 ),
@@ -2260,19 +2286,22 @@ internal fun MarketMcpInstallFlowSheet(
                         } else {
                             YuyuStrings.t("Every agent on this computer, and agents you add later")
                         }
-                        MarketGroupedCard {
+                        val fields = McpInstallFields(install, busy = { busy })
+                        if (!fields.canChooseAgents) {
+                            Text(text = agentSummary(), style = YuyuType.body, color = colors.ink)
+                        } else MarketGroupedCard {
                             MarketRadioRow(
                                 selected = allAgents,
                                 title = YuyuStrings.t("All your agents"),
                                 subtitle = allSub,
-                                onClick = { allAgents = true },
+                                onClick = { if (fields.canChooseAgents) allAgents = true },
                             )
                             MarketCardDivider(startIndent = 16.dp)
                             MarketRadioRow(
                                 selected = !allAgents,
                                 title = YuyuStrings.t("Only some agents"),
                                 subtitle = YuyuStrings.t("Choose them now; you can change this later"),
-                                onClick = { allAgents = false },
+                                onClick = { if (fields.canChooseAgents) allAgents = false },
                             )
                             if (!allAgents && hostUi.agents.isNotEmpty()) {
                                 hostUi.agents.forEach { ag ->
@@ -2281,7 +2310,10 @@ internal fun MarketMcpInstallFlowSheet(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { selectedAgents[ag.id] = !checked }
+                                            .kettuSwitchRow(
+                                                checked = checked,
+                                                onCheckedChange = { if (fields.canChooseAgents) selectedAgents[ag.id] = it },
+                                            )
                                             .padding(horizontal = 16.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2295,7 +2327,8 @@ internal fun MarketMcpInstallFlowSheet(
                                         )
                                         YuyuSwitch(
                                             checked = checked,
-                                            onCheckedChange = { selectedAgents[ag.id] = it },
+                                            onCheckedChange = { if (fields.canChooseAgents) selectedAgents[ag.id] = it },
+                                            decorative = true,
                                         )
                                     }
                                 }
@@ -2321,7 +2354,8 @@ internal fun MarketMcpInstallFlowSheet(
                                     Spacer(Modifier.height(4.dp))
                                     MarketTextField(
                                         value = keyInputs[inp.name].orEmpty(),
-                                        onValueChange = { keyInputs[inp.name] = it },
+                                        enabled = !busy,
+                                        onValueChange = { if (!busy) keyInputs[inp.name] = it },
                                         placeholder = inp.description ?: inp.name,
                                         mono = true,
                                         secret = inp.secret,
@@ -2351,10 +2385,10 @@ internal fun MarketMcpInstallFlowSheet(
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primaryBg),
+                                        .background(colors.subtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    YuyuIconView(icon = YuyuIcon.Laptop, size = 16.dp, tint = colors.primaryInk)
+                                    YuyuIconView(icon = YuyuIcon.Laptop, size = 16.dp, tint = colors.iconInk)
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -2389,12 +2423,12 @@ internal fun MarketMcpInstallFlowSheet(
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(colors.primaryBg)
+                                .background(colors.subtle)
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Key, size = 18.dp, tint = colors.primaryInk)
+                            YuyuIconView(icon = YuyuIcon.Key, size = 18.dp, tint = colors.ink2)
                             Text(
                                 text = YuyuStrings.tf(
                                     "%@ signs in through a browser, so you finish on %@: %@ opens there.",
@@ -2412,12 +2446,12 @@ internal fun MarketMcpInstallFlowSheet(
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(colors.primaryBg)
+                                .background(colors.subtle)
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Phone, size = 18.dp, tint = colors.primaryInk)
+                            YuyuIconView(icon = YuyuIcon.Phone, size = 18.dp, tint = colors.ink2)
                             Text(
                                 text = YuyuStrings.tf(
                                     "%@ gives you a code, so you can sign in right on your phone.",
@@ -2441,40 +2475,40 @@ internal fun MarketMcpInstallFlowSheet(
                             loading = busy,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
+                                if (busy) return@MarketPillButton
                                 val missing = stage.spec.inputs.firstOrNull { it.required && keyInputs[it.name].isNullOrBlank() }
                                 if (missing != null) {
                                     error = YuyuStrings.tf("Please fill in %@", missing.name)
                                     return@MarketPillButton
                                 }
-                                val chosenAgents = if (allAgents) {
+                                val chosenAgents = install.registeredAgents ?: if (allAgents) {
                                     MarketAgents.All
                                 } else {
                                     MarketAgents.Some(hostUi.agents.filter { selectedAgents[it.id] == true }.map { it.id })
                                 }
                                 submit(YuyuStrings.t("Could not install server")) { attempt ->
-                                    if (keyInputs.isNotEmpty()) {
-                                        activeHost.client.setMarketKeys(
-                                            stage.serverId,
-                                            keyInputs.mapValues { it.value.trim().ifBlank { null } },
+                                    val saved = install.install(
+                                        keyInputs.toMap(), onSettingsUpdated,
+                                        isCurrent = { attempt.isCurrent && !app.lock.locked.value },
+                                        onKeysNeeded = { onKeysNeeded(installKeysNotice(stage.title)) },
+                                    ) {
+                                        MarketServer(
+                                            id = stage.serverId,
+                                            name = install.nameFor(currentServers),
+                                            title = stage.title,
+                                            source = stage.source,
+                                            version = stage.version,
+                                            spec = stage.spec,
+                                            agents = chosenAgents,
                                         )
                                     }
                                     if (!attempt.isCurrent) return@submit
-                                    val added = MarketServer(
-                                        id = stage.serverId,
-                                        name = MarketServer.nameFor(stage.serverId, currentServers),
-                                        title = stage.title,
-                                        source = stage.source,
-                                        version = stage.version,
-                                        spec = stage.spec,
-                                        agents = chosenAgents,
-                                    )
-                                    val updated = activeHost.client.editMarketServers(
-                                        put = listOf(added),
-                                        kept = currentServers,
-                                    )
-                                    if (!attempt.isCurrent) return@submit
-                                    onSettingsUpdated(updated)
-
+                                    if (!saved) {
+                                        logins.cancel()
+                                        busy = false
+                                        error = installKeysError(stage.title)
+                                        return@submit
+                                    }
                                     if (stage.spec.oauthFlow != null) {
                                         connect(attempt, domain)
                                     } else {
@@ -2509,12 +2543,12 @@ internal fun MarketMcpInstallFlowSheet(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(colors.primaryBg)
+                            .background(colors.subtle)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Laptop, size = 18.dp, tint = colors.primaryInk)
+                        YuyuIconView(icon = YuyuIcon.Laptop, size = 18.dp, tint = colors.ink2)
                         Text(
                             text = YuyuStrings.tf(
                                 "%@ signs in through a browser, so you finish on %@: %@ opens there.",
@@ -2578,10 +2612,10 @@ internal fun MarketMcpInstallFlowSheet(
                             modifier = Modifier
                                 .size(56.dp)
                                 .clip(CircleShape)
-                                .background(colors.primaryBg),
+                                .background(colors.subtle),
                             contentAlignment = Alignment.Center,
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Laptop, size = 26.dp, tint = colors.primaryInk)
+                            YuyuIconView(icon = YuyuIcon.Laptop, size = 26.dp, tint = colors.ink2)
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -2630,10 +2664,10 @@ internal fun MarketMcpInstallFlowSheet(
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primaryBg),
+                                        .background(colors.subtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    DotMatrix(size = 15.dp, color = colors.primaryInk, animated = true)
+                                    DotMatrix(size = 15.dp, color = colors.ink3, animated = true)
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -2774,7 +2808,7 @@ internal fun MarketMcpInstallFlowSheet(
                                 .background(colors.card)
                                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp))
                                 .clickable {
-                                    clipboard.setText(AnnotatedString(stage.device.userCode))
+                                    copySensitiveText(context, "device-code", stage.device.userCode)
                                     app.showToast(YuyuStrings.t("Code copied"))
                                 }
                                 .padding(vertical = 18.dp),
@@ -2797,7 +2831,7 @@ internal fun MarketMcpInstallFlowSheet(
                                     nowMs = System.currentTimeMillis().toDouble()
                                 }
                             }
-                            val remainingMin = kotlin.math.ceil((stage.device.expiresAt - nowMs) / 60_000.0).toInt()
+                            val remainingMin = kotlin.math.ceil((hostUi.phoneTime(stage.device.expiresAt) - nowMs) / 60_000.0).toInt()
                             Text(
                                 text = if (remainingMin > 0) {
                                     if (YuyuStrings.isChinese()) {
@@ -3017,14 +3051,17 @@ internal fun SkillAgentsChoiceSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { selected[ag.id] = !on }
+                                    .kettuSwitchRow(
+                                        checked = on,
+                                        onCheckedChange = { selected[ag.id] = it },
+                                    )
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 AgentMark(agentId = ag.id, size = 20.dp)
                                 Text(text = ag.name, style = YuyuType.body, color = colors.ink, modifier = Modifier.weight(1f))
-                                YuyuSwitch(checked = on, onCheckedChange = { selected[ag.id] = it })
+                                YuyuSwitch(checked = on, onCheckedChange = { selected[ag.id] = it }, decorative = true)
                             }
                         }
                     }

@@ -288,35 +288,50 @@ data class McpImportPick(
     val id: String get() = if (copy) "$rowId#copy" else rowId
 
     companion object {
-        fun from(row: McpDiscoveryRow, checked: Boolean, copy: Boolean = false): McpImportPick = McpImportPick(
-            rowId = row.id,
-            sourceId = null,
-            name = if (copy || row.nameConflict) "" else row.name,
-            agents = MarketAgents.All,
-            checked = checked && row.differentKeys.isEmpty() && !row.nameConflict && !copy,
-            copy = copy,
-            another = copy || row.existing.isNotEmpty(),
-        )
+        fun from(row: McpDiscoveryRow, checked: Boolean, copy: Boolean = false): McpImportPick {
+            val conflict = row.nameConflict || McpImportPlan.isReservedName(row.name)
+            return McpImportPick(
+                rowId = row.id,
+                sourceId = null,
+                name = if (copy || conflict) "" else row.name,
+                agents = MarketAgents.All,
+                checked = checked && row.differentKeys.isEmpty() && !conflict && !copy,
+                copy = copy,
+                another = copy || row.existing.isNotEmpty(),
+            )
+        }
     }
 }
 
-/** MCP 外部导入与手动添加弹窗的表单校验与选择辅助逻辑。 */
+/** Validation and selection helpers for MCP import and manual add sheets. */
 object McpImportPlan {
     private val VALID_NAME_REGEX = Regex("""[a-z0-9][a-z0-9_-]{0,47}""")
 
-    /** 校验服务器短名规则（不得与内置 `kettu` 重名）。 */
-    fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && name != "kettu"
+    /** Names reserved for the app's built-in MCP server, matching desktop `isAppMcpName`. */
+    val RESERVED_NAMES: Set<String> = setOf("kettu", "yuyu", "yuyu-code", "yuyu_code")
 
-    /** 生成弹窗初始勾选列表。 */
+    /** Returns true when [name] is reserved for the app. */
+    fun isReservedName(name: String): Boolean = name in RESERVED_NAMES
+
+    /** Validates an MCP server short name and rejects reserved app names. */
+    fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && !isReservedName(name)
+
+    /** Keep the editor for the original name even after the first valid keystroke. */
+    fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick): Boolean =
+        row.nameConflict || pick.copy || !validName(row.name) ||
+            row.sources.any { it.id == pick.sourceId && !validName(it.name) }
+
+    /** Builds initial pick rows for the import or add sheet. */
     fun picks(rows: List<McpDiscoveryRow>, add: Boolean, given: String? = null): List<McpImportPick> =
         rows.filter { add || it.existing.isEmpty() || it.id == given }
             .map { McpImportPick.from(it, checked = given == null || it.id == given, copy = it.existing.isNotEmpty()) }
 
-    /** 指定多来源冲突行采用哪一份配置文件的值，同步刷新默认名。 */
+    /** Selects one source config for a multi-source row and refreshes its default name when safe. */
     fun choose(sourceId: String, row: McpDiscoveryRow, pick: McpImportPick): McpImportPick {
         val previous = row.sources.firstOrNull { it.id == pick.sourceId }
         val chosen = row.sources.firstOrNull { it.id == sourceId }
-        val shouldFollowName = !pick.copy && !row.nameConflict && (previous == null || pick.name == previous.name)
+        val conflict = row.nameConflict || isReservedName(row.name) || (chosen != null && isReservedName(chosen.name))
+        val shouldFollowName = !pick.copy && !conflict && (previous == null || pick.name == previous.name)
         return if (shouldFollowName && chosen != null) {
             pick.copy(sourceId = sourceId, name = chosen.name, checked = false)
         } else {
@@ -706,9 +721,23 @@ data class McpTerminalDrift(
     val name: String,
     /** `changed` 或 `removed`。 */
     val kind: String,
+    /** What the file's entry runs or connects to now; empty when the computer can't read the entry. */
     val command: String? = null,
     val keys: Boolean? = null,
-)
+) {
+    val isRemoved: Boolean get() = kind == "removed"
+
+    /** What the file has now is known, so it can be shown beside Kettu's. */
+    val isReadable: Boolean get() = isRemoved || (kind == "changed" && !command.isNullOrBlank())
+}
+
+/** What is picked for each entry before the user picks: the file's version, and nothing for one that can't be read. */
+fun List<McpTerminalDrift>.firstChoices(): Map<String, String> =
+    filter { it.isReadable }.associate { it.name to "file" }
+
+/** Whether every entry has a pick, so the choices can be applied. */
+fun List<McpTerminalDrift>.areDecided(choices: Map<String, String>): Boolean =
+    isNotEmpty() && all { it.name in choices }
 
 // ----------------------------------------------------------------------------
 // 工具定义变更检测与 Diff 审阅（market.mcpToolChanges / mcpToolDiff / acceptMcpTools）

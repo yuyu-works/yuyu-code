@@ -140,4 +140,26 @@ describe('what the grid does not show', () => {
     expect(again.sheets[0]!.hiddenRows).toEqual(['5:8', '400', '900:1048576'])
     expect(again.sheets[0]!.cells).toMatchObject({ A1: 1.2, A2: { v: 1.5, text: '1.50' } })
   })
+
+  it.each([255, 256])('saves a whole filter column or omits it (%i characters)', (length) => {
+    const values = ['12', 'a'.repeat(length)]
+    const again = through((data) => {
+      data.resources = [
+        {
+          name: 'SHEET_FILTER_PLUGIN',
+          data: JSON.stringify({
+            'sheet-0': {
+              ref: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 },
+              filterColumns: [{ colId: 0, filters: { filters: values } }],
+            },
+          }),
+        },
+      ]
+    })
+    const range = 'A1:A3'
+    expect(again.sheets[0]!.filter).toEqual(
+      length === 255 ? { range, columns: { A: { values } } } : { range },
+    )
+    expect(parseWorkbook(workbookText(again))).toEqual({ book: again })
+  })
 })

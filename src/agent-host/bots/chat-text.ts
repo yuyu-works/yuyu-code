@@ -14,6 +14,7 @@ import { cutText } from '@shared/whole-text'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
+import { cleanExternalChannelText } from './external-links'
 
 export function makeId(prefix: 'bot' | 'req' | 'ho' | 'chat' | 'reply' | 'paused'): string {
   return `${prefix}-${randomBytes(6).toString('hex')}`
@@ -55,7 +56,7 @@ export function formatExternalReply(
   mode: BotChannelReplyLength,
   empty: boolean,
 ): string {
-  const clean = (text ?? '').trim()
+  const clean = cleanExternalChannelText(text ?? '')
   if (!clean) return wordlessReply(empty)
   const limit = mode === 'full' ? 3_800 : 1_200
   if (clean.length <= limit) return clean

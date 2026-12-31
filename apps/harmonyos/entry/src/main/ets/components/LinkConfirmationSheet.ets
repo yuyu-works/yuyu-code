@@ -5,7 +5,7 @@
 
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { COMPACT_SPLIT_MIN_VP } from '@yuyu/kit';
+import { COMPACT_SPLIT_MIN_VP, visibleInlineText } from '@yuyu/kit';
 import { BOTTOM_INSET_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type { ThemePalette } from '../theme/Palette';
@@ -19,6 +19,95 @@ import { Scrim } from './Scrim';
 
 export const LINK_CONFIRM_KEY: string = 'kettu.pendingLinkUrl';
 export const LINK_CONFIRM_BLOCKED_KEY: string = 'kettu.pendingLinkBlocked';
+
+const MAX_LINK_DISPLAY_CHARS: number = 280;
+const MAX_LINK_PREFIX_CHARS: number = 64;
+const MAX_LINK_HOST_CHARS: number = 253;
+const LINK_HOST_HEAD_CHARS: number = 40;
+const LINK_HOST_TAIL_CHARS: number = 200;
+const LINK_WARNING_SITE_HEAD_CHARS: number = 20;
+const LINK_WARNING_SITE_TAIL_CHARS: number = 40;
+const MAX_LOOKALIKE_DISPLAY_CHARS: number = 64;
+const LRI: string = '\u2066';
+const PDI: string = '\u2069';
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function sliceHead(value: string, maxLen: number): string {
+  if (maxLen <= 0) return '';
+  if (value.length <= maxLen) return value;
+  let end = maxLen;
+  if (isHighSurrogate(value.charCodeAt(end - 1)) && isLowSurrogate(value.charCodeAt(end))) {
+    end--;
+  }
+  return value.substring(0, end);
+}
+
+function sliceTail(value: string, maxLen: number): string {
+  if (maxLen <= 0) return '';
+  if (value.length <= maxLen) return value;
+  let start = value.length - maxLen;
+  if (isHighSurrogate(value.charCodeAt(start - 1)) && isLowSurrogate(value.charCodeAt(start))) {
+    start++;
+  }
+  return value.substring(start);
+}
+
+function clipMiddle(value: string, head: number, tail: number, limit: number = head + tail + 1): string {
+  if (value.length <= limit) return value;
+  return sliceHead(value, head) + '…' + sliceTail(value, tail);
+}
+
+function isolateLtr(value: string): string {
+  return LRI + value + PDI;
+}
+
+export function displayLinkPrefix(info: ParsedLinkInfo): string {
+  const visible = visibleInlineText(info.prefix);
+  if (visible.length <= MAX_LINK_PREFIX_CHARS) return visible;
+  const schemeEnd = visible.indexOf('://');
+  if (schemeEnd >= 0 && visible.endsWith('@')) {
+    const keep = Math.max(schemeEnd + 3, MAX_LINK_PREFIX_CHARS - 2);
+    return sliceHead(visible, keep) + '…@';
+  }
+  return sliceHead(visible, MAX_LINK_PREFIX_CHARS - 1) + '…';
+}
+
+export function displayLinkHost(info: ParsedLinkInfo): string {
+  return clipMiddle(visibleInlineText(info.host), LINK_HOST_HEAD_CHARS, LINK_HOST_TAIL_CHARS, MAX_LINK_HOST_CHARS);
+}
+
+export function displayLinkSite(info: ParsedLinkInfo): string {
+  return clipMiddle(visibleInlineText(info.site), LINK_HOST_HEAD_CHARS, LINK_HOST_TAIL_CHARS, MAX_LINK_HOST_CHARS);
+}
+
+export function displayLinkWarningSite(info: ParsedLinkInfo): string {
+  return clipMiddle(visibleInlineText(info.site), LINK_WARNING_SITE_HEAD_CHARS, LINK_WARNING_SITE_TAIL_CHARS);
+}
+
+export function displayLinkSuffix(info: ParsedLinkInfo): string {
+  const visible = visibleInlineText(info.suffix);
+  const prefixLen = displayLinkPrefix(info).length;
+  const hostLen = displayLinkHost(info).length;
+  const budget = Math.max(24, MAX_LINK_DISPLAY_CHARS - prefixLen - hostLen);
+  if (visible.length <= budget) return visible;
+  return sliceHead(visible, budget - 1) + '…';
+}
+
+export function displayLinkLookalike(info: ParsedLinkInfo): string {
+  return clipMiddle(
+    visibleInlineText(info.lookalike),
+    LINK_WARNING_SITE_HEAD_CHARS,
+    LINK_WARNING_SITE_TAIL_CHARS,
+    MAX_LOOKALIKE_DISPLAY_CHARS,
+  );
+}
 
 export interface ParsedLinkInfo {
   valid: boolean;
@@ -181,12 +270,14 @@ export struct LinkConfirmationOverlay {
         .backgroundColor(this.palette.codeBlock);
 
         Column({ space: 2 }) {
-          Text(info.site)
+          Text(displayLinkSite(info))
             .fontSize(scaledFont(19, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
+            .direction(Direction.Ltr)
             .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .ellipsisMode(EllipsisMode.CENTER);
           Text(
             this.blockedPublic
               ? yuyuInstanceCopy(this.language).publicLinkBlockedToast
@@ -216,13 +307,15 @@ export struct LinkConfirmationOverlay {
       .alignItems(VerticalAlign.Center);
 
       Text() {
-        Span(info.prefix).fontColor(this.palette.ink2);
-        Span(info.host).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
-        Span(info.suffix).fontColor(this.palette.ink2);
+        Span(displayLinkPrefix(info)).fontColor(this.palette.ink2);
+        Span(displayLinkHost(info)).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
+        Span(displayLinkSuffix(info)).fontColor(this.palette.ink2);
       }
       .fontSize(scaledFont(12.5, this.textSizeIndex))
       .fontFamily(MONO_FONT_FAMILY)
       .lineHeight(scaledFont(18, this.textSizeIndex))
+      .direction(Direction.Ltr)
+      .wordBreak(WordBreak.BREAK_ALL)
       .copyOption(CopyOptions.LocalDevice)
       .width('100%')
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
@@ -235,8 +328,8 @@ export struct LinkConfirmationOverlay {
           YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
           Text(
             this.st().linkLookalikeWarning
-              .replace('{site}', info.site)
-              .replace('{lookalike}', info.lookalike),
+              .replace('{site}', (): string => isolateLtr(displayLinkWarningSite(info)))
+              .replace('{lookalike}', (): string => isolateLtr(displayLinkLookalike(info))),
           )
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.warning)
@@ -265,7 +358,7 @@ export struct LinkConfirmationOverlay {
           Button(yuyuInstanceCopy(this.language).actionCopyLink, { type: ButtonType.Normal })
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .borderRadius(14)
             .height(46)
@@ -275,7 +368,7 @@ export struct LinkConfirmationOverlay {
           Button(this.st().linkOpenAction, { type: ButtonType.Normal })
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .borderRadius(14)
             .height(46)

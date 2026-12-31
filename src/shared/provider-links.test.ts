@@ -705,6 +705,18 @@ describe('redaction, secret extraction, and argv helpers', () => {
     expect(
       redactYuyuDeepLink('yuyu://provider/import?preset=deepseek&key=sk-secret#key=sk-fragment'),
     ).toBe('yuyu://provider/import')
+    expect(
+      redactYuyuDeepLink('kettu://provider/import?preset=deepseek&key=sk-secret#key=sk-fragment'),
+    ).toBe('yuyu://provider/import')
+    expect(
+      redactYuyuDeepLink('kettu://request/0123456789abcdef0123456789abcdef/req-0123456789ab'),
+    ).toBe('yuyu://request/[host]/req-0123456789ab')
+    expect(
+      redactYuyuDeepLink('yuyu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW/section/private-heading'),
+    ).toBe('yuyu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW/[place]')
+    expect(redactYuyuDeepLink('kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW')).toBe(
+      'yuyu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW',
+    )
     expect(redactYuyuDeepLink('https://example.com/?key=sk-secret')).toBe('[non-kettu-url]')
   })
 

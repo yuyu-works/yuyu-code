@@ -127,6 +127,7 @@ function validShare(share: PendingSystemShare): boolean {
   return listed.length === p.fileItems.length && listed.length === p.imageCount + p.fileCount &&
     typeof share.owner === 'string' && typeof share.note === 'string' && typeof share.hostId === 'string' &&
     (share.agentId === undefined || typeof share.agentId === 'string') &&
+    (share.agentAccountId === undefined || typeof share.agentAccountId === 'string') &&
     typeof share.projectPath === 'string' && typeof share.newSession === 'boolean' && /^share-[a-z0-9-]+$/i.test(p.id) &&
     typeof p.combinedText === 'string' && Array.isArray(p.oversizedNames) &&
     p.fileItems.every((item: IncomingShareItem, i: number): boolean => item.kind === listed[i].kind &&

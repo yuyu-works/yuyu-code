@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.bots
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
+
+import com.anzhiyu.yuyucode.android.ui.common.ModelMenuText
+import com.anzhiyu.yuyucode.android.ui.common.ModelWithOrigin
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -68,7 +70,10 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
+import com.anzhiyu.yuyucode.android.app.ModelLabel
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.modelLabel
+import com.anzhiyu.yuyucode.android.app.selectableModels
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -91,10 +96,13 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.client.routines
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChanges
+import com.anzhiyu.yuyucode.kit.model.BotChatLevelSelectionAction
 import com.anzhiyu.yuyucode.kit.model.BotChannelMode
 import com.anzhiyu.yuyucode.kit.model.BotCheckFolderResult
 import com.anzhiyu.yuyucode.kit.model.BotCollab
@@ -103,6 +111,7 @@ import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
 import com.anzhiyu.yuyucode.kit.model.BotNotify
+import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
@@ -117,6 +126,12 @@ import com.anzhiyu.yuyucode.kit.remote.BOT_MOVE_KEEPS_CHATS_FEATURE
 import java.util.Locale
 
 private val DELIVERY_SECTION_REGEX = Regex("(?im)^#{1,3}\\s*(delivery|交付|交付规则)")
+
+private data class PendingBotChatLevelConfirm(
+    val expectedAgentId: String,
+    val expectedChatLevel: BotGrantLevel?,
+    val changes: BotChanges,
+)
 
 /**
  * Unified single-page 8-section Bot Settings screen matching Desktop 12-08 hi-fi & iOS PR #222:
@@ -173,7 +188,7 @@ fun BotSettingsScreen(
     var roleEditorOpen by remember { mutableStateOf(false) }
     var addResourceOpen by remember { mutableStateOf(false) }
     var pendingFullConfirm by remember { mutableStateOf<BotGrant?>(null) }
-    var pendingFullChatLevelConfirm by remember { mutableStateOf(false) }
+    var pendingFullChatLevelConfirm by remember { mutableStateOf<PendingBotChatLevelConfirm?>(null) }
     var newWebhookOpen by remember { mutableStateOf(false) }
     var secretResult by remember { mutableStateOf<BotWebhookSecretResult?>(null) }
     var confirmMoveHost by remember { mutableStateOf<HostModel?>(null) }
@@ -213,12 +228,17 @@ fun BotSettingsScreen(
             host.refreshBotTargets(botId)
             host.refreshSshServers()
             host.refreshBotChannels()
-            if (hostState.agentOptions.isEmpty()) {
-                host.refreshAgentOptions()
-            }
+            host.refreshAgentOptions()
             host.botSpaceList(botId).onSuccess { spaceSummary = it }
             runCatching { host.client.routines() }
                 .onSuccess { list -> botRoutines = list.routines.filter { it.botId == botId } }
+        }
+    }
+
+    LaunchedEffect(isOnline, bot?.agentId) {
+        val currentBot = bot
+        if (isOnline && currentBot != null && hostState.agentOptions.none { it.agentId == currentBot.agentId }) {
+            host.refreshAgentOptions()
         }
     }
 
@@ -331,13 +351,23 @@ fun BotSettingsScreen(
             return
         }
 
+        suspend fun saveChanges(changes: BotChanges, successToast: String? = null) {
+            val edit = if (changes.grants == null) changes else changes.copy(baseGrants = bot.effectiveGrants)
+            host.updateBot(bot.id, edit)
+                .onSuccess { if (successToast != null) app.showToast(successToast) }
+                .onFailure {
+                    if (edit.grants != null && it is HostRpcException && (it.code == "conflict" || it.code == "stale")) {
+                        app.showToast(YuyuStrings.t("This request changed. Review it and confirm again."))
+                        host.refreshBot(bot.id)
+                    } else {
+                        app.showToast(it.message ?: YuyuStrings.t("Save failed"))
+                    }
+                }
+        }
+
         fun instantUpdate(changes: BotChanges, successToast: String? = null) {
             if (!isOnline) return
-            scope.launch {
-                host.updateBot(bot.id, changes)
-                    .onSuccess { if (successToast != null) app.showToast(successToast) }
-                    .onFailure { app.showToast(it.message ?: YuyuStrings.t("Save failed")) }
-            }
+            scope.launch { saveChanges(changes, successToast) }
         }
 
         suspend fun saveSshGrant(grant: BotGrant.Ssh, shown: BotSshTarget?) {
@@ -354,8 +384,7 @@ fun BotSettingsScreen(
                 return
             }
             val next = BotGrant.merging(bot.effectiveGrants, listOf(grant))
-            host.updateBot(bot.id, BotChanges(grants = next))
-                .onFailure { app.showToast(it.message ?: YuyuStrings.t("Save failed")) }
+            saveChanges(BotChanges(grants = next))
         }
 
         LazyColumn(
@@ -392,7 +421,13 @@ fun BotSettingsScreen(
                     hostState = hostState,
                     bot = bot,
                     isOnline = isOnline,
-                    onRequestFullChatLevel = { pendingFullChatLevelConfirm = true },
+                    onRequestFullChatLevel = { changes ->
+                        pendingFullChatLevelConfirm = PendingBotChatLevelConfirm(
+                            expectedAgentId = bot.agentId,
+                            expectedChatLevel = bot.chatLevel,
+                            changes = changes,
+                        )
+                    },
                     onUpdate = ::instantUpdate,
                 )
             }
@@ -570,7 +605,7 @@ fun BotSettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 if (movingHome) {
-                                    DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                                    DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                                 } else {
                                     YuyuIconView(
                                         icon = YuyuIcon.Swap,
@@ -691,7 +726,7 @@ fun BotSettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (exporting) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         } else {
                             YuyuIconView(
                                 icon = YuyuIcon.Download,
@@ -849,9 +884,9 @@ fun BotSettingsScreen(
             )
         }
 
-        if (pendingFullChatLevelConfirm) {
+        pendingFullChatLevelConfirm?.let { pending ->
             AlertDialog(
-                onDismissRequest = { pendingFullChatLevelConfirm = false },
+                onDismissRequest = { pendingFullChatLevelConfirm = null },
                 containerColor = colors.card,
                 title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
                 text = {
@@ -862,7 +897,7 @@ fun BotSettingsScreen(
                     )
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingFullChatLevelConfirm = false }) {
+                    TextButton(onClick = { pendingFullChatLevelConfirm = null }) {
                         Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                     }
                 },
@@ -871,8 +906,17 @@ fun BotSettingsScreen(
                         onClick = {
                             scope.launch {
                                 if (!app.lock.mayChooseFullAccess()) return@launch
-                                pendingFullChatLevelConfirm = false
-                                instantUpdate(BotChanges(chatLevel = BotGrantLevel.FULL), null)
+                                pendingFullChatLevelConfirm = null
+                                val latest = host.state.value
+                                val latestBot = latest.bot(bot.id)
+                                if (latest.effectiveLinkVisual() != HostLinkVisual.Online ||
+                                    latestBot == null ||
+                                    latestBot.agentId != pending.expectedAgentId ||
+                                    latestBot.chatLevel != pending.expectedChatLevel
+                                ) {
+                                    return@launch
+                                }
+                                instantUpdate(pending.changes, null)
                             }
                         },
                     ) {
@@ -1270,8 +1314,8 @@ private fun BotRoleSettingsCard(
                     if (hasDeliveryRules) {
                         BotMiniTag(
                             text = YuyuStrings.t("Delivery rules"),
-                            fg = colors.primaryInk,
-                            bg = colors.primaryBg,
+                            fg = colors.ink2,
+                            bg = colors.subtle,
                         )
                     }
                 }
@@ -1384,12 +1428,19 @@ private fun BotRoleEditorSheet(
 // Section 2: Model (Agent, Model, Reasoning effort, Default chat level)
 // ============================================================================
 
+internal fun botChatLevelSettingsFooter(chatLevel: BotGrantLevel?): String =
+    if (chatLevel != null) {
+        YuyuStrings.t("New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+    } else {
+        YuyuStrings.t("New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+    }
+
 @Composable
 private fun BotModelSettingsCard(
     hostState: HostUiState,
     bot: BotView,
     isOnline: Boolean,
-    onRequestFullChatLevel: () -> Unit,
+    onRequestFullChatLevel: (BotChanges) -> Unit,
     onUpdate: (BotChanges, String?) -> Unit,
 ) {
     val colors = Palette.colors
@@ -1406,7 +1457,7 @@ private fun BotModelSettingsCard(
         hostState.agentOptions.firstOrNull { it.agentId == bot.agentId }
     }
     val modelChoices = remember(hostState.agentOptions, hostState.providers, hostState.agentProviders, bot.agentId) {
-        hostState.selectableModelChoices(bot.agentId)
+        hostState.selectableModels(bot.agentId)
     }
     val effectiveModelId = bot.model?.takeIf { it.isNotBlank() }
         ?: (agentEntry?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }?.value as? com.anzhiyu.yuyucode.kit.model.ConfigValue.Text)?.value
@@ -1419,7 +1470,7 @@ private fun BotModelSettingsCard(
 
     BotFormSectionCard(
         title = YuyuStrings.t("Model"),
-        footer = YuyuStrings.t("Direct chats start at this default permission level; dispatched project work stays within Access."),
+        footer = botChatLevelSettingsFooter(bot.chatLevel),
     ) {
         // Agent
         Box {
@@ -1461,8 +1512,8 @@ private fun BotModelSettingsCard(
 
         // Model
         Box {
-            val modelLabel = hostState.formatModelChoiceLabel(bot.agentId, bot.model)
-                ?: YuyuStrings.t("Agent default")
+            val modelLabel = hostState.modelLabel(bot.agentId, bot.model)
+                ?: ModelLabel(null, YuyuStrings.t("Agent default"))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1473,12 +1524,12 @@ private fun BotModelSettingsCard(
             ) {
                 Text(text = YuyuStrings.t("Model"), style = YuyuType.facts, color = colors.ink3)
                 Spacer(Modifier.weight(1f))
-                Text(
-                    text = modelLabel,
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                ModelWithOrigin(
+                    origin = modelLabel.origin,
+                    name = modelLabel.name,
+                    nameStyle = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                    quietStyle = YuyuType.facts,
+                    quietColor = colors.ink3,
                 )
                 if (modelChoices.isNotEmpty()) {
                     YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
@@ -1501,7 +1552,7 @@ private fun BotModelSettingsCard(
                 )
                 modelChoices.forEach { ch ->
                     DropdownMenuItem(
-                        text = { Text(ch.name, style = YuyuType.facts, color = colors.ink) },
+                        text = { ModelMenuText(ch) },
                         trailingIcon = if (ch.value == bot.model) {
                             { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                         } else null,
@@ -1571,7 +1622,9 @@ private fun BotModelSettingsCard(
         // Persistent Default chat level (Desktop #4807)
         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         Box {
-            val curLevel = bot.chatLevel ?: BotView.DEFAULT_CHAT_LEVEL
+            val followEnabled = isOnline && agentEntry != null
+            val followWidensToFull = bot.chatLevel != BotGrantLevel.FULL &&
+                BotPermissionMode.isAgentDefaultFullAccess(bot.agentId, agentEntry)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1582,14 +1635,58 @@ private fun BotModelSettingsCard(
             ) {
                 Text(text = YuyuStrings.t("Default chat level"), style = YuyuType.facts, color = colors.ink3)
                 Spacer(Modifier.weight(1f))
-                BotGrantLevelPill(curLevel)
+                val pinnedLevel = bot.chatLevel
+                if (pinnedLevel != null) {
+                    BotGrantLevelPill(pinnedLevel)
+                } else {
+                    Text(
+                        text = YuyuStrings.t("Follow agent default"),
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                    )
+                }
                 YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
+            }
+            fun applyChatLevelSelection(target: BotGrantLevel?) {
+                when (
+                    val action = BotPermissionMode.chatLevelSelectionAction(
+                        current = bot.chatLevel,
+                        target = target,
+                        agentId = bot.agentId,
+                        agentOptions = agentEntry,
+                    )
+                ) {
+                    BotChatLevelSelectionAction.Ignore -> Unit
+                    is BotChatLevelSelectionAction.Apply -> onUpdate(action.changes, null)
+                    is BotChatLevelSelectionAction.ConfirmFullAccess -> onRequestFullChatLevel(action.changes)
+                }
             }
             DropdownMenu(
                 expanded = levelMenuOpen,
                 onDismissRequest = { levelMenuOpen = false },
                 containerColor = colors.raised,
             ) {
+                DropdownMenuItem(
+                    enabled = followEnabled,
+                    text = {
+                        Text(
+                            text = YuyuStrings.t("Follow agent default"),
+                            style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                            color = when {
+                                !followEnabled -> colors.disabled
+                                followWidensToFull -> colors.dangerStrong
+                                else -> colors.ink
+                            },
+                        )
+                    },
+                    trailingIcon = if (bot.chatLevel == null) {
+                        { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
+                    } else null,
+                    onClick = {
+                        levelMenuOpen = false
+                        applyChatLevelSelection(null)
+                    },
+                )
                 BotGrantLevel.entries.forEach { lvl ->
                     DropdownMenuItem(
                         text = {
@@ -1602,16 +1699,12 @@ private fun BotModelSettingsCard(
                                 Text(text = BotV2Labels.grantLevelSummary(lvl), style = YuyuType.tag, color = colors.ink3)
                             }
                         },
-                        trailingIcon = if (lvl == curLevel) {
+                        trailingIcon = if (lvl == bot.chatLevel) {
                             { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                         } else null,
                         onClick = {
                             levelMenuOpen = false
-                            if (lvl == BotGrantLevel.FULL && curLevel != BotGrantLevel.FULL) {
-                                onRequestFullChatLevel()
-                            } else {
-                                onUpdate(BotChanges(chatLevel = lvl), null)
-                            }
+                            applyChatLevelSelection(lvl)
                         },
                     )
                 }
@@ -1719,7 +1812,7 @@ private fun BotAccessSettingsBlock(
                         } ?: if (!ask.registerProjectOnly) {
                             BotGrantLevelPill(ask.level)
                         } else {
-                            BotMiniTag(text = YuyuStrings.t("Project"), fg = colors.control, bg = colors.controlTint)
+                            BotMiniTag(text = YuyuStrings.t("Project"), fg = colors.ink2, bg = colors.subtle)
                         }
                         YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
                     }
@@ -1963,7 +2056,7 @@ private fun BotAccessSettingsBlock(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Mcp, size = 16.dp, tint = colors.control)
+                        YuyuIconView(icon = YuyuIcon.Mcp, size = 16.dp, tint = colors.iconInk)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = resolveBotGrantDisplay(grant, grantLookup).title,
@@ -2044,12 +2137,12 @@ private fun BotWhoCanCallSettingsBlock(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.attTint.copy(alpha = 0.7f))
+                        .background(colors.subtle)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Lock, size = 15.dp, tint = colors.att)
+                    YuyuIconView(icon = YuyuIcon.Lock, size = 15.dp, tint = colors.ink2)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = YuyuStrings.t("Private mode is on"),
@@ -2074,7 +2167,7 @@ private fun BotWhoCanCallSettingsBlock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.Chat, size = 17.dp, tint = colors.control)
+                YuyuIconView(icon = YuyuIcon.Chat, size = 17.dp, tint = colors.iconInk)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = YuyuStrings.t("Bot page & mobile"),
@@ -2186,7 +2279,7 @@ private fun BotWhoCanCallSettingsBlock(
                     YuyuIconView(
                         icon = YuyuIcon.Link,
                         size = 16.dp,
-                        tint = if (wh.enabled) colors.control else colors.ink3,
+                        tint = if (wh.enabled) colors.ink2 else colors.ink3,
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -2241,7 +2334,7 @@ private fun BotWhoCanCallSettingsBlock(
                     YuyuIconView(
                         icon = YuyuIcon.Routines,
                         size = 16.dp,
-                        tint = if (routine.enabled) colors.control else colors.ink3,
+                        tint = if (routine.enabled) colors.ink2 else colors.ink3,
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -2290,6 +2383,11 @@ private fun BotWhoCanCallSettingsBlock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = collab.isPrivate,
+                        enabled = isOnline,
+                        onCheckedChange = { priv -> onUpdateCollab(collab.copy(isPrivate = priv)) },
+                    )
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2302,6 +2400,7 @@ private fun BotWhoCanCallSettingsBlock(
                     checked = collab.isPrivate,
                     enabled = isOnline,
                     onCheckedChange = { priv -> onUpdateCollab(collab.copy(isPrivate = priv)) },
+                    decorative = true,
                 )
             }
 
@@ -2310,6 +2409,11 @@ private fun BotWhoCanCallSettingsBlock(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .kettuSwitchRow(
+                            checked = collab.acceptHandoffs,
+                            enabled = isOnline,
+                            onCheckedChange = { onUpdateCollab(collab.copy(acceptHandoffs = it)) },
+                        )
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2322,6 +2426,7 @@ private fun BotWhoCanCallSettingsBlock(
                         checked = collab.acceptHandoffs,
                         enabled = isOnline,
                         onCheckedChange = { onUpdateCollab(collab.copy(acceptHandoffs = it)) },
+                        decorative = true,
                     )
                 }
             }
@@ -2378,7 +2483,7 @@ private fun BotWhoCanCallSettingsBlock(
                     val (statusFg, statusBg) = when {
                         ho.reassignedTo != null -> colors.ink3 to colors.subtle
                         status.waitsForUser -> colors.att to colors.attTint
-                        status == BotRequestStatus.Running -> colors.fox to colors.controlTint
+                        status == BotRequestStatus.Running -> colors.att to colors.attTint
                         status == BotRequestStatus.Delivered -> colors.success to colors.successTint
                         status == BotRequestStatus.Failed -> colors.dangerStrong to colors.dangerTint
                         else -> colors.ink3 to colors.subtle
@@ -2431,6 +2536,11 @@ private fun BotSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .kettuSwitchRow(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2441,7 +2551,7 @@ private fun BotSwitchRow(
             color = colors.ink,
             modifier = Modifier.weight(1f),
         )
-        YuyuSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        YuyuSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange, decorative = true)
     }
 }
 
@@ -2720,7 +2830,7 @@ fun BotAddResourceSheet(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) colors.primaryInk else colors.card)
+                                        .background(if (selected) colors.control else colors.card)
                                         .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
                                         .clickable { folderHostId = tid }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -2728,7 +2838,7 @@ fun BotAddResourceSheet(
                                     Text(
                                         text = t.name,
                                         style = YuyuType.tag,
-                                        color = if (selected) Color.White else colors.ink2,
+                                        color = if (selected) colors.onFill else colors.ink2,
                                     )
                                 }
                             }

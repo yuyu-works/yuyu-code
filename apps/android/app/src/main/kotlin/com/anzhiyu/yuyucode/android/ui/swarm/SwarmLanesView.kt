@@ -69,6 +69,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
+import com.anzhiyu.yuyucode.android.ui.common.ModelWithOrigin
 import com.anzhiyu.yuyucode.android.ui.common.answerPauseAlpha
 import com.anzhiyu.yuyucode.android.ui.common.answersPaused
 import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
@@ -81,6 +82,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.RequestCodePreviewBox
 import com.anzhiyu.yuyucode.android.ui.requests.RequestReasonQuote
+import com.anzhiyu.yuyucode.kit.model.SubagentNames
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneAgent
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneTask
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneTaskStatus
@@ -105,7 +107,7 @@ private const val MINUTE_MS: Long = 60_000L
 private enum class LanesWidthTier {
     /** `< 520 dp`: 48 dp mark-only left column. */
     Compact,
-    /** `520 ..< 700 dp`: 180 dp name + model column, no state tag. */
+    /** `520 ..< 700 dp`: 200 dp name + model column, no state tag. */
     Medium,
     /** `>= 700 dp`: 200 dp name + model + state tag column. */
     Wide,
@@ -126,6 +128,7 @@ private enum class AgentLaneStatus {
 internal fun SwarmLanesCard(
     title: String,
     lanes: SwarmLanesResult,
+    modelByMember: Map<String, SubagentNames>,
     spanMs: Long,
     focusedAgentId: String?,
     activeTaskId: String?,
@@ -151,8 +154,18 @@ internal fun SwarmLanesCard(
     val taskById = remember(lanes.tasks) {
         lanes.tasks.associateBy { it.id }
     }
-    val agentIndexById = remember(lanes.agents) {
-        lanes.agents.withIndex().associate { (idx, agent) -> agent.id.lowercase() to idx }
+    // Waiting blocks all extend to now. Keep concurrent requests on separate, tappable rows.
+    val rows = remember(lanes.agents, tasksByAgent) {
+        lanes.agents.flatMap { agent ->
+            val tasks = tasksByAgent[agent.id.lowercase()].orEmpty()
+            val (waiting, history) = tasks.partition { it.status == SwarmLaneTaskStatus.WAITING }
+            listOf(agent to (history + waiting.take(1))) + waiting.drop(1).map { agent to listOf(it) }
+        }
+    }
+    val rowByTaskId = remember(rows) {
+        buildMap<String, Int> {
+            rows.forEachIndexed { index, (_, tasks) -> tasks.forEach { put(it.id, index) } }
+        }
     }
     val agentStatusById = remember(lanes.agents, tasksByAgent) {
         lanes.agents.associate { agent ->
@@ -196,8 +209,7 @@ internal fun SwarmLanesCard(
         }
         val nameColWidth = when (tier) {
             LanesWidthTier.Compact -> 48.dp
-            LanesWidthTier.Medium -> 180.dp
-            LanesWidthTier.Wide -> 200.dp
+            LanesWidthTier.Medium, LanesWidthTier.Wide -> 200.dp
         }
         val compactHeader = tier == LanesWidthTier.Compact
 
@@ -272,7 +284,7 @@ internal fun SwarmLanesCard(
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
 
             // Lanes Grid + Handoff Curves + Rows (scrolls only when member count exceeds viewport cap)
-            val totalLanesHeight = LANE_ROW_HEIGHT * lanes.agents.size.coerceAtLeast(1)
+            val totalLanesHeight = LANE_ROW_HEIGHT * rows.size.coerceAtLeast(1)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -328,14 +340,14 @@ internal fun SwarmLanesCard(
 
                         for (task in lanes.tasks) {
                             if (task.handoffTo.isEmpty()) continue
-                            val srcIdx = agentIndexById[task.agentId.lowercase()] ?: continue
+                            val srcIdx = rowByTaskId[task.id] ?: continue
                             val srcEndTs = task.end ?: windowEnd
                             val srcFrac = ((srcEndTs - windowStart).toFloat() / spanMs.toFloat())
                             val y1 = srcIdx * rowH + rowH * 0.5f
 
                             for (targetId in task.handoffTo) {
                                 val target = taskById[targetId] ?: continue
-                                val dstIdx = agentIndexById[target.agentId.lowercase()] ?: continue
+                                val dstIdx = rowByTaskId[target.id] ?: continue
                                 val dstFrac = ((target.start - windowStart).toFloat() / spanMs.toFloat())
                                 // Skip curves completely off-screen
                                 if (srcFrac < -0.05f && dstFrac < -0.05f) continue
@@ -385,8 +397,7 @@ internal fun SwarmLanesCard(
 
                 // Foreground member rows + timeline blocks
                 Column(modifier = Modifier.fillMaxSize()) {
-                    lanes.agents.forEachIndexed { index, agent ->
-                        val agentTasks = tasksByAgent[agent.id.lowercase()].orEmpty()
+                    rows.forEachIndexed { index, (agent, agentTasks) ->
                         val laneStatus = agentStatusById[agent.id.lowercase()] ?: AgentLaneStatus.Idle
                         val isFocusedOrAll = focusedAgentId == null ||
                             focusedAgentId.equals(agent.id, ignoreCase = true)
@@ -407,6 +418,7 @@ internal fun SwarmLanesCard(
                                 // Left member identity column
                                 SwarmLaneAgentCell(
                                     agent = agent,
+                                    model = modelByMember[swarmMemberKey(agent.name)],
                                     tier = tier,
                                     status = laneStatus,
                                     width = nameColWidth,
@@ -459,7 +471,7 @@ internal fun SwarmLanesCard(
                                 }
                             }
 
-                            if (index < lanes.agents.lastIndex) {
+                            if (index < rows.lastIndex) {
                                 HorizontalDivider(
                                     thickness = 0.5.dp,
                                     color = colors.lineSubtle,
@@ -619,6 +631,7 @@ private fun SwarmLanesHeader(
 @Composable
 private fun SwarmLaneAgentCell(
     agent: SwarmLaneAgent,
+    model: SubagentNames?,
     tier: LanesWidthTier,
     status: AgentLaneStatus,
     width: Dp,
@@ -626,8 +639,6 @@ private fun SwarmLaneAgentCell(
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
-    val shortModel = agent.model?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-
     if (tier == LanesWidthTier.Compact) {
         Box(
             modifier = Modifier
@@ -695,14 +706,21 @@ private fun SwarmLaneAgentCell(
                         }
                     }
                 }
-                if (shortModel != null) {
-                    Text(
-                        text = shortModel,
-                        style = YuyuType.tag.copy(fontSize = 10.5.sp),
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                val modelName = model?.model
+                val modelStyle = YuyuType.tag.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Normal)
+                if (modelName != null) {
+                    ModelWithOrigin(
+                        origin = model.origin,
+                        name = modelName,
+                        nameStyle = modelStyle.copy(fontWeight = FontWeight.Medium),
+                        quietStyle = modelStyle,
+                        quietColor = colors.ink3,
+                        nameColor = colors.ink2,
+                        effort = model.effort,
                     )
+                } else if (!agent.model.isNullOrBlank()) {
+                    // Keeps the line's place until the Coordinator's menus are read.
+                    Text(text = "", style = modelStyle)
                 }
             }
         }
@@ -783,7 +801,7 @@ private fun SwarmLaneBlock(
         }
 
         if (task.status == SwarmLaneTaskStatus.WAITING) {
-            // Waiting ("Needs you") block: title (if wide enough) + trailing amber "▲ Needs you" flag
+            // Waiting ("Needs you") block: title (if wide enough) + trailing orange "▲ Needs you" flag
             val showFullFlag = blockWidth >= 82.dp
             val showTitleWithFlag = blockWidth >= 140.dp
             Row(
@@ -1110,7 +1128,7 @@ private fun SwarmApprovalPopoverDialog(
                                     },
                                 ),
                                 style = YuyuType.buttonSmall,
-                                color = Color.White,
+                                color = colors.onFill,
                             )
                         }
                     }

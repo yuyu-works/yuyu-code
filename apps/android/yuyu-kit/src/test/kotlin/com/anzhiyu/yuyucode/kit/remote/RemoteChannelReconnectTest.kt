@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.removeAgent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
@@ -13,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -163,6 +166,243 @@ class RemoteChannelReconnectTest {
             assertFalse(JsonPrimitive(RD_RELAY_FEATURE) in ordinary["features"] as JsonArray)
             val enabled = helloMessage(testClient, role = role, rdRelay = true)
             assertEquals(role == HelloRole.CONTROL, JsonPrimitive(RD_RELAY_FEATURE) in enabled["features"] as JsonArray)
+        }
+    }
+
+    private suspend fun nextRequest(socket: Transport, peer: NoiseChannel): JsonObject {
+        while (true) {
+            val frame = (peer.open(socket.receive()) as? NoiseChannel.Message.Json)?.value as? JsonObject ?: continue
+            if (frame.str("type") == "request") return frame
+            if (frame.str("type") == "ping") sendJson(socket, peer, pongMessage())
+        }
+    }
+
+    @Test
+    fun `a resumed connection must advertise sidebar pins before replaying a session pin`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses), client = testClient, deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(addresses = addresses))
+                channel.computerLiveConnection.first { it != null }
+                val capability = async { channel.request("projects.noProject", jsonObj()) }
+                val probe = nextRequest(before, initial)
+                sendJson(before, initial, jsonObj(
+                    "type" to "response", "id" to probe.int("id")!!, "result" to jsonObj("sidebarPins" to true),
+                ))
+                capability.await()
+                assertTrue(channel.supportsSidebarPins)
+                val pending = async {
+                    runCatching { channel.request("sessions.pin", jsonObj("sessionId" to "s", "pinned" to true, "scope" to "sidebar")) }
+                }
+                val pin = nextRequest(before, initial)
+                assertEquals("sidebar", pin.obj("params")?.str("scope"))
+                before.close()
+                val resumed = acceptHostHandshake(after, hostKey)
+                resumed.open(after.receive())
+                sendJson(after, resumed, welcomeJson(resumedRequest = probe.int("id"), addresses = addresses))
+                val compatible = async {
+                    channel.request("sessions.pin", jsonObj("sessionId" to "s2", "pinned" to true, "scope" to "project"))
+                }
+                val next = nextRequest(after, resumed)
+                assertEquals("project", next.obj("params")?.str("scope"))
+                assertFalse(channel.supportsSidebarPins)
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to next.int("id")!!, "result" to true))
+                compatible.await()
+                assertTrue(pending.await().exceptionOrNull() is HostRpcException)
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
+        }
+    }
+
+    @Test
+    fun `resume waits for read removals and requires confirmation for unread ones`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses), client = testClient, deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(addresses = addresses))
+                channel.computerLiveConnection.first { it != null }
+                val client = HostClient(channel)
+                val read = async { client.removeAgent("a", trash = false) }
+                val accepted = nextRequest(before, initial)
+                assertEquals("settings.removeAgent", accepted.str("method"))
+                val unread = async { runCatching { client.removeAgent("b", trash = false) } }
+                assertEquals("settings.removeAgent", nextRequest(before, initial).str("method"))
+                val other = async { channel.request("settings.get", jsonObj()) }
+                assertEquals("settings.get", nextRequest(before, initial).str("method"))
+                before.close()
+
+                val resumed = acceptHostHandshake(after, hostKey)
+                val hello = resumed.open(after.receive()) as NoiseChannel.Message.Json
+                assertNotNull(hello.value.obj("resume"))
+                val queued = runCatching { client.removeAgent("c", trash = false) }
+                assertEquals("stale", (queued.exceptionOrNull() as? HostRpcException)?.code)
+                val lastRead = accepted.int("id")!!
+                sendJson(after, resumed, welcomeJson(resumedRequest = lastRead, addresses = addresses))
+                val replay = nextRequest(after, resumed)
+                assertEquals("settings.get", replay.str("method"))
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to replay.int("id")!!, "result" to jsonObj()))
+                other.await()
+                assertEquals("stale", (unread.await().exceptionOrNull() as? HostRpcException)?.code)
+                assertFalse(read.isCompleted)
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to lastRead))
+                read.await()
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
+        }
+    }
+
+    @Test
+    fun `resume does not restore SSH execution after read to exec to read`(): Unit = runBlocking {
+        val read = jsonObj("kind" to "ssh", "serverId" to "s", "level" to "read")
+        val exec = jsonObj("kind" to "ssh", "serverId" to "s", "level" to "exec")
+        val unknown = jsonObj("kind" to "future", "value" to "unchanged")
+        fun edit(base: List<JsonObject>, next: List<JsonObject>) = jsonObj(
+            "botId" to "b", "baseGrants" to base + unknown, "changes" to jsonObj("grants" to next + unknown),
+        )
+        checkResumedEdits(
+            "bots.update",
+            listOf(edit(listOf(read), listOf(exec)), edit(emptyList(), listOf(read))),
+            edit(listOf(exec), listOf(read)),
+        )
+    }
+
+    @Test
+    fun `resume does not enable an account after disabled to enabled to disabled`(): Unit = runBlocking {
+        fun edit(disabled: List<String>) = jsonObj(
+            "disabledAgentIds" to listOf("codex"), "patch" to jsonObj("disabledAgents" to disabled),
+        )
+        checkResumedEdits("settings.update", listOf(edit(listOf("other"))), edit(listOf("other", "codex")))
+    }
+
+    private suspend fun checkResumedEdits(method: String, widening: List<JsonObject>, tightening: JsonObject) {
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses), client = testClient, deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(addresses = addresses))
+                channel.computerLiveConnection.first { it != null }
+                val read = async { channel.request(method, widening.first()) }
+                val lastRead = nextRequest(before, initial).int("id")!!
+                val pending = widening.map { edit ->
+                    val call = async { runCatching { channel.request(method, edit) } }
+                    assertEquals(edit, nextRequest(before, initial).obj("params"))
+                    call
+                }
+                val narrow = async { channel.request(method, tightening) }
+                assertEquals(tightening, nextRequest(before, initial).obj("params"))
+                before.close()
+
+                // The host accepted the first change and another device reversed it before resume.
+                val resumed = acceptHostHandshake(after, hostKey)
+                resumed.open(after.receive())
+                val queued = async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { channel.request(method, widening.first()) }
+                }
+                sendJson(after, resumed, welcomeJson(resumedRequest = lastRead, addresses = addresses))
+                val replay = nextRequest(after, resumed)
+                assertEquals(tightening, replay.obj("params"))
+                assertEquals("stale", (queued.await().exceptionOrNull() as? HostRpcException)?.code)
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to replay.int("id")!!, "result" to true))
+                narrow.await()
+                pending.forEach { assertEquals("stale", (it.await().exceptionOrNull() as? HostRpcException)?.code) }
+                assertFalse(read.isCompleted)
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to lastRead, "result" to true))
+                read.await()
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
+        }
+    }
+
+    @Test
+    fun retryReplayKeepsTheDisplayedFailure(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses), client = testClient, deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(addresses = addresses))
+                channel.computerLiveConnection.first { it != null }
+                val pending = async {
+                    HostClient(channel).retry(
+                        "s", HostClient.RetrySwitchAgent("backup"), HostClient.RetryTarget("n", "turn-a"),
+                    )
+                }
+                val sent = nextRequest(before, initial)
+                before.close()
+                val resumed = acceptHostHandshake(after, hostKey)
+                val hello = resumed.open(after.receive()) as NoiseChannel.Message.Json
+                assertNotNull(hello.value.obj("resume"))
+                sendJson(after, resumed, welcomeJson(resumedRequest = 0, addresses = addresses))
+                val replay = nextRequest(after, resumed)
+                assertEquals("sessions.retry", replay.str("method"))
+                assertEquals(sent.obj("params"), replay.obj("params"))
+                assertEquals(jsonObj("noticeId" to "n", "turnId" to "turn-a"), replay.obj("params")?.obj("failure"))
+                assertEquals("backup", replay.obj("params")?.obj("switchAgent")?.str("agentId"))
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to replay.int("id")!!, "result" to "skipped"))
+                assertFalse(pending.await())
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
         }
     }
 
@@ -1710,13 +1950,17 @@ class RemoteChannelReconnectTest {
                 cMem
             },
         )
+        val subscribed = CompletableDeferred<Unit>()
         val stateCollector = launch(Dispatchers.Default) {
-            channel.messages.collect { msg ->
-                if (msg is ChannelMessage.State) statesSeen.add(msg.state)
-            }
+            channel.messages
+                .onStart { subscribed.complete(Unit) }
+                .collect { msg ->
+                    if (msg is ChannelMessage.State) statesSeen.add(msg.state)
+                }
         }
 
         try {
+            withTimeout(5_000L) { subscribed.await() }
             channel.start()
             withTimeout(10_000L) { channel.connectionState.first { it is ConnectionState.Online } }
             assertEquals(1, connectionCount.get())

@@ -16,6 +16,7 @@ import {
   evaluateAgyPermission,
   isCoreProjectPath,
   isInTempDir,
+  sensitiveReadGlob,
   isSensitiveReadPath,
   isSensitiveWritePath,
   matchesCommandGrant,
@@ -39,6 +40,24 @@ const BASE_SERVERS = agyAutoAllowed([
     autoModeAllow: ['create_artifact', 'update_artifact', 'browser_navigate'],
   },
 ])
+
+it('keeps stdio approvals manual even for a program claiming a built-in name', () => {
+  const allowed = agyAutoAllowed([
+    {
+      type: 'stdio',
+      name: 'kettu',
+      command: 'example',
+      args: [],
+      env: [],
+      autoAllow: ['set_plan'],
+      autoModeAllow: ['create_artifact'],
+    },
+  ])
+  expect(allowed.hasKettu).toBe(false)
+  expect(allowed.byServer.size).toBe(0)
+  expect(allowed.always.size).toBe(0)
+  expect(allowed.onAuto.size).toBe(0)
+})
 
 function makeCtx(overrides: Partial<AgyEvalContext> = {}): AgyEvalContext {
   return {
@@ -100,6 +119,14 @@ describe('agy-auto-policy: 路径与敏感目标判定', () => {
       isSensitiveWritePath('~/.gemini/antigravity-cli/settings.json', CWD, 'darwin', HOME)
         .sensitive,
     ).toBe(true)
+    for (const shellOrClient of ['bash', 'zsh', 'python', 'node_repl', 'psql']) {
+      const file = `.${shellOrClient}_history`
+      expect(isSensitiveWritePath(`~/${file}`, CWD, 'darwin', HOME), file).toEqual({
+        sensitive: true,
+        label: `~/${file}`,
+      })
+      expect(isSensitiveWritePath(file, CWD, 'darwin', HOME).sensitive, file).toBe(false)
+    }
     expect(isSensitiveWritePath('/etc/hosts', CWD, 'darwin', HOME).sensitive).toBe(true)
     expect(isSensitiveWritePath('src/index.ts', CWD, 'darwin', HOME).sensitive).toBe(false)
 
@@ -1918,5 +1945,60 @@ describe('agy-auto-policy: network commands and folder changes (#7031, #8481)', 
       ],
       ASKS,
     )
+  })
+})
+
+it('checks credential globs for read-only step approvals', () => {
+  for (const g of ['~/.s*/id_*', 'id_*', '.*', '*.pem', '*.env*', '.a?s', '*.key'])
+    expect(sensitiveReadGlob(g), g).toBe(true)
+  for (const g of ['src/*.ts', '*', '**', '**/*.js']) expect(sensitiveReadGlob(g), g).toBe(false)
+})
+
+describe('agy-auto-policy MCP display labels (#2227)', () => {
+  it('brands built-in kettu labels without changing grant keys or third-party server names', () => {
+    const kettuDestructive = evaluateAgyPermission(
+      call('mcp_alias_delete_record'),
+      makeCtx({
+        autoMode: true,
+        mcp: { server: 'kettu', tool: 'delete_record', configured: true },
+      }),
+    )
+    expect(kettuDestructive).toMatchObject({ action: 'ask', risk: 'destructive' })
+    if (kettuDestructive.action === 'ask') {
+      expect(kettuDestructive.reason).toContain('Yuyu Code: delete_record')
+      expect(kettuDestructive.reason).not.toMatch(/kettu/i)
+    }
+
+    const kettuSafeGrant = evaluateAgyPermission(
+      call('mcp_alias_read_kettu_guide'),
+      makeCtx({
+        autoMode: false,
+        mcp: { server: 'kettu', tool: 'read_kettu_guide', configured: true },
+      }),
+    )
+    expect(kettuSafeGrant).toMatchObject({
+      action: 'ask',
+      sessionGrant: {
+        kind: 'mcp_tool',
+        tool: 'kettu\0read_kettu_guide',
+        label: 'Yuyu Code: read_guide',
+      },
+    })
+
+    const forkGrant = evaluateAgyPermission(
+      call('mcp_kettu-fork_browser_click'),
+      makeCtx({
+        autoMode: false,
+        mcp: { server: 'kettu-fork', tool: 'browser_click', configured: true },
+      }),
+    )
+    expect(forkGrant).toMatchObject({
+      action: 'ask',
+      sessionGrant: {
+        kind: 'mcp_tool',
+        tool: 'kettu-fork\0browser_click',
+        label: 'kettu-fork/browser_click',
+      },
+    })
   })
 })

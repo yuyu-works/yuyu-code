@@ -31,7 +31,7 @@ struct HomeSessionRow<Label: View>: View {
     .contextMenu {
       HomeSessionMenu(
         host: host, summary: summary, hasKids: hasKids, rename: { renaming = true },
-        archive: archiveAll, delete: { deleting = true })
+        archive: archive, delete: { deleting = true })
     }
     .deleteSessionAlert(isPresented: $deleting, host: host, summary: summary, dust: true)
     .renameSessionAlert(isPresented: $renaming, host: host, summary: summary)
@@ -39,7 +39,7 @@ struct HomeSessionRow<Label: View>: View {
     .swipeActions(edge: .trailing, allowsFullSwipe: summary.parentId == nil) {
       if swipes && host.state.isConnected {
         // The first action is the full swipe. A child is archived with its parent.
-        if summary.parentId == nil { HomeSwipeButton(.archive, action: archiveAll) }
+        if summary.parentId == nil { HomeSwipeButton(.archive) { archive(true) } }
         HomeSwipeButton(.delete) { deleting = true }
       }
     }
@@ -47,9 +47,15 @@ struct HomeSessionRow<Label: View>: View {
       if swipes && host.state.isConnected {
         let unread = summary.attention == .unread
         HomeSwipeButton(unread ? .read : .unread) { host.markUnread(summary.id, !unread) }
-        if summary.parentId == nil && !summary.isBotWork {
+        if summary.parentId == nil && !summary.isBotWork && host.state.isConnected {
           let pinned = summary.pinnedAt != nil
-          HomeSwipeButton(pinned ? .unpin : .pin) { host.pin(summary.id, !pinned) }
+          HomeSwipeButton(pinned ? .unpin : .pin) {
+            if pinned {
+              app.pinSession(host, summary, to: nil)
+            } else {
+              app.pinning = PinPickerTarget(subject: .session(host, summary))
+            }
+          }
         }
       }
     }
@@ -59,13 +65,12 @@ struct HomeSessionRow<Label: View>: View {
     app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: splitCanDockColumns)
   }
 
-  /// Archives the session with what hangs under it, asking first while a sub-session still runs.
-  private func archiveAll() {
-    let kids = host.subSessions(of: summary.id)
-    if kids.contains(where: \.working) {
-      archiving = ArchiveAsk(host: host, summary: summary, kids: kids)
+  private func archive(_ subSessions: Bool) {
+    let current = host.summaries[summary.id] ?? summary
+    if let ask = ArchiveAsk(host: host, stopping: current, subSessions: subSessions) {
+      archiving = ask
     } else {
-      app.archive(host, summary)
+      app.archive(host, current, subSessions: subSessions)
     }
   }
 }

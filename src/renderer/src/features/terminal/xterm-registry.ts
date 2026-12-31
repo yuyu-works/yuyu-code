@@ -3,13 +3,16 @@ import type { FitAddon } from '@xterm/addon-fit'
 import { isSummaryBotWorkReadOnly } from '@renderer/stores/bots'
 import { isTerminalControlKey, matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { DEFAULT_TERMINAL_SIZE, TERMINAL_FLOW } from '@shared/terminal-host'
+import { TerminalInputQueue, TerminalReplayGate } from '@shared/terminal-input'
 import { emitAppEvent } from '@renderer/app/events'
+import { toast } from '@renderer/components/ui/toast'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { isShellResizing } from '@renderer/features/shell/shell-resize'
 import { copyOrTell, tellPasteBlocked } from '@renderer/lib/clipboard'
 import { ClipboardBlocked, readClipboardText } from '@renderer/lib/clipboard-access'
 import { createCssColorResolver } from '@renderer/lib/css-color'
 import { notifyTerminal, terminalHost, terminals } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import { isMac, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -26,6 +29,7 @@ import {
   terminalFontFamily,
 } from './terminal-size'
 import { MODERN_UNICODE_PROVIDER, MODERN_UNICODE_VERSION } from './unicode-provider'
+import { sharedWebglPolicy } from './webgl-policy'
 
 // 终端实例注册表：保留当前可见终端及最近使用的一小批隐藏 xterm.js 实例，避免频繁切标签页时重复重放；
 // 超出离屏 LRU 上限的非 stale 实例会主动 detach 宿主数据流并释放内存，再次切回时通过宿主 replay 恢复。
@@ -33,6 +37,55 @@ import { MODERN_UNICODE_PROVIDER, MODERN_UNICODE_VERSION } from './unicode-provi
 /** Maximum live WebGL2 contexts retained in the pool (well below Chromium's ~16 context limit). */
 const MAX_WEBGL_CONTEXTS = 4
 const webglPool: Instance[] = []
+let graphicsCheck: Promise<boolean> | null = null
+
+function checkHardwareAcceleration(): Promise<boolean> {
+  if (sharedWebglPolicy.isDisabledForSession()) return Promise.resolve(false)
+  graphicsCheck ??= (async () => {
+    try {
+      const status = await window.kettu?.graphics?.get?.()
+      if (status && status.active === false) {
+        sharedWebglPolicy.disableForSession('hardware-acceleration-disabled')
+        setWebglAvailable(false)
+        return false
+      }
+    } catch {
+      // Non-desktop or unavailable graphics IPC: keep WebGL enabled until proven unstable.
+    }
+    return true
+  })()
+  return graphicsCheck
+}
+
+function refreshVisibleDomTerminals(): void {
+  for (const instance of ready.values()) {
+    if (instance.disposed || !instance.visible) continue
+    fitNow(instance)
+    if (typeof instance.term.refresh === 'function' && instance.term.rows > 0) {
+      instance.term.refresh(0, instance.term.rows - 1)
+    }
+  }
+}
+
+/**
+ * Disables WebGL for all terminals for the rest of this renderer session and cleanly falls back
+ * any active WebGL terminals to xterm's DOM renderer.
+ */
+export function disableTerminalWebgl(reason = 'webgl-fallback'): void {
+  sharedWebglPolicy.disableForSession(reason)
+  setWebglAvailable(false)
+  for (const instance of [...webglPool]) {
+    releaseWebgl(instance, { skipLoseContext: true })
+  }
+  refreshVisibleDomTerminals()
+}
+
+sharedWebglPolicy.onDisabled(() => {
+  setWebglAvailable(false)
+  for (const instance of [...webglPool]) {
+    releaseWebgl(instance, { skipLoseContext: true })
+  }
+})
 
 /** 允许同时驻留内存的隐藏（离屏）xterm.js 实例上限，超出时按 LRU 释放并取消宿主数据订阅。 */
 export const MAX_HIDDEN_INSTANCES = 6
@@ -77,8 +130,10 @@ export interface Instance {
   webgl: { addon: { dispose(): void }; canvas: HTMLCanvasElement | null } | null
   /** OSC 133 command prompt tracker, when attached. */
   shellIntegration?: ShellIntegration
-  /** Resolves an in-flight replay write if the instance is disposed before xterm drains it. */
-  cancelReplay?: () => void
+  /** Ordered sender for chunked pastes and single-chunk typing. */
+  inputQueue?: TerminalInputQueue
+  /** Coordinates attach/replay/live phases and suppresses historical query replies. */
+  replayGate?: TerminalReplayGate
   /** 防止异步创建与销毁竞态下重复调用 dispose。 */
   disposed?: boolean
 }
@@ -361,11 +416,25 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     notifyHeld: () => held(instance),
   })
 
+  const inputQueue = new TerminalInputQueue({
+    notify: (data) => notifyTerminal('terminals.input', { id, data }),
+    request: (data) => terminals('terminals.input', { id, data }),
+    onError: () => {
+      toast(i18n.t('terminal:view.pasteFailed'), undefined, { tone: 'warning' })
+    },
+  })
+  const replayGate = new TerminalReplayGate(terminalHost(id) === null)
+  instance.inputQueue = inputQueue
+  instance.replayGate = replayGate
+
   term.attachCustomKeyEventHandler((event) => keys.handleKey(event))
-  // Keystrokes use one-way fire-and-forget messages to avoid per-key RPC round-trips.
+  // Keystrokes use one-way fire-and-forget messages; oversized pastes chunk and serialize via
+  // request-response so nothing is silently dropped or reordered.
   term.onData((data) => {
     if (isTerminalReadOnly(id)) return
-    notifyTerminal('terminals.input', { id, data })
+    const filtered = replayGate.filterInput(data)
+    if (!filtered) return
+    inputQueue.send(filtered)
   })
   // While an agent's turn uses the terminal, keys are held back in keyHandler. onData also carries
   // xterm.js's answers to the program, such as focus and cursor reports, so IME text and pastes are
@@ -393,9 +462,6 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
   // Track attach/replay phases so replay parses at the PTY's exact size before mount fits,
   // local FIFO pre-attach data is not duplicated, and post-attach bursts stay ordered.
   let unacked = 0
-  let phase: 'attaching' | 'replaying' | 'live' = 'attaching'
-  const local = terminalHost(id) === null
-  const queued: string[] = []
   const ack = (chars: number) => {
     unacked += chars
     if (unacked >= TERMINAL_FLOW.ackChars) {
@@ -418,28 +484,28 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
 
   setSink(
     id,
-    (data) => {
-      if (phase === 'live') {
-        write(data)
-      } else if (phase === 'attaching' && local) {
-        // Sent on the local FIFO port before `attach` resolved, so it is already in `replay`.
-        ack(data.length)
-      } else {
-        queued.push(data)
-      }
-    },
+    (data) => replayGate.onData(data, ack, write),
     // Another host's terminal, attached again or caught up after falling behind.
     (replay) => {
       if (instance.disposed) return
-      term.reset()
-      term.write(replay)
+      replayGate.onStreamReplay(
+        replay,
+        (chunk, done) => {
+          term.reset()
+          if (!chunk) {
+            done()
+            return
+          }
+          term.write(chunk, done)
+        },
+        write,
+      )
     },
   )
   let attached = false
   try {
-    const { replay, cols, rows } = await terminals('terminals.attach', { id })
+    const { replay, cols, rows, replayed } = await terminals('terminals.attach', { id })
     attached = true
-    phase = 'replaying'
     if (isCurrent()) {
       const validCols =
         typeof cols === 'number' && Number.isInteger(cols) && cols >= 2 && cols <= 1000
@@ -455,21 +521,11 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
         }
         instance.size = { cols: validCols, rows: validRows }
       }
-      if (replay) {
-        // Wait for xterm to finish parsing `replay` at the PTY's dimensions before `mount()`
-        // resizes to the viewport, so zsh `PROMPT_SP` erases cleanly without wrapping `%`.
-        await new Promise<void>((resolve) => {
-          let done = false
-          const finish = () => {
-            if (done) return
-            done = true
-            instance.cancelReplay = undefined
-            resolve()
-          }
-          instance.cancelReplay = finish
-          term.write(replay, finish)
-        })
-      }
+      // Wait for xterm to finish parsing `replay` at the PTY's dimensions before `mount()`
+      // resizes to the viewport, suppressing terminal query replies for already-seen history.
+      await replayGate.beginAttachReplay(replay, replayed !== false, (chunk, done) => {
+        term.write(chunk, done)
+      })
     }
   } catch {
     // A terminal the host no longer knows: the tab shows it as stopped.
@@ -480,8 +536,7 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     disposeInstance(instance)
     return instance
   }
-  phase = 'live'
-  for (const data of queued.splice(0)) write(data)
+  replayGate.enterLive(write)
 
   ready.set(id, instance)
   // 注册在调用方 .then(mount) 之后：若视图在创建期间已切走从未 mount，则纳入离屏 LRU 池管理。
@@ -558,7 +613,7 @@ export function mount(instance: Instance, container: HTMLElement, webgl: boolean
   instance.visible = true
   removeFromHiddenPool(instance.id)
   clearActivity(instance.id)
-  if (webgl) {
+  if (webgl && sharedWebglPolicy.isAllowed()) {
     if (instance.webgl) {
       touchWebglPool(instance)
       finishMount(instance, container, scroll)
@@ -573,8 +628,8 @@ export function mount(instance: Instance, container: HTMLElement, webgl: boolean
 }
 
 /**
- * Takes the instance off the page while keeping its buffer, scroll position, and pooled WebGL
- * context so returning to this tab paints immediately without context rebuild flicker.
+ * yuyu: Keep the buffer, scroll position, and pooled WebGL context across ordinary tab switches
+ * so returning to this tab paints immediately without context rebuild flicker.
  */
 export function unmount(instance: Instance, container?: HTMLElement | null): void {
   if (container && instance.container !== container) return
@@ -639,22 +694,45 @@ function evictWebglIfFull(): void {
 }
 
 async function loadWebgl(instance: Instance): Promise<void> {
-  if (instance.disposed || !instance.visible || instance.webgl) return
+  if (instance.disposed || !instance.visible || instance.webgl || !sharedWebglPolicy.isAllowed()) {
+    return
+  }
+  const accelerated = await checkHardwareAcceleration()
+  if (!accelerated || instance.disposed || !instance.visible || instance.webgl) return
+  if (!sharedWebglPolicy.isAllowed()) return
   const m = await loadModules()
-  // Disposed, hidden again, or another call loaded it while the modules loaded.
-  if (instance.disposed || !instance.visible || instance.webgl) return
+  // Disposed, hidden again, disabled, or another call loaded it while the modules loaded.
+  if (instance.disposed || !instance.visible || instance.webgl || !sharedWebglPolicy.isAllowed()) {
+    return
+  }
   evictWebglIfFull()
   const screen = instance.term.element
   const before = new Set(screen?.querySelectorAll('canvas'))
+  const contextGeneration = sharedWebglPolicy.currentGeneration()
   try {
     const addon = new m.WebglAddon()
-    // On a lost context, xterm.js falls back to its DOM renderer and keeps the buffer; the next
-    // time the terminal shows, it tries WebGL again.
+    // On a lost context, xterm.js falls back to its DOM renderer and keeps the buffer. Repeated
+    // context losses (or a GPU process crash) permanently latch DOM fallback for this session so
+    // terminals never keep triggering consecutive GPU crashes.
     addon.onContextLoss(() => {
-      addon.dispose()
+      try {
+        addon.dispose()
+      } catch {
+        // Ignore teardown errors on an already-lost context.
+      }
       if (instance.webgl?.addon === addon) {
         instance.webgl = null
         removeFromWebglPool(instance)
+      }
+      const disabled = sharedWebglPolicy.recordContextLoss(contextGeneration)
+      if (disabled) {
+        console.warn('Repeated WebGL context loss; keeping terminals on the DOM renderer')
+        refreshVisibleDomTerminals()
+      } else if (!instance.disposed && instance.visible) {
+        fitNow(instance)
+        if (typeof instance.term.refresh === 'function' && instance.term.rows > 0) {
+          instance.term.refresh(0, instance.term.rows - 1)
+        }
       }
     })
     instance.term.loadAddon(addon)
@@ -667,20 +745,33 @@ async function loadWebgl(instance: Instance): Promise<void> {
     setWebglAvailable(true)
     touchWebglPool(instance)
   } catch (error) {
+    sharedWebglPolicy.disableForSession('webgl-init-failed')
     setWebglAvailable(false)
     console.warn('WebGL renderer unavailable; using the DOM renderer', error)
   }
 }
 
-function releaseWebgl(instance: Instance): void {
+function releaseWebgl(instance: Instance, options?: { skipLoseContext?: boolean }): void {
   removeFromWebglPool(instance)
   const webgl = instance.webgl
   if (!webgl) return
   instance.webgl = null
-  webgl.addon.dispose()
+  try {
+    webgl.addon.dispose()
+  } catch {
+    // Ignore errors when the renderer has already detached from its canvas.
+  }
+  if (options?.skipLoseContext) return
   // A disposed renderer leaves its context to the garbage collector, which the page's limit on
   // live contexts still counts until then.
-  webgl.canvas?.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()
+  try {
+    const gl = webgl.canvas?.getContext('webgl2')
+    if (gl && !gl.isContextLost()) {
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+    }
+  } catch {
+    // Ignore context-loss failures if the canvas context is already gone.
+  }
 }
 
 /**
@@ -722,7 +813,8 @@ export function fitNow(instance: Instance): boolean {
 function disposeInstance(instance: Instance): void {
   if (instance.disposed) return
   instance.disposed = true
-  instance.cancelReplay?.()
+  instance.inputQueue?.dispose()
+  instance.replayGate?.dispose()
   instance.visible = false
   instance.container = null
   instance.shellIntegration?.dispose()

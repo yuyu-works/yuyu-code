@@ -4,6 +4,7 @@
 
 import { createHash } from 'node:crypto'
 import type { AgentSessionHooks } from './deps'
+import { busySessionCount } from './hidden-activity'
 import { RenewalDueError } from '../vendor-usage/stored-sign-in'
 import type { Slot } from './slot'
 
@@ -106,15 +107,16 @@ export function readForOther(slot: Slot, epoch: number): boolean {
 }
 
 /** Runs `read`, again when the account changed under it and voided its answer. */
-export async function readForCurrentAccount(
+export async function readForCurrentAccount<T>(
   slot: Slot,
-  read: () => Promise<void>,
+  read: () => Promise<T>,
   ended: () => boolean,
-): Promise<void> {
+): Promise<T | void> {
   for (let reads = 0; reads < SWITCH_READS; reads++) {
     slot.limitsReadVoid = false
-    await read()
-    if (!slot.limitsReadVoid || slot.signIn === 'required' || ended()) return
+    const result = await read()
+    if (!slot.limitsReadVoid) return result
+    if (slot.signIn === 'required' || ended()) return
   }
 }
 
@@ -131,7 +133,7 @@ export function runsOnOldAccount(slot: Slot): boolean {
  * so with one the process counts as the old account's until it is replaced.
  */
 export function processMoved(slot: Slot, hooks: AgentSessionHooks): void {
-  if ((hooks.busySessions ?? hooks.liveSessions)(slot.id) === 0) slot.runEpoch = slot.accountEpoch
+  if (busySessionCount(slot, hooks) === 0) slot.runEpoch = slot.accountEpoch
 }
 
 /** Whether to say that the limits of the account just switched to are being read. */

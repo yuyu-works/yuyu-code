@@ -260,14 +260,14 @@ export struct YuyuBotAboutRoute {
 
   private act(hostId: string, botId: string, pause?: boolean): void {
     const bot = this.actionBot(hostId, botId);
-    if (!bot || (pause === undefined ? bot.paused : pause === bot.paused)) return;
+    if (!bot || (pause !== undefined && pause === bot.paused)) return;
     const actions = this.actions;
     const created = bot.createdAt;
     const paused = bot.paused;
     const name = bot.name;
     const current = (): boolean => {
       const live = this.actionBot(hostId, botId);
-      return this.actions === actions && !!live && live.createdAt === created && live.paused === paused &&
+      return this.actions === actions && !!live && live.createdAt === created && (pause === undefined || live.paused === paused) &&
         (pause !== true || live.name === name);
     };
     if (pause === undefined) actions.newChat(this.store, this.language, bot, current, this.onOpenChat);
@@ -280,7 +280,11 @@ export struct YuyuBotAboutRoute {
       language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark, reduceMotion: this.reduceMotion,
       topInset: this.topInset, bottomInset: this.bottomInset, onLeave: this.onLeave, actionEpoch: this.actionEpoch,
       onNewChat: (host: string, bot: string): void => this.act(host, bot),
-      onDispatch: this.onDispatch, onOpenPanel: this.onOpenPanel, onOpenSettings: this.onOpenSettings,
+      onDispatch: (host: string, bot: string): void => {
+        const live = this.actionBot(host, bot);
+        if (live && !live.paused) this.onDispatch(host, bot);
+      },
+      onOpenPanel: this.onOpenPanel, onOpenSettings: this.onOpenSettings,
       onOpenHub: this.onOpenHub, onOpenPausedCalls: this.onOpenPausedCalls,
       onSetPaused: (host: string, bot: string, paused: boolean): void => this.act(host, bot, paused),
       onRefresh: (host: string, bot: string): void => {

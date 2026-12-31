@@ -131,6 +131,7 @@ export class PluginHostClient {
   private readonly refusals = new Map<string, Set<string>>()
   private readonly generations = new Map<string, number>()
   private readonly activeGeneration = new Map<string, number>()
+  private readonly lastActivationGeneration = new Map<string, number>()
   private readonly inFlightActivations = new Map<string, number>()
   private readonly deactivatedGeneration = new Map<string, number>()
   private readonly invocations = new Map<string, PluginInvocationContext>()
@@ -184,7 +185,10 @@ export class PluginHostClient {
     this.heard.clear()
     // The host can already have restored a hang before its first status reaches us.
     const needsUnload =
-      hadPlugin || this.statuses.has(pluginId) || this.inFlightActivations.has(pluginId)
+      hadPlugin ||
+      this.statuses.has(pluginId) ||
+      this.lastActivationGeneration.has(pluginId) ||
+      (this.inFlightActivations.get(pluginId) ?? 0) > 0
     try {
       if (this.port && needsUnload) {
         this.deactivatedGeneration.set(pluginId, generation)
@@ -197,6 +201,7 @@ export class PluginHostClient {
     } finally {
       const hadStatus = this.statuses.delete(pluginId)
       this.activeGeneration.delete(pluginId)
+      this.lastActivationGeneration.delete(pluginId)
       if (hadStatus || needsUnload) {
         this.changed([pluginId])
       }
@@ -282,9 +287,13 @@ export class PluginHostClient {
       this.settleIdle()
       throw unavailable('The plugin host stopped')
     }
-    // If register() replaced an active plugin directly without unregister(), deactivate first so
-    // the plugin host loads the replacement script instead of reusing the obsolete environment.
-    if (currentStatus?.state === 'active' && this.activeGeneration.get(pluginId) !== generation) {
+    // If register() replaced a previously activated plugin directly without unregister(),
+    // deactivate first so the plugin host drops the obsolete environment or load-failure backoff.
+    const previousActivation = this.lastActivationGeneration.get(pluginId)
+    if (
+      (currentStatus?.state === 'active' && this.activeGeneration.get(pluginId) !== generation) ||
+      (previousActivation !== undefined && previousActivation !== generation)
+    ) {
       this.deactivatedGeneration.set(pluginId, generation - 1)
       await this.request({ type: 'deactivate', pluginId })
       if (
@@ -296,6 +305,7 @@ export class PluginHostClient {
         throw this.staleActivationError(pluginId)
       }
     }
+    this.lastActivationGeneration.set(pluginId, generation)
     this.inFlightActivations.set(pluginId, (this.inFlightActivations.get(pluginId) ?? 0) + 1)
     try {
       await this.request({ type: 'activate', plugin, trigger })
@@ -654,6 +664,7 @@ export class PluginHostClient {
       for (const id of this.inFlightActivations.keys()) dropped.add(id)
     }
     this.activeGeneration.clear()
+    this.lastActivationGeneration.clear()
     this.inFlightActivations.clear()
     this.deactivatedGeneration.clear()
     this.invocations.clear()

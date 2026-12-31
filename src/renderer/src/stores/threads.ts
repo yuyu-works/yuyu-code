@@ -2,6 +2,10 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { harnessOf, type HarnessId } from '@shared/agents'
 import {
+  cleanupSettledCardDrafts,
+  pruneThreadCardDrafts,
+} from '@renderer/features/session/composer/card-draft-sync'
+import {
   applyPatches,
   coalescePatches,
   hasToolDigest,
@@ -13,14 +17,12 @@ import {
   sameEpoch,
   threadFromSnapshot,
   UnknownEntryError,
-  type ContentRef,
   type OlderPage,
   type PageWindow,
   type Patch,
   type PatchBatch,
   type PlanEntry,
   type SessionSnapshot,
-  type SessionStatus,
   type ThreadEntry,
   type ThreadState,
   type UserContent,
@@ -30,8 +32,6 @@ import {
   bufferPendingBatch,
   canApplyGapLoad,
   classifyJumpWindowApply,
-  classifyMissingKeptEntry,
-  classifyRereadEntry,
   clonePatchBatch,
   firstSeq,
   hasLostGap,
@@ -49,6 +49,7 @@ import {
   type WritingActivity,
 } from '@shared/turn-phase'
 import { errorCode, errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
 import {
@@ -72,9 +73,32 @@ import {
   type ThreadFlushMode,
 } from './frame-batch'
 import { useSessionsStore } from './sessions'
-import { gapAfter, joinLatestPage } from './thread-refresh'
+import {
+  dropUnverifiedWaiting,
+  gapAfter,
+  joinLatestPage,
+  markStaleReplicas,
+  runRereadBatch,
+  pruneUnverifiedWaiting,
+  rereads,
+  startRereads,
+  updateUnverifiedWaitingFromPatches,
+} from './thread-refresh'
+import { reconcilePendingSwitch } from './agent-switch'
+import {
+  enqueueRefresh,
+  KEEP_OBSERVED_DESKTOP,
+  KEEP_OBSERVED_WEB,
+  KEEP_WATCHED_DESKTOP,
+  KEEP_WATCHED_WEB,
+  MAX_KEEP_OBSERVED_DESKTOP,
+  MAX_KEEP_OBSERVED_WEB,
+  MAX_KEEP_WATCHED_DESKTOP,
+  pickObservedDrops,
+} from './thread-watch'
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
+import { echoOf, isIdleStatus, hasSuggestionAfter, type SendPoint } from './thread-content'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
@@ -140,6 +164,13 @@ export interface Replica {
    * patch follows on it and no page joins it.
    */
   kept?: true
+  /**
+   * Set after a reconnect or dropped-patch resync until a fresh snapshot replaces the state, so
+   * summary views do not re-inject pre-reconnect waiting cards.
+   */
+  stale?: true
+  /** Waiting ids kept from an earlier page until `sessions.entry` or a patch confirms them. */
+  unverifiedWaiting?: ReadonlySet<string>
 }
 
 const EMPTY: Omit<Replica, 'status'> = {
@@ -163,6 +194,7 @@ const JUMP_STEP_LIMIT = 500
 const LEGACY_WINDOW_LOOKAHEAD = 120
 // Maximum sparse empty steps during legacy-host gap advancement before stopping.
 const LEGACY_GAP_EMPTY_STEPS = 8
+const SEND_SEARCH_PAGES = 4
 
 interface ThreadsStore {
   replicas: Record<string, Replica>
@@ -185,10 +217,6 @@ export function followKeptPages(pages: KeptPages | null): void {
   keptPages = pages
 }
 
-/** 最近查看并保持观察的会话数：桌面端提升至 8 以覆盖多并发切换，并额外豁免运行中会话（硬上限 12）。 */
-const KEEP_WATCHED_DESKTOP = 8
-const MAX_KEEP_WATCHED_DESKTOP = 12
-const KEEP_WATCHED_WEB = 1
 /**
  * 非置顶且非运行中的后台缓存会话保留的尾部条目上限（高于单页 PAGE_LIMIT=500，避免单页或
  * 单次补屏会话在切走时被立刻淘汰）；超限时优先按分页边界裁剪回尾部窗口并更新 `older` 游标。
@@ -198,8 +226,13 @@ const isWebClient = (): boolean =>
   typeof window !== 'undefined' &&
   (window as { kettu?: { client?: string } }).kettu?.client === 'web'
 const keepWatchedLimit = (): number => (isWebClient() ? KEEP_WATCHED_WEB : KEEP_WATCHED_DESKTOP)
+const observedLimits = () =>
+  isWebClient()
+    ? { soft: KEEP_OBSERVED_WEB, hard: MAX_KEEP_OBSERVED_WEB }
+    : { soft: KEEP_OBSERVED_DESKTOP, hard: MAX_KEEP_OBSERVED_DESKTOP }
 
 const watched: string[] = [] // most recent last
+const observed: string[] = [] // secondary card observers, disjoint from `watched`
 const rewatches = new KeepTrying()
 // The sessions the split shows, folded panes included; they stay watched however many there are.
 let pinned: string[] = []
@@ -227,8 +260,6 @@ interface SnapshotInFlight {
 const snapshotsInFlight = new Map<string, SnapshotInFlight>()
 /** Sessions from before their host connected again, whose snapshots are asked for in turn. */
 const awaitingTurn = new Set<string>()
-/** The entries each session's last snapshot kept and left to read again, less those read since. */
-const rereads = new Map<string, string[]>()
 /** Sessions whose next snapshot must replace the replica whole rather than keeping prior entries. */
 const replaceOnSnapshot = new Set<string>()
 const pagesInFlight = new Map<string, Promise<boolean>>()
@@ -419,18 +450,12 @@ subscribePageVisibility((hidden) => {
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 
-/** Where a session's thread was when a message went, which tells its entry from earlier ones. */
-export interface SendPoint {
-  sentAt: number
-  /** The thread's last real entry when it was sent, if the replica was loaded. */
-  after: string | null
-  /** True when the replica was loaded and held no real entries yet at send time. */
-  empty: boolean
-}
-
 /** A message sent from this window that the host has not put in the thread yet. */
 interface Sending extends SendPoint {
   entry: UserEntry
+  accepted: boolean
+  /** A provisional display match, still waiting for this request to settle. */
+  hidden: boolean
   /** The suggestion cleared optimistically when this send started, for failure rollback. */
   clearedSuggestion: string | null
   /** True once the host updates suggestion or leaves idle, preventing stale rollback. */
@@ -445,8 +470,6 @@ interface SuggestionHold {
   superseded: boolean
 }
 const suggestionHolds = new Map<string, Set<SuggestionHold>>()
-// How far before the send a stored message's host time may lie and still be the send's own.
-const ECHO_SKEW_MS = 10_000
 let queue: PatchBatch[] = []
 /**
  * Each session's last batch in `queue`, which the session's next batch joins: a hidden window runs
@@ -483,6 +506,14 @@ function setReplica(sessionId: string, replica: Replica): void {
   useThreadsStore.setState((s) => ({ replicas: { ...s.replicas, [sessionId]: replica } }))
 }
 
+/** Marks loaded replicas matching `match` as stale until their next snapshot lands. */
+function markReplicasStale(match?: (sessionId: string) => boolean): void {
+  useThreadsStore.setState((s) => {
+    const next = markStaleReplicas(s.replicas, match)
+    return next ? { replicas: next } : s
+  })
+}
+
 /**
  * Reads the thread's latest page, and that alone however much is loaded: all of it would not get
  * through a slow line in time. What the replica holds from before that page stays.
@@ -506,11 +537,13 @@ function fetchSnapshot(
   const watch = host('sessions.watch', { sessionId }).catch((error: unknown) => {
     if (isCurrentReplicaGen(sessionId, gen)) failed?.(error)
   })
+  // A snapshot already on its way when a reply arrives can still predate that send.
+  const covered = sending.get(sessionId)?.filter((item) => item.accepted)
   const run = host(method, { sessionId })
     .then((snapshot) => {
       clear()
       if (!isCurrentReplicaGen(sessionId, gen)) return
-      receiveSnapshot(sessionId, snapshot, gen)
+      receiveSnapshot(sessionId, snapshot, gen, covered)
     })
     .catch((error: unknown) => {
       clear()
@@ -538,28 +571,36 @@ function refreshFailed(sessionId: string, error: unknown): void {
   })
 }
 
-// A smaller gap is the request's own delay or ordinary drift; correcting for it would only make the
-// turn's clocks step each time a session is opened.
 const CLOCK_SKEW_MS = 2000
 
+// A smaller gap is the request's own delay or ordinary drift; correcting for it would only make the
+// turn's clocks step each time a session is opened.
 function clockOffsetOf(snapshot: SessionSnapshot): number {
   if (snapshot.hostNow === undefined) return 0
   const offset = Date.now() - snapshot.hostNow
   return Math.abs(offset) < CLOCK_SKEW_MS ? 0 : offset
 }
 
-function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: number): void {
+function receiveSnapshot(
+  sessionId: string,
+  snapshot: SessionSnapshot,
+  gen: number,
+  covered?: readonly Sending[],
+): void {
   const held = useThreadsStore.getState().replicas[sessionId]
   const replace = replaceOnSnapshot.delete(sessionId)
   // What was kept may miss what the host took back since, so the page takes its place whole.
   const previous = held?.kept ? undefined : held
   noteEpoch(sessionId, previous?.epoch, snapshot.epoch)
   bumpWindowEpoch(sessionId)
-  const joined = joinLatestPage(replace ? undefined : previous, snapshot, rereads.get(sessionId))
+  const unread = rereads.get(sessionId)?.pending
+  const joined = joinLatestPage(replace ? undefined : previous, snapshot, unread)
   let { state, older, gap } = joined
   const { unsure, page } = joined
+  let unverifiedWaiting: ReadonlySet<string> | undefined =
+    joined.waiting.size > 0 ? new Set(joined.waiting) : undefined
   // Kept until each is read, so that a snapshot that comes before then does not vouch for them.
-  if (unsure.length > 0) rereads.set(sessionId, unsure)
+  if (unsure.size > 0) rereads.set(sessionId, { pending: unsure, waiting: joined.waiting })
   else rereads.delete(sessionId)
   if (page && !gap) pageBoundaries.set(sessionId, [page])
   else pageBoundaries.delete(sessionId)
@@ -582,7 +623,9 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
       overflowed = true
       break
     }
+    unverifiedWaiting = updateUnverifiedWaitingFromPatches(unverifiedWaiting, batch.patches, state)
     if (batch.patches.some((patch) => patch.op === 'thread.reset')) {
+      rereads.delete(sessionId)
       older = null
       gap = null
     } else if (gap && !(gap.beforeEntryId in state.byId)) {
@@ -595,7 +638,11 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
   if (sending.has(sessionId) || suggestionHolds.has(sessionId)) {
     markSupersededFromSnapshot(sessionId, state)
   }
-  if (sending.has(sessionId)) state = settleSending(sessionId, state)
+  if (sending.has(sessionId)) {
+    const newer =
+      !held || snapshot.seq > held.seq || (snapshot.epoch && snapshot.epoch !== held.epoch)
+    state = settleSending(sessionId, state, newer ? covered : undefined)
+  }
   if (suggestionHolds.has(sessionId)) state = withClearedSuggestion(state)
   if (activity && writingEntryId(state) !== activity.entryId) activity = null
   const writingStalled = setWritingActivity(sessionId, activity, now)
@@ -612,12 +659,18 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
     plan: snapshot.plan,
     writingStalled,
     clockOffset: clockOffsetOf(snapshot),
+    ...(overflowed ? { stale: true as const } : {}),
+    ...(unverifiedWaiting ? { unverifiedWaiting } : {}),
   })
+  reconcilePendingSwitch(sessionId, state.session)
   // The snapshot does not say which tools finished since this window last followed the thread.
   const advanced = seq > (previous?.seq ?? 0) || previous?.epoch !== snapshot.epoch
   if (previous?.state ? advanced : isTurnRunning(state.session)) {
     markSessionMediaStale(sessionId, mediaFolders(sessionId, state))
     if (!isTurnRunning(state.session)) recheckStaleMedia()
+  }
+  if (gap === null) {
+    pruneThreadCardDrafts(sessionId, state)
   }
   scheduleWritingStallCheck(now)
   if (overflowed) {
@@ -630,76 +683,31 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
       }
     })
   } else if (page) {
-    void rereadKept(sessionId, gen, unsure, page)
-    // The host's entry for a message still shown as sending is where the gap starts.
-    if (gap && sending.has(sessionId)) void loadGap(sessionId, 'after', true)
+    startRereads(sessionId, (batch) => rereadKept(sessionId, gen, unsure, page, batch))
+    if (gap && sending.has(sessionId)) void findSendInGap(sessionId)
   }
 }
 
-/**
- * Reads again, one by one, what a snapshot kept of the thread but could not vouch for. When the
- * host has one no more, it took back that and all after it while this window was not following, so
- * only the latest page stays and the pages before it load again.
- */
-const MAX_REREAD_RETRIES = 3
-
-async function rereadKept(
+function rereadKept(
   sessionId: string,
   gen: number,
-  unsure: string[],
+  unsure: Set<string>,
   page: PageBoundary,
+  batch: string[],
 ): Promise<void> {
-  const current = (): boolean =>
-    isCurrentReplicaGen(sessionId, gen) && rereads.get(sessionId) === unsure
-  let retries = 0
-  while (unsure.length > 0) {
-    const entryId = unsure[0]!
-    const before = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
-    if (!before) {
-      unsure.shift()
-      retries = 0
-      continue
-    }
-    try {
-      const entry = await host('sessions.entry', { sessionId, entryId })
-      if (!current()) return
-      // The host sends a session's patches before the entry, which has what they changed.
-      flushFrame()
-      if (!current()) return
-      const replica = useThreadsStore.getState().replicas[sessionId]
-      const action = classifyRereadEntry(before, replica?.state?.byId[entryId], entry)
-      if (action === 'reread' && retries < MAX_REREAD_RETRIES) {
-        retries++
-        continue
-      }
-      unsure.shift()
-      retries = 0
-      if (action !== 'apply' || !replica?.state) continue
-      const byId = { ...replica.state.byId, [entryId]: entry }
-      setReplica(sessionId, { ...replica, state: { ...replica.state, byId } })
-    } catch (error: unknown) {
-      if (!current()) return
-      const code = errorCode(error)
-      if (code !== 'not_found' && code !== 'unknown_method') return refreshFailed(sessionId, error)
-      flushFrame()
-      if (!current()) return
-      const action = classifyMissingKeptEntry(
-        useThreadsStore.getState().replicas[sessionId]?.state?.byId,
-        entryId,
-        page.entryId,
-      )
-      if (action === 'drop_before') return dropBefore(sessionId, page)
-      if (action === 'refetch_whole') {
-        rereads.delete(sessionId)
-        replaceOnSnapshot.add(sessionId)
-        void fetchSnapshot(sessionId, 'sessions.snapshot')
-        return
-      }
-      // It was taken back just now, which its patch told; those before it are still to be read.
-      unsure.shift()
-      retries = 0
-    }
-  }
+  return runRereadBatch(sessionId, unsure, page.entryId, batch, {
+    isCurrent: () =>
+      isCurrentReplicaGen(sessionId, gen) && rereads.get(sessionId)?.pending === unsure,
+    readReplica: () => useThreadsStore.getState().replicas[sessionId],
+    writeReplica: (replica) => setReplica(sessionId, replica),
+    flushFrame: () => flushFrame(),
+    onFailed: (error) => refreshFailed(sessionId, error),
+    onDropBefore: () => dropBefore(sessionId, page),
+    onRefetchWhole: () => {
+      replaceOnSnapshot.add(sessionId)
+      void fetchSnapshot(sessionId, 'sessions.snapshot')
+    },
+  })
 }
 
 /**
@@ -850,6 +858,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
       let nextOlder = replica.older
       let nextGap = replica.gap
       if (resets) {
+        rereads.delete(batch.sessionId)
         pageBoundaries.delete(batch.sessionId)
         bumpWindowEpoch(batch.sessionId)
         nextOlder = null
@@ -876,18 +885,35 @@ function flush(mode: ThreadFlushMode = 'all'): void {
           nextGap = gapAfter(nextGap, prevState, state)
           refetch.add(batch.sessionId)
         }
-        const matched = matchBatchEchoes(batch)
-        if (live) markFresh(batch, matched.entries)
-        if (hadSending) {
-          state = applySettledSending(batch.sessionId, state, matched, batch.patches)
+        const echoes = hadSending ? new Set<string>() : undefined
+        if (echoes) {
+          const added = new Map<string, UserEntry>()
+          let truncated = false
+          for (const patch of batch.patches) {
+            if (patch.op === 'thread.truncate') truncated = true
+            if (patch.op === 'entry.add' && patch.entry.kind === 'user') {
+              added.set(patch.entry.id, patch.entry)
+            }
+          }
+          state =
+            added.size || truncated
+              ? settleSending(batch.sessionId, state, undefined, { added, echoes })
+              : withSending(batch.sessionId, state)
+          if (echoes.size && state.session.suggestion != null) {
+            const last = batch.patches.findLastIndex(
+              (patch) => patch.op === 'entry.add' && echoes.has(patch.entry.id),
+            )
+            if (last >= 0 && !hasSuggestionAfter(batch.patches, last)) {
+              state = withClearedSuggestion(state)
+            }
+          }
         } else {
           if (preservesSignature(prevState, batch.patches)) {
             shareSignatureSlot(prevState, state)
           }
-          if (suggestionHolds.has(batch.sessionId)) {
-            state = withClearedSuggestion(state)
-          }
         }
+        if (live) markFresh(batch, echoes)
+        if (suggestionHolds.has(batch.sessionId)) state = withClearedSuggestion(state)
       }
       const activity = advanceWritingActivity(
         writingActivities.get(batch.sessionId),
@@ -899,6 +925,9 @@ function flush(mode: ThreadFlushMode = 'all'): void {
       const writingStalled = setWritingActivity(batch.sessionId, activity, now)
       const thought = finishedThought(prevState, state, batch.patches)
       if (thought) finished.set(batch.sessionId, thought)
+      const unverifiedWaiting = resets
+        ? undefined
+        : updateUnverifiedWaitingFromPatches(replica.unverifiedWaiting, batch.patches, state)
       next ??= { ...replicas }
       next[batch.sessionId] = {
         ...replica,
@@ -907,8 +936,11 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         older: nextOlder,
         gap: nextGap,
         writingStalled,
+        unverifiedWaiting,
       }
       noteMediaChanges(batch.sessionId, prevState, state, batch.patches)
+      cleanupSettledCardDrafts(batch.sessionId, prevState, state, batch.patches, resets)
+      reconcilePendingSwitch(batch.sessionId, state.session)
     } catch (error) {
       if (!(error instanceof UnknownEntryError)) console.error(error)
       refetch.add(batch.sessionId)
@@ -927,17 +959,27 @@ function flush(mode: ThreadFlushMode = 'all'): void {
     const inFlight = currentSnapshotInFlight(sessionId)
     if (inFlight) {
       // That snapshot may predate the dropped patches.
+      markReplicasStale((id) => id === sessionId)
       void inFlight.then(() => {
-        if (hasState()) void fetchSnapshot(sessionId, 'sessions.snapshot')
+        if (hasState()) {
+          markReplicasStale((id) => id === sessionId)
+          void fetchSnapshot(sessionId, 'sessions.snapshot')
+        }
       })
     } else if (hasState()) {
       refetch.add(sessionId)
     }
   }
+  const refetchNow: string[] = []
   for (const sessionId of refetch) {
     if (replicaGens.has(sessionId) && !awaitingTurn.has(sessionId)) {
-      void fetchSnapshot(sessionId, 'sessions.snapshot')
+      refetchNow.push(sessionId)
     }
+  }
+  if (refetchNow.length > 0) {
+    const refetchSet = new Set(refetchNow)
+    markReplicasStale((sessionId) => refetchSet.has(sessionId))
+    for (const sessionId of refetchNow) void fetchSnapshot(sessionId, 'sessions.snapshot')
   }
 }
 
@@ -1059,11 +1101,11 @@ function dropQueuedFor(sessionId: string): void {
   if (queue.length === 0 && resync.size === 0) clearBackgroundTimer()
 }
 
-function markFresh(batch: PatchBatch, echoes: ReadonlySet<UserEntry>): void {
+function markFresh(batch: PatchBatch, echoes?: ReadonlySet<string>): void {
   const now = performance.now()
   for (const patch of batch.patches) {
     // A message shown while it was sending is already in view.
-    if (patch.op !== 'entry.add' || echoes.has(patch.entry as UserEntry)) continue
+    if (patch.op !== 'entry.add' || echoes?.has(patch.entry.id)) continue
     let entries = fresh.get(batch.sessionId)
     if (!entries) fresh.set(batch.sessionId, (entries = new Map()))
     for (const [id, at] of entries) if (now - at >= FRESH_FOR_MS) entries.delete(id)
@@ -1336,7 +1378,7 @@ export async function loadForJump(
       if (decision.kind === 'replace' && nextGap === null) pageBoundaries.delete(sessionId)
       setReplica(sessionId, {
         ...latest,
-        state: nextState,
+        state: settleSending(sessionId, nextState),
         older: window.older,
         loadingOlder: false,
         olderFailure: null,
@@ -1353,6 +1395,21 @@ export async function loadForJump(
   return { ok: false }
 }
 
+/** The window may already have fallen behind before a send. Leave a long gap to the reader. */
+async function findSendInGap(sessionId: string): Promise<void> {
+  const epoch = windowEpochs.get(sessionId)
+  for (let i = 0; i < SEND_SEARCH_PAGES; i++) {
+    if (!sending.get(sessionId)?.some((item) => !item.hidden)) break
+    const gap = useThreadsStore.getState().replicas[sessionId]?.gap
+    if (!gap) break
+    // Count even empty windows from older hosts against the same budget.
+    if (!(await loadGap(sessionId, 'after', true, 1))) return
+    if (windowEpochs.get(sessionId) !== epoch) return
+    const next = useThreadsStore.getState().replicas[sessionId]
+    if (!next?.gap || next.gap.from <= gap.from) break
+  }
+}
+
 /**
  * Loads the next bounded chunk inside `replica.gap` on demand: `'after'` advances forward from
  * `gap.from` (as the reader scrolls down from a jumped window), and `'before'` loads backward
@@ -1362,6 +1419,7 @@ export function loadGap(
   sessionId: string,
   direction?: HistoryGapDirection,
   now = false,
+  emptySteps = LEGACY_GAP_EMPTY_STEPS,
 ): Promise<boolean> | undefined {
   const existing = gapInFlight.get(sessionId)
   if (existing) return existing
@@ -1382,7 +1440,7 @@ export function loadGap(
     if (resolvedDirection === 'after') {
       let cursor = gap.from
       let window: PageWindow | null = null
-      for (let step = 0; step < LEGACY_GAP_EMPTY_STEPS; step++) {
+      for (let step = 0; step < emptySteps; step++) {
         window = await fetchPageWindow(sessionId, {
           before: gap.before,
           from: cursor,
@@ -1488,6 +1546,11 @@ function dropBefore(sessionId: string, { entryId, older }: PageBoundary): void {
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (!replica?.state || !(entryId in replica.state.byId)) return
   const nextState = replacePrefixBefore(replica.state, entryId, [])
+  const pending = rereads.get(sessionId)?.pending
+  if (pending) {
+    for (const id of pending) if (!(id in nextState.byId)) pending.delete(id)
+    if (!pending.size) rereads.delete(sessionId)
+  }
   bumpWindowEpoch(sessionId)
   // A jump under way read what comes before an entry that may be dropped here.
   jumpTokens.delete(sessionId)
@@ -1498,6 +1561,7 @@ function dropBefore(sessionId: string, { entryId, older }: PageBoundary): void {
     loadingOlder: false,
     olderFailure: null,
     gap: null,
+    unverifiedWaiting: pruneUnverifiedWaiting(replica.unverifiedWaiting, nextState),
   })
 }
 
@@ -1568,7 +1632,7 @@ function receivePage(sessionId: string, before: number, page: OlderPage): void {
   }
   setReplica(sessionId, {
     ...replica,
-    state: nextState,
+    state: settleSending(sessionId, nextState),
     older: page.older,
     loadingOlder: false,
     olderFailure: null,
@@ -1638,6 +1702,7 @@ export function loadFullEntry(sessionId: string, entryId: string): Promise<void>
           ...replica.state,
           byId: { ...replica.state.byId, [entryId]: merged },
         },
+        unverifiedWaiting: dropUnverifiedWaiting(replica.unverifiedWaiting, entryId),
       })
     })
     .finally(() => {
@@ -1808,16 +1873,40 @@ function dropUnwatched(): void {
   })
 }
 
-/** Shows a session: watches it, loads its replica if needed, and keeps a few recent ones live. */
-export function focusSession(sessionId: string): Promise<void> {
-  const at = watched.indexOf(sessionId)
-  const wasWatched = at >= 0
-  if (at >= 0) watched.splice(at, 1)
-  watched.push(sessionId)
-  dropUnwatched()
+/** Evicts excess secondary card observers without touching user-watched or pinned sessions. */
+function dropObserved(): void {
+  const replicas = useThreadsStore.getState().replicas
+  const dropped = pickObservedDrops(observed, observedLimits(), {
+    isPinned: (id) => pinnedSet.has(id),
+    hasLiveViewer: (id) => liveViewers.has(id),
+    isActive: (id) => isActiveReplica(replicas[id]),
+  })
+  if (dropped.size === 0) return
+  for (let i = observed.length - 1; i >= 0; i--) {
+    const sessionId = observed[i]!
+    if (!dropped.has(sessionId)) continue
+    observed.splice(i, 1)
+    keptPages?.leaving(sessionId)
+    invalidateReplica(sessionId)
+    void host('sessions.unwatch', { sessionId }).catch(() => {})
+    clearSessionBuffers(sessionId)
+  }
+  useThreadsStore.setState((s) => {
+    let changed = false
+    const next = { ...s.replicas }
+    for (const sessionId of dropped) {
+      if (sessionId in next) {
+        delete next[sessionId]
+        changed = true
+      }
+    }
+    return changed ? { replicas: next } : s
+  })
+}
 
+function openTrackedSession(sessionId: string, wasTracked: boolean): Promise<void> {
   const replica = useThreadsStore.getState().replicas[sessionId]
-  if (wasWatched && replica?.status === 'ready' && !awaitingTurn.has(sessionId)) {
+  if (wasTracked && replica?.status === 'ready' && !awaitingTurn.has(sessionId)) {
     if (queuedLast.has(sessionId) || resync.has(sessionId)) {
       urgentSessions.add(sessionId)
       scheduleFrameFlush()
@@ -1826,11 +1915,9 @@ export function focusSession(sessionId: string): Promise<void> {
     return Promise.resolve()
   }
   ensureReplicaGen(sessionId)
-  if (!replica) {
-    setReplica(sessionId, { ...EMPTY, status: 'loading' })
-  } else if (replica.status === 'error') {
+  if (!replica) setReplica(sessionId, { ...EMPTY, status: 'loading' })
+  else if (replica.status === 'error')
     setReplica(sessionId, { ...replica, status: 'loading', error: null })
-  }
   if (!replica?.state) void showKept(sessionId)
   const loaded = replica?.state && !replica.kept
   return fetchSnapshot(sessionId, loaded ? 'sessions.snapshot' : 'sessions.open')
@@ -1888,10 +1975,35 @@ export function latestPage(sessionId: string): SessionSnapshot | null {
   return { session, entries, seq: replica.seq, older, plan }
 }
 
+/** Shows a session: watches it, loads its replica if needed, and keeps a few recent ones live. */
+export function focusSession(sessionId: string): Promise<void> {
+  const at = watched.indexOf(sessionId)
+  if (at >= 0) watched.splice(at, 1)
+  const obsAt = observed.indexOf(sessionId)
+  if (obsAt >= 0) observed.splice(obsAt, 1)
+  watched.push(sessionId)
+  dropUnwatched()
+  return openTrackedSession(sessionId, at >= 0 || obsAt >= 0)
+}
+
+/** Watches a session for a secondary card without taking a user `watched` slot or evicting user chats. */
+export function observeSession(sessionId: string): Promise<void> {
+  const inWatched = watched.includes(sessionId)
+  let wasObserved = false
+  if (!inWatched) {
+    const at = observed.indexOf(sessionId)
+    wasObserved = at >= 0
+    if (at >= 0) observed.splice(at, 1)
+    observed.push(sessionId)
+    dropObserved()
+  }
+  return openTrackedSession(sessionId, inWatched || wasObserved)
+}
+
 /**
  * After the agent host restarts, every watched session is watched again from a new snapshot; with
- * `only`, the sessions it picks, as those on a host whose connection opened again. They go one
- * after another, those on screen first, so that a slow line shows what the user looks at soonest;
+ * `only`, the sessions it picks, as those on a host whose connection opened again. Each host
+ * refreshes on-screen sessions up to its own limit, then background sessions one at a time;
  * one opened meanwhile is read at once. The patches that wait for a frame or a snapshot go: the
  * new snapshot has what they changed, and a restarted host counts from the start again, so they
  * could pass for the next ones after it.
@@ -1899,12 +2011,14 @@ export function latestPage(sessionId: string): SessionSnapshot | null {
 export function rewatchAll(only?: (sessionId: string) => boolean): void {
   invalidateOutlines(only)
   if (!only) legacyPageWindowHosts.clear()
-  const turns = watched
+  markReplicasStale(only)
+  const turns = [...observed, ...watched]
     .filter((sessionId) => !only || only(sessionId))
     .reverse()
     .sort((a, b) => Number(isShown(b)) - Number(isShown(a)))
     .map((sessionId) => {
-      legacyPageWindowHosts.delete(sessionHost(sessionId) ?? '')
+      const hostId = sessionHost(sessionId)
+      legacyPageWindowHosts.delete(hostId ?? '')
       const gen = bumpReplicaGen(sessionId)
       pending.delete(sessionId)
       pendingOverflow.delete(sessionId)
@@ -1915,27 +2029,34 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
       clearInFlightEntries(sessionId)
       forgetOutline(sessionId)
       awaitingTurn.add(sessionId)
-      return { sessionId, gen }
+      return { sessionId, gen, hostId }
     })
-  void (async () => {
-    for (const { sessionId, gen } of turns) {
+  const refresh = async (group: typeof turns): Promise<void> => {
+    const foreground: Promise<void>[] = []
+    for (const { sessionId, gen, hostId } of group) {
+      const visible = isShown(sessionId)
+      if (!visible && foreground.length) await Promise.all(foreground.splice(0))
       if (!isCurrentReplicaGen(sessionId, gen) || !awaitingTurn.has(sessionId)) continue
-      const shown = (): boolean =>
-        isCurrentReplicaGen(sessionId, gen) && watched.includes(sessionId)
-      await rewatches.start(
-        sessionId,
-        async () => {
-          if (!shown()) return
-          const problems: unknown[] = []
-          const note = (error: unknown): void => void problems.push(error)
-          await fetchSnapshot(sessionId, 'sessions.snapshot', note)
-          const lost = problems.find(timedOut)
-          if (lost !== undefined) throw lost
-        },
-        { again: timedOut },
-      )
+      let first = true
+      const read = async (): Promise<void> => {
+        if (!isCurrentReplicaGen(sessionId, gen)) return
+        if (!watched.includes(sessionId) && !observed.includes(sessionId)) return
+        // Opening a pane while it waited already requested its first snapshot.
+        if (first && !awaitingTurn.has(sessionId)) return
+        first = false
+        const problems: unknown[] = []
+        const note = (error: unknown): void => void problems.push(error)
+        await fetchSnapshot(sessionId, 'sessions.snapshot', note)
+        const lost = problems.find(timedOut)
+        if (lost !== undefined) throw lost
+      }
+      const start = () => enqueueRefresh(hostId, read)
+      const run = rewatches.start(sessionId, start, { again: timedOut })
+      if (visible) foreground.push(run)
+      else await run
     }
-  })()
+  }
+  for (const group of Map.groupBy(turns, ({ hostId }) => hostId).values()) void refresh(group)
 }
 
 /**
@@ -1946,6 +2067,7 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
  */
 export function rewatchHost(hostId: string, { failed = false } = {}): void {
   const { replicas } = useThreadsStore.getState()
+  if (!failed) markReplicasStale((sessionId) => sessionHost(sessionId) === hostId)
   rewatchAll(
     (sessionId) =>
       sessionHost(sessionId) === hostId &&
@@ -1954,14 +2076,22 @@ export function rewatchHost(hostId: string, { failed = false } = {}): void {
   )
 }
 
+/** Older hosts keep side answers in the parent session but in a separate scroll area. */
+export function sideChatPlace(sessionId: string): string {
+  return `side-chat:${sessionId}`
+}
+
 export function forgetSession(sessionId: string): void {
   const at = watched.indexOf(sessionId)
   if (at >= 0) watched.splice(at, 1)
+  const obsAt = observed.indexOf(sessionId)
+  if (obsAt >= 0) observed.splice(obsAt, 1)
   invalidateReplica(sessionId)
   clearSessionBuffers(sessionId)
   suggestionHolds.delete(sessionId)
   forgetOutline(sessionId)
   forgetReadingPosition(sessionId)
+  forgetReadingPosition(sideChatPlace(sessionId))
   endedEpochs.delete(sessionId)
   useThoughtTranslationsStore.getState().clearSession(sessionId)
   clearSessionContext(sessionId)
@@ -2001,73 +2131,6 @@ export async function catchUpSession(sessionId: string): Promise<boolean> {
 export function reloadSession(sessionId: string): Promise<void> {
   invalidateMediaForSession(sessionId)
   return fetchSnapshot(sessionId, 'sessions.open')
-}
-
-const textOf = (content: readonly UserContent[]) =>
-  content.map((part) => (part.type === 'text' ? part.text : '')).join('')
-
-function refsOf(content: readonly UserContent[]): ContentRef[] {
-  const refs: ContentRef[] = []
-  for (const part of content) {
-    if (part.type === 'ref') refs.push(part.ref)
-  }
-  return refs
-}
-
-function sameRef(a: ContentRef, b: ContentRef): boolean {
-  switch (a.kind) {
-    case 'attachment':
-      if (b.kind !== 'attachment') return false
-      if (a.attachment.id && b.attachment.id) return a.attachment.id === b.attachment.id
-      return a.attachment.type === b.attachment.type && a.attachment.name === b.attachment.name
-    case 'image':
-      if (b.kind !== 'image' || a.mimeType !== b.mimeType) return false
-      if ('blob' in a && 'blob' in b) return a.blob === b.blob
-      if ('data' in a && 'data' in b) return a.data === b.data
-      return true
-    case 'audio':
-      return (
-        b.kind === 'audio' && a.mimeType === b.mimeType && a.size === b.size && a.name === b.name
-      )
-    case 'video':
-      return (
-        b.kind === 'video' && a.mimeType === b.mimeType && a.size === b.size && a.name === b.name
-      )
-    case 'link':
-      return b.kind === 'link' && a.uri === b.uri && a.name === b.name
-    case 'terminal':
-      return b.kind === 'terminal' && a.terminalId === b.terminalId
-    case 'page':
-      return b.kind === 'page' && a.tabId === b.tabId
-    case 'device':
-      return b.kind === 'device' && a.deviceId === b.deviceId
-    case 'plugin':
-      return (
-        b.kind === 'plugin' &&
-        a.pluginId === b.pluginId &&
-        a.source === b.source &&
-        a.item === b.item
-      )
-    case 'unsupported':
-      return b.kind === 'unsupported' && a.label === b.label
-  }
-}
-
-/**
- * Whether a host user entry carries the same text and attachment/ref fingerprint as an optimistic
- * send, allowing host-enriched fields such as expanded slash commands, settled attachment metadata,
- * or stored image blobs.
- */
-function sameContent(a: readonly UserContent[], b: readonly UserContent[]): boolean {
-  if (textOf(a) !== textOf(b)) return false
-  const refsA = refsOf(a)
-  const refsB = refsOf(b)
-  if (refsA.length !== refsB.length) return false
-  return refsA.every((ref, i) => sameRef(ref, refsB[i]!))
-}
-
-function isIdleStatus(status: SessionStatus): boolean {
-  return status === 'ready' || status === 'closed'
 }
 
 function hasPendingSend(sessionId: string): boolean {
@@ -2126,17 +2189,6 @@ function markSupersededFromSnapshot(sessionId: string, state: ThreadState): void
   }
 }
 
-function hasSuggestionAfter(patches: readonly Patch[], index: number): boolean {
-  let latest: string | null | undefined
-  for (let i = index + 1; i < patches.length; i++) {
-    const patch = patches[i]!
-    if (patch.op === 'session.update' && 'suggestion' in patch.changes) {
-      latest = patch.changes.suggestion
-    }
-  }
-  return latest != null
-}
-
 /**
  * Optimistically clears the session's next-message suggestion while a send without an optimistic
  * thread entry (such as an agent switch) is in flight. Call the returned function with `true`
@@ -2171,52 +2223,34 @@ export function suppressSuggestion(sessionId: string): (restore?: boolean) => vo
   }
 }
 
-export function sendPoint(sessionId: string): SendPoint {
-  const replica = useThreadsStore.getState().replicas[sessionId]
-  const order = replica?.state?.order
-  const after = replica?.kept
-    ? null
-    : (order?.findLast((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null)
-  return {
-    sentAt: Date.now(),
-    after,
-    empty: !replica?.kept && order !== undefined && after === null,
+function sendingDevice(sessionId: string): SendPoint['deviceId'] {
+  if (sessionHost(sessionId) !== null) {
+    return isWebClient() ? undefined : useHostsStore.getState().status?.self.deviceId
   }
+  return isWebClient() ? useWebHostStore.getState().host?.device.id : null
 }
 
-/** Whether the session has a message this window sent at `point`, in its thread or its queue. */
-export function hasSent(
-  sessionId: string,
-  point: SendPoint,
-  content: readonly UserContent[],
-): boolean {
-  const state = useThreadsStore.getState().replicas[sessionId]?.state
-  if (!state) return false
-  return (
-    echoOf(sessionId, state, point, content) !== null ||
-    state.session.queue.some(
-      (item) =>
-        item.at >= point.sentAt - ECHO_SKEW_MS &&
-        isOwnMessage(sessionId, { ...item, kind: 'user' }) &&
-        sameContent(content, item.content),
-    )
-  )
-}
-
-/**
- * Shows a message the user sent at the end of the session's thread at once and clears any stale
- * next-message suggestion on the replica. The host's own entry takes its place when it comes; the
- * returned function takes it away before that, for a send that failed or went to the queue.
- */
+/** Each request owns one row. Its reply can race the host entry in either direction. */
 export function showSending(
   sessionId: string,
   content: UserContent[],
-): (options?: { restoreSuggestion?: boolean }) => void {
+): { answered(itemId: string | null): void; cancel(restoreSuggestion?: boolean): void } {
   const replica = useThreadsStore.getState().replicas[sessionId]
+  const state = replica?.state
+  const seen = new Set(state?.session.queue.map((item) => item.id))
+  if (state) {
+    for (const id of state.order) {
+      if (state.byId[id]?.kind === 'user') seen.add(id)
+    }
+  }
   const list = sending.get(sessionId) ?? []
   const item: Sending = {
     entry: { kind: 'user', id: `sending-${++sendingCount}`, content, at: Date.now() },
-    ...sendPoint(sessionId),
+    seen,
+    after: state?.order.findLast((id) => isValidEntryId(id) && !isOptimisticSendingId(id)),
+    hidden: false,
+    deviceId: sendingDevice(sessionId),
+    accepted: false,
     clearedSuggestion: replica?.state?.session.suggestion ?? null,
     suggestionSuperseded: false,
   }
@@ -2227,7 +2261,7 @@ export function showSending(
   entries.set(item.entry.id, performance.now())
   if (replica?.state)
     setReplica(sessionId, { ...replica, state: withSending(sessionId, replica.state) })
-  return (options) => {
+  const cancel = (restoreSuggestion = false) => {
     const kept = sending.get(sessionId)
     const at = kept?.indexOf(item) ?? -1
     if (!kept || at < 0) return
@@ -2236,7 +2270,8 @@ export function showSending(
     const current = useThreadsStore.getState().replicas[sessionId]
     if (current?.state) {
       let next = withoutEntry(current.state, item.entry.id)
-      if (options?.restoreSuggestion) {
+      if (item.hidden) next = settleSending(sessionId, next)
+      if (restoreSuggestion) {
         next = withRestoredSuggestion(
           sessionId,
           next,
@@ -2247,131 +2282,56 @@ export function showSending(
       setReplica(sessionId, { ...current, state: next })
     }
   }
-}
-
-/**
- * A message a person sent from this client: unmarked from a local window, or carrying `device`
- * when this is the web client (matching this browser's device id once welcomed) or the session lives
- * on another host. Excludes agent-to-agent (`from`), card approvals, and Kettu system messages, and
- * includes `steered` echoes so an optimistic sending entry never leaks if a host delivers a
- * follow-up as steered.
- */
-function isOwnMessage(sessionId: string, entry: ThreadEntry): entry is UserEntry {
-  if (entry.kind !== 'user' || entry.from || entry.approval || entry.kettu) return false
-  // Another host gives this client an id of its own, so there any device's message counts.
-  if (sessionHost(sessionId) !== null) return Boolean(entry.device)
-  if (isWebClient()) {
-    if (!entry.device) return false
-    const ownDeviceId = useWebHostStore.getState().host?.device.id ?? null
-    return ownDeviceId === null || entry.device.id === ownDeviceId
+  return {
+    cancel,
+    answered(itemId) {
+      if (itemId !== null) return cancel()
+      item.accepted = true
+      const current = useThreadsStore.getState().replicas[sessionId]
+      if (!current?.state || !sending.get(sessionId)?.includes(item)) return
+      const next = settleSending(sessionId, current.state)
+      if (next !== current.state) setReplica(sessionId, { ...current, state: next })
+    },
   }
-  return !entry.device
 }
 
-interface MatchedEchoes {
-  entries: Set<UserEntry>
-  settledIds: string[]
-  remaining: Sending[]
-  /** Index of the last patch in the batch that matched a pending optimistic send, or -1. */
-  lastEchoIndex: number
-}
-
-const NO_ECHOES: MatchedEchoes = {
-  entries: new Set(),
-  settledIds: [],
-  remaining: [],
-  lastEchoIndex: -1,
-}
-
-/**
- * Matches the batch's new user entries against pending optimistic sends, oldest first. Scans until
- * every pending send has matched so an unrelated message earlier in the batch never hides a real
- * echo that follows it.
- */
-function matchBatchEchoes(batch: PatchBatch): MatchedEchoes {
-  const list = sending.get(batch.sessionId)
-  if (!list || list.length === 0) return NO_ECHOES
-  const remaining = [...list]
-  const entries = new Set<UserEntry>()
-  const settledIds: string[] = []
-  let lastEchoIndex = -1
-  for (let i = 0; i < batch.patches.length; i++) {
-    const patch = batch.patches[i]!
-    if (patch.op !== 'entry.add' || !isOwnMessage(batch.sessionId, patch.entry)) continue
-    const echo = patch.entry
-    const at = remaining.findIndex((item) => sameContent(item.entry.content, echo.content))
-    if (at < 0) continue
-    const [gone] = remaining.splice(at, 1)
-    if (gone) {
-      entries.add(echo)
-      settledIds.push(gone.entry.id)
-      lastEchoIndex = i
-    }
-    if (remaining.length === 0) break
-  }
-  return { entries, settledIds, remaining, lastEchoIndex }
-}
-
-/** Takes away the optimistic entries `matched` settled, and keeps the others at the thread's end. */
-function applySettledSending(
+/** Give each host row to at most one send. Until answered, a match only hides its placeholder. */
+function settleSending(
   sessionId: string,
   state: ThreadState,
-  matched: MatchedEchoes,
-  patches: readonly Patch[],
+  covered?: readonly Sending[],
+  batch?: { added: ReadonlyMap<string, UserEntry>; echoes: Set<string> },
 ): ThreadState {
-  for (const id of matched.settledIds) state = withoutEntry(state, id)
-  if (matched.remaining.length === 0) {
-    sending.delete(sessionId)
-    if (
-      matched.lastEchoIndex >= 0 &&
-      state.session.suggestion != null &&
-      !hasSuggestionAfter(patches, matched.lastEchoIndex)
-    ) {
-      state = withClearedSuggestion(state)
-    }
-    if (suggestionHolds.has(sessionId)) state = withClearedSuggestion(state)
-    return state
-  }
-  sending.set(sessionId, matched.remaining)
-  return withSending(sessionId, state)
-}
-
-/** The host's entry for a message sent at `point`, the latest that is not in `taken`. */
-function echoOf(
-  sessionId: string,
-  state: ThreadState,
-  point: SendPoint,
-  content: readonly UserContent[],
-  taken?: ReadonlySet<string>,
-): string | null {
-  const start = point.after === null ? -1 : state.order.indexOf(point.after)
-  for (let i = state.order.length - 1; i > start; i--) {
-    const id = state.order[i]!
-    const entry = state.byId[id]
-    if (!entry || isOptimisticSendingId(id) || taken?.has(id)) continue
-    if (!isOwnMessage(sessionId, entry) || !sameContent(content, entry.content)) continue
-    // Without the entry it followed (and when the thread already had history), only a message
-    // from about the send's time is its own.
-    if (start < 0 && !point.empty && (entry.at ?? 0) < point.sentAt - ECHO_SKEW_MS) continue
-    return id
-  }
-  return null
-}
-
-/** Once more of the thread is read: the messages it holds already go, the others stay at its end. */
-function settleSending(sessionId: string, state: ThreadState): ThreadState {
-  const list = sending.get(sessionId) ?? []
-  const taken = new Set<string>()
+  const list = sending.get(sessionId)
+  if (!list) return state
+  const echoes = batch?.echoes ?? new Set<string>()
+  // A reply can settle a different send than the one provisionally hidden by an early echo.
   const kept = list.filter((item) => {
-    const echo = echoOf(sessionId, state, item, item.entry.content, taken)
-    if (echo === null) return true
-    taken.add(echo)
+    if (!item.accepted) return true
+    const echo = echoOf(state, item, item.entry.content, echoes, batch?.added)
+    if (echo === null && !covered?.includes(item)) {
+      item.hidden = false
+      return true
+    }
+    if (echo !== null) {
+      echoes.add(echo)
+      for (const other of list) other.seen.add(echo)
+    }
     state = withoutEntry(state, item.entry.id)
     return false
   })
-  if (kept.length === 0) {
+  if (!kept.length) {
     sending.delete(sessionId)
     return state
+  }
+  for (const item of kept) {
+    if (item.accepted) continue
+    const echo = echoOf(state, item, item.entry.content, echoes)
+    item.hidden = echo !== null
+    if (echo !== null) {
+      echoes.add(echo)
+      state = withoutEntry(state, item.entry.id)
+    }
   }
   sending.set(sessionId, kept)
   return withSending(sessionId, state)
@@ -2379,7 +2339,7 @@ function settleSending(sessionId: string, state: ThreadState): ThreadState {
 
 /** `state` with the messages still sending at its end, in the order they were sent. */
 function withSending(sessionId: string, state: ThreadState): ThreadState {
-  const list = sending.get(sessionId) ?? []
+  const list = sending.get(sessionId)?.filter((item) => !item.hidden) ?? []
   const clearSuggestion = list.length > 0 && state.session.suggestion != null
   const ids = new Set(list.map((item) => item.entry.id))
   const tail = state.order.slice(state.order.length - list.length)

@@ -107,7 +107,7 @@ export struct RoutineCardSide {
     }
     if (this.detail) {
       Text(this.detail).fontSize(scaledFont(RoutineCardSize.detail, this.textSizeIndex))
-        .fontColor(this.working ? this.palette.fox : (this.warning ? this.palette.warning : this.palette.ink3))
+        .fontColor(this.working ? this.palette.att : (this.warning ? this.palette.warning : this.palette.ink3))
         .maxLines(this.leading && !this.working ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
     }
   }

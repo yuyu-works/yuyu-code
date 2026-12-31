@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Unified Swarm panel: member lanes timeline on top, shared collaboration board below,
 /// sharing one focused member between both sections.
@@ -70,6 +70,7 @@ struct SwarmPanelView: View {
       }
     }
     .animation(.easeOut(duration: 0.2), value: swarm.actionToast)
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .panelPage(
       Text("Swarm"),
       subtitle: session.session?.title ?? session.summary?.title,
@@ -82,6 +83,16 @@ struct SwarmPanelView: View {
       panelSettled = true
     }
     .task(id: swarm.waitingRequestsKey) { await swarm.refreshPendingApprovals() }
+    .task(id: session.host.state.isConnected ? swarm.resolvedCoordinatorId : nil) {
+      if let id = swarm.resolvedCoordinatorId { await session.host.subSessionDetails.readMenus(session.host, of: id) }
+    }
+    .onChange(of: swarm.loaded) { _, isLoaded in
+      if isLoaded, swarm.effectiveSnapshot == nil,
+        let request = uiState.approvalOpenRequest, request.swarmKey == swarm.swarmKey
+      {
+        uiState.clearApprovalOpen(nonce: request.nonce)
+      }
+    }
   }
 
   @ViewBuilder
@@ -150,12 +161,14 @@ struct SwarmPanelView: View {
     let messages = deriveSwarmBoardMessages(snapshot: snapshot, pendingApprovals: approvals)
     let swarmTitle = snapshot.title.isEmpty ? String(localized: "Untitled Swarm") : snapshot.title
     let isLive = lanes.workingCount > 0 || lanes.needsYouCount > 0
+    let models = swarm.models(of: lanes.agents)
 
     return ScrollView {
       VStack(alignment: .leading, spacing: 14) {
         SwarmLanesView(
           title: swarmTitle,
           lanes: lanes,
+          models: models,
           spanMs: spanMs,
           availableWidth: innerWidth,
           focusMemberId: uiState.focus(for: swarm.swarmKey),
@@ -172,6 +185,7 @@ struct SwarmPanelView: View {
 
         SwarmBoardView(
           agents: lanes.agents,
+          models: models,
           messages: messages,
           live: isLive,
           wide: wide,
@@ -195,32 +209,25 @@ struct SwarmPanelView: View {
     .onChange(of: lanes.tasks.map { "\($0.id)|\($0.approval?.entryId ?? "")" }) { _, _ in
       consumeApprovalOpenRequest(uiState.approvalOpenRequest, in: lanes)
     }
+    .onChange(of: swarm.loaded) { _, _ in
+      consumeApprovalOpenRequest(uiState.approvalOpenRequest, in: lanes)
+    }
   }
 
   private func consumeApprovalOpenRequest(_ request: SwarmUiState.ApprovalOpenRequest?, in lanes: SwarmLanesResult) {
     guard panelSettled, let request, request.swarmKey == swarm.swarmKey else { return }
-    let exactMatch = lanes.tasks.first { task in
-      task.status == .waiting
-        && task.approval?.sessionId == request.sessionId
-        && (request.entryId == nil || task.approval?.entryId == request.entryId)
-    }
-    let sessionMatch = lanes.tasks.first { task in
-      task.status == .waiting && task.approval?.sessionId == request.sessionId
-    }
-    if let match = exactMatch {
-      openedTaskId = match.id
+    switch resolveSwarmApprovalOpenTarget(
+      tasks: lanes.tasks,
+      requestedSessionId: request.sessionId,
+      requestedEntryId: request.entryId,
+      loaded: swarm.loaded
+    ) {
+    case .open(let taskId):
+      openedTaskId = taskId
       uiState.clearApprovalOpen(nonce: request.nonce)
-    } else if let match = sessionMatch {
-      // Wait for real permission details when only the placeholder entry is loaded so far.
-      if let wanted = request.entryId, wanted != "pending", match.approval?.entryId == "pending" {
-        return
-      }
-      openedTaskId = match.id
-      uiState.clearApprovalOpen(nonce: request.nonce)
-    } else if let fallback = lanes.tasks.first(where: { $0.status == .waiting }) {
-      openedTaskId = fallback.id
-      uiState.clearApprovalOpen(nonce: request.nonce)
-    } else if swarm.loaded {
+    case .wait:
+      break
+    case .clear:
       uiState.clearApprovalOpen(nonce: request.nonce)
     }
   }

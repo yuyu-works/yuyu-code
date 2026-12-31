@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.bots
 
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.NeedBot
-import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
@@ -13,6 +12,7 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.PendingElicitation
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
@@ -26,7 +26,12 @@ internal data class BotWorkApprovalItem(
     val hostName: String,
     val targetHost: HostModel?,
     val workSessionId: String?,
+    val workHostId: String? = targetHost?.id,
     val escalatedEntryId: String? = null,
+    /** The chat the request was passed on to; the Bot's main chat when the computer names none. */
+    val escalatedSessionId: String? = null,
+    /** The Bot's record of the work, when it has one. */
+    val workRequest: BotRequest? = null,
     val sourceKind: BotRequestSourceKind? = null,
     val sourceLabel: String? = null,
     val summary: String? = null,
@@ -66,14 +71,19 @@ internal fun findBotWorkRequest(
     requests: List<BotRequest>,
     workSessionId: String,
     explicitRequestId: String? = null,
+    workHostId: String? = null,
+    botId: String? = null,
 ): BotRequest? {
-    if (!explicitRequestId.isNullOrBlank()) {
-        requests.firstOrNull { it.id == explicitRequestId }?.let { return it }
-    }
     var best: BotRequest? = null
     var bestRank = -1
     for (req in requests) {
         if (req.sessionId != workSessionId) continue
+        if (workHostId != null && !req.targetHostId.isNullOrBlank() && req.targetHostId != workHostId) continue
+        if (botId != null && req.botId != botId) continue
+        if (!explicitRequestId.isNullOrBlank()) {
+            if (req.id == explicitRequestId) return req
+            continue
+        }
         val rank = when {
             req.archivedAt == null && req.supersededBy == null && isBotRequestAwaitingApproval(req) -> 4
             req.archivedAt == null && req.supersededBy == null && !req.status.isTerminal -> 3
@@ -132,17 +142,23 @@ internal fun resolveBotWorkApprovalRoute(
             targetSessionId = workSessionId,
         )
     }
-    val escalatedSessionId = workRequest?.escalatedSessionId?.takeIf { it.isNotBlank() }
+    val job = workRequest?.takeIf {
+        it.sessionId == workSessionId && (it.targetHostId.isNullOrBlank() || it.targetHostId == workHostId)
+    }
+    val escalatedSessionId = job?.escalatedSessionId?.takeIf { it.isNotBlank() }
     val resolvedMainSid = escalatedSessionId ?: botMainSessionId?.takeIf { it.isNotBlank() }
     val resolvedHomeHostId = botHomeHostId?.takeIf { it.isNotBlank() } ?: workHostId
-    val isCrossHostEscalation = escalatedSessionId != null &&
+    // Older hosts can name the forwarded card without naming its chat.
+    val forwardedLink = request is ThreadRequest.Elicitation && request.elicitation is PendingElicitation.Url &&
+        !job?.escalatedEntryId.isNullOrBlank()
+    val isCrossHostEscalation = resolvedMainSid != null && (escalatedSessionId != null || forwardedLink) &&
         resolvedHomeHostId != workHostId &&
         botHomeHostOnline
 
     if (isCrossHostEscalation) {
         return BotWorkApprovalRoute.Direct(
             targetHostId = resolvedHomeHostId,
-            targetSessionId = escalatedSessionId,
+            targetSessionId = resolvedMainSid,
         )
     }
     if (directRestrictedByHost) {
@@ -179,7 +195,7 @@ internal fun resolveBotWorkExecutionLevel(
     val modeVal = (modeOpt?.value as? ConfigValue.Text)?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val lower = modeVal.lowercase(Locale.ROOT)
     if (lower == "plan" || lower == "read-only" || lower == "read") return BotGrantLevel.READ
-    if (BotPermissionMode.isFullAccess(modeVal)) return BotGrantLevel.FULL
+    if (BotPermissionMode.isFullAccess(modeVal, agentId)) return BotGrantLevel.FULL
     return when (BotPermissionMode.harness(agentId)) {
         "claude-code" -> when (modeVal) {
             "auto" -> BotGrantLevel.COMMANDS
@@ -225,15 +241,15 @@ internal fun resolveBotMainChatId(bot: BotView?): String {
  * 过滤底部 `BotWorkApprovalDock` 需要单独浮层展示的审批项：
  * 1. 当用户正处于 Bot 主对话且未切到“改为回复”模式时，已在主对话底部 `RequestDock` 中完整呈现的
  *    `ThreadRequest.BotWorkRequest` 不再重复展示在 `BotWorkApprovalDock` 中；
- * 2. 若某项对应的主对话升级请求已在本设备提交并在乐观隐藏中（[botMainAnswers]），也一并隐藏避免闪烁。
+ * 2. An item whose request was answered on this device ([isAnswered]) is hidden while the computer catches up.
  */
 internal fun filterDockWorkApprovals(
     waitingWorkApprovals: List<BotWorkApprovalItem>,
     mainPendingRequests: List<ThreadRequest>,
     isViewingBotMainChat: Boolean,
     replyInsteadMode: Boolean,
-    escalatedMainRequests: List<ThreadRequest.BotWorkRequest> = emptyList(),
-    botMainAnswers: SessionAnswers = SessionAnswers(),
+    surfacedSessionId: String? = null,
+    isAnswered: (BotWorkApprovalItem) -> Boolean = { false },
 ): List<BotWorkApprovalItem> {
     if (waitingWorkApprovals.isEmpty()) return emptyList()
     val surfaced = if (isViewingBotMainChat && !replyInsteadMode) {
@@ -241,22 +257,73 @@ internal fun filterDockWorkApprovals(
     } else {
         emptyList()
     }
-    val surfacedEntryIds = surfaced.mapTo(HashSet()) { it.entry.id }
-    val surfacedWorkSessionIds = surfaced
-        .mapNotNull { it.entry.workSessionId.takeIf(String::isNotBlank) }
-        .toHashSet()
     return waitingWorkApprovals.filterNot { item ->
-        val coveredByMainDock =
-            (item.escalatedEntryId != null && item.escalatedEntryId in surfacedEntryIds) ||
-                (item.workSessionId != null && item.workSessionId in surfacedWorkSessionIds)
-        if (coveredByMainDock) return@filterNot true
-        val matched = resolveEscalatedWorkRequest(
-            item = item,
-            escalatedRequests = escalatedMainRequests,
-            totalApprovalCount = waitingWorkApprovals.size,
-        )
-        matched != null && botMainAnswers.hides(matched)
+        val shownHere = item.escalatedSessionId.isNullOrBlank() || item.escalatedSessionId == surfacedSessionId
+        isAnswered(item) || (shownHere && resolveEscalatedWorkRequest(item, surfaced, waitingWorkApprovals.size) != null)
     }
+}
+
+/** What a Bot's work waits for, as read from one session, and where the answer goes. */
+internal data class BotWorkAsk(
+    val request: ThreadRequest,
+    /** The computer and the session it was read from, which the answer is kept under. */
+    val hostId: String,
+    val sessionId: String,
+    val route: BotWorkApprovalRoute,
+)
+
+/**
+ * Finds the request [item] waits on among what is already known ([waitingIn], by computer and
+ * session): first as passed on to a chat of the Bot, then in the work session itself, so it can be
+ * answered wherever it was passed on to, or when it was not. The answer goes the way it does
+ * everywhere else, by [resolveBotWorkApprovalRoute]. Null when nothing was read of it yet.
+ */
+internal fun findBotWorkAsk(
+    item: BotWorkApprovalItem,
+    botHostId: String,
+    botHostOnline: Boolean,
+    botMainSessionId: String?,
+    totalApprovalCount: Int,
+    isRefused: (ThreadRequest) -> Boolean,
+    waitingIn: (hostId: String, sessionId: String) -> List<ThreadRequest>,
+): BotWorkAsk? {
+    if (item.interruptedRequestId != null) return null
+    val chatId = item.escalatedSessionId?.takeIf { it.isNotBlank() } ?: botMainSessionId
+
+    fun passedOn(): BotWorkAsk? = chatId?.takeIf { it.isNotBlank() }?.let { chat ->
+        val cards = waitingIn(botHostId, chat).filterIsInstance<ThreadRequest.BotWorkRequest>()
+        resolveEscalatedWorkRequest(item, cards, totalApprovalCount)?.let { request ->
+            val route = if (isRefused(request)) {
+                BotWorkApprovalRoute.FallbackBanner
+            } else {
+                BotWorkApprovalRoute.Direct(targetHostId = botHostId, targetSessionId = chat)
+            }
+            BotWorkAsk(request, botHostId, chat, route)
+        }
+    }
+
+    fun atWork(): BotWorkAsk? {
+        val workHostId = item.workHostId ?: return null
+        val workSessionId = item.workSessionId?.takeIf { it.isNotBlank() } ?: return null
+        val request = waitingIn(workHostId, workSessionId).firstOrNull { it.isBotWorkHostRestricted } ?: return null
+        val route = if (isRefused(request)) {
+            BotWorkApprovalRoute.FallbackBanner
+        } else {
+            resolveBotWorkApprovalRoute(
+                isBotWorkSession = true,
+                request = request,
+                workHostId = workHostId,
+                workSessionId = workSessionId,
+                workRequest = item.workRequest,
+                botHomeHostId = botHostId,
+                botHomeHostOnline = botHostOnline,
+                botMainSessionId = botMainSessionId,
+            )
+        }
+        return BotWorkAsk(request, workHostId, workSessionId, route)
+    }
+
+    return passedOn() ?: atWork()
 }
 
 /**
@@ -268,34 +335,34 @@ internal fun resolveEscalatedWorkRequest(
     totalApprovalCount: Int = 1,
 ): ThreadRequest.BotWorkRequest? {
     if (escalatedRequests.isEmpty() || item.interruptedRequestId != null) return null
-    item.escalatedEntryId?.takeIf { it.isNotBlank() }?.let { entryId ->
-        escalatedRequests.firstOrNull { it.entry.id == entryId }?.let { return it }
-    }
-    item.workSessionId?.takeIf { it.isNotBlank() }?.let { workSid ->
-        escalatedRequests.firstOrNull { it.entry.workSessionId == workSid }?.let { return it }
-    }
-    return if (totalApprovalCount == 1 && escalatedRequests.size == 1) {
-        escalatedRequests.first()
-    } else {
-        null
+    val entryId = item.escalatedEntryId?.takeIf { it.isNotBlank() }
+    val workId = item.workSessionId?.takeIf { it.isNotBlank() }
+    // A single remaining card can still belong to a different job or computer.
+    if (entryId == null && workId == null) return null
+    return escalatedRequests.singleOrNull { card ->
+        val entry = card.entry
+        entry.waits &&
+            (entryId == null || entry.id == entryId) &&
+            (workId == null || entry.workSessionId == workId) &&
+            (entry.workHostId.isNullOrBlank() || entry.workHostId == item.workHostId) &&
+            (entryId != null || !entry.workHostId.isNullOrBlank() || totalApprovalCount == 1)
     }
 }
 
 /**
- * Bot 对话页底部 `BotWorkApprovalDock` 的确定性交互模式（绝不把审批操作回退为跳回只读工作会话）：
- * - [DirectAnswer]：已就绪，直接在停靠区渲染完整请求交互并提交至 Bot 主对话 `mainSessionId`；
- * - [SwitchToMainChat]：用户位于非主对话且需要主对话完整交互（如表单或未同步），一键切至 Bot 主对话；
- * - [Loading]：正在拉取 Bot 主对话的升级审批请求；
- * - [RetryInMainChat]：已在主对话但尚未同步到对应请求（如网络波动或正在流转），提供重试刷新；
- * - [Offline]：Bot 所在电脑离线，禁止提交并展示离线提示。
+ * What the `BotWorkApprovalDock` shows for one work:
+ * - [DirectAnswer]: the request itself, answered right there;
+ * - [SwitchToMainChat]: the request needs the room of the Bot's main chat, or may show there;
+ * - [OpenWorkSession]: the computer refused the answer from here;
+ * - [Loading] and [RetryInMainChat]: what it waits for is being read, or could not be;
+ * - [Offline]: the computer the answer goes to is away.
  */
 internal sealed class BotWorkDockMode {
-    data class DirectAnswer(
-        val request: ThreadRequest.BotWorkRequest,
-        val mainSessionId: String,
-    ) : BotWorkDockMode()
+    data class DirectAnswer(val ask: BotWorkAsk) : BotWorkDockMode()
 
     data class SwitchToMainChat(val mainChatId: String) : BotWorkDockMode()
+
+    data object OpenWorkSession : BotWorkDockMode()
 
     data object Loading : BotWorkDockMode()
 
@@ -307,26 +374,28 @@ internal sealed class BotWorkDockMode {
     data class Interrupted(val requestId: String) : BotWorkDockMode()
 }
 
-/** 根据在线状态、当前所在对话与主对话升级请求同步状态，决策 `BotWorkApprovalDock` 的交互模式。 */
+/** Decides what the dock shows; [isOnline] is of the computer the answer goes to, or that is read from. */
 internal fun resolveBotWorkDockMode(
     isOnline: Boolean,
     isViewingBotMainChat: Boolean,
     bot: BotView,
-    matchedRequest: ThreadRequest.BotWorkRequest?,
+    ask: BotWorkAsk?,
     isLoading: Boolean,
     fetchError: String?,
     interruptedRequestId: String? = null,
 ): BotWorkDockMode {
     if (!isOnline) return BotWorkDockMode.Offline
     if (interruptedRequestId != null) return BotWorkDockMode.Interrupted(interruptedRequestId)
-    val botMainSessionId = bot.mainSessionId?.takeIf { it.isNotBlank() }
     val mainChatId = resolveBotMainChatId(bot)
-    if (matchedRequest != null && botMainSessionId != null) {
-        val needsFullSheet = matchedRequest.entry.permission?.elicitation != null
+    if (ask != null) {
+        if (ask.route is BotWorkApprovalRoute.FallbackBanner) return BotWorkDockMode.OpenWorkSession
+        // A form that was passed on has more room in the main chat, where its card is.
+        val card = (ask.request as? ThreadRequest.BotWorkRequest)?.entry
+        val needsFullSheet = card?.permission?.elicitation != null
         return if (needsFullSheet && !isViewingBotMainChat) {
             BotWorkDockMode.SwitchToMainChat(mainChatId = mainChatId)
         } else {
-            BotWorkDockMode.DirectAnswer(request = matchedRequest, mainSessionId = botMainSessionId)
+            BotWorkDockMode.DirectAnswer(ask)
         }
     }
     if (isLoading) return BotWorkDockMode.Loading
@@ -344,6 +413,7 @@ internal fun syntheticBotWorkToolEntry(entry: BotWorkRequestEntry): ToolEntry = 
     content = entry.content,
     locations = entry.locations,
     rawInput = entry.rawInput,
+    commandInput = entry.commandInput,
     description = entry.reason,
     permission = entry.permission,
     permissionResult = entry.permissionResult,

@@ -267,7 +267,7 @@ Kettu draws every scrollbar itself, the same on each platform: nothing at rest, 
   - `status-dot-size` (`length`, `4..14`, default `6`)
   - `status-dot-radius` (`length`, `0..9999`, default `9999`)
   - `status-dot-halo` (`length`, `0..8`, default `3`)
-- **Color tokens**: `status-dot-running` (`control-on`), `status-dot-active` (`send`), `status-dot-waiting` (`attention-dot`), `status-dot-done` (`success`), `status-dot-error` (`danger`), `status-dot-warning` (`warning`), `status-dot-idle` (`border-strong`), `status-dot-live` (`success`), `status-dot-unread` (`control-on`).
+- **Color tokens**: `status-dot-running` (`send`), `status-dot-active` (`send`), `status-dot-waiting` (`attention-dot`), `status-dot-done` (`success`), `status-dot-error` (`danger`), `status-dot-warning` (`warning`), `status-dot-idle` (`border-strong`), `status-dot-live` (`success`), `status-dot-unread` (`control-on`).
 - **Selectors**: `[data-kettu-slot="status-dot"]` with `[data-status]` where applicable (`running`, `active`, `waiting`, `done`, `error`, `warning`, `idle`, `live`, `unread`).
 
 ### 12. Toasts
@@ -296,7 +296,7 @@ Mapped in `src/renderer/src/features/terminal/xterm-registry.ts` and `terminal-s
 | `terminal-scrollbar-active`   | `rgb(0 0 0 / 46%)` | `rgb(255 255 255 / 48%)` | `color-mix(in srgb, var(--terminal-foreground) 48%, transparent)`        |
 | `terminal-match`              | `#fde68a`          | `#5c4814`                | `color-mix(in srgb, var(--ansi-yellow) 28%, var(--terminal-background))` |
 | `terminal-match-fg`           | `#1c1917`          | `#fef3c7`                | `text-primary`                                                           |
-| `terminal-match-active`       | `#f2581b`          | `#ff6a2b`                | `control-on`                                                             |
+| `terminal-match-active`       | `#0060e2`          | `#5b9aff`                | `control-on`                                                             |
 | `terminal-match-active-fg`    | `#ffffff`          | `#111113`                | `terminal-background`                                                    |
 
 #### Mermaid Diagrams
@@ -412,7 +412,7 @@ Each palette's `-bg` and `-fg` backing/monogram tokens derive automatically from
 | Token                    | Light Default | Dark Default | Palette Fallback when Omitted                                                                                                   |
 | ------------------------ | ------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
 | `pane-agent`             | `#f2581b`     | `#ff6a2b`    | `send`                                                                                                                          |
-| `pane-asks`              | `#a855f7`     | `#c084fc`    | `merged`                                                                                                                        |
+| `pane-asks`              | `#fa5615`     | `#fa6e28`    | `attention-dot`                                                                                                                 |
 | `pane-you`               | `#0ea5e9`     | `#38bdf8`    | `info`                                                                                                                          |
 | `onboarding-sky-top`     | `#e3ecf8`     | `#0b1122`    | `light-dark(color-mix(in srgb, var(--info) 16%, var(--bg-app)), color-mix(in srgb, var(--info) 12%, var(--bg-sidebar)))`        |
 | `onboarding-sky-low`     | `#e6ebf2`     | `#13151b`    | `light-dark(color-mix(in srgb, var(--bg-subtle) 65%, var(--bg-app)), color-mix(in srgb, var(--bg-sidebar) 60%, var(--bg-app)))` |
@@ -481,7 +481,7 @@ Each side-panel pane kind exposes a `data-kettu-pane` attribute on `[data-kettu-
 | `[data-kettu-pane="artifacts"]` | Session and project artifacts list pane                      |
 | `[data-kettu-pane="artifact"]`  | Artifact viewer opened in the side panel                     |
 | `[data-kettu-pane="swarm"]`     | Swarm lanes and board pane (side panel and Bot swarm drawer) |
-| `[data-kettu-pane="side-chat"]` | Side chat rail                                               |
+| `[data-kettu-pane="side-chat"]` | Side chat window                                             |
 | `[data-kettu-pane="requests"]`  | Requests inspector pane                                      |
 | `[data-kettu-pane="devices"]`   | Devices simulator and emulator pane                          |
 | `[data-kettu-pane="computer"]`  | Computer use live window pane                                |

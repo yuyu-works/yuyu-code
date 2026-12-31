@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.DeliveryWork
+import com.anzhiyu.yuyucode.android.app.HandoffReview
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -90,6 +91,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.android.ui.requests.permissionActionTagKey
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 import com.anzhiyu.yuyucode.kit.model.AnsweredQuestion
 import com.anzhiyu.yuyucode.kit.model.AskingBot
@@ -117,12 +119,14 @@ import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessOutcome
+import com.anzhiyu.yuyucode.kit.model.botTargetAccessReceipt
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionResult
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.approvalWords
@@ -321,7 +325,7 @@ fun BotDeliveryCard(
                 YuyuIconView(
                     icon = YuyuIcon.Pr,
                     size = 16.dp,
-                    tint = if (needsAction) colors.att else colors.control,
+                    tint = if (needsAction) colors.att else colors.ink2,
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
@@ -351,14 +355,14 @@ fun BotDeliveryCard(
                         needsAction -> colors.att
                         liveDelivery.isPassed -> colors.ink2
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerStrong
-                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.fox
+                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.att
                         else -> colors.success
                     },
                     bg = when {
                         needsAction -> colors.attTint
                         liveDelivery.isPassed -> colors.subtle
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerTint
-                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.controlTint
+                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.attTint
                         else -> colors.successTint
                     },
                 )
@@ -419,9 +423,10 @@ fun BotDeliveryDetailBlock(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (delivery.summary.isNotBlank()) {
+        val summary = remember(delivery.summary) { ReplyCard.plain(delivery.summary) }
+        if (summary.isNotBlank()) {
             Text(
-                text = delivery.summary,
+                text = summary,
                 style = YuyuType.facts,
                 color = colors.ink2,
             )
@@ -854,17 +859,34 @@ fun BotTargetAccessCard(
     val folds = remember(entry.id) { RequestFolds() }
 
     val isHandoff = summary.isHandoff
+    val review = remember(host, sessionId, entry) { if (isHandoff) HandoffReview(entry) else null }
 
     fun submit(decision: BotTargetAccessDecision, registerProject: Boolean = false) {
         if (folds.interceptAllow(decision != BotTargetAccessDecision.DECLINE)) return
         if (busy) return
-        busy = true
         error = null
+        if (isHandoff) {
+            val payload = when (decision) {
+                BotTargetAccessDecision.ALLOW_ONCE -> review?.payloadFor(entry) ?: return
+                BotTargetAccessDecision.DECLINE -> emptyMap()
+                else -> return
+            }
+            host.answers.answer(
+                sessionId = sessionId,
+                request = ThreadRequest.BotTargetAccess(entry),
+                decision = decision.rawValue,
+                payload = payload,
+                onAccepted = { busy = true },
+                onFailed = { error = it },
+                onAnswered = { haptic.performHapticFeedback(HapticFeedbackType.Confirm) },
+                onSettled = { busy = false },
+            )
+            return
+        }
+        busy = true
         scope.launch {
-            val paths = if (isHandoff) null else entry.requestedProjectPath?.let { listOf(it) }
-            val mode = if (isHandoff) {
-                null
-            } else if (paths != null) {
+            val paths = entry.requestedProjectPath?.let { listOf(it) }
+            val mode = if (paths != null) {
                 BotHostProjectMode.SELECTED_PROJECTS
             } else {
                 BotHostProjectMode.ALL_PROJECTS
@@ -873,10 +895,10 @@ fun BotTargetAccessCard(
                 sessionId = sessionId,
                 entryId = entry.id,
                 decision = decision,
-                projectMode = if (!isHandoff && decision != BotTargetAccessDecision.DECLINE) mode else null,
-                projectPaths = if (!isHandoff && decision != BotTargetAccessDecision.DECLINE) paths else null,
-                level = if (!isHandoff && decision != BotTargetAccessDecision.DECLINE) selectedLevel else null,
-                registerProject = if (!isHandoff && decision == BotTargetAccessDecision.ALLOW_PERMANENT && registerProject) true else null,
+                projectMode = if (decision != BotTargetAccessDecision.DECLINE) mode else null,
+                projectPaths = if (decision != BotTargetAccessDecision.DECLINE) paths else null,
+                level = if (decision != BotTargetAccessDecision.DECLINE) selectedLevel else null,
+                registerProject = if (decision == BotTargetAccessDecision.ALLOW_PERMANENT && registerProject) true else null,
             )?.onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }?.onFailure { err ->
@@ -926,7 +948,9 @@ fun BotTargetAccessCard(
                         if (!isHandoff) {
                             HostSystemIcon(system = entry.platform, size = 11.dp, tint = colors.ink3)
                         }
-                        val hostSubtitle = listOfNotNull(summary.hostName, summary.scopeLabel).joinToString(" · ")
+                        val hostSubtitle = listOfNotNull(
+                            summary.hostName, summary.scopeLabel, summary.levelLabel.takeIf { isHandoff },
+                        ).joinToString(" · ")
                         Text(
                             text = hostSubtitle.ifBlank { YuyuStrings.t("Resource access") },
                             style = YuyuType.tag,
@@ -994,12 +1018,18 @@ fun BotTargetAccessCard(
                     ) {
                         ExpandableRequestText(
                             text = handoffBody,
+                            preserveWhitespace = true,
                             maxLines = 6,
                             style = YuyuType.facts,
                             color = colors.ink,
                             countInFolds = true,
+                            handoffReview = review,
+                            onExpand = folds::openAll,
                         )
                     }
+                }
+                if (review?.incomplete == true) {
+                    Text(YuyuStrings.t("Preview truncated"), style = YuyuType.tag, color = colors.dangerStrong)
                 }
             } else {
                 val rawPath = entry.requestedProjectPath?.trim()?.takeIf { it.isNotEmpty() }
@@ -1065,7 +1095,7 @@ fun BotTargetAccessCard(
                         icon = YuyuIcon.Check,
                         style = YuyuButtonStyle.Primary,
                         compact = true,
-                        enabled = host.isOnline && !busy,
+                        enabled = host.isOnline && !busy && review?.canAllow == true,
                         modifier = Modifier.mainAnswer().weight(1f),
                         onClick = { submit(BotTargetAccessDecision.ALLOW_ONCE) },
                     )
@@ -1133,6 +1163,115 @@ fun BotTargetAccessCard(
     }
 }
 
+private fun normalizeBotTargetPath(path: String, platform: String): String {
+    val trimmed = path.trim()
+    val windows = platform.equals("win32", ignoreCase = true) || platform.equals("windows", ignoreCase = true)
+    if (windows) {
+        val backslashed = trimmed.replace('/', '\\')
+        val stripped = backslashed.trimEnd('\\')
+        val base = if (stripped.length == 2 && stripped[1] == ':') "$stripped\\" else stripped.ifEmpty { backslashed }
+        return base.lowercase(java.util.Locale.ROOT)
+    }
+    val stripped = trimmed.trimEnd('/')
+    return stripped.ifEmpty { if (trimmed.startsWith("/")) "/" else trimmed }
+}
+
+private fun botTargetPathLeaf(path: String): String =
+    path.split('/', '\\').lastOrNull { it.isNotEmpty() } ?: path
+
+private fun botTargetAccessReceiptNames(
+    entry: BotTargetAccessEntry,
+    outcome: BotTargetAccessOutcome.Allowed,
+): String {
+    val raw = when {
+        outcome.projectMode == BotHostProjectMode.ALL_PROJECTS -> {
+            val host = entry.hostName.trim()
+            val whole = YuyuStrings.t("Whole computer")
+            if (host.isNotEmpty()) "$host · $whole" else whole
+        }
+        outcome.projectPaths.isNotEmpty() -> {
+            val requestedKey = entry.requestedProjectPath?.let { normalizeBotTargetPath(it, entry.platform) }
+            outcome.projectPaths.joinToString(", ") { path ->
+                val key = normalizeBotTargetPath(path, entry.platform)
+                entry.availableProjects
+                    .firstOrNull { normalizeBotTargetPath(it.path, entry.platform) == key }
+                    ?.name
+                    ?.takeIf { it.isNotBlank() }
+                    ?: entry.requestedProjectName
+                        ?.takeIf { it.isNotBlank() && (entry.requestedProjectPath == path || requestedKey == key) }
+                    ?: botTargetPathLeaf(path)
+            }
+        }
+        else -> {
+            entry.requestedProjectName?.takeIf { it.isNotBlank() }
+                ?: entry.requestedProjectPath?.takeIf { it.isNotBlank() }?.let(::botTargetPathLeaf)
+                ?: entry.hostName.ifBlank { YuyuStrings.t("Resource") }
+        }
+    }
+    return visibleRequestSingleLine(raw)
+}
+
+internal fun botTargetAccessRegistrationReceiptText(
+    entry: BotTargetAccessEntry,
+    outcome: BotTargetAccessOutcome.Allowed,
+): String? {
+    if (!outcome.registrationIncomplete) return null
+    val name = botTargetAccessReceiptNames(entry, outcome)
+    val status = outcome.registrationStatus
+    val available = status?.availableLevel
+    return when {
+        status?.archived == true -> YuyuStrings.tf(
+            "“%@” is archived. To show it in the sidebar, restore it from Archived projects in Settings.",
+            name,
+        )
+        available != null -> YuyuStrings.tf(
+            "Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.",
+            name,
+            BotV2Labels.grantLevelLabel(available),
+        )
+        status != null -> YuyuStrings.tf(
+            "Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.",
+            name,
+        )
+        else -> {
+            val level = botTargetAccessReceipt(entry, outcome).level
+            val levelText = level?.let { BotV2Labels.grantLevelLabel(it) }
+                ?: YuyuStrings.t("Access level unknown. Check on that computer.")
+            YuyuStrings.tf(
+                "The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.",
+                name,
+                levelText,
+            )
+        }
+    }
+}
+
+internal fun botTargetAccessLineStatus(
+    entry: BotTargetAccessEntry,
+    outcome: BotTargetAccessOutcome.Allowed,
+): String {
+    if (entry.unregisterProjectOnly || outcome.unregisteredProjects) {
+        return YuyuStrings.t("Removed from sidebar")
+    }
+    if (entry.handoff != null) {
+        return if (outcome.permanent) {
+            YuyuStrings.t("Always allowed")
+        } else {
+            YuyuStrings.t("Allowed once")
+        }
+    }
+    botTargetAccessRegistrationReceiptText(entry, outcome)?.let { return it }
+    val receipt = botTargetAccessReceipt(entry, outcome)
+    val level = receipt.level ?: return YuyuStrings.t("Allowed")
+    val lvl = " · ${BotV2Labels.grantLevelLabel(level)}"
+    val prefix = when {
+        receipt.registered -> YuyuStrings.t("Added as project & allowed")
+        outcome.permanent -> YuyuStrings.t("Always allowed")
+        else -> YuyuStrings.t("Allowed once")
+    }
+    return "$prefix$lvl"
+}
+
 @Composable
 private fun BotTargetAccessLine(
     entry: BotTargetAccessEntry,
@@ -1140,22 +1279,45 @@ private fun BotTargetAccessLine(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val target = if (entry.handoff != null) {
+    if (entry.handoff == null && !entry.unregisterProjectOnly && outcome is BotTargetAccessOutcome.Allowed && !outcome.unregisteredProjects) {
+        val incompleteMessage = botTargetAccessRegistrationReceiptText(entry, outcome)
+        if (incompleteMessage != null) {
+            val shape = RoundedCornerShape(11.dp)
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 3.dp)
+                    .clip(shape)
+                    .background(colors.subtle)
+                    .border(0.5.dp, colors.lineSubtle, shape)
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                YuyuIconView(
+                    icon = YuyuIcon.XCircle,
+                    size = 14.dp,
+                    tint = colors.dangerStrong,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Text(
+                    text = incompleteMessage,
+                    style = YuyuType.facts,
+                    color = colors.dangerStrong,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            return
+        }
+    }
+    val target = if (entry.handoff != null && !entry.unregisterProjectOnly) {
         buildBotTargetAccessCardSummary(entry).title
     } else {
         entry.requestedProjectName?.takeIf { it.isNotBlank() }
             ?: entry.hostName.ifBlank { YuyuStrings.t("Resource") }
     }
     val (label, tint) = when (outcome) {
-        is BotTargetAccessOutcome.Allowed -> {
-            val lvl = outcome.level?.let { " · ${BotV2Labels.grantLevelLabel(it)}" }.orEmpty()
-            val prefix = when {
-                outcome.promotedProject -> YuyuStrings.t("Added as project & allowed")
-                outcome.permanent -> YuyuStrings.t("Always allowed")
-                else -> YuyuStrings.t("Allowed once")
-            }
-            "$prefix$lvl" to colors.success
-        }
+        is BotTargetAccessOutcome.Allowed -> botTargetAccessLineStatus(entry, outcome) to colors.success
         BotTargetAccessOutcome.Declined -> YuyuStrings.t("Declined") to colors.dangerStrong
         BotTargetAccessOutcome.Expired -> YuyuStrings.t("Expired") to colors.ink3
         BotTargetAccessOutcome.Ended -> YuyuStrings.t("Ended") to colors.ink3

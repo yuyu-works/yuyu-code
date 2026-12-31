@@ -24,6 +24,7 @@ import {
   isRepositoryName,
   MAX_STASH_MESSAGE_LENGTH,
   pullRequestNumberPrefix,
+  type ChangedFile,
   type GitRemote,
   type GitStatus,
   type PushTag,
@@ -76,9 +77,10 @@ import {
 } from '@renderer/components/ui/select'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import {
   closeGitDialog,
   gitFailureText,
@@ -89,12 +91,24 @@ import {
   type GitDialog,
   type GitOperationRequest,
 } from '@renderer/stores/git'
+import { CommitOverwriteView, CreateTagForm } from './commit-action-dialogs'
 import { CopyButton } from './copy-button'
 import { dialogReturn } from './dialog-focus'
 import { mergeMethodText } from './merge-method'
+import { pointAnchor, type GitContextMenuAnchor } from './parts/context-menu-anchor'
+import { GIT_MENU_CLASS } from './parts/menu'
 import { runMerge, runStep } from './steps'
-import { failureOf, lastLine, parseConflictFiles, pushTargetOf } from './sync'
+import { BranchSwitcherPopover } from './switcher'
 import { isBranchName } from './switcher-model'
+import {
+  canScopeGitWrite,
+  failureOf,
+  lastLine,
+  parseConflictFiles,
+  pushTargetOf,
+  useCanScopeGitWrite,
+  useHostSupportsGit,
+} from './sync'
 import { Glyph } from '@renderer/features/shell/glyph'
 
 type ReturnFocus = () => HTMLElement | true
@@ -113,8 +127,92 @@ export function GitDialogsHost() {
 function ProjectDialogs({ projectPath }: { projectPath: string }) {
   const status = useGitStore((s) => s.status[projectPath])
   const returnFocus = useCallback(() => dialogReturn(projectPath), [projectPath])
-  if (!status?.repo) return null
+  if (!status) return null
+  if (!status.repo) {
+    return <NonRepoDialogs status={status} returnFocus={returnFocus} />
+  }
   return <GitDialogs status={status} returnFocus={returnFocus} />
+}
+
+function NonRepoDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: ReturnFocus }) {
+  const dialog = useGitStore((s) => s.dialogs[status.projectPath] ?? null)
+  const close = (): void => closeGitDialog(status.projectPath)
+  return (
+    <>
+      <InitGitDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
+      <Dialog open={dialog?.kind === 'log'} onOpenChange={(open) => !open && close()}>
+        <DialogContent finalFocus={returnFocus} size="wide" showCloseButton>
+          {dialog?.kind === 'log' && <LogView projectPath={status.projectPath} />}
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+function InitGitDialog({
+  status,
+  dialog,
+  returnFocus,
+  onClose,
+}: {
+  status: GitStatus
+  dialog: GitDialog | null
+  returnFocus: ReturnFocus
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['git', 'common'])
+  const open = dialog?.kind === 'init'
+  const supportsInit = useHostSupportsGit(status.projectPath)
+  const path = hostPath(status.projectPath)
+  const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <AlertDialogContent finalFocus={returnFocus}>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="[overflow-wrap:anywhere]">
+            {t('dialog.init.title', { name })}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="[overflow-wrap:anywhere]">
+            {t('dialog.init.description', { path })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction
+            disabled={!supportsInit}
+            onClick={() => {
+              if (!supportsInit) return
+              onClose()
+              void runStep(status.projectPath, { kind: 'init' })
+            }}
+          >
+            {t('dialog.init.action')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+function resolveBranchSwitcherAnchor(projectPath: string): {
+  anchor: GitContextMenuAnchor
+  side: 'top' | 'bottom'
+  align: 'start' | 'center'
+} {
+  if (typeof document !== 'undefined') {
+    for (const el of document.querySelectorAll<HTMLElement>('[data-git-pane-branch]')) {
+      if (el.dataset.gitPaneBranch === projectPath && el.checkVisibility()) {
+        return { anchor: el, side: 'bottom', align: 'start' }
+      }
+    }
+    for (const el of document.querySelectorAll<HTMLElement>('[data-git-branch-chip]')) {
+      if (el.dataset.gitBranchChip === projectPath && el.checkVisibility()) {
+        return { anchor: el, side: 'top', align: 'start' }
+      }
+    }
+  }
+  const x = typeof window !== 'undefined' ? Math.round(window.innerWidth / 2) : 480
+  return { anchor: pointAnchor(x, 68), side: 'bottom', align: 'center' }
 }
 
 function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: ReturnFocus }) {
@@ -122,8 +220,25 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
   const close = (): void => closeGitDialog(status.projectPath)
   const shown = (kind: GitDialog['kind']) => dialog?.kind === kind
   const onOpenChange = (open: boolean) => !open && close()
+  const switcherOpen = shown('switchBranch') || shown('newBranch')
+  const switcherAnchor = useMemo(
+    () => (switcherOpen ? resolveBranchSwitcherAnchor(status.projectPath) : null),
+    [switcherOpen, status.projectPath],
+  )
   return (
     <>
+      <BranchSwitcherPopover
+        status={status}
+        open={switcherOpen}
+        anchor={switcherAnchor?.anchor ?? null}
+        side={switcherAnchor?.side ?? 'bottom'}
+        align={switcherAnchor?.align ?? 'center'}
+        sideOffset={6}
+        initialMode={
+          dialog?.kind === 'newBranch' ? { kind: 'create', standalone: true } : { kind: 'list' }
+        }
+        onOpenChange={onOpenChange}
+      />
       <ConfirmPushDialog
         status={status}
         dialog={dialog}
@@ -131,6 +246,20 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
         onClose={close}
       />
       <DiscardDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
+      <Dialog open={shown('saveStash')} onOpenChange={onOpenChange}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false}>
+          {dialog?.kind === 'saveStash' && (
+            <SaveStashForm
+              status={status}
+              files={dialog.files}
+              changesError={dialog.changesError}
+              paths={dialog.paths}
+              selectedFiles={dialog.selectedFiles}
+              onClose={close}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
       <DropStashDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <MergeDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <Dialog open={shown('dirtyConflict')} onOpenChange={onOpenChange}>
@@ -157,9 +286,30 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
           )}
         </DialogContent>
       </Dialog>
-      <Dialog open={shown('newBranch')} onOpenChange={onOpenChange}>
+      <Dialog open={shown('createTag')} onOpenChange={onOpenChange}>
         <DialogContent finalFocus={returnFocus} showCloseButton={false}>
-          {dialog?.kind === 'newBranch' && <NewBranchForm status={status} onClose={close} />}
+          {dialog?.kind === 'createTag' && (
+            <CreateTagForm
+              status={status}
+              oid={dialog.oid}
+              shortOid={dialog.shortOid}
+              subject={dialog.subject}
+              onClose={close}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={shown('commitOverwrite')} onOpenChange={onOpenChange}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false}>
+          {dialog?.kind === 'commitOverwrite' && (
+            <CommitOverwriteView
+              status={status}
+              operation={dialog.operation}
+              files={dialog.files}
+              log={dialog.log}
+              onClose={close}
+            />
+          )}
         </DialogContent>
       </Dialog>
       <Dialog open={shown('log')} onOpenChange={onOpenChange}>
@@ -230,7 +380,12 @@ export function ConfirmPushDialog({
   }
 
   return (
-    <AlertDialog open={!!confirm} onOpenChange={(open) => !open && onClose()}>
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={!!confirm}
+      onOpenChange={(open) => !open && onClose()}
+    >
       <AlertDialogContent finalFocus={returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -247,6 +402,9 @@ export function ConfirmPushDialog({
                   : t('dialog.confirmPush.descriptionUncounted', { branch })
                 : t('dialog.confirmPush.tagsDescription', { branch, remote, count: tags.length })}
           </AlertDialogDescription>
+          {hasTags && toDefaultBranch && (
+            <DialogSub>{t('dialog.confirmPush.descriptionUncounted', { branch })}</DialogSub>
+          )}
           {hasTags && <DialogSub>{t('dialog.pushTags.atomicSub')}</DialogSub>}
         </AlertDialogHeader>
         {hasTags && (
@@ -342,6 +500,168 @@ function DiscardDialog({
   )
 }
 
+function stashPathsFor(
+  selectedFiles: readonly ChangedFile[],
+  includeUntracked: boolean,
+): { paths: string[]; fileCount: number } {
+  const included = selectedFiles.filter(
+    (file) => file.status !== 'conflicted' && (includeUntracked || file.status !== 'untracked'),
+  )
+  const pathSet = new Set<string>()
+  for (const file of included) {
+    pathSet.add(file.path)
+    if (file.oldPath) pathSet.add(file.oldPath)
+  }
+  return { paths: [...pathSet], fileCount: included.length }
+}
+
+function SaveStashForm({
+  status,
+  files,
+  changesError,
+  paths,
+  selectedFiles,
+  onClose,
+}: {
+  status: GitStatus
+  files?: readonly ChangedFile[] | null
+  changesError?: string | null
+  paths?: string[]
+  selectedFiles?: readonly ChangedFile[]
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['git', 'common'])
+  const { projectPath, changes, head, operation } = status
+  const running = useGitStore((s) => s.running[projectPath] ?? null)
+  const messageId = useId()
+  const blocked = !!operation || changes.conflicted > 0
+  const unborn = head.oid === null
+  const isPartial = selectedFiles !== undefined || paths !== undefined
+  const selectedCount = selectedFiles?.length ?? paths?.length ?? 0
+  const selectedUntrackedCount = selectedFiles
+    ? selectedFiles.filter((file) => file.status === 'untracked').length
+    : 0
+  const selectedTrackedCount = selectedFiles
+    ? selectedFiles.filter((file) => file.status !== 'untracked' && file.status !== 'conflicted')
+        .length
+    : (paths?.length ?? 0)
+  const trackedCount = isPartial ? selectedTrackedCount : changes.staged + changes.unstaged
+  const untracked = isPartial
+    ? {
+        hasUntracked: selectedUntrackedCount > 0,
+        exactCount: selectedUntrackedCount,
+      }
+    : resolveStashUntracked(changes, files, changesError)
+  const hasUntracked = untracked.hasUntracked
+  const [message, setMessage] = useState('')
+  const [includeUntracked, setIncludeUntracked] = useState(() =>
+    isPartial ? hasUntracked : trackedCount === 0 && hasUntracked,
+  )
+  const [error, setError] = useState<string | null>(null)
+  const isStashing = running?.kind === 'stashPush'
+  const hasEligibleChanges = trackedCount > 0 || (includeUntracked && hasUntracked)
+  const unsupported = isPartial && !canScopeGitWrite(projectPath)
+  const canSave = !blocked && !unborn && hasEligibleChanges && running === null && !unsupported
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (!canSave) return
+    if (isPartial && !canScopeGitWrite(projectPath)) {
+      setError(i18n.t('tasks:hostTooOld'))
+      return
+    }
+    setError(null)
+    const trimmed = message.trim()
+    const scoped =
+      isPartial && selectedFiles
+        ? stashPathsFor(selectedFiles, includeUntracked)
+        : isPartial && paths
+          ? { paths, fileCount: paths.length }
+          : null
+    if (isPartial && !scoped?.paths.length) return
+    const done = await runStep(
+      projectPath,
+      {
+        kind: 'stashPush',
+        ...(trimmed !== '' ? { message: trimmed } : {}),
+        ...(includeUntracked ? { includeUntracked: true } : {}),
+        ...(scoped ? { paths: scoped.paths, fileCount: scoped.fileCount } : {}),
+      },
+      { quietFailure: true },
+    )
+    if (done) {
+      onClose()
+    } else {
+      setError(gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')))
+    }
+  }
+
+  return (
+    <form className="contents" onSubmit={(event) => void submit(event)}>
+      <DialogHeader>
+        <DialogTitle>
+          {isPartial
+            ? t('dialog.saveStash.titleMany', { count: selectedCount })
+            : t('dialog.saveStash.title')}
+        </DialogTitle>
+        <DialogDescription>
+          {isPartial
+            ? t('dialog.saveStash.descriptionMany', { count: selectedCount })
+            : t('dialog.saveStash.description')}
+        </DialogDescription>
+      </DialogHeader>
+      <div>
+        <Label htmlFor={messageId}>{t('pane.stash.messageLabel')}</Label>
+        <Input
+          id={messageId}
+          value={message}
+          autoFocus
+          maxLength={MAX_STASH_MESSAGE_LENGTH}
+          placeholder={t('pane.stash.messagePlaceholder')}
+          disabled={isStashing}
+          className="h-8.5 text-control"
+          onChange={(event) => {
+            setMessage(event.target.value)
+            if (error !== null) setError(null)
+          }}
+          onKeyDown={(event) => {
+            if ((event.nativeEvent.isComposing || event.keyCode === 229) && event.key === 'Enter') {
+              event.preventDefault()
+            }
+          }}
+        />
+      </div>
+      {hasUntracked && (
+        <DialogOption
+          checked={includeUntracked}
+          disabled={isStashing}
+          onCheckedChange={setIncludeUntracked}
+          label={
+            untracked.exactCount !== null && untracked.exactCount > 0
+              ? t('pane.stash.includeUntrackedCount', { count: untracked.exactCount })
+              : t('pane.stash.includeUntracked')
+          }
+        />
+      )}
+      {unsupported && <FailureText log={i18n.t('tasks:hostTooOld')} />}
+      {error !== null && <FailureText log={error} />}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" size="md" disabled={isStashing} />}>
+          {t('common:actions.cancel')}
+        </DialogClose>
+        <Button type="submit" size="md" disabled={!canSave}>
+          {isStashing ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <Glyph icon={ArchiveArrowDownIcon} data-icon="inline-start" />
+          )}
+          {t('pane.stash.saveAction')}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
 function DropStashDialog({
   status,
   dialog,
@@ -409,6 +729,7 @@ function MergeDialog({
 }) {
   const { t } = useTranslation(['git', 'common'])
   const merge = dialog?.kind === 'merge' ? dialog : null
+  const supportsDeleteBranch = useCanScopeGitWrite(status.projectPath)
   const number = merge ? `${pullRequestNumberPrefix(merge.pr)}${merge.pr.number}` : ''
   return (
     <AlertDialog
@@ -424,10 +745,15 @@ function MergeDialog({
           </AlertDialogTitle>
           <AlertDialogDescription>
             {merge &&
-              t('merge.confirm.description', {
-                method: mergeMethodText(merge.pr, merge.request.method),
-                oid: merge.request.headOid.slice(0, 7),
-              })}
+              t(
+                merge.request.deleteBranch && supportsDeleteBranch
+                  ? 'merge.confirm.descriptionDeleteBranch'
+                  : 'merge.confirm.description',
+                {
+                  method: mergeMethodText(merge.pr, merge.request.method),
+                  oid: merge.request.headOid.slice(0, 7),
+                },
+              )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -436,7 +762,12 @@ function MergeDialog({
             onClick={() => {
               if (!merge) return
               onClose()
-              void runMerge(status.projectPath, merge.pr, merge.request)
+              const { deleteBranch, ...baseRequest } = merge.request
+              const nextRequest =
+                deleteBranch && supportsDeleteBranch
+                  ? { ...baseRequest, deleteBranch }
+                  : baseRequest
+              void runMerge(status.projectPath, merge.pr, nextRequest)
             }}
           >
             {t('merge.action')}
@@ -749,7 +1080,7 @@ export function PublishBranchForm({ status, onClose }: { status: GitStatus; onCl
                 }}
               </SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className={GIT_MENU_CLASS}>
               <SelectGroup>
                 {(remotes ?? []).map((r) => (
                   <SelectItem key={r.name} value={r.name} title={`${r.name} · ${remoteWhere(r)}`}>
@@ -1098,25 +1429,27 @@ const LOG_TITLE = {
   publishRepo: 'failure.operation.publish',
   switch: 'failure.operation.switch',
   commit: 'failure.operation.commit',
+  amend: 'failure.operation.amend',
+  init: 'failure.operation.init',
   discard: 'failure.operation.discard',
   stashPush: 'failure.operation.stash',
   stashApply: 'failure.operation.stashApply',
   stashPop: 'failure.operation.stashPop',
   stashDrop: 'failure.operation.stashDrop',
+  createTag: 'failure.operation.createTag',
+  cherryPick: 'failure.operation.cherryPick',
+  revert: 'failure.operation.revert',
+  continueOperation: 'failure.operation.continueOperation',
+  abortOperation: 'failure.operation.abortOperation',
 } as const
 
 /** The failed operation's whole output, as git wrote it, with Copy. */
 function LogView({ projectPath }: { projectPath: string }) {
   const { t } = useTranslation(['git', 'common'])
   const failed = useGitStore((s) => s.failed[projectPath] ?? null)
-  const [copied, setCopied] = useState(false)
+  const [copied, copyText] = useCopied()
   const log = gitFailureText(failed, t('failure.busy'))
-  const copy = (): void => {
-    void copyOrTell(log, () => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    })
-  }
+  const copy = (): void => copyText(log)
   return (
     <>
       <DialogHeader>

@@ -8,7 +8,7 @@ import {
   useState,
 } from 'react'
 import { sessionCostAmounts } from '@shared/turn-usage'
-import { displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels' // yuyu: ours
+import { displayContextTool, displayUsageServerName } from '@shared/yuyu/tool-labels' // yuyu: ours
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -130,7 +130,7 @@ import { LimitsPart } from '@renderer/features/usage/limits-part'
 import { agentName } from '@renderer/stores/agents'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
-import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { BackgroundDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
@@ -290,7 +290,8 @@ function CachePart({
 }) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
-  const left = useCacheLeft(cache.expiresAt, (ms) => ms, true) ?? 0
+  const leftSeconds = useCacheLeft(cache.expiresAt, (ms) => Math.ceil(ms / 1000), true) ?? 0
+  const left = leftSeconds * 1000
   const expired = phase === 'expired'
   const read = tokens(used, tokenUnit)
   const hours = cache.ttl % HOUR === 0
@@ -348,6 +349,7 @@ export function ContextButton({
   sessionId,
   agentId,
   limitAgentId,
+  subscriptionStopped,
   externalSourceKey,
   agentName,
   idle,
@@ -363,6 +365,8 @@ export function ContextButton({
   holding,
   account,
   model,
+  effort,
+  showsUsed,
   subagent,
   trigger,
 }: {
@@ -370,6 +374,7 @@ export function ContextButton({
   agentId: AgentId
   /** 待切换智能体时用于刷新套餐限额的目标智能体 ID；未传时默认跟随 agentId，为 null 时跳过刷新。 */
   limitAgentId?: AgentId | null
+  subscriptionStopped?: boolean
   /** External quota source key refreshed when opening the popover on a custom Model API session. */
   externalSourceKey?: string | null
   /** Display name of the current agent, used in context estimate notes. */
@@ -395,6 +400,10 @@ export function ContextButton({
   account: AgentAccount | null
   /** The model's name, for the card's chip. */
   model: string | null
+  /** The effort's name, after the model's in the card's chip. */
+  effort?: string | null
+  /** The tray also says how many tokens are used. */
+  showsUsed?: boolean
   /** A sub-agent's context: its agent counts the total but breaks down only the parent's. */
   subagent?: boolean
   trigger?: ThemedTrigger
@@ -411,7 +420,8 @@ export function ContextButton({
   const activeLimit = subscribed ? activeModelLimit(holding, now) : null
   const showContext = indicators.includes('context')
   const showQuota = indicators.includes('quota')
-  const hasQuota = showQuota && activeLimit !== null && activeLimit.usedPercent !== null
+  const stopped = showQuota && subscriptionStopped
+  const hasQuota = showQuota && !stopped && activeLimit !== null && activeLimit.usedPercent !== null
   const quotaReset =
     hasQuota && activeLimit?.resetsAt && activeLimit.resetsAt > now
       ? planReset(activeLimit.resetsAt, now)
@@ -431,7 +441,7 @@ export function ContextButton({
   const key = !pending && usage && usage.size > 0 ? contextKey(usage) : null
   const waiting = !!key && (!read || (!read.loading && read.key !== key))
   useContextRead(sessionId, key, direct && !closed && !context && !read?.error && waiting)
-  if (!trigger && !hasContext && !hasQuota && !hasCacheHit) return null
+  if (!trigger && !hasContext && !stopped && !hasQuota && !hasCacheHit) return null
   const sized = !!shown && shown.size > 0
   const share = !pending && sized ? shown.used / shown.size : 0
   const tone = pending ? 'low' : contextTone(share)
@@ -474,6 +484,7 @@ export function ContextButton({
           : undefined
   const ariaParts: string[] = []
   if (hasCacheHit) ariaParts.push(cacheHitText)
+  if (stopped) ariaParts.push(t('usage.subscriptionStopped'))
   if (hasQuota && activeLimit && quotaPercent !== null) {
     ariaParts.push(
       t(limitView === 'left' ? 'usage.limits.left' : 'usage.limits.used', {
@@ -542,6 +553,9 @@ export function ContextButton({
               <span className="tabular kettu-tray-hit__percent">{hitPercent(cacheHit)}</span>
             </span>
           )}
+          {!trigger && stopped && (
+            <span className="font-medium text-danger">{t('usage.subscriptionStopped')}</span>
+          )}
           {!trigger && hasQuota && activeLimit && quotaPercent !== null && (
             <span
               className="kettu-tray-quota"
@@ -565,6 +579,11 @@ export function ContextButton({
               <span className="tabular kettu-tray-meter__percent">
                 {pending || !sized ? '—' : `${read?.error ? '≈' : ''}${percent}%`}
               </span>
+              {showsUsed && !pending && sized && (
+                <span className="tabular kettu-tray-context__used">
+                  {tokens(shown.used, tokenUnit)}
+                </span>
+              )}
             </span>
           )}
         </PopoverTrigger>
@@ -594,6 +613,7 @@ export function ContextButton({
                 report={read}
                 managed={pushed !== undefined && direct}
                 model={model}
+                effort={effort}
                 subagent={subagent}
                 onLeave={() => setOpen(false)} // yuyu
               />
@@ -917,7 +937,7 @@ function McpServerRow({
           </span>
         ) : (
           <span className="kettu-ctx__mcp-facts" data-tone={tone} title={facts}>
-            {starting && <TurnDots phase="working" className="size-2.5" />}
+            {starting && <WaitDots className="size-2.5" />}
             <span className="kettu-ctx__mcp-facts-text">{facts}</span>
           </span>
         )}
@@ -941,13 +961,7 @@ function McpServerRow({
           {t('usage.mcp.turnOn')}
         </button>
       ) : held ? (
-        <button
-          type="button"
-          className="kettu-ctx__mcp-act"
-          data-tone="warn"
-          disabled={disabled}
-          onClick={review}
-        >
+        <button type="button" className="kettu-ctx__mcp-act" disabled={disabled} onClick={review}>
           {t('usage.mcp.review')}
         </button>
       ) : needsUser(state) && !server.project ? (
@@ -992,6 +1006,7 @@ function McpServerRow({
 
 const SKILLS = /^skills$/i
 const MEMORY_FILES = /^memory files$/i
+const MCP_TOOLS = /^mcp tools$/i
 // What fits a list row of the context card beside its count.
 const PATH_ROOM = 36
 
@@ -1025,6 +1040,7 @@ function ContextPart({
   report,
   managed,
   model,
+  effort,
   subagent,
   onLeave,
 }: {
@@ -1043,6 +1059,7 @@ function ContextPart({
   report: ContextReport | undefined
   managed: boolean
   model: string | null
+  effort?: string | null
   subagent?: boolean
   onLeave: () => void // yuyu
 }) {
@@ -1149,11 +1166,14 @@ function ContextPart({
         <div className="kettu-ctx__head">
           <span className="kettu-ctx__title">{t('usage.context.title')}</span>
           {model && (
-            <span className="kettu-ctx__model" title={model}>
+            <span className="kettu-ctx__model" title={effort ? `${model} ${effort}` : model}>
               <span className="kettu-ctx__model-icon">
                 <NamedModelMark name={model} agentId={agentId} size={12} />
               </span>
-              <span>{model}</span>
+              <span>
+                {model}
+                {effort && <span className="kettu-ctx__effort">{effort}</span>}
+              </span>
             </span>
           )}
         </div>
@@ -1305,6 +1325,7 @@ function ContextPart({
                   // A skill's source is the agent's own key, such as `syncedSkills`; a plugin's skill
                   // already names its plugin.
                   const bare = SKILLS.test(row.name)
+                  const mcpTools = MCP_TOOLS.test(row.name)
                   const rowContent = (
                     <>
                       <span
@@ -1375,7 +1396,7 @@ function ContextPart({
                                   </li>
                                 ) : (
                                   list.items.map((item, index) => {
-                                    const own = ownToolLabel(item.name) // yuyu
+                                    const own = ownToolLabel(item.name, item.detail, mcpTools) // yuyu
                                     const itemLabel = paths
                                       ? middlePath(item.name)
                                       : own && !bare
@@ -2000,10 +2021,13 @@ function BreakdownError({
   )
 }
 
-/** yuyu: One of the app's own tools by the names it shows, without its server's beside it; else null. */
-function ownToolLabel(name: string): string | null {
-  const label = displayToolTitle(name, currentLocale())
-  return label === name ? null : label
+/** yuyu: One of the app's own tools in an MCP tool list, checking server `detail` first; else null. */
+function ownToolLabel(
+  name: string,
+  detail: string | null | undefined,
+  mcpTools: boolean,
+): string | null {
+  return mcpTools ? displayContextTool(name, detail, currentLocale()) : null
 }
 
 interface ListState {
@@ -2011,8 +2035,9 @@ interface ListState {
   onOpenChange: (open: boolean) => void
 }
 
-function ListPart({ list, ...state }: { list: ContextList } & ListState) {
+export function ListPart({ list, ...state }: { list: ContextList } & ListState) {
   const empty = list.items.length === 0
+  const mcpTools = MCP_TOOLS.test(list.name)
   return (
     <Collapsible {...state}>
       <CollapsibleTrigger
@@ -2033,7 +2058,7 @@ function ListPart({ list, ...state }: { list: ContextList } & ListState) {
       <CollapsibleContent className={PANEL}>
         <ul className="mb-1 grid max-h-40 grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 overflow-y-auto pl-4.25 text-small tabular">
           {list.items.map((item, index) => {
-            const own = ownToolLabel(item.name) // yuyu
+            const own = ownToolLabel(item.name, item.detail, mcpTools) // yuyu
             return (
               <li key={index} className="contents">
                 <span className="truncate" title={own ?? item.detail ?? item.name}>
@@ -2077,7 +2102,7 @@ function ContextEstimatePart({
   const agent = agentName || t('usage.estimates.agentFallback')
   const servers = estimates?.mcpServers?.map((server) => ({
     ...server,
-    name: displayServerName(server.name, currentLocale()),
+    name: displayUsageServerName(server.name, currentLocale()),
   }))
   const onDemand = servers?.length ? estimates?.toolsOnDemand : undefined
   const mayBeSent = Boolean(servers?.length) && onDemand !== true

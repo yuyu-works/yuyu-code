@@ -5,6 +5,7 @@ import type {
   ContextBreakdown,
   LastTurnLimit,
   PlanProgress,
+  RoleSuggests,
   StartNotice,
   StillRunning,
 } from '@shared/agent-host'
@@ -49,6 +50,7 @@ import type { TurnOrigin, TurnSource } from '../turn-origin'
 import type { BotWorkPermissionSnapshot } from './deps'
 import type { QueueAnchor } from './prompt-queue'
 import { pathKey } from '../paths'
+import { responseTimeout } from '../response-timeout'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
@@ -125,6 +127,53 @@ export function elapsedCancelMs(start: number, end: number): number {
   return Math.max(0, Math.round(end - start))
 }
 
+/** End the visible turn now, but hold the next prompt until Pi settles or is detached. */
+export function waitForPiStop(
+  live: Live,
+  turn: Turn,
+  ms: number,
+  firstDue: number,
+  detach: () => void,
+): void {
+  const connection = live.connection
+  const sessionId = live.record.acpSessionId
+  live.unansweredCancel = turn
+  if (turn.byAgent) {
+    live.agentTurn = false
+    delete live.pendingAgentSince
+  }
+  const stopped = Promise.withResolvers<void>()
+  turn.piStop = stopped
+  const cancel = responseTimeout(
+    ms,
+    () => {
+      if (live.unansweredCancel === turn) {
+        live.unansweredCancel = null
+        if (live.connection === connection && live.record.acpSessionId === sessionId) detach()
+      }
+      stopped.resolve()
+    },
+    { firstDue, deadline: Infinity, unref: true },
+  )
+  void stopped.promise.then(cancel)
+}
+
+/** Resets per-segment waiting-background markers when a turn resumes work or takes a follow-up. */
+export function resetWaitSegment(
+  turn: Turn,
+  now: number,
+  options?: { spontaneous?: boolean },
+): void {
+  turn.segmentStartedAt = now
+  turn.settledByWait = false
+  turn.notifiedByWait = false
+  turn.reportedByWait = false
+  turn.waitingTurnEndId = null
+  turn.hadOutput = false
+  turn.waitSpontaneousWake =
+    options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
+}
+
 /** The level a message from outside runs at, with Kettu's gate for it and the one it replaced. */
 export interface OutsideTurn {
   level: BotGrantLevel
@@ -145,6 +194,9 @@ export interface OutsideTurn {
   held?: true
 }
 
+/** Outcome of a single attempt to steer a queued prompt into the active turn. */
+export type SteerOutcome = 'steered' | 'promptRequired' | 'deferred' | 'blocked' | 'cancelled'
+
 export interface Turn {
   /** Stable host-generated identifier for this turn (used to deduplicate auto inbox reports). */
   turnId: string
@@ -155,6 +207,15 @@ export interface Turn {
   settledByWait: boolean
   /** Whether the current reply segment already marked unread / sent `turn-ended` attention on wait. */
   notifiedByWait: boolean
+  /** Whether the current reply segment already fired a delayed waiting-background parent report. */
+  reportedByWait: boolean
+  /**
+   * Callers (`starterId -> entryId`) that already received a waiting-background report for that
+   * entry without subsequent new output on the same entry.
+   */
+  waitReported?: Map<string, string>
+  /** Set when leaving `waitingBackground` spontaneously after a wait report so new output clears it. */
+  waitSpontaneousWake?: boolean
   /** Entry id of the `turn_end` emitted on background wait so `endTurn` can attach usage to it. */
   waitingTurnEndId: string | null
   /** As the user wrote it, with the attachments as their records show them. */
@@ -190,8 +251,12 @@ export interface Turn {
   promptDispatched?: boolean
   /** The sender's mode came back between attempts. Wake held messages once the retry goes out. */
   wakeAfterRestore?: true
+  /** Queued item ids that asked to steer before `promptDispatched` became true. */
+  deferredSteers?: Set<string>
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
+  /** Every prompt in this turn segment came from the user on this computer. */
+  localUser?: boolean
   /** Whose message it opened with; not told of several that went as one. */
   source?: TurnSource
   madeAt?: number
@@ -201,6 +266,8 @@ export interface Turn {
   handover?: 'giving' | 'given'
   /** The queued items it took. */
   took?: string[]
+  /** Artifact comment batch ids started or steered into this exact turn. */
+  commentBatchIds?: Set<string>
   /** A worktree prompt that the old on-disk queue could still send automatically. */
   worktreeFirst?: QueuedPrompt
   /** The inter-session items it sends as one, each with its entry in the thread. */
@@ -209,6 +276,8 @@ export interface Turn {
   unread?: HeldItem[]
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
+  /** A new Pi prompt waits for the old one to settle or its process to be detached. */
+  piStop?: PromiseWithResolvers<void>
   fallback: ReturnType<typeof setTimeout> | null
   /** Aborts an in-flight poisoned-process backoff timer immediately on cancel, close, or shutdown. */
   agyPoisonRetryAbort?: (() => void) | null
@@ -296,6 +365,8 @@ export interface ProactiveCompactRun {
 export interface PrepareParams {
   agentId: AgentId
   projectPath: string | null
+  /** The project it is started from, when others may have the folder too. */
+  projectOwner?: string
   parentId?: string
   provider?: SessionProviderView | null
   explicitOfficial?: boolean
@@ -364,6 +435,11 @@ export interface BotPreparedSlot {
 
 export interface PendingRequest {
   requestId: string
+  command?: {
+    input: Pick<ToolEntry, 'rawInput' | 'commandInput'>
+    reissued?: true
+    shell: import('../command-safety').Shell | undefined
+  }
   toolEntryId: string
   /** A later segment or mode change cannot make this request less restrictive. */
   ownerDirect: boolean
@@ -382,6 +458,7 @@ export interface PendingRequest {
   nonBlocking: boolean
   /** Whether Kettu's command-safety heuristic flagged this request as high-risk/destructive. */
   heuristicRisky: boolean
+  readOnlyGrant?: { allowOnceId: string; valid: () => boolean }
   /** Kettu-synthesized session-level "Always allow in this session" metadata when offered. */
   sessionAllow?: {
     allowOnceId: string
@@ -590,13 +667,35 @@ export interface Live {
   cutNoticeId: string | null
   /** A replay failed partway, so the thread is not stored until one completes. */
   partial: boolean
+  /** Started empty because no stored thread was readable; never overwrite non-empty stored rows. */
+  unloadedStored?: boolean
+  /** A read error or write conflict happened while unloaded; retry reading and merging before writing. */
+  unloadedStoredRetry?: boolean
+  /** A recovery retry was deferred while the session was busy and should run as soon as it is idle. */
+  unloadedRecoveryDeferred?: boolean
+  /** An async recovery read of the stored thread is currently in flight. */
+  unloadedRecovering?: boolean
+  /** In-flight recovery retry promise so closeOne can wait before its final recovery check. */
+  unloadedRecoveryPromise?: Promise<void> | null
+  /** The first write carrying `expectEmpty` is currently in flight; later writes wait for its result. */
+  expectEmptyInFlight?: boolean
+  /** A deferred checkpoint waiting on an in-flight write was requested as final. */
+  checkpointPendingFinal?: boolean
+  /** A deferred checkpoint waiting on an in-flight write was requested after shutdown. */
+  checkpointPendingAfterShutdown?: boolean
+  /** Whether the session already surfaced the thread-not-saved error notice. */
+  saveBlockedNoticed?: boolean
+  /** Entry id of the transient thread-not-saved notice, omitted once saving recovers. */
+  saveBlockedNoticeId?: string | null
   /**
    * A replay resolved with zero entries, or nothing stored of a Bot's chat could be read, so an
    * empty snapshot is not cached until entries arrive.
    */
   emptyReplay: boolean
-  /** Bytes of sent attachments for the next checkpoint, by hash. */
+  /** Bytes of sent attachments and live patch images for the next checkpoint, by hash. */
   blobs: Map<string, StoredBlob>
+  /** Blobs currently being persisted by in-flight checkpoints, kept readable until write commits. */
+  inFlightBlobs: Map<number, ReadonlyMap<string, StoredBlob>>
   /** The entries the host keeps while a replay rebuilds the thread, which the agent does not send. */
   keeper: ReplayKeeper | null
   /** 宿主 MCP 刚执行完的工作流卡片工具结果队列，供 ACP 省略输出时按序补齐卡片元数据。 */
@@ -653,7 +752,7 @@ export interface Live {
       item: QueuedPrompt
       phase: 'preparing' | 'sending'
       cancelled: boolean
-      promise: Promise<'steered' | 'promptRequired' | 'cancelled'>
+      promise: Promise<SteerOutcome>
     }
   >
   /** Active interruptible waits (such as clock.sleep or Claude's Sleep) in the running turn. */
@@ -699,6 +798,10 @@ export interface Live {
   explicitStartCategories?: Set<ConfigOption['category']>
   /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
   skipRememberKeys?: Set<string>
+  /** Whether start-option application should restore per-model remembered reasoning effort when unset. */
+  applyRememberedEffort?: boolean
+  /** Only for the original user start, including a retry after sign-in. */
+  startRoleSuggestions?: RoleSuggests
   /** Mode option ids populated solely from remembered state, dropped silently if unoffered. */
   rememberedModeKeys?: Set<string>
   /** Mode option ids auto-inherited from a parent session, re-clamped against live `session/new` choices. */
@@ -714,6 +817,8 @@ export interface Live {
   backgroundListed: boolean
   /** More of it runs than the tasks and subagents the agent told of. */
   backgroundUnnamed: boolean
+  /** Whether `background` was set solely by non-reporting work (e.g. plain ACP run_in_background). */
+  backgroundSilent: boolean
   /** What runs on after its turn as its last summary said. */
   stillShown: StillRunning | null
   /** 计划进度缓存是否已失效，仅在计划条目变更、重放或截断时置脏。 */
@@ -758,6 +863,8 @@ export interface Live {
   stepStructuredReport: boolean
   /** Fallback first-turn prompt used if a task step session attaches without Kettu MCP. */
   stepFallbackPrompt: string | null
+  /** Deliberately local to this live step, never part of its session record. */
+  readOnlyGrant?: { agentId: AgentId; round: number | undefined }
   /** Session-scoped in-memory auto-allow for Kettu-gated Pi workflow step sessions. */
   sessionAlwaysAllow: boolean
   /** Since when nothing has needed its agent, and since when no port has shown it in front. */
@@ -826,6 +933,10 @@ export interface Live {
   sentOn: Set<string>
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
+  /** True while endTurn hands a Send now cancellation directly to the follow-up turn. */
+  handoffSendNext?: boolean
+  /** yuyu: Distinguish an explicit Stop from a cancelled response after a steer. */
+  userStoppedTurnId?: string
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession: QueuedPrompt[]
   /** Consecutive refusals to take the mode of this queued message. */
@@ -1011,6 +1122,7 @@ export function preparedKey(params: PrepareParams): string {
   return JSON.stringify([
     params.agentId,
     params.projectPath,
+    params.projectOwner ?? null,
     params.parentId ?? null,
     params.provider?.providerId ?? null,
     params.provider?.model?.trim() || null,

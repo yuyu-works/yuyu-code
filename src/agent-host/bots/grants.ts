@@ -3,6 +3,7 @@
 import {
   activeBotGrants,
   BOT_DESCRIPTION_CHARS,
+  BOT_MAX_GRANTS,
   botGrantHold,
   botProjectBasename,
   sameBotGrantRef,
@@ -30,6 +31,8 @@ import {
 import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
 import { cutText } from '@shared/whole-text'
+import { HostError } from '../errors'
+import { tYuyu } from '../i18n'
 
 /** Harnesses that gate each tool call, so a main chat's automatic allows stay in the Bot's folder. */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
@@ -295,6 +298,36 @@ export function sameBotGrantPermissions(
   const right = normalizeBotGrants(after).map(grantPermissionSignature).sort()
   if (left.length !== right.length) return false
   return left.every((sig, idx) => sig === right[idx])
+}
+
+/** Only replay a single SSH edit when its own server is still as the user saw it. */
+export function mergeGrantEdit(
+  current: BotGrant[],
+  requested: BotGrant[],
+  base?: BotGrant[],
+): BotGrant[] {
+  if (!base || sameBotGrantPermissions(base, current)) return requested
+  const reason = 'botGrantCard.grantsChanged'
+  const conflict = new HostError('conflict', tYuyu(reason), { reason })
+  const before = normalizeBotGrants(base)
+  const other = (grant: BotGrant) => grant.kind !== 'ssh'
+  if (!sameBotGrantPermissions(before.filter(other), requested.filter(other))) throw conflict
+
+  const servers = (grants: BotGrant[]) =>
+    new Map(grants.filter((g) => g.kind === 'ssh').map((g) => [g.serverId, g]))
+  const old = servers(before)
+  const next = servers(requested)
+  const changed = [...new Set([...old.keys(), ...next.keys()])].filter(
+    (id) => old.get(id)?.level !== next.get(id)?.level,
+  )
+  if (changed.length === 0) return current
+  const id = changed[0]!
+  if (changed.length !== 1 || servers(current).get(id)?.level !== old.get(id)?.level) throw conflict
+  const grant = next.get(id)
+  const kept = current.filter((g) => g.kind !== 'ssh' || g.serverId !== id)
+  if (!grant) return kept
+  if (kept.length >= BOT_MAX_GRANTS) throw conflict
+  return [...kept, grant]
 }
 
 export interface EnrichBotProposalParams {

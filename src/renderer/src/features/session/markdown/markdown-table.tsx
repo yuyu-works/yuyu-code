@@ -37,7 +37,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { BlockAction, BlockCopy } from './block-frame'
@@ -46,6 +46,7 @@ import {
   applyTableColumnMarks,
   computeWeightedTableLayout,
   extractTableDataFromNode,
+  hasPicture,
   pickSubrowColumns,
   tableRowSearchIndex,
   tableSize,
@@ -433,7 +434,7 @@ function TableExpandDialog({
   const bodyRef = useRef<HTMLDivElement>(null)
   const tableRef = useRef<HTMLTableElement>(null)
   const [query, setQuery] = useState('')
-  const [copiedMarkdown, setCopiedMarkdown] = useState(false)
+  const [copiedMarkdown, copy] = useCopied()
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   )
@@ -494,10 +495,7 @@ function TableExpandDialog({
   const copyMarkdown = (): void => {
     const d = tableData()
     if (!d) return
-    void copyOrTell(tableDataToMarkdown(d), () => {
-      setCopiedMarkdown(true)
-      setTimeout(() => setCopiedMarkdown(false), 1500)
-    })
+    copy(tableDataToMarkdown(d))
   }
 
   return (
@@ -702,7 +700,7 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
                   .map((colIdx) => {
                     const cellEl = row.cells[colIdx]
                     const rawText = hastData?.rows[rowIndex]?.[colIdx] ?? ''
-                    if (!cellEl || rawText === '') return null
+                    if (!cellEl || (rawText === '' && !hasPicture(cellEl.props.node))) return null
                     const label = hastData?.headers[colIdx] ?? ''
                     const labelId = label !== '' ? `${tableId}-r${rowIndex}-c${colIdx}` : undefined
                     return { colIdx, label, labelId, content: cellEl.props.children }

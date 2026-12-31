@@ -27,8 +27,11 @@ export { terminalQr }
 
 export interface PairTerminal extends ConfirmTerminal {
   write(text: string): void
-  /** Asks a question with `initial` already typed, for the owner to edit; null once input ends. */
-  ask(question: string, initial?: string): Promise<string | null>
+  /**
+   * Asks a question with `initial` already typed, for the owner to edit; null once input ends or
+   * `signal` aborts.
+   */
+  ask(question: string, initial?: string, signal?: AbortSignal): Promise<string | null>
 }
 
 const ENDS: Record<PairingEnd, string> = {
@@ -249,14 +252,48 @@ export function pairDevice(
     let counting = false
     let settled = false
     let shortCode: string | null = null
-    let shortCodeAsked = false
-    let waitingExpiresAt: number | null = null
+    let pendingCode: { link: string; generation: number } | null = null
+    // Discovery can interrupt a short code before its waiting link has been printed.
+    let latestWaiting: Extract<PairingState, { state: 'waiting' }> | null = null
     let waitingGeneration = 0
+    let waitingLink: string | null = null
     let activePrompt: 'none' | 'link' | 'discovery' = 'none'
-    let activeDiscoveryId: number | null = null
+    let linkPrompt: AbortController | null = null
+    let discoveryPrompt: { requestId: number; controller: AbortController } | null = null
     let approvedDiscovery: { requestId: number; name: string } | null = null
     const seenDiscovery = new Set<number>()
     const closedDiscovery = new Set<number>()
+
+    const cancelLinkPrompt = (): boolean => {
+      const active = linkPrompt
+      linkPrompt = null
+      if (activePrompt === 'link') activePrompt = 'none'
+      if (!active) return false
+      active.abort()
+      return true
+    }
+
+    const askForPrompt = (
+      question: string,
+      initial: string | undefined,
+      promptSignal: AbortSignal,
+    ): Promise<string | null> => {
+      if (promptSignal.aborted) return Promise.resolve(null)
+      return new Promise<string | null>((resolve, reject) => {
+        const onAbort = (): void => resolve(null)
+        promptSignal.addEventListener('abort', onAbort, { once: true })
+        terminal.ask(question, initial, promptSignal).then(
+          (value) => {
+            promptSignal.removeEventListener('abort', onAbort)
+            resolve(value)
+          },
+          (error: unknown) => {
+            promptSignal.removeEventListener('abort', onAbort)
+            reject(error)
+          },
+        )
+      })
+    }
 
     const stopCounting = (): void => {
       if (ticker) clearInterval(ticker)
@@ -283,6 +320,7 @@ export function pairDevice(
       if (settled) return
       settled = true
       waitingGeneration++
+      cancelLinkPrompt()
       stopCounting()
       terminal.write(`${line}\n`)
       client.close()
@@ -295,6 +333,7 @@ export function pairDevice(
       if (settled) return
       settled = true
       waitingGeneration++
+      cancelLinkPrompt()
       stopCounting()
       client.close()
       const toRevoke = shortCode
@@ -326,7 +365,7 @@ export function pairDevice(
         'What follows # in a link is only read on the phone, never sent to the website.\n' +
         (mintedShortCode
           ? 'For the short code, the Kettu account service keeps the link for a while.\n\n'
-          : shortCodeAsked
+          : createShortCode
             ? 'No 8-character code could be made; use the link instead.\n\n'
             : shortCodeOffered
               ? 'For an 8-character code to type instead, run kettu pair --code, which hands the link to\n' +
@@ -362,74 +401,120 @@ export function pairDevice(
           discoveryBlock +
           autoApproveBlock,
       )
-      waitingExpiresAt = pairing.expiresAt
+      waitingLink = pairing.link
       startCountdown(pairing.expiresAt)
     }
 
     const waiting = (pairing: Extract<PairingState, { state: 'waiting' }>): void => {
-      const generation = ++waitingGeneration
-      if (!createShortCode || shortCodeAsked) {
-        renderWaiting(pairing, null)
+      latestWaiting = pairing
+      const cancelled = cancelLinkPrompt()
+      if (cancelled) terminal.write('\nThe device disconnected before it was added.\n')
+      if (waitingLink === pairing.link) {
+        if (activePrompt === 'none' && !approvedDiscovery) startCountdown(pairing.expiresAt)
         return
       }
-      shortCodeAsked = true
+      if (pendingCode?.link === pairing.link && pendingCode.generation === waitingGeneration) return
+      // Releasing a pairing attempt can change the direct addresses in the link.
+      const generation = ++waitingGeneration
+      stopCounting()
+      waitingLink = null
+      if (shortCode) void revokeShortCode?.(shortCode).catch(() => undefined)
+      shortCode = null
+      if (activePrompt === 'discovery' || approvedDiscovery || pairing.expiresAt <= now()) return
+      if (!createShortCode) return renderWaiting(pairing, null)
+      pendingCode = { link: pairing.link, generation }
       void createShortCode(pairing.link, pairing.expiresAt)
         .catch(() => null)
         .then((minted) => {
-          if (settled) {
+          if (pendingCode?.generation === generation) pendingCode = null
+          if (
+            settled ||
+            generation !== waitingGeneration ||
+            activePrompt !== 'none' ||
+            approvedDiscovery ||
+            pairing.expiresAt <= now()
+          ) {
             if (minted) void revokeShortCode?.(minted).catch(() => undefined)
             return
           }
           shortCode = minted
-          if (generation !== waitingGeneration || activePrompt !== 'none') return
           renderWaiting(pairing, minted)
         })
     }
 
-    const confirm = async (device: PairingDevice, verificationCode?: string): Promise<void> => {
-      if (activePrompt === 'link') return
+    const resumeWaiting = (): void => {
+      if (settled || activePrompt !== 'none' || approvedDiscovery) return
+      if (latestWaiting && latestWaiting.expiresAt > now()) waiting(latestWaiting)
+    }
+
+    const confirm = async (
+      device: PairingDevice,
+      verificationCode?: string,
+      attempt?: string,
+    ): Promise<void> => {
+      latestWaiting = null
+      const replaced = cancelLinkPrompt()
+      const prompt = new AbortController()
       waitingGeneration++
       activePrompt = 'link'
+      linkPrompt = prompt
       stopCounting()
-      const defaultName = normalizeDeviceName(device.name) ?? device.name
-      const label = formatDeviceLabel(device, defaultName)
-      const formattedCode = verificationCode ? formatVerificationCode(verificationCode) : null
-      if (yes) {
-        // 显式指定 -y / --yes 时跳过终端询问，直接以规范化默认名称确认本次配对并输出审计日志。
+      try {
+        const defaultName = normalizeDeviceName(device.name) ?? device.name
+        const label = formatDeviceLabel(device, defaultName)
+        const formattedCode = verificationCode ? formatVerificationCode(verificationCode) : null
+        const answerParams = (add: boolean, name: string) => ({
+          codeId: codeId!,
+          add,
+          name,
+          ...(attempt !== undefined ? { attempt } : {}),
+        })
+        if (replaced) {
+          terminal.write('\nThe previous device disconnected; a new device used the code.\n')
+        }
+        if (yes) {
+          // 显式指定 -y / --yes 时跳过终端询问，直接以规范化默认名称确认本次配对并输出审计日志。
+          terminal.write(
+            `\n${label} used the code.\n` +
+              (formattedCode ? `Verification code: ${formattedCode}\n` : '') +
+              `Auto-approving ${defaultName} (--yes).\n`,
+          )
+          if (settled || prompt.signal.aborted) return
+          await client.call('pair.answer', answerParams(true, defaultName))
+          return
+        }
+        const codeBlock = formattedCode
+          ? `Verification code: ${formattedCode}\n` +
+            'Confirm that this code matches the one shown on the device before adding it.\n'
+          : ''
         terminal.write(
           `\n${label} used the code.\n` +
-            (formattedCode ? `Verification code: ${formattedCode}\n` : '') +
-            `Auto-approving ${defaultName} (--yes).\n`,
+            codeBlock +
+            'Add it only if it is the device you just scanned with; one that merely saw the code\n' +
+            'cannot connect unless you add it here. Rejecting voids the code.\n\n',
         )
-        await client.call('pair.answer', { codeId: codeId!, add: true, name: defaultName })
-        return
+        const add = await askForPrompt('Add this device? [y/N] ', undefined, prompt.signal)
+        if (settled || prompt.signal.aborted) return
+        if (add === null) {
+          return finish(1, '\nNo answer; the code is void.')
+        }
+        if (!/^y(es)?$/i.test(add.trim())) {
+          await client.call('pair.answer', answerParams(false, ''))
+          return
+        }
+        const typed = await askForPrompt('Name: ', device.name, prompt.signal)
+        if (settled || prompt.signal.aborted) return
+        if (typed === null) {
+          return finish(1, '\nNo answer; the code is void.')
+        }
+        const name = normalizeDeviceName(typed) ?? device.name
+        await client.call('pair.answer', answerParams(true, name))
+      } finally {
+        if (linkPrompt === prompt) {
+          linkPrompt = null
+          if (!settled && activePrompt === 'link') activePrompt = 'none'
+        }
       }
-      const codeBlock = formattedCode
-        ? `Verification code: ${formattedCode}\n` +
-          'Confirm that this code matches the one shown on the device before adding it.\n'
-        : ''
-      terminal.write(
-        `\n${label} used the code.\n` +
-          codeBlock +
-          'Add it only if it is the device you just scanned with; one that merely saw the code\n' +
-          'cannot connect unless you add it here. Rejecting voids the code.\n\n',
-      )
-      const add = await terminal.ask('Add this device? [y/N] ')
-      if (settled) return
-      if (add === null) {
-        return finish(1, '\nNo answer; the code is void.')
-      }
-      if (!/^y(es)?$/i.test(add.trim())) {
-        await client.call('pair.answer', { codeId: codeId!, add: false, name: '' })
-        return
-      }
-      const typed = await terminal.ask('Name: ', device.name)
-      if (settled) return
-      if (typed === null) {
-        return finish(1, '\nNo answer; the code is void.')
-      }
-      const name = normalizeDeviceName(typed) ?? device.name
-      await client.call('pair.answer', { codeId: codeId!, add: true, name })
     }
 
     const confirmDiscovery = async (
@@ -438,7 +523,8 @@ export function pairDevice(
     ): Promise<void> => {
       waitingGeneration++
       activePrompt = 'discovery'
-      activeDiscoveryId = requestId
+      const controller = new AbortController()
+      discoveryPrompt = { requestId, controller }
       stopCounting()
       const { device, code, deviceConfirmed } = request
       const defaultName = normalizeDeviceName(device.name) ?? device.name
@@ -469,14 +555,14 @@ export function pairDevice(
                 ? 'Its user already confirmed the code. Check that it matches before adding.\n\n'
                 : 'Confirm that this code matches the one shown on the device before adding.\n\n'),
           )
-          const add = await terminal.ask('Add this device? [y/N] ')
+          const add = await askForPrompt('Add this device? [y/N] ', undefined, controller.signal)
           if (settled) return
-          if (add === null) {
-            return finish(1, '\nNo answer; stopped.')
-          }
           if (closedDiscovery.has(requestId)) {
             terminal.write('That request ended before it was answered.\n')
             return
+          }
+          if (add === null) {
+            return finish(1, '\nNo answer; stopped.')
           }
           if (!/^y(es)?$/i.test(add.trim())) {
             const outcome = await client.call('requests.answer', {
@@ -491,14 +577,14 @@ export function pairDevice(
             }
             return
           }
-          const typed = await terminal.ask('Name: ', device.name)
+          const typed = await askForPrompt('Name: ', device.name, controller.signal)
           if (settled) return
-          if (typed === null) {
-            return finish(1, '\nNo answer; stopped.')
-          }
           if (closedDiscovery.has(requestId)) {
             terminal.write('That request ended before it was answered.\n')
             return
+          }
+          if (typed === null) {
+            return finish(1, '\nNo answer; stopped.')
           }
           name = normalizeDeviceName(typed) ?? device.name
         }
@@ -517,10 +603,10 @@ export function pairDevice(
             : `Approved ${name}. Waiting for ${device.name} to confirm the code…\n`,
         )
       } finally {
-        if (activeDiscoveryId === requestId) activeDiscoveryId = null
+        if (discoveryPrompt?.requestId === requestId) discoveryPrompt = null
         if (!settled && activePrompt === 'discovery') {
           activePrompt = 'none'
-          if (!approvedDiscovery && waitingExpiresAt !== null) startCountdown(waitingExpiresAt)
+          resumeWaiting()
         }
       }
     }
@@ -533,6 +619,10 @@ export function pairDevice(
       if (settled) return
       if (event.request.state === 'closed') {
         closedDiscovery.add(event.requestId)
+        if (discoveryPrompt?.requestId === event.requestId) {
+          if (event.request.reason === 'added') latestWaiting = null
+          discoveryPrompt.controller.abort()
+        }
         if (approvedDiscovery?.requestId === event.requestId) {
           const name = approvedDiscovery.name
           approvedDiscovery = null
@@ -542,9 +632,7 @@ export function pairDevice(
           }
           const reason = DISCOVERY_ENDS[event.request.reason]
           terminal.write(`The account request ended (${reason}).\n`)
-          if (waitingExpiresAt !== null && activePrompt === 'none') {
-            startCountdown(waitingExpiresAt)
-          }
+          resumeWaiting()
         }
         return
       }
@@ -567,7 +655,7 @@ export function pairDevice(
         case 'waiting':
           return waiting(pairing)
         case 'confirm':
-          return void confirm(pairing.device, pairing.code).catch(fail)
+          return void confirm(pairing.device, pairing.code, pairing.attempt).catch(fail)
         case 'added':
           return finish(0, `Added ${pairing.device.name}; it can connect now.`)
         case 'void':

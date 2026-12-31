@@ -404,10 +404,12 @@ export async function writeNew(
   at: string,
   bytes: Uint8Array,
   options: { verifyBeforeUnlink?: boolean } = {},
-): Promise<void> {
+): Promise<{ mtime: number; size: number }> {
   const handle = await open(at, 'wx', 0o666)
+  let info: Stats
   try {
     await handle.writeFile(bytes)
+    info = await handle.stat()
   } catch (error) {
     if (options.verifyBeforeUnlink) await unlinkIfSameFile(at, handle).catch(() => {})
     await handle.close().catch(() => {})
@@ -415,6 +417,7 @@ export async function writeNew(
     throw error
   }
   await handle.close()
+  return { mtime: info.mtimeMs, size: info.size }
 }
 
 /**

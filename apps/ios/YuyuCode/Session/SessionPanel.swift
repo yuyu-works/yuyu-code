@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// Core session panels kept backward-compatible with `AppRoute.sessionPanel` and existing callers.
 enum SessionPanel: String, Identifiable, CaseIterable, Hashable {
@@ -598,7 +598,7 @@ private struct SessionToolsGrid: View {
       deviceTile
       computerTile
       if swarm.hasSwarm { SwarmTile(swarm: swarm) { onSelectPanel(.swarm) } }
-      BoardTile(host: host, session: session) { onSelectPanel(.board) }
+      BoardTile(session: session) { onSelectPanel(.board) }
       artifactsTile
       PluginTiles(host: host, plugins: plugins, onSelectPanel: onSelectPanel)
       SessionToolTile(.plus, Text("Add a panel")) {
@@ -621,7 +621,12 @@ private struct SessionToolsGrid: View {
         } else if let count = summary.changedFiles, count > 0 {
           Text("\(count) changed")
         } else if pr == nil {
-          Text("No changes")
+          if summary.changedFiles == 0 {
+            Text("No changes")
+          } else {
+            // Not read yet, or no repository: say nothing, and keep the line's height.
+            Text(verbatim: " ").accessibilityHidden(true)
+          }
         }
         if let pr {
           Text(
@@ -698,7 +703,12 @@ private struct SessionToolsGrid: View {
     return SessionToolTile(.artifacts, Text("Artifacts")) {
       onSelectPanel(.artifacts)
     } note: {
-      if shown > 0 { Text(shown, format: .number) } else { Text("None") }
+      if shown > 0 {
+        Text(shown, format: .number)
+      } else {
+        // "None" is also the choice of none, which other languages word differently.
+        Text(LocalizedStringResource("artifacts.tile.none", defaultValue: "None").shown)
+      }
     }
   }
 
@@ -757,16 +767,22 @@ private struct SubSessionsRow: View {
 
 /// What the board holds, apart from the grid since it follows the host's whole list.
 private struct BoardTile: View {
-  let host: HostModel
   let session: SessionModel
   let action: () -> Void
 
   var body: some View {
-    let waiting = host.subagents(of: session.id).count(where: \.needsAnswer)
-    let running = BoardPage.running(host, session: session)
+    let work = session.boardWork
+    let waiting = work.live ? work.waitingAgents.count : 0
+    let running = work.runningCount
     SessionToolTile(.overview, Text("Board"), waiting: waiting > 0, action: action) {
-      if waiting > 0 {
+      if work.refreshing && work.hasWork {
+        Text("Updating…")
+      } else if !work.live && work.hasWork {
+        Text("Connection lost", tableName: "Yuyu")
+      } else if waiting > 0 {
         Text("\(waiting) need you")
+      } else if work.unnamed {
+        Text("running")
       } else if running > 0 {
         Text("\(running) running")
       } else {

@@ -1,3 +1,4 @@
+import { i18n } from '@kit.LocalizationKit';
 import { currentCryptoPrimitives, encodeHex, utf8Encode } from '@yuyu/kit';
 import { GlassButton } from '../../components/GlassParts';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
@@ -12,7 +13,7 @@ import { UsageSubscriptionRow } from '../../components/UsageSubscriptionRow';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
 import { effectiveUsageRange } from '../../state/UsageFeed';
-import { usageLimitsFullestLine, usageLimitsReadAt, usageLimitsWindowName } from '../../state/UsageLimitsFormat';
+import { usageLimitsFullestLine, usageLimitsWindowName } from '../../state/UsageLimitsFormat';
 import { usageLimitsHeading, usageLimitsSpendable } from '../../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsWindow } from '../../state/UsageLimitsModel';
 import type { UsageHost, UsageMetric, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
@@ -25,9 +26,10 @@ import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { usageFilterStrings } from '../../theme/UsageFilterStrings';
 import { partsWords } from '../YuyuParityText';
-import { emptyUsageBoard, focusFor, moveQuota, orderedQuota, planWindows, usageBoard } from './YuyuUsageModel';
+import { emptyUsageBoard, focusFor, moveQuota, orderedQuota, planWindows, usageAgentLinks, usageBoard } from './YuyuUsageModel';
+import type { UsageAgentLink } from './YuyuUsageModel';
 import type { QuotaSort, UsageBoard, UsageFocus, UsageInput, UsageIssue, UsageRecordActions, UsageRecordRow } from './YuyuUsageModel';
-import { usageWords } from './YuyuUsageText';
+import { usageLastRead, usageWords } from './YuyuUsageText';
 import type { UsageWords } from './YuyuUsageText';
 
 const SORT_KEY = 'usage.quota.sort';
@@ -61,6 +63,7 @@ export struct YuyuUsagePage {
   onFocusChange: (focus: UsageFocus | null) => void = () => {};
   onDisplayModeChange: (mode: PlanLimitDisplayMode) => void = () => {};
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
+  onOpenAgent: (link: UsageAgentLink) => void = () => {};
   onSpendReset: (card: UsageLimitsCard) => void = () => {};
   onOpenRecords: (hostId: string, action: 'logs' | 'clear') => void = () => {};
   @Prop exporting: boolean = false;
@@ -86,6 +89,7 @@ export struct YuyuUsagePage {
 
   aboutToAppear(): void {
     this.hostId = this.initialHostId;
+    this.stats = this.focus !== null;
     this.update();
     this.clock = setInterval((): void => { this.update(); }, 30000);
   }
@@ -208,7 +212,7 @@ export struct YuyuUsagePage {
 
   private share(format: UsageFileFormat): void {
     const page = this.board.page;
-    if (this.exporting || !page || this.board.stats !== 'ready') return;
+    if (this.exporting || !page || page.provisional || this.board.stats !== 'ready') return;
     this.exportError = false;
     try {
       const file = usageExport(page, this.metric, this.agent || null, this.board.names, format);
@@ -219,9 +223,18 @@ export struct YuyuUsagePage {
     }
   }
 
+  private reading(): boolean {
+    return (this.input?.busy ?? this.store.usageLimitsBusy) || this.usage()?.loading === true;
+  }
+
+  private refresh(): void {
+    if (this.board.online && !this.reading()) this.onRefresh(this.hostId);
+  }
+
   private hostTitle(): string {
-    if (this.board.hosts.length === 1) return this.board.hosts[0].name;
-    return this.board.hosts.find(host => host.id === this.hostId)?.name ?? stringsFor(this.language).allComputers;
+    const name = this.board.hosts.length === 1 ? this.board.hosts[0].name :
+      this.board.hosts.find(host => host.id === this.hostId)?.name ?? stringsFor(this.language).allComputers;
+    return this.reading() ? name + ' · ' + projectStrings(this.language).readingDots : name;
   }
 
   private entries(): PopEntry[] {
@@ -290,8 +303,7 @@ export struct YuyuUsagePage {
       .justifyContent(FlexAlign.Center).accessibilityText(this.hostTitle())
       .onClick((): void => { if (this.board.hosts.length > 1) this.showMenu('hosts'); });
       GlassButton({ icon: 'refresh', label: this.words().again, palette: this.palette, isDark: this.isDark,
-        usable: this.board.online && !(this.input?.busy ?? this.store.usageLimitsBusy) && !this.usage()?.loading,
-        onTap: (): void => this.onRefresh(this.hostId) });
+        usable: this.board.online && !this.reading(), onTap: (): void => this.refresh() });
     }.constraintSize({ minHeight: BarSize.top }).width('100%');
   }
 
@@ -313,6 +325,12 @@ export struct YuyuUsagePage {
       (this.board.unreported.length ? this.words().unreported : this.words().noPlan));
   }
 
+  private quotaRead(card: UsageLimitsCard): string {
+    // A shared account's latest reading may come from outside the selected computer.
+    const host = this.board.hosts.find(item => item.id === (card.readOn ?? card.hostId));
+    return usageLastRead(card.readAt!, this.now, this.language, i18n.System.is24HourClock(), host?.online === false);
+  }
+
   @Builder
   private Tile(stats: boolean) {
     Column({ space: 8 }) {
@@ -328,7 +346,7 @@ export struct YuyuUsagePage {
           UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       } else if (!stats && this.board.fullest?.card.readAt) {
-        Text(this.words().cached + ' ' + usageLimitsReadAt(this.board.fullest!.card.readAt!, this.now, this.language))
+        Text(this.quotaRead(this.board.fullest!.card))
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       }
     }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
@@ -365,6 +383,17 @@ export struct YuyuUsagePage {
   }
 
   @Builder
+  private AgentLinks(key: string) {
+    ForEach(usageAgentLinks(this.input, this.hostId, key), (link: UsageAgentLink) => {
+      Text((link.kind === 'agents' ? this.words().agents : link.kind === 'signIn' ? this.words().signIn : this.words().verify) +
+        (key && this.card(key).places.length > 1 ? ' · ' + link.hostName : ''))
+        .fontColor(this.palette.control).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).padding(10)
+        .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .onClick((): void => this.onOpenAgent(link));
+    }, (link: UsageAgentLink): string => JSON.stringify(link));
+  }
+
+  @Builder
   private QuotaTools() {
     Column({ space: 8 }) {
       if (this.board.accounts.length) {
@@ -391,6 +420,9 @@ export struct YuyuUsagePage {
           this.failedHosts().join(' · ') + ' · ' + this.words().failed : this.quotaLine())
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
       }
+      if (this.board.quota === 'empty') {
+        this.AgentLinks('');
+      }
       ForEach(this.input?.missingLimits ?? [], (name: string) => {
         Text(name + ' · ' + this.words().unsupported)
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
@@ -415,6 +447,7 @@ export struct YuyuUsagePage {
           palette: this.palette, language: this.language, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
           displayMode: this.store.planLimitDisplayMode, now: this.now, onOpen: (): void => this.onOpenCard(this.card(key)) });
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          this.AgentLinks(key);
           Text(this.words().stats).fontColor(this.palette.control)
             .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).padding(10)
             .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
@@ -459,8 +492,10 @@ export struct YuyuUsagePage {
     const state = issue.phase === 'offline' ? usageFilterStrings(this.language).offline :
       issue.phase === 'unsupported' ? this.words().unsupported :
       issue.phase === 'failed' ? this.words().failed : projectStrings(this.language).readingDots;
-    return issue.name + ' · ' + state + (issue.readAt === null ? '' :
-      ' · ' + this.words().cached + ' ' + usageLimitsReadAt(issue.readAt, this.now, this.language));
+    const prefix = issue.name + ' · ';
+    if (issue.readAt === null) return prefix + state;
+    const label = usageLastRead(issue.readAt, this.now, this.language, i18n.System.is24HourClock(), issue.phase === 'offline');
+    return prefix + (issue.phase === 'offline' ? '' : state + ' · ') + label;
   }
 
   @Builder
@@ -517,7 +552,7 @@ export struct YuyuUsagePage {
           .padding(10).constraintSize({ minHeight: BarSize.button }).id('usage-windows')
           .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.showMenu('windows'));
       }
-      if (this.board.stats === 'ready') {
+      if (this.board.stats === 'ready' && !this.board.page?.provisional) {
         Text(this.words().export).fontColor(this.palette.control)
           .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).id('usage-export')
           .enabled(!this.exporting).opacity(this.exporting ? 0.5 : 1)
@@ -548,7 +583,14 @@ export struct YuyuUsagePage {
       } else {
         Text(this.words().status(this.board.stats, projectStrings(this.language).readingDots,
           this.board.never ? this.words().empty : this.words().emptyRange))
-          .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).padding(12);
+          .fontColor(this.board.stats === 'failed' ? this.palette.dangerStrong : this.palette.ink2)
+          .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).padding(12);
+      }
+      if (this.board.stats === 'failed' && this.board.online && !this.reading()) {
+        Text(this.words().again).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink)
+          .padding(10).backgroundColor(this.palette.subtle).borderRadius(12)
+          .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => this.refresh());
       }
       if (this.metric === 'cost' && this.board.page?.summary.pricesAsOf) {
         Text(this.words().prices(this.board.page!.summary.pricesAsOf))

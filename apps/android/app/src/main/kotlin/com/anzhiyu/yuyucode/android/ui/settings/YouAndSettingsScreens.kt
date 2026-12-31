@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -86,6 +88,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -102,11 +105,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -121,10 +122,12 @@ import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryStore
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoverySummary
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.YouSubPage
+import com.anzhiyu.yuyucode.android.system.BiometricAuthOutcome
 import com.anzhiyu.yuyucode.android.system.BiometricHelper
 import com.anzhiyu.yuyucode.android.system.YuyuAppIcon
 import com.anzhiyu.yuyucode.android.system.OemLiveUpdates
 import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
+import com.anzhiyu.yuyucode.android.system.failureForAuthOutcome
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AppearanceMode
@@ -139,6 +142,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.TextSizeStep
+import com.anzhiyu.yuyucode.android.theme.displayedTextSizePercent
 import com.anzhiyu.yuyucode.android.theme.ThemeFontPreference
 import com.anzhiyu.yuyucode.android.theme.ThemePreviewColors
 import com.anzhiyu.yuyucode.android.theme.rememberThemeStore
@@ -155,12 +159,14 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuStepSlider
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
@@ -182,11 +188,13 @@ import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
 import com.anzhiyu.yuyucode.android.ui.hosts.OwnRelayDiscoverySetupSheet
 import com.anzhiyu.yuyucode.android.ui.hosts.formatOwnRelayDiscoverySummary
 import com.anzhiyu.yuyucode.android.ui.hosts.routePillColors
+import com.anzhiyu.yuyucode.android.ui.hosts.updateBadgeColors
 import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerCard
 import com.anzhiyu.yuyucode.android.ui.instances.activeServerCondition
 import com.anzhiyu.yuyucode.android.ui.instances.keepsSignIn
 import com.anzhiyu.yuyucode.android.ui.instances.rowStatus
 import com.anzhiyu.yuyucode.android.ui.instances.serverDate
+import com.anzhiyu.yuyucode.android.ui.usage.planPoolSubject
 import com.anzhiyu.yuyucode.kit.account.AccountClient
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
@@ -434,10 +442,13 @@ internal fun SignedOutReason.localizedNotice(): String = if (YuyuStrings.isChine
 // 共享设置表单基础组件（1:1 对齐 iOS Form 卡片语言）
 // ============================================================================
 
-/** Whether a second line under the title fits into the fixed height of [SettingsTopBar] at this text size. */
+/** Minimum height of [SettingsTopBar] for the current text size so a subtitle is never clipped or dropped. */
 @Composable
-internal fun settingsTopBarFitsSubtitle(): Boolean = with(LocalDensity.current) {
-    YuyuType.navTitle.lineHeight.toDp() + YuyuType.tag.lineHeight.toDp() <= PHONE_TOP_BAR_HEIGHT_DP.dp
+internal fun settingsTopBarHeightDp(hasSubtitle: Boolean): Dp = with(LocalDensity.current) {
+    val contentHeight = YuyuType.navTitle.lineHeight.toDp() +
+        (if (hasSubtitle) YuyuType.tag.lineHeight.toDp() else 0.dp) +
+        8.dp
+    maxOf(PHONE_TOP_BAR_HEIGHT_DP.dp, contentHeight)
 }
 
 /**
@@ -488,7 +499,7 @@ internal fun SettingsTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(PHONE_TOP_BAR_HEIGHT_DP.dp)
+                    .heightIn(min = PHONE_TOP_BAR_HEIGHT_DP.dp)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -525,7 +536,7 @@ internal fun SettingsTopBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
@@ -535,7 +546,7 @@ internal fun SettingsTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!subtitle.isNullOrBlank() && settingsTopBarFitsSubtitle()) {
+                    if (!subtitle.isNullOrBlank()) {
                         Text(
                             text = subtitle,
                             style = YuyuType.tag,
@@ -589,7 +600,6 @@ internal fun SettingsLazyPage(
     val listState = rememberLazyListState()
     val scrolled by rememberLazyListScrolledState(listState)
     val statusTop = rememberTopSafeInsetDp()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     CompositionLocalProvider(LocalYuyuHazeState provides hazeState) {
         Box(
@@ -597,18 +607,19 @@ internal fun SettingsLazyPage(
                 .fillMaxSize()
                 .background(colors.desk),
         ) {
-            val top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + topPadding
+            val top = statusTop + settingsTopBarHeightDp(!subtitle.isNullOrBlank()) + topPadding
             val list = @Composable {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .navigationBarsPadding()
                         .yuyuHazeSource(hazeState),
                     contentPadding = PaddingValues(
                         start = horizontalPadding,
                         end = horizontalPadding,
                         top = top,
-                        bottom = navBottom + bottomPadding,
+                        bottom = bottomPadding,
                     ),
                     verticalArrangement = Arrangement.spacedBy(itemSpacing),
                     content = content,
@@ -921,7 +932,11 @@ internal fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.45f)
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .kettuSwitchRow(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -951,6 +966,7 @@ internal fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
+            decorative = true,
         )
     }
 }
@@ -1115,9 +1131,7 @@ fun YouScreen(
             app.refreshAccountAvatar(force = false, resetRetry = true)
         }
         launch {
-            totalStorageBytes = withContext(Dispatchers.IO) {
-                app.cacheSizeBytes("sessions") + app.cacheSizeBytes("artifacts") + app.cacheSizeBytes("favicons")
-            }
+            totalStorageBytes = app.totalStorageBytes()
         }
     }
 
@@ -1370,12 +1384,8 @@ fun YouScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     if (badge != null) {
-                                        val isFox = badge.tone == com.anzhiyu.yuyucode.android.app.HostUpdateBadge.Tone.Fox
-                                        YuyuTag(
-                                            text = badge.label,
-                                            color = if (isFox) colors.att else colors.primaryInk,
-                                            background = if (isFox) colors.attTint else colors.primaryBg,
-                                        )
+                                        val (ink, tint) = updateBadgeColors(badge.tone)
+                                        YuyuTag(text = badge.label, color = ink, background = tint)
                                     }
                                     Text(
                                         text = formatHostReachShort(hostUi, relaySnapshot, app.regions.main),
@@ -1466,26 +1476,28 @@ fun YouScreen(
                         SettingsItemRow(
                             title = YuyuStrings.t("Usage"),
                             icon = YuyuIcon.Usage,
-                            trailing = fullestLimit?.let { info ->
+                            trailing = fullestLimit.takeIf { it.isNotEmpty() }?.let { pools ->
                                 {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        ConcentricLimitRings(
-                                            ratios = listOf(info.ratio),
-                                            size = 16.dp,
-                                            strokeWidth = 2.4.dp,
-                                            showRemaining = info.showRemaining,
-                                        )
-                                        Text(
-                                            text = info.label,
-                                            style = YuyuType.facts,
-                                            color = colors.ink2,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
+                                        pools.forEach { info ->
+                                            ConcentricLimitRings(
+                                                ratios = listOf(info.ratio),
+                                                size = 16.dp,
+                                                strokeWidth = 2.4.dp,
+                                                showRemaining = info.showRemaining,
+                                            )
+                                            Text(
+                                                text = info.label,
+                                                style = YuyuType.facts,
+                                                color = colors.ink2,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                        }
                                     }
                                 }
                             },
@@ -1862,18 +1874,10 @@ private fun YouSignedInAccountCard(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (instance.isSelfHosted && account.instanceAdmin) {
-                        YuyuTag(
-                            text = YuyuInstanceStrings.t("Server admin"),
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
+                        YuyuTag(text = YuyuInstanceStrings.t("Server admin"))
                     } else if (!instance.isSelfHosted) {
                         account.plan?.let { plan ->
-                            YuyuTag(
-                                text = plan.name,
-                                color = colors.primaryInk,
-                                background = colors.primaryBg,
-                            )
+                            YuyuTag(text = plan.name)
                         }
                     }
                 }
@@ -1990,7 +1994,7 @@ private fun YouSignInPromptCard(
             Text(
                 text = signedOutReason.localizedNotice(),
                 style = YuyuType.facts,
-                color = colors.att,
+                color = colors.warning,
             )
         }
 
@@ -2118,33 +2122,35 @@ internal data class FullestLimitInfo(
 )
 
 /**
- * 复用 `yuyu-kit` 共享的限额汇总函数计算设置页「用量」行尾预览：
- * 与用量详情页共用 `hostFilter`、`listedAgents()`、`PlanReadings`、供应商限额及 `cardWindows(nowMs)` 过期归零逻辑。
+ * The preview at the end of the Usage row, by the same rule as the Overview: one entry for the
+ * plan closest to its limit, or one for each of its independent pools.
  */
 internal fun pickFullestPlanLimit(
     hosts: List<HostPlanSnapshot>,
     displayMode: PlanLimitDisplayMode = PlanLimitDisplayMode.USED,
     nowMs: Double = System.currentTimeMillis().toDouble(),
     hostFilter: String? = null,
-): FullestLimitInfo? {
+): List<FullestLimitInfo> {
     val fullest = pickKitFullestPlanLimit(
         hosts = hosts,
         nowMs = nowMs,
         hostFilter = hostFilter,
-    ) ?: return null
-    val window = fullest.window
-    val effectiveUsed = if (window.reached) 100 else window.percent.coerceIn(0, 100)
-    val shownInt = window.shownPercent(displayMode)
-    val label = if (displayMode == PlanLimitDisplayMode.LEFT) {
-        YuyuStrings.tf("%lld%% left · %@", shownInt, fullest.label)
-    } else {
-        "$shownInt% · ${fullest.label}"
+    ) ?: return emptyList()
+    val pools = fullest.summary.pools
+    return pools.map { pool ->
+        val window = pool.window
+        // Two pools leave no room for the plan's name; theirs say more.
+        val name = pool.name?.takeIf { pools.size > 1 } ?: planPoolSubject(fullest.label, pool)
+        FullestLimitInfo(
+            ratio = (if (window.reached) 100 else window.percent.coerceIn(0, 100)) / 100f,
+            label = if (displayMode == PlanLimitDisplayMode.LEFT) {
+                YuyuStrings.tf("%lld%% left · %@", window.shownPercent(displayMode), name)
+            } else {
+                "${window.formattedPercent(displayMode)} · $name"
+            },
+            showRemaining = displayMode.showsRemaining,
+        )
     }
-    return FullestLimitInfo(
-        ratio = effectiveUsed / 100f,
-        label = label,
-        showRemaining = displayMode.showsRemaining,
-    )
 }
 
 internal fun RunningSendMode.localizedLabel(): String = when (this) {
@@ -2337,16 +2343,11 @@ private fun InputSettingsSubScreen(
                         "When on, the keyboard's Return key becomes Send and submits your message. With a hardware keyboard, press Return to send and Shift+Return for a new line. When off, Return inserts a new line.",
                     ),
                 ) {
-                    SettingsItemRow(
+                    SettingsToggleRow(
                         title = YuyuStrings.t("Send with Return"),
                         icon = YuyuIcon.Send,
-                        trailing = {
-                            YuyuSwitch(
-                                checked = ui.returnToSend,
-                                onCheckedChange = { app.setReturnToSend(it) },
-                            )
-                        },
-                        onClick = { app.setReturnToSend(!ui.returnToSend) },
+                        checked = ui.returnToSend,
+                        onCheckedChange = { app.setReturnToSend(it) },
                     )
                 }
             }
@@ -2465,7 +2466,7 @@ private fun AccountSettingsSubScreen(
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         }
                     }
                 } else {
@@ -2538,11 +2539,7 @@ private fun AccountSettingsSubScreen(
                         )
                         if (signedIn.instanceAdmin) {
                             Spacer(Modifier.height(6.dp))
-                            YuyuTag(
-                                text = YuyuInstanceStrings.t("Server admin"),
-                                color = colors.primaryInk,
-                                background = colors.primaryBg,
-                            )
+                            YuyuTag(text = YuyuInstanceStrings.t("Server admin"))
                         }
                     }
                 }
@@ -2650,11 +2647,7 @@ private fun AccountSettingsSubScreen(
                         SettingsGroupSection(
                             header = YuyuStrings.t("Account limits"),
                             headerTrailing = {
-                                YuyuTag(
-                                    text = plan.name,
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = plan.name)
                             },
                             footer = YuyuStrings.t("Every app signed in to your account counts as a device, your computers included."),
                             contentPadding = PaddingValues(14.dp),
@@ -2743,7 +2736,7 @@ private fun AccountSettingsSubScreen(
                                 ) {
                                     DotMatrix(
                                         size = 16.dp,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                     )
                                     Text(
                                         text = if (YuyuStrings.isChinese()) "正在读取设备列表…" else "Loading devices…",
@@ -3038,11 +3031,7 @@ private fun AccountClientRow(
             )
         }
         if (client.current) {
-            YuyuTag(
-                text = if (YuyuStrings.isChinese()) "这台设备" else "This device",
-                color = colors.primaryInk,
-                background = colors.primaryBg,
-            )
+            YuyuTag(text = if (YuyuStrings.isChinese()) "这台设备" else "This device")
         } else if (busy) {
             DotMatrix(
                 size = 16.dp,
@@ -3168,7 +3157,7 @@ private fun OfficialRegionPickerRow(
                 Text(
                     text = YuyuStrings.t("Sponsored · Supports Remote Desktop"),
                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.primaryInk,
+                    color = colors.ink2,
                 )
                 Text(
                     text = YuyuStrings.t("Used when direct and P2P connections fail. Any signed-in account can use it."),
@@ -3360,11 +3349,7 @@ private fun OfficialRelayRegionPickerSheet(
                                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.ink2,
                                 )
-                                YuyuTag(
-                                    text = YuyuStrings.t("Pro"),
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = YuyuStrings.t("Pro"))
                             }
                             YuyuCard(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3413,7 +3398,11 @@ private fun OfficialRelayRegionPickerSheet(
                             }
                             if (!hasOfficialEntitlement) {
                                 Text(
-                                    text = YuyuStrings.t("Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available."),
+                                    text = if (YuyuStrings.isChinese()) {
+                                        "当前账号没有使用这些中继节点的权限。"
+                                    } else {
+                                        "Your account does not have access to these relay nodes."
+                                    },
                                     style = YuyuType.facts,
                                     color = colors.ink3,
                                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -3434,11 +3423,7 @@ private fun OfficialRelayRegionPickerSheet(
                                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.ink2,
                                 )
-                                YuyuTag(
-                                    text = YuyuStrings.t("Free · Unlimited"),
-                                    color = colors.success,
-                                    background = colors.successTint,
-                                )
+                                YuyuTag(text = YuyuStrings.t("Free · Unlimited"))
                             }
                             YuyuCard(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3686,7 +3671,7 @@ private fun ConnectionSettingsSubScreen(
                             ui.activeInstance.name,
                         ),
                         icon = YuyuIcon.ShieldCheck,
-                        tone = "info",
+                        tone = "neutral",
                     )
                 }
             } else {
@@ -3782,7 +3767,7 @@ private fun ConnectionSettingsSubScreen(
                         title = calloutTitle,
                         text = calloutBody,
                         icon = YuyuIcon.ShieldCheck,
-                        tone = "info",
+                        tone = "neutral",
                     )
                 }
             }
@@ -4145,8 +4130,8 @@ private fun NotificationsSettingsSubScreen(
                 item(key = "notif_denied_banner") {
                     YuyuCard(
                         modifier = Modifier.fillMaxWidth(),
-                        backgroundColor = colors.attTint,
-                        borderColor = colors.attRing,
+                        backgroundColor = colors.warningTint,
+                        borderColor = colors.warning.copy(alpha = 0.25f),
                         cornerRadius = 15.dp,
                         padding = PaddingValues(14.dp),
                     ) {
@@ -4158,10 +4143,10 @@ private fun NotificationsSettingsSubScreen(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.fox.copy(alpha = 0.14f)),
+                                    .background(colors.limitWarn.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                YuyuIconView(icon = YuyuIcon.BellOff, size = 18.dp, tint = colors.fox)
+                                YuyuIconView(icon = YuyuIcon.BellOff, size = 18.dp, tint = colors.warning)
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 SelectionContainer {
@@ -4373,7 +4358,6 @@ private fun NotificationsSettingsSubScreen(
                                     YuyuStrings.t("Show active sessions and pending requests in the status bar and on the Lock Screen")
                             },
                             icon = if (oemEnv.supportsNativeFluidCloud) YuyuIcon.Cloud else YuyuIcon.Activity,
-                            iconTint = if (oemEnv.supportsNativeFluidCloud) colors.control else colors.iconInk,
                             checked = liveUpdates,
                             enabled = controlsActive,
                             onCheckedChange = { on ->
@@ -4583,8 +4567,10 @@ private fun AppearanceSettingsSubScreen(
     val showHomeLists = homeCardsEnabled()
 
     // 7-step text size slider index (defaults to standard Large = index 3 when following system).
+    val systemFontScale = LocalConfiguration.current.fontScale
     val effectiveStepIndex = ui.textSizeStep?.index ?: TextSizeStep.Large.index
     val previewStep = TextSizeStep.fromIndex(effectiveStepIndex) ?: TextSizeStep.Large
+    val displayedPercent = displayedTextSizePercent(systemFontScale, ui.textSizeStep)
 
     SettingsLazyPage(
         title = YuyuStrings.t("Appearance"),
@@ -4648,6 +4634,7 @@ private fun AppearanceSettingsSubScreen(
                                 if (themeState.brokenActiveTheme != null) {
                                     YuyuTag(
                                         text = YuyuStrings.t("Needs attention"),
+                                        // color-role: a theme that does not load is a warning
                                         color = colors.warning,
                                         background = colors.warningTint,
                                     )
@@ -4819,12 +4806,12 @@ private fun AppearanceSettingsSubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = previewStep.localizedName(),
+                            text = if (ui.textSizeStep == null) YuyuStrings.t("System") else previewStep.localizedName(),
                             style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
                         )
                         Text(
-                            text = "${(previewStep.scale * 100).roundToInt()}%",
+                            text = "${displayedPercent}%",
                             style = YuyuType.mono.copy(fontSize = 12.5.sp).tabular,
                             color = colors.ink3,
                         )
@@ -4866,16 +4853,11 @@ private fun AppearanceSettingsSubScreen(
                         "Icons only by default to match iOS. Turn on to show text labels below tab icons."
                     },
                 ) {
-                    SettingsItemRow(
+                    SettingsToggleRow(
                         title = if (YuyuStrings.isChinese()) "底部导航栏显示文字" else "Show tab bar labels",
                         icon = YuyuIcon.Layers,
-                        trailing = {
-                            YuyuSwitch(
-                                checked = ui.showTabBarLabels,
-                                onCheckedChange = { app.setShowTabBarLabels(it) },
-                            )
-                        },
-                        onClick = { app.setShowTabBarLabels(!ui.showTabBarLabels) },
+                        checked = ui.showTabBarLabels,
+                        onCheckedChange = { app.setShowTabBarLabels(it) },
                     )
                 }
             }
@@ -4920,7 +4902,7 @@ private fun AppearanceSettingsSubScreen(
 
 /** Miniature Color Mode preview card reflecting the active theme's light & dark palettes. */
 @Composable
-private fun AppearancePreviewCard(
+internal fun AppearancePreviewCard(
     mode: AppearanceMode,
     lightColors: ThemePreviewColors,
     darkColors: ThemePreviewColors,
@@ -4973,7 +4955,7 @@ private fun AppearancePreviewCard(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.height(20.dp),
+            modifier = Modifier.heightIn(min = 20.dp),
         ) {
             if (selected) {
                 YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control)
@@ -4984,7 +4966,7 @@ private fun AppearancePreviewCard(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 ),
                 color = if (selected) colors.ink else colors.ink2,
-                maxLines = 1,
+                textAlign = TextAlign.Center,
             )
         }
     }
@@ -5267,20 +5249,25 @@ private fun SecuritySettingsSubScreen(
     fun verifyAndRun(title: String, action: () -> Unit) {
         if (!biometricReady) {
             app.showToast(
-                if (YuyuStrings.isChinese()) "请先在系统设置中录入指纹、人脸或锁屏密码"
-                else "Set up biometrics or a screen lock in Android settings first",
+                YuyuStrings.t("Set up biometrics or a screen lock in Android settings first"),
             )
             return
         }
-        BiometricHelper.authenticate(
+        BiometricHelper.authenticateOutcome(
             activity = activity,
             title = title,
             subtitle = if (YuyuStrings.isChinese()) "验证身份以更改安全设置" else "Verify your identity to change security settings",
-        ) { verified ->
-            if (verified) {
-                action()
-            } else {
-                app.showToast(if (YuyuStrings.isChinese()) "身份验证未通过" else "Verification cancelled")
+        ) { outcome ->
+            when (outcome) {
+                BiometricAuthOutcome.Confirmed -> action()
+                BiometricAuthOutcome.Cancelled ->
+                    app.showToast(if (YuyuStrings.isChinese()) "身份验证未通过" else "Verification cancelled")
+                is BiometricAuthOutcome.Unavailable,
+                is BiometricAuthOutcome.Failed,
+                -> {
+                    biometricReady = BiometricHelper.isAvailable(activity)
+                    failureForAuthOutcome(outcome)?.let { app.showToast(it.message) }
+                }
             }
         }
     }
@@ -5507,8 +5494,10 @@ private data class StorageBucket(
     val title: String,
     val subtitle: String,
     val color: Color,
+    val clearable: Boolean = true,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageSettingsSubScreen(
     app: AppModel,
@@ -5527,6 +5516,12 @@ private fun StorageSettingsSubScreen(
                 color = colors.series[0],
             ),
             StorageBucket(
+                kind = "media",
+                title = YuyuStrings.t("Media cache"),
+                subtitle = YuyuStrings.t("Cached audio and video in threads"),
+                color = colors.series[1],
+            ),
+            StorageBucket(
                 kind = "artifacts",
                 title = if (YuyuStrings.isChinese()) "产物缓存" else "Artifacts cache",
                 subtitle = if (YuyuStrings.isChinese()) "已缓存的页面、文档与列表" else "Cached pages, documents and lists",
@@ -5538,28 +5533,60 @@ private fun StorageSettingsSubScreen(
                 subtitle = if (YuyuStrings.isChinese()) "会话中的图片缩略图与网站图标" else "Inline images and link favicons",
                 color = colors.series[3],
             ),
+            StorageBucket(
+                kind = "downloads",
+                title = YuyuStrings.t("Downloaded files & previews"),
+                subtitle = YuyuStrings.t("Remote files, media previews, and Bot space"),
+                color = colors.series[4],
+            ),
+            StorageBucket(
+                kind = "temp",
+                title = YuyuStrings.t("Other temporary files"),
+                subtitle = YuyuStrings.t("Exports, shares, reports, and archives"),
+                color = colors.series[5],
+            ),
+            StorageBucket(
+                kind = "updates",
+                title = YuyuStrings.t("App updates"),
+                subtitle = YuyuStrings.t("Downloaded installers kept until installed"),
+                color = colors.success,
+                clearable = false,
+            ),
         )
     }
 
-    val sizes = remember { mutableStateMapOf<String, Long>() }
-    var measured by remember { mutableStateOf(false) }
-    var clearingKind by remember { mutableStateOf<String?>(null) }
+    val server = app.state.collectSliceAsState { it.activeInstance.key }.value
+    val sizes = remember(server) { mutableStateMapOf<String, Long>() }
+    var measured by remember(server) { mutableStateOf(false) }
+    var clearingKind by remember(server) { mutableStateOf<String?>(null) }
 
     suspend fun refreshSizes() {
-        val result = withContext(Dispatchers.IO) {
-            mapOf(
-                "sessions" to app.cacheSizeBytes("sessions"),
-                "artifacts" to app.cacheSizeBytes("artifacts"),
-                "favicons" to app.cacheSizeBytes("favicons"),
-            )
-        }
+        val result = app.measureStorageBuckets()
         sizes.putAll(result)
         measured = true
     }
 
-    LaunchedEffect(Unit) { refreshSizes() }
+    LaunchedEffect(server) { refreshSizes() }
+
+    fun clearBuckets(kind: String, targets: List<StorageBucket>) {
+        if (clearingKind != null) return
+        clearingKind = kind
+        scope.launch {
+            try {
+                // Only clear named caches. Unsaved edits and installers are not cache entries.
+                for (bucket in targets) {
+                    if (app.state.value.activeInstance.key != server) return@launch
+                    if (bucket.clearable && (sizes[bucket.kind] ?: 0L) > 0L) app.clearCache(bucket.kind)
+                }
+                if (app.state.value.activeInstance.key == server) refreshSizes()
+            } finally {
+                clearingKind = null
+            }
+        }
+    }
 
     val totalBytes = buckets.sumOf { sizes[it.kind] ?: 0L }
+    val clearableBytes = buckets.filter { it.clearable }.sumOf { sizes[it.kind] ?: 0L }
 
     SettingsLazyPage(
         title = YuyuStrings.t("Storage"),
@@ -5611,10 +5638,11 @@ private fun StorageSettingsSubScreen(
 
                     Spacer(Modifier.height(12.dp))
 
-                    // 三色图例
-                    Row(
+                    // 彩色图例（窄屏自动换行）
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         buckets.forEach { bucket ->
                             Row(
@@ -5677,14 +5705,14 @@ private fun StorageSettingsSubScreen(
                                     text = bucket.title,
                                     style = YuyuType.rowTitle,
                                     color = colors.ink,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = bucket.subtitle,
                                     style = YuyuType.facts,
                                     color = colors.ink3,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -5693,47 +5721,35 @@ private fun StorageSettingsSubScreen(
                                 style = YuyuType.mono.copy(fontSize = 13.5.sp),
                                 color = colors.ink2,
                             )
-                            YuyuButton(
-                                text = if (isClearing) "…" else YuyuStrings.t("Clear"),
-                                style = YuyuButtonStyle.Subtle,
-                                compact = true,
-                                enabled = measured && clearingKind == null && bytes > 0L,
-                                onClick = {
-                                    clearingKind = bucket.kind
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            app.clearCache(bucket.kind)
-                                        }
-                                        refreshSizes()
-                                        clearingKind = null
-                                    }
-                                },
-                            )
+                            if (bucket.clearable) {
+                                YuyuButton(
+                                    text = if (isClearing) "…" else YuyuStrings.t("Clear"),
+                                    style = YuyuButtonStyle.Subtle,
+                                    compact = true,
+                                    enabled = measured && clearingKind == null && bytes > 0L,
+                                    onClick = { clearBuckets(bucket.kind, listOf(bucket)) },
+                                )
+                            } else {
+                                YuyuTag(
+                                    text = YuyuStrings.t("Kept (storage)"),
+                                    color = colors.ink3,
+                                    background = colors.subtle,
+                                )
+                            }
                         }
                     }
                 }
             }
 
             // 3. 全部清理快捷按钮
-            if (measured && totalBytes > 0L) {
+            if (measured && clearableBytes > 0L) {
                 item(key = "storage_clear_all") {
                     YuyuButton(
                         text = if (YuyuStrings.isChinese()) "清理全部本机缓存" else "Clear all cached data",
                         icon = YuyuIcon.Trash,
                         style = YuyuButtonStyle.Subtle,
                         enabled = clearingKind == null,
-                        onClick = {
-                            clearingKind = "all"
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    app.clearCache("sessions")
-                                    app.clearCache("artifacts")
-                                    app.clearCache("favicons")
-                                }
-                                refreshSizes()
-                                clearingKind = null
-                            }
-                        },
+                        onClick = { clearBuckets("all", buckets) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

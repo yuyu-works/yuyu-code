@@ -26,7 +26,7 @@ import { PagePicture } from '@renderer/viewers/diagram/page-drawing'
 import { SheetChartView } from '@renderer/viewers/sheet/chart'
 import { drawingOf } from './use-diagram'
 import { columnName, evaluateProxiedSheet, resolveProxiedCellTextColor } from './proxied-sheet-eval'
-import { callArtifactFile, type ArtifactReadProxy } from './proxy'
+import { artifactProxyCacheKey, callArtifactFile, type ArtifactReadProxy } from './proxy'
 import { readArtifactFailure, type ShownVersion, type ViewerError } from './use-artifact'
 
 export function ProxiedArtifactPreview({
@@ -71,7 +71,7 @@ export function ProxiedArtifactPreview({
   }, [shown.type, shown.canvas, shown.paths, canvasPages, activeCanvasIdx, file])
 
   const useInlineHtml = !shown.type && targetPath === ARTIFACT_ENTRY && Boolean(shown.html)
-  const loadKey = `${proxy.viaHostId ?? 'local'}:${proxy.hostId}:${id}@${shown.version}:${targetPath}`
+  const loadKey = `${artifactProxyCacheKey(proxy)}${id}@${shown.version}:${targetPath}`
 
   useEffect(() => {
     if (useInlineHtml) return

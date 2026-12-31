@@ -521,6 +521,16 @@ class HostClientProtocolTest {
     }
 
     @Test
+    fun `removeAgent sends only an explicitly confirmed login`() = runTest {
+        val channel = FixtureChannel().respondOk("settings.removeAgent")
+        val client = HostClient(channel)
+        client.removeAgent("a", trash = false, expectedLoginId = "workspace")
+        assertEquals("workspace", channel.lastRequest?.params?.str("expectedLoginId"))
+        client.removeAgent("a", trash = false)
+        assertNull(channel.lastRequest?.params?.get("expectedLoginId"))
+    }
+
+    @Test
     fun `设置、记忆、诊断报告、Sharing、Marketplace、Plugins、Tasks、Routines、终端与设备 RPC 编解码正确`() = runTest {
         val zipBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
         val channel = FixtureChannel()
@@ -580,6 +590,13 @@ class HostClientProtocolTest {
         val updated = client.updateHostSettings(patch)
         assertFalse(updated.general.sessionTitles)
         assertEquals(JsonNull, channel.lastRequest?.params?.get("patch")?.jsonObject?.get("git")?.jsonObject?.get("worktreeRoot"))
+        assertNull(channel.lastRequest?.params?.get("disabledAgentIds"))
+
+        val disable = HostSettingsPatch().disabledAgents(listOf("claude-code", "codex"))
+        client.updateHostSettings(disable, disabledAgentIds = listOf("codex"))
+        val edit = channel.lastRequest!!.params
+        assertEquals(JsonArray(listOf(JsonPrimitive("codex"))), edit["disabledAgentIds"])
+        assertEquals(disable.json, edit["patch"])
 
         // 诊断报告 ZIP 解码
         val report = client.buildReport("crash", ReportRange.TODAY, listOf(ReportExtra.VERBOSE))
@@ -849,7 +866,7 @@ class HostClientProtocolTest {
         assertEquals(JsonNull, anchorNoPage["tag"])
 
         // marketplace.mcp and marketplace.skills require explicit version: null.
-        client.setMarketServers(
+        client.editMarketServers(
             listOf(
                 MarketServer(
                     id = "manual:12345678-1234-1234-1234-1234567890ab",
@@ -862,11 +879,12 @@ class HostClientProtocolTest {
                 ),
             ),
         )
-        val serverObj = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["mcp"]!!.jsonArray[0].jsonObject
+        val serverObj = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["mcpEdit"]!!
+            .jsonObject["put"]!!.jsonArray.single().jsonObject
         assertEquals(JsonNull, serverObj["version"])
         assertEquals("all", serverObj.str("agents"))
 
-        client.setMarketSkills(
+        client.editMarketSkills(
             listOf(
                 MarketSkill(
                     id = "local:12345678-1234-1234-1234-1234567890ab",
@@ -879,7 +897,8 @@ class HostClientProtocolTest {
                 ),
             ),
         )
-        val skillObj = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["skills"]!!.jsonArray[0].jsonObject
+        val skillObj = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["skillsEdit"]!!
+            .jsonObject["put"]!!.jsonArray.single().jsonObject
         assertEquals(JsonNull, skillObj["version"])
         assertEquals(listOf(JsonPrimitive("claude-code")), skillObj["agents"]!!.jsonArray.toList())
     }

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import YuyuKit
 
 /// Guards that every UI approval entry point in `YuyuCode` checks `AppLock` before sending an
 /// allowing RPC and re-checks that the request is still open after authentication.
@@ -24,6 +25,25 @@ struct ApprovalLockGuardTests {
     return String(source[start...])
   }
 
+  @Test func sshCardsRecheckTheWholeRequestAfterUnlock() throws {
+    let cards = try read("YuyuCode/Session/SshSessionCards.swift")
+    for kind in ["sshAccess", "sshExec", "sshRollout"] {
+      let action = try slice(
+        cards, from: "let reviewed = OpenRequest.\(kind)(entry)", to: "try await model.host.client.")
+      let checked = try slice(action, from: "guard await AppLock.mayAllow()")
+      #expect(checked.contains("model.requests.first(where: { $0.id == reviewed.id }) == reviewed"))
+      #expect(checked.contains("model.host.app?.lock.locked == false"))
+      #expect(checked.contains("model.host.state.isConnected, !model.host.wasRemoved"))
+      #expect(checked.contains("reviewed.canApproveSSH(at: model.host.clock.hostMs())"))
+      #expect(checked.contains("!foldGate.revealIfFolded()"))
+    }
+    let request = try read("YuyuCode/Requests/OpenRequest.swift")
+    let scope = try slice(request, from: "func canApproveSSH(")
+    #expect(scope.contains("expiresAt <= hostTime"))
+    #expect(scope.components(separatedBy: "!entry.targets.isEmpty").count == 4)
+    #expect(scope.components(separatedBy: "!entry.command.isEmpty").count == 3)
+  }
+
   @Test func workflowReviewIncludesLimitsEndingsAndPrompts() throws {
     let source = try read("YuyuCode/Marketplace/WorkflowPage.swift")
     #expect(source.contains("workflow.sendBackLimit"))
@@ -45,6 +65,37 @@ struct ApprovalLockGuardTests {
     let send = try slice(source, from: "private func send(", to: "func permission(")
     #expect(send.contains("guard await AppLock.mayAuthorize("))
     #expect(send.contains("else { return }"))
+  }
+
+  @Test func elicitationLinkAwaitsTheReviewedPermission() throws {
+    let cards = try read("YuyuCode/Session/ElicitationCards.swift")
+    let action = try slice(cards, from: "private func answer(open:", to: "private var card:")
+    #expect(!action.contains("openURL(page)"))
+    #expect(action.contains("envAnswerer ?? model.answerer"))
+    #expect(action.contains("answerer.answerLink(link, open: open"))
+    #expect(cards.contains("openURL(page) { [weak model] accepted in"))
+    let source = try read("YuyuCode/Requests/RequestAnswerer.swift")
+    let answer = try slice(source, from: "func answerLink(")
+    let unlock = try slice(
+      answer, from: "await AppLock.mayAuthorize(", to: "try await target.client.respondToPermission(")
+    #expect(unlock.contains("choosesFullAccess: option.choosesFullAccess"))
+    #expect(unlock.contains("guard isStillOpen(.permission(tool))"))
+    #expect(unlock.contains("guard wait.current(attempt)"))
+    let receipt = try slice(answer, from: "try await target.client.respondToPermission(", to: "openPage()")
+    #expect(receipt.contains("guard wait.finish(attempt, allowed: open), open"))
+    #expect(receipt.contains("target.app?.lock.locked != true"))
+  }
+
+  @Test func botLinkReviewTracksTheRequestedPage() {
+    var request = BotWorkRequestEntry(
+      id: "entry", workSessionId: "work",
+      permission: PendingPermission(
+        requestId: "request", options: [.init(id: "open", name: "Open", kind: .allowOnce)],
+        elicitation: .url(server: "example", message: "Open", url: "https://example.org/start")))
+    let key = request.syntheticToolEntry.permissionReviewKey
+    #expect(request.syntheticToolEntry.permissionReviewKey == key)
+    request.permission?.elicitation = .url(server: "example", message: "Open", url: "https://example.org/other")
+    #expect(request.syntheticToolEntry.permissionReviewKey != key)
   }
 
   /// Any file calling an approval RPC directly (via `client.`, `$0.`, or a `HostModel` forwarding
@@ -121,7 +172,10 @@ struct ApprovalLockGuardTests {
 
     let sshAnswer = try slice(botCards, from: "struct BotSshAccessCard:", to: "struct BotSshAccessLine:")
     #expect(sshAnswer.contains("AppLock.mayAuthorize("))
-    #expect(sshAnswer.contains("chosenLevel == .exec"))
+    #expect(sshAnswer.contains("let reviewedLevel = chosenLevel"))
+    #expect(sshAnswer.contains("let choosesFullAccess = reviewedLevel == .exec"))
+    #expect(sshAnswer.contains("chosenLevel == reviewedLevel"))
+    #expect(sshAnswer.contains("model.requests.contains(.botSshAccess(entry))"))
     #expect(sshAnswer.contains("model.isOpenEntry(entry.id)"))
 
     let channelReply = try slice(botCards, from: "struct BotChannelReplyCard:", to: "private struct BotReplyEditor:")
@@ -194,13 +248,16 @@ struct ApprovalLockGuardTests {
     let sheet = try slice(pluginInstall, from: "struct PluginUpdateSheet:", to: "struct AddPluginSheet:")
     #expect(sheet.contains("let shown = plugin"))
     #expect(sheet.contains("content(shown, held)"))
-    #expect(sheet.contains("Task { await apply(shown) }"))
-    let applyFn = try slice(sheet, from: "private func apply(_ shown:", to: "private func stay(")
-    let checks = applyFn.components(separatedBy: "await AppLock.mayAllow()")
-    try #require(checks.count == 2)
-    #expect(checks[0].contains("shown.matchesReviewedUpdate(plugin)"))
-    #expect(checks[1].contains("shown.matchesReviewedUpdate(plugin)"))
-    #expect(checks[1].contains("model.applyHeldUpdate(shown, verified: true)"))
+    #expect(sheet.contains("submitted = shown"))
+    #expect(sheet.contains("Task { await apply() }"))
+    let applyFn = try slice(sheet, from: "private func apply()", to: "private func stay()")
+    #expect(applyFn.contains("let shown = submitted"))
+    #expect(applyFn.contains("current.matchesReviewedUpdate(shown)"))
+    #expect(applyFn.contains("AppLock.mayAllow()"))
+    #expect(applyFn.contains("current.held == held"))
+    #expect(applyFn.contains("submitted == shown"))
+    #expect(applyFn.contains("model.applyHeldUpdate(\n        shown,"))
+    #expect(applyFn.contains("stillPresented: {"))
 
     let pluginActions = try read("YuyuCode/Marketplace/PluginActions.swift")
     let installPlanFn = try slice(pluginActions, from: "func installPlan(", to: "private func changePlugin(")
@@ -208,6 +265,14 @@ struct ApprovalLockGuardTests {
 
     let applyUpdateFn = try slice(pluginActions, from: "func applyHeldUpdate(", to: "func declineHeldUpdate(")
     #expect(applyUpdateFn.contains("AppLock.mayAllow()"))
+    let checks = try slice(applyUpdateFn, from: "guard current()", to: "client.applyPluginUpdate(")
+    #expect(applyUpdateFn.contains("!Task.isCancelled && stillPresented()"))
+    #expect(applyUpdateFn.contains("plugin.matchesReviewedUpdate(self.kettuPlugins.plugin(plugin.id))"))
+    let phases = checks.components(separatedBy: "await authorize()")
+    try #require(phases.count == 2)
+    #expect(phases[0].contains("guard current()"))
+    #expect(phases[1].contains("guard allowed, current()"))
+    #expect(checks.contains("installed[0].matchesReviewedUpdate(plugin)"))
   }
 
   @Test func allSevenFullAccessPathsRequireFullAccessVerification() throws {
@@ -357,6 +422,8 @@ struct ApprovalLockGuardTests {
     #expect(bindFn.contains("defer { verifying = false }"))
 
     let agentPage = try read("YuyuCode/Hosts/AgentPage.swift")
+    let sessions = try slice(agentPage, from: "private func newSessions(", to: "private func modeName(")
+    #expect(sessions.contains("admin.settings != nil && !modeChoices(agent).isEmpty"))
     let modeItems = try slice(agentPage, from: "private func modeItems(", to: "private func modeChoices(")
     let modeAuthIdx = try #require(modeItems.range(of: "AppLock.mayChooseFullAccess()"))
     let modeChooseIdx = try #require(modeItems.range(of: "choose(choice.value)"))
@@ -389,8 +456,11 @@ struct ApprovalLockGuardTests {
   @Test("App Lock covers sharing", arguments: ["receiveShares", "flushOfflineBotShares", "performBotShareSend"])
   func appLockCoversSharing(_ entry: String) throws {
     let source = try read("YuyuCode/AppGroup/SharedInbox.swift")
-    let body = try slice(source, from: "func \(entry)(", to: "PendingShareStore.appGroup")
+    let body = try slice(source, from: "func \(entry)(", to: "let store = PendingShareStore.appGroup")
     #expect(body.contains("guard lock.canProcessShares"))
+    if let read = body.range(of: "PendingShareStore.appGroup") {
+      #expect(body[..<read.lowerBound].contains("canPlace(share, on: host)"))
+    }
   }
 
   @Test("App Lock covers sharing")
@@ -406,12 +476,14 @@ struct ApprovalLockGuardTests {
     #expect(save.contains("access.isValid"))
 
     let inbox = try read("YuyuCode/AppGroup/SharedInbox.swift")
-    let readBack = try slice(inbox, from: "store.pending() }.value", to: "place(pending")
+    let readBack = try slice(inbox, from: "store.pendingEntries().filter(\\.progressReadable)", to: "place(pending")
     #expect(readBack.contains("lock.canProcessShares"))
-    let upload = try slice(inbox, from: "Data(contentsOf: url) }.value", to: "host.client.addAttachment(")
+    let upload = try slice(inbox, from: "AttachmentFile.readBoundedBytes(at: url)", to: "host.client.addAttachment(")
     #expect(upload.contains("lock.canProcessShares"))
+    #expect(upload.contains("currentTarget(sendingShare)"))
     let send = try slice(inbox, from: "host.client.addAttachment(", to: "sendDispatched = true")
     #expect(send.contains("lock.canProcessShares"))
+    #expect(send.contains("currentTarget(sendingShare)"))
 
     let responder = try read("YuyuCode/Notifications/BackgroundResponder.swift")
     let message = try slice(responder, from: "client.checkSend(", to: "went.mark()")

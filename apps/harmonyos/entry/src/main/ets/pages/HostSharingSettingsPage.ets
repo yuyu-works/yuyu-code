@@ -17,6 +17,8 @@ import type {
   SharingStatus,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -91,6 +93,7 @@ export struct HostSharingSettingsPage {
       if (res.choices !== undefined && res.choices.length > 0) {
         this.cfChoices = res.choices;
       } else if (res.connected !== undefined) {
+        this.clearLoadFailure();
         this.cfToken = '';
         this.cfChoices = [];
         showAppToast(hostAdminStrings(this.strings.language).sharingCloudflareConnected, '', undefined, 'check-circle');
@@ -113,10 +116,17 @@ export struct HostSharingSettingsPage {
     }
   }
 
+  private clearLoadFailure(): void {
+    this.loadSeq++;
+    this.loading = false;
+    this.loadFailure = null;
+  }
+
   /** The request, failing with the words for why sharing refused it. */
   private async worded(request: Promise<SharingStatus | undefined>): Promise<void> {
     try {
       await request;
+      this.clearLoadFailure();
     } catch (err) {
       throw new Error(sharingErrorWords(err, this.strings.language));
     }
@@ -133,8 +143,14 @@ export struct HostSharingSettingsPage {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url);
       await board.setData(data);
       showAppToast(hostAdminStrings(this.strings.language).copied, '', undefined, 'copy');
-    } catch (err) {
-      showAppToast(sharingErrorWords(err, this.strings.language));
+    } catch (error) {
+      showAppToast(
+        formatAppActionFailure('host_copy_shared_link', error as BotActionError, this.strings.language),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     }
   }
 
@@ -297,14 +313,14 @@ export struct HostSharingSettingsPage {
                       Button(choice.subdomain ? `${choice.name} (${choice.subdomain})` : choice.name)
                         .width('100%').height(38).borderRadius(10)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                        .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                         .onClick((): void => { void this.connectCf(choice.id); });
                     }, (choice: CloudflareAccountChoice): string => choice.id);
                   } else {
                     Button(this.busy ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).sharingCloudflareConnect)
                       .width('100%').height(40).borderRadius(12)
                       .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-                      .fontColor('#FFFFFF')
+                      .fontColor(isCloudflareToken(this.cfToken.trim()) ? this.palette.onFill : '#FFFFFF')
                       .backgroundColor(isCloudflareToken(this.cfToken.trim()) ? this.palette.control : this.palette.disabled)
                       .enabled(isCloudflareToken(this.cfToken.trim()) && !this.busy)
                       .onClick((): void => { void this.connectCf(); });

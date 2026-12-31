@@ -1,11 +1,16 @@
 // Whether a session's last turn stopped early, so that one click in the empty composer can carry
 // it on.
 
-import type { LastTurn, SessionSummary } from './agent-host'
+import type { HostResult, LastTurn, SessionSummary } from './agent-host'
 import {
+  failedAfterTurnEnd,
   isAgentOutputEntry,
+  trailingRetryableNotice,
   retryableTurn,
+  type AgentId,
+  type SessionProviderView,
   type SessionInterrupted,
+  type ThreadEntry,
   type SessionStatus,
   type ThreadState,
 } from './thread'
@@ -72,4 +77,110 @@ export function continueResends(state: Pick<ThreadState, 'order' | 'byId'>): boo
     const entry = state.byId[id]
     return !entry || !isAgentOutputEntry(entry)
   })
+}
+
+/** Optional agent/account handoff parameters consumed before re-running a failed turn on retry. */
+export interface RetrySwitchAgentParams {
+  agentId: AgentId
+  options?: Record<string, string | boolean>
+  /** Target third-party model provider; null switches explicitly back to official login. */
+  provider?: SessionProviderView | null
+  /** Target role reference, null to exit the current role, or undefined to keep it. */
+  role?: string | null
+  summarize?: boolean
+  language?: string
+}
+
+export interface RetryTarget {
+  noticeId: string
+  turnId: string
+}
+
+export interface RetryParams {
+  sessionId: string
+  switchAgent?: RetrySwitchAgentParams
+  /** Go on in a new conversation of the agent, where the error offers it. */
+  startOver?: boolean
+  /** Supplied by a client retrying a specific card, never inferred from its message text. */
+  failure?: RetryTarget
+}
+
+/** Older saved failures have no turn id. A retry that reuses the card always writes a new one. */
+export function retryTurnId(
+  notice: ThreadEntry | null | undefined,
+  last: LastTurn | null | undefined,
+): string | undefined {
+  if (notice?.kind !== 'notice' || (last?.reason !== 'failed' && last?.reason !== 'limit')) return
+  if (notice.retryTurnId) return notice.retryTurnId
+  if (Number.isSafeInteger(last.endedAt)) return `legacy-${last.endedAt}`
+}
+
+type RetrySummary = Partial<Pick<SessionSummary, 'supportsTargetedRetry' | 'lastTurn' | 'status'>>
+
+/** A legacy host retries only its current failure. Keep its timestamp on the client. */
+export function retryCardTurnId(
+  state: ThreadState,
+  entryId: string,
+  summary: RetrySummary | undefined,
+): string | undefined {
+  const notice = state.byId[entryId]
+  if (!summary?.supportsTargetedRetry) {
+    if (notice?.kind !== 'notice' || notice.retryTurnId || state.session.heldOutside) return
+    if (summary?.status && summary.status !== 'ready' && summary.status !== 'closed') return
+    // Older hosts count a later plan or task delivery as new work.
+    const tail = state.order.findLast((id) => {
+      const kind = state.byId[id]?.kind
+      return id === entryId || kind === 'plan' || kind === 'task_delivery'
+    })
+    if (tail !== entryId) return
+  }
+  return retryTurnId(notice, summary?.lastTurn)
+}
+
+export function retryContext(
+  state: ThreadState | null | undefined,
+  summary: RetrySummary | undefined,
+  clicked?: RetryTarget,
+) {
+  const failed = state ? retryableTurn(state) : null
+  const ready = state?.session.status === 'ready' || state?.session.status === 'closed'
+  const notice = ready ? (failed?.notice ?? trailingRetryableNotice(state)) : null
+  const turnId = state && notice && retryCardTurnId(state, notice.id, summary)
+  if (clicked && (notice?.id !== clicked.noticeId || turnId !== clicked.turnId)) return null
+  if (notice && !turnId) return null
+  return {
+    failure:
+      summary?.supportsTargetedRetry && notice && turnId
+        ? { noticeId: notice.id, turnId }
+        : undefined,
+    content: failed?.prompt.content,
+    keepDraft: !!(
+      state &&
+      failed &&
+      (failed.prompt.reportBatch || failedAfterTurnEnd(state, failed))
+    ),
+  }
+}
+
+/** Keep a submitted retry locked until the new turn reaches the replica. */
+export class FailedTurnRetry {
+  private pending = false
+
+  async run(
+    send: () => Promise<HostResult<'sessions.retry'>>,
+    busy: (value: boolean) => void,
+  ): Promise<void> {
+    if (this.pending) return
+    this.pending = true
+    busy(true)
+    let started = false
+    try {
+      started = (await send()) !== 'skipped'
+    } finally {
+      if (!started) {
+        this.pending = false
+        busy(false)
+      }
+    }
+  }
 }

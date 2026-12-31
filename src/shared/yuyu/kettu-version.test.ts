@@ -4,7 +4,17 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { hostKnownSince, KETTU_COMMIT, KETTU_VERSION, SINCE_KETTU_0_1_107 } from './kettu-version'
+import { hostSupportsVerifiedBotMove } from '../bot-move'
+import { COMPUTER_BLOCKED_APPS_SINCE } from '../computer-use'
+import { hostIsSince } from '../project-menu'
+import { hostSupportsWorkflowParallel, workflowParallelMinKettuVersion } from '../workflow'
+import {
+  hostKnownSince,
+  KETTU_COMMIT,
+  KETTU_VERSION,
+  SINCE_KETTU_0_1_107,
+  SINCE_KETTU_0_1_109,
+} from './kettu-version'
 
 const bases = JSON.parse(
   readFileSync(new URL('../../../tools/yuyu/upstream-bases.json', import.meta.url), 'utf8'),
@@ -48,4 +58,25 @@ describe('hostKnownSince', () => {
       expect(hostKnownSince(version, SINCE_KETTU_0_1_107), version).toBe(true)
     }
   })
+})
+
+it('uses the Yuyu Code release version for workflow parallel requirements and host capabilities', () => {
+  expect(workflowParallelMinKettuVersion({ parallel: 4 })).toBe(SINCE_KETTU_0_1_109)
+  expect(workflowParallelMinKettuVersion({})).toBeNull()
+  expect(hostSupportsWorkflowParallel(null)).toBe(true)
+  expect(hostKnownSince('1.0.0', null)).toBe(false)
+  expect(hostIsSince('1.0.0', null)).toBe(false)
+  for (const version of ['0.1.109', SINCE_KETTU_0_1_107, '0.2.15', '0.2.16', '0.2.17']) {
+    expect(hostSupportsWorkflowParallel(version)).toBe(false)
+    expect(hostSupportsVerifiedBotMove(version)).toBe(false)
+    expect(hostIsSince(version, COMPUTER_BLOCKED_APPS_SINCE)).toBe(false)
+  }
+  for (const unknown of [null, undefined, '0.0.0', 'bad']) {
+    expect(hostSupportsVerifiedBotMove(unknown)).toBe(false)
+  }
+  if (SINCE_KETTU_0_1_109 !== null) {
+    expect(hostSupportsVerifiedBotMove(SINCE_KETTU_0_1_109)).toBe(true)
+    expect(hostSupportsWorkflowParallel(SINCE_KETTU_0_1_109)).toBe(true)
+    expect(hostIsSince(SINCE_KETTU_0_1_109, COMPUTER_BLOCKED_APPS_SINCE)).toBe(true)
+  }
 })

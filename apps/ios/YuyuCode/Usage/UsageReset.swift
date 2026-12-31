@@ -90,7 +90,7 @@ struct UsageResetDrawer: View {
       HStack(spacing: 12) {
         Circle().fill(on ? Palette.control : .clear)
           .strokeBorder(on ? .clear : Palette.lineStrong, lineWidth: 1.5)
-          .overlay { if on { Circle().fill(.white).frame(width: 8, height: 8) } }
+          .overlay { if on { Circle().fill(Palette.onFill).frame(width: 8, height: 8) } }
           .frame(width: 20, height: 20)
         VStack(alignment: .leading, spacing: 0) {
           (credit.until.map { Text("Expires \(UsageFormat.monthDayTime($0))") } ?? Text("Doesn’t expire"))
@@ -119,7 +119,7 @@ struct UsageResetDrawer: View {
     do {
       switch try await host.client.spendReset(resets.agentId, creditId: chosen, requestId: requestId) {
       case .reset:
-        _ = try? await host.client.refreshLimits(resets.agentId)
+        _ = try? await host.client.refreshLimits(resets.agentId, force: true)
         done(String(localized: "Reset used: \(card.name)’s windows started again."))
         putAway()
       case .nothingToReset: failure = String(localized: "\(card.name) had nothing to reset.")

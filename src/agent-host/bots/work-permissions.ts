@@ -3,6 +3,7 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
+import { KETTU_SERVER } from '@shared/mcp-call'
 import { template } from '@shared/message-templates'
 import { cutText } from '@shared/whole-text'
 import {
@@ -13,6 +14,7 @@ import {
   type ToolEntry,
   FROM_EVENT_LABEL_CHARS,
 } from '@shared/thread'
+import { normalizeBuiltInToolTitle } from '@shared/yuyu/tool-labels'
 import { titled } from '../i18n'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { WaitingTitle } from './manager-state'
@@ -74,15 +76,21 @@ export function workWaitingTitle(
   if (permission.plan !== undefined) {
     return titled('bot.work.reviewPlan', { title: cut(fallbackTitle) })
   }
-  if (permission.elicitation) {
-    const { server } = permission.elicitation
+  if (permission.elicitation && permission.elicitation.server !== KETTU_SERVER) {
+    const server = permission.elicitation.server
     return {
       title: cut(`${server} · ${toolTitle}`),
       titleTemplate:
         toolTitleTemplate && template('joined.dot', { first: server, rest: toolTitleTemplate }),
     }
   }
-  const title = cut(toolTitle)
+  const rawTitle = permission.elicitation
+    ? toolTitle
+    : normalizeBuiltInToolTitle(toolTitle, {
+        toolKind: snapshot.toolKind,
+        rawInput: snapshot.rawInput,
+      })
+  const title = cut(rawTitle)
   return title ? { title, titleTemplate: toolTitleTemplate } : { title: cut(fallbackTitle) }
 }
 
@@ -90,7 +98,10 @@ export function workWaitingTitle(
 export function workAskEvent(snapshot: BotWorkPermissionSnapshot): FromYuyuEvent {
   const { permission } = snapshot
   let ask: FromWorkAsk = 'permission'
-  let label = snapshot.toolTitle
+  let label = normalizeBuiltInToolTitle(snapshot.toolTitle, {
+    toolKind: snapshot.toolKind,
+    rawInput: snapshot.rawInput,
+  })
   if (permission.questions && permission.questions.length > 0) {
     ask = 'question'
     label = permission.questions[0]!.question

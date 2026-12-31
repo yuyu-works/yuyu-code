@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentId, ConfigOption, Patch, ThreadEntry, ToolEntry } from '@shared/thread'
 import { mapSessionUpdate } from '../acp/mapper'
 import type { AgentManager } from '../agents'
+import { RpcReplyTooLarge } from '../codex/rpc'
+import { readThreadHistory } from '../codex/thread-history'
 import type { AgentConnection, PermissionAnswer, SessionSetup, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
@@ -195,10 +197,14 @@ async function setup(agentId: AgentId = 'pi') {
     onSignedIn: () => () => {},
     onAccountChanged: () => () => {},
   } as unknown as AgentManager
+  const notices: string[] = []
   const removed: string[] = []
   const watched: { sessionId: string; ports: string[] }[] = []
   const events = new Proxy(
     {
+      attention: (...args: Parameters<SessionEvents['attention']>) => {
+        if (args[4]) notices.push(args[4].id)
+      },
       removed: (id: string) => removed.push(id),
       patches: (batch: { sessionId: string }, ports: string[]) =>
         watched.push({ sessionId: batch.sessionId, ports }),
@@ -289,6 +295,7 @@ async function setup(agentId: AgentId = 'pi') {
     idOf,
     startChild,
     ask,
+    notices,
     removed,
     watched,
     stored: threads.stored,
@@ -359,6 +366,72 @@ describe.each(['pi', 'antigravity'] as const)('a branch switch of %s that fails'
     expect(entries.at(-1)).toMatchObject({ permission: { options: [{ id: 'yes' }, { id: 'no' }] } })
     expect(session.status).toBe('awaiting_permission')
     expect(h.sessions.pendingRequests(child)).toHaveLength(1)
+  })
+
+  it('accepts an answer while history shows the tool without its request', async () => {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    const asked = h.ask('t1')
+    const [request] = h.sessions.pendingRequests(child)
+    h.script.branch = async () => {
+      h.apply(CHILD, adds(tool('t1', 'pending')))
+      await h.sessions.respond(child, request!.id, { optionId: 'yes' })
+      throw new Error('failed')
+    }
+    await expect(h.sessions.switchBranch(h.root, 'leaf')).rejects.toThrow('failed')
+    await expect.poll(() => asked.answer, POLL).toEqual({ optionId: 'yes' })
+  })
+
+  it('notifies for a new request before history restores the tool', async () => {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    h.script.branch = async () => {
+      h.ask('t1')
+      const [request] = h.sessions.pendingRequests(child)
+      expect(h.notices).toEqual([request!.id])
+      throw new Error('failed')
+    }
+    await expect(h.sessions.switchBranch(h.root, 'leaf')).rejects.toThrow('failed')
+    expect(h.notices).toHaveLength(1)
+  })
+
+  it('rejects an answer during replay if the same request shows a changed command', async () => {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    h.script.branch = async () => {
+      h.apply(CHILD, adds({ ...tool('t2', 'pending'), rawInput: 'pwd' }))
+      const asked = h.ask('t2')
+      const [request] = h.sessions.pendingRequests(child)
+      h.apply(CHILD, [{ op: 'entry.update', id: 't2', changes: { rawInput: 'ls' } }])
+      expect(h.sessions.pendingRequests(child)).toMatchObject([{ id: request!.id }])
+      // A second tap on the old notification must not bypass the first refusal.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(() => h.sessions.respond(child, request!.id, { optionId: 'yes' })).toThrow()
+      }
+      expect(asked.answer).toBeNull()
+      throw new Error('failed')
+    }
+    await expect(h.sessions.switchBranch(h.root, 'leaf')).rejects.toThrow('failed')
+  })
+
+  it('accepts only the replacement request after replay reconciles a changed command', async () => {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    h.script.branch = async () => {
+      h.apply(CHILD, adds({ ...tool('t2', 'pending'), rawInput: 'pwd' }))
+      h.ask('t2')
+      h.apply(CHILD, [{ op: 'entry.update', id: 't2', changes: { rawInput: 'ls' } }])
+      expect(h.notices).toHaveLength(1)
+      expect(() => h.sessions.respond(child, h.notices[0]!, { optionId: 'yes' })).toThrow()
+      throw new Error('failed')
+    }
+    await expect(h.sessions.switchBranch(h.root, 'leaf')).rejects.toThrow('failed')
+    expect(h.notices).toHaveLength(2)
+    const [old, current] = h.notices
+    expect(current).not.toBe(old)
+    expect(() => h.sessions.respond(child, old!, { optionId: 'yes' })).toThrow()
+    await h.sessions.respond(child, current!, { optionId: 'yes' })
+    expect(h.sessions.pendingRequests(child)).toEqual([])
   })
 
   it('shows a request answered meanwhile as answered', async () => {
@@ -552,6 +625,72 @@ describe('a replay that brings a subagent back in part', () => {
     expect(entries[1]).toMatchObject({ status: 'completed' })
     expect(entries[2]).toMatchObject({ markdown: 'Work goes on' })
   })
+})
+
+describe('a parent replay that cannot read a known Codex subagent', () => {
+  it.each([
+    { watched: false, failure: new RpcReplyTooLarge(300_000_000, 'thread/turns/list') },
+    { watched: true, failure: new Error('no rollout') },
+  ])(
+    'preserves the child until a successful reload (watched $watched)',
+    async ({ watched, failure }) => {
+      const h = await setup('codex')
+      const child = h.startChild()
+      const image: ThreadEntry = {
+        kind: 'user',
+        id: 'picture',
+        content: [
+          { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' } },
+        ],
+      }
+      h.apply(CHILD, adds(image))
+      h.apply(ROOT, [], [subagent(CHILD, { state: idle })])
+      const stored = () => h.stored.get(child)?.entries.map(({ entry }) => entry)
+      if (!watched) {
+        h.sessions.unwatch(child, PORT)
+        await h.sessions.close(h.root)
+        h.outsideTail.uuid = 'tail-2'
+      }
+      await expect.poll(stored, POLL).toContainEqual(image)
+      const before = stored()
+      expect(before).toContainEqual(user('c:u', 'Look it up'))
+
+      h.script.load = async () => {
+        h.apply(ROOT, adds(user('parent', 'Reloaded')), [subagent(CHILD, { state: idle })])
+        // Like replayTree, complete the parent without applying any items from the failed child.
+        await expect(
+          readThreadHistory(
+            async () => {
+              throw failure
+            },
+            CHILD,
+            true,
+            true,
+          ),
+        ).rejects.toBe(failure)
+        return { config: [] }
+      }
+      if (watched) await h.sessions['runOpening'](h.sessions['live'].get(h.root)!)
+      const parent = await h.view(h.root)
+      expect(parent.session.status).toBe('ready')
+      expect(parent.entries[0]?.id).toBe('parent')
+      await h.sessions.flush()
+      expect(stored()).toEqual(before)
+      expect(h.targets.has(CHILD)).toBe(watched)
+      expect((await h.view(child)).entries).toEqual(before)
+
+      await h.sessions.close(h.root)
+      h.outsideTail.uuid = 'tail-3'
+      h.script.load = async () => {
+        h.apply(ROOT, adds(user('again', 'Again')), [subagent(CHILD, { state: idle })])
+        h.apply(CHILD, adds(reply('new', 'New history')))
+        return { config: [] }
+      }
+      expect((await h.view(h.root)).session.status).toBe('ready')
+      await expect.poll(stored, POLL).toEqual([reply('new', 'New history')])
+      expect(await h.ids(child)).toEqual(['new'])
+    },
+  )
 })
 
 describe('a load that does not finish', () => {

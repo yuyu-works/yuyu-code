@@ -82,6 +82,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +106,9 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.ModelPickerProviderSelection
 import com.anzhiyu.yuyucode.android.app.SessionModel
+import com.anzhiyu.yuyucode.android.app.ends
+import com.anzhiyu.yuyucode.android.app.modelLine
+import com.anzhiyu.yuyucode.android.app.trouble
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -118,6 +123,11 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -137,24 +147,27 @@ import com.anzhiyu.yuyucode.kit.model.ActiveSpeed
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.AutoCompactSettings
+import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ContextBreakdown
 import com.anzhiyu.yuyucode.kit.model.ContextEstimates
 import com.anzhiyu.yuyucode.kit.model.ContextList
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.HarnessSearch
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
+import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.ModelRating
 import com.anzhiyu.yuyucode.kit.model.ModelRequestsOverview
 import com.anzhiyu.yuyucode.kit.model.OutputSpeed
+import com.anzhiyu.yuyucode.kit.model.OwnModels
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
 import com.anzhiyu.yuyucode.kit.model.PlanLimitLevel
 import com.anzhiyu.yuyucode.kit.model.ProviderConnectionState
 import com.anzhiyu.yuyucode.kit.model.ProviderFormat
 import com.anzhiyu.yuyucode.kit.model.ProviderModel
-import com.anzhiyu.yuyucode.kit.model.ProviderModelSource
 import com.anzhiyu.yuyucode.kit.model.ProviderProtocol
 import com.anzhiyu.yuyucode.kit.model.ProviderSwitchMode
 import com.anzhiyu.yuyucode.kit.model.SessionProviderTarget
@@ -168,8 +181,14 @@ import com.anzhiyu.yuyucode.kit.model.dialStops
 import com.anzhiyu.yuyucode.kit.model.isStale
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.modelConfigSelects
+import com.anzhiyu.yuyucode.kit.model.modelName
+import com.anzhiyu.yuyucode.kit.model.modelWords
+import com.anzhiyu.yuyucode.kit.model.offeredModels
 import com.anzhiyu.yuyucode.kit.model.officialModels
+import com.anzhiyu.yuyucode.kit.model.originItems
 import com.anzhiyu.yuyucode.kit.model.planTier
+import com.anzhiyu.yuyucode.kit.model.rawModelId
+import com.anzhiyu.yuyucode.kit.model.resolveModelOrigins
 import com.anzhiyu.yuyucode.kit.model.switches
 import com.anzhiyu.yuyucode.kit.model.tightest
 import com.anzhiyu.yuyucode.kit.model.usesModelGroupPresentation
@@ -330,13 +349,17 @@ private fun FloatingComposerMenuDialog(
  */
 private data class GroupedPickerEntry(
     val id: String,
+    /** The version's name, and the same with what sets it apart, such as a longer context. */
     val title: String,
+    val fullName: String,
     val rawModelId: String,
-    val subtitle: String?,
-    val moreSubtitle: String?,
+    val origin: ModelOrigin,
+    /** What stands under the name: where the model comes from and its context length. */
+    val line: String,
+    /** What stands at the row's end in More models, whose headings name the sources. */
+    val moreDetail: String,
     val provider: HostModelProvider?,
     val protocol: ProviderProtocol?,
-    val providerName: String,
     val markId: String,
     val rating: ModelRating?,
     val switchMode: ProviderSwitchMode,
@@ -347,7 +370,6 @@ private data class GroupedPickerEntry(
 )
 
 private data class GroupedPickerSection(
-    val id: String,
     val title: String,
     val detail: String?,
     val warn: Boolean,
@@ -415,9 +437,6 @@ fun ModelPickerSheet(
     val activeProviderRecord = remember(activeProvider, hostState.providers) {
         activeProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
     }
-    val activeProviderName = remember(activeProvider, activeProviderRecord) {
-        activeProvider?.let { activeProviderRecord?.name ?: it.providerId }
-    }
     val modelConfigSelects = remember(options) { options.modelConfigSelects() }
     val switchOptions = remember(options) { options.switches() }
     val ultracodeOn = remember(switchOptions) {
@@ -447,6 +466,12 @@ fun ModelPickerSheet(
         val shownValues = shownModels.map { it.value }.toSet()
         allChoices.filter { it.value !in shownValues }
     }
+    // Without a model provider every model is one of the agent's own.
+    val ownModels = remember(allChoices, activeAgent) {
+        OwnModels(allChoices, activeAgent?.account, fallback = YuyuStrings.t("Official"))
+    }
+    val ownOrigins = remember(ownModels) { resolveModelOrigins(ownModels.items) }
+    val severalOwnSources = remember(ownModels) { ownModels.items.distinctBy { it.sourceId }.size > 1 }
     val activeChoice = remember(allChoices, currentModelValue) {
         allChoices.firstOrNull { it.value == currentModelValue }
     }
@@ -470,17 +495,6 @@ fun ModelPickerSheet(
             SessionProviderTarget.Official
         }
     }
-    val officialVendorDetail = remember(activeAgent, agentId) {
-        activeAgent?.account?.planTier?.takeIf { it.isNotBlank() }
-            ?: activeAgent?.account?.label?.takeIf { it.isNotBlank() }
-            ?: when (AgentProviderRouting.harnessId(agentId)) {
-                "codex" -> "OpenAI"
-                "claude-code" -> "Anthropic"
-                "gemini" -> "Google"
-                "deepseek" -> "DeepSeek"
-                else -> null
-            }
-    }
     val langVersion = LocalLanguageVersion.current
     val groupedSections = remember(
         useGroupedMenu,
@@ -496,7 +510,6 @@ fun ModelPickerSheet(
         activeAgent,
         hasTurns,
         currentProviderTarget,
-        officialVendorDetail,
         isOnline,
         running,
         modelOption?.idleOnly,
@@ -505,149 +518,34 @@ fun ModelPickerSheet(
         if (!useGroupedMenu) {
             emptyList()
         } else {
-            val sections = mutableListOf<GroupedPickerSection>()
-            val seenIds = HashSet<String>()
-            val officialLabel = YuyuStrings.t("Official")
-
-            fun buildCustomEntry(
-                provider: HostModelProvider,
-                proto: ProviderProtocol,
-                entry: ProviderModel,
-                isUnreachable: Boolean,
-                isAuthBad: Boolean,
-                isDown: Boolean,
-            ): GroupedPickerEntry {
-                val displayName = AgentProviderRouting.displayModelName(entry.id, entry.name)
-                val ctx = entry.contextWindow?.let(ProviderFormat::contextTokens)?.takeIf { it.isNotEmpty() }
-                val idPart = if (displayName != entry.id) entry.id else null
-                val subtitle = listOfNotNull(provider.name, idPart, ctx)
-                    .joinToString(" \u00B7 ")
-                    .ifBlank { null }
-                val moreSub = listOfNotNull(idPart, ctx)
-                    .joinToString(" \u00B7 ")
-                    .ifBlank { null }
-                val synthChoice = ConfigOption.Choice(value = entry.id, name = displayName)
-                val rating = ModelRating.ofRow(synthChoice)
-                val markId = resolveModelVendorMark(synthChoice, agentId)
-                val switchMode = AgentProviderRouting.classifySwitch(
-                    agentId = agentId,
-                    hasTurns = hasTurns,
-                    current = currentProviderTarget,
-                    next = SessionProviderTarget.Provider(provider.id, proto, entry.id),
-                )
-                val infoLine = listOfNotNull(provider.name, ctx).joinToString(" \u00B7 ")
-                val caption = when {
-                    isUnreachable -> YuyuStrings.tf("%@ is not running", provider.name)
-                    isAuthBad -> YuyuStrings.tf("Check API key for %@", provider.name)
-                    switchMode is ProviderSwitchMode.Handoff -> YuyuStrings.tf("Handoff \u00B7 %@", infoLine)
-                    switchMode == ProviderSwitchMode.SameProtocol -> YuyuStrings.tf("Next turn \u00B7 %@", infoLine)
-                    else -> infoLine.ifBlank { displayName }
-                }
-                val searchText = listOfNotNull(displayName, entry.id, provider.name, ctx).joinToString(" ")
-                return GroupedPickerEntry(
-                    id = AgentProviderRouting.encodeProviderModelChoice(provider.id, entry.id),
-                    title = displayName,
-                    rawModelId = entry.id,
-                    subtitle = subtitle,
-                    moreSubtitle = moreSub,
-                    provider = provider,
-                    protocol = proto,
-                    providerName = provider.name,
-                    markId = markId,
-                    rating = rating,
-                    switchMode = switchMode,
-                    disabled = isDown || !isOnline,
-                    footCaption = caption,
-                    searchText = searchText,
-                    officialChoice = null,
-                )
-            }
-
-            for (bound in boundProviders) {
-                val provider = bound.provider
-                seenIds.add(provider.id)
-                val isUnreachable = provider.status.state == ProviderConnectionState.UNREACHABLE
-                val isAuthBad = provider.status.state == ProviderConnectionState.AUTH_ERROR
-                val isDown = isUnreachable || isAuthBad
-                val detail = when {
-                    isUnreachable -> YuyuStrings.t("Not running")
-                    isAuthBad -> YuyuStrings.t("Auth error")
-                    else -> ProviderFormat.balance(provider.balance)
-                }
-                val enabled = provider.models.filter { it.enabled }
-                val candidates = (if (enabled.isNotEmpty()) enabled else provider.models).toMutableList()
+            val served = boundProviders.map { bound ->
+                val offered = bound.provider.offeredModels().toMutableList()
                 val ensureIds = listOfNotNull(
-                    activeProvider?.takeIf { it.providerId == provider.id }?.model,
-                    bound.mainModel.takeIf { candidates.isEmpty() && it.isNotBlank() },
+                    activeProvider?.takeIf { it.providerId == bound.provider.id }?.model,
+                    bound.mainModel.takeIf { bound.provider.modelsPicked != true && offered.isEmpty() && it.isNotBlank() },
                 )
                 for (ensureId in ensureIds) {
-                    if (candidates.none { it.id == ensureId }) {
-                        candidates.add(
-                            0,
-                            ProviderModel(
-                                id = ensureId,
-                                name = null,
-                                enabled = true,
-                                source = ProviderModelSource.CUSTOM,
-                            ),
-                        )
+                    if (offered.none { it.id == ensureId }) {
+                        offered.add(0, bound.provider.models.firstOrNull { it.id == ensureId } ?: ProviderModel(ensureId))
                     }
                 }
-                val entries = candidates.map { entry ->
-                    buildCustomEntry(provider, bound.protocol, entry, isUnreachable, isAuthBad, isDown)
-                }
-                if (entries.isNotEmpty()) {
-                    sections.add(
-                        GroupedPickerSection(
-                            id = provider.id,
-                            title = provider.name.uppercase(Locale.ROOT),
-                            detail = detail,
-                            warn = isDown,
-                            entries = entries,
-                        ),
-                    )
-                }
-            }
-
-            if (activeProvider != null && activeProvider.providerId !in seenIds) {
+                Triple(bound.provider, bound.protocol, offered.toList())
+            }.toMutableList()
+            if (activeProvider != null && served.none { it.first.id == activeProvider.providerId }) {
                 val record = activeProviderRecord
-                val name = record?.name ?: activeProvider.providerId
-                val modelEntry = record?.models?.firstOrNull { it.id == activeProvider.model }
-                    ?: ProviderModel(
-                        id = activeProvider.model,
-                        name = null,
-                        enabled = true,
-                        source = ProviderModelSource.CUSTOM,
-                    )
-                val proto = AgentProviderRouting.resolveProtocol(agentId, activeProvider, record)
-                val fallbackProvider = record ?: HostModelProvider(
-                    id = activeProvider.providerId,
-                    name = name,
-                    models = listOf(modelEntry),
-                )
-                val isUnreachable = fallbackProvider.status.state == ProviderConnectionState.UNREACHABLE
-                val isAuthBad = fallbackProvider.status.state == ProviderConnectionState.AUTH_ERROR
-                val entry = buildCustomEntry(
-                    fallbackProvider,
-                    proto,
-                    modelEntry,
-                    isUnreachable,
-                    isAuthBad,
-                    isUnreachable || isAuthBad,
-                )
-                sections.add(
+                val model = record?.models?.firstOrNull { it.id == activeProvider.model }
+                    ?: ProviderModel(activeProvider.model)
+                served.add(
                     0,
-                    GroupedPickerSection(
-                        id = activeProvider.providerId,
-                        title = name.uppercase(Locale.ROOT),
-                        detail = null,
-                        warn = false,
-                        entries = listOf(entry),
+                    Triple(
+                        record ?: HostModelProvider(id = activeProvider.providerId, name = activeProvider.providerId),
+                        AgentProviderRouting.resolveProtocol(agentId, activeProvider, record),
+                        listOf(model),
                     ),
                 )
             }
 
-            val officialChoicesToShow: List<ConfigOption.Choice> = when {
+            val ownChoices: List<ConfigOption.Choice> = when {
                 !officialDisabled -> allChoices
                 activeProvider == null && effectiveBaseProvider == null && hasTurns -> {
                     val currentChoice = currentModelValue?.takeIf { it.isNotBlank() }?.let { curVal ->
@@ -661,90 +559,123 @@ fun ModelPickerSheet(
                 }
                 else -> emptyList()
             }
+            val own = OwnModels(ownChoices, activeAgent?.account, fallback = YuyuStrings.t("Official"))
+            val items = own.items + served.flatMap { (provider, _, models) -> provider.originItems(models) }
+            val origins = resolveModelOrigins(items)
+            val severalSources = items.distinctBy { it.sourceId }.size > 1
 
-            if (officialChoicesToShow.isNotEmpty()) {
-                val officialMode = AgentProviderRouting.classifySwitch(
+            fun servedEntry(provider: HostModelProvider, proto: ProviderProtocol, model: ProviderModel): GroupedPickerEntry {
+                val id = AgentProviderRouting.encodeProviderModelChoice(provider.id, model.id)
+                val origin = origins.getValue(id)
+                val displayName = AgentProviderRouting.displayModelName(model.id, model.name)
+                val synthChoice = ConfigOption.Choice(value = model.id, name = displayName)
+                val switchMode = AgentProviderRouting.classifySwitch(
                     agentId = agentId,
                     hasTurns = hasTurns,
                     current = currentProviderTarget,
-                    next = SessionProviderTarget.Official,
+                    next = SessionProviderTarget.Provider(provider.id, proto, model.id),
                 )
-                val officialLocked = !isOnline || (modelOption?.idleOnly == true && running)
-                val agentDisplayName = activeAgent?.name ?: agentId
-                val entries = officialChoicesToShow.map { choice ->
-                    val (shortName, line) = splitModelChoice(choice)
-                    val targetName = officialVendorDetail ?: officialLabel
-                    val caption = when (officialMode) {
-                        is ProviderSwitchMode.Handoff -> YuyuStrings.tf("Handoff \u00B7 %@", targetName)
-                        ProviderSwitchMode.SameProtocol -> YuyuStrings.tf("Next turn \u00B7 %@", targetName)
-                        ProviderSwitchMode.InPlace -> line ?: choice.name
-                    }
-                    val searchText = listOfNotNull(
-                        shortName,
-                        choice.name,
-                        choice.value,
-                        choice.modelId,
-                        officialLabel,
-                        officialVendorDetail,
-                        agentDisplayName,
-                    ).joinToString(" ")
-                    GroupedPickerEntry(
-                        id = choice.value,
-                        title = shortName,
-                        rawModelId = choice.modelId ?: choice.value,
-                        subtitle = line,
-                        moreSubtitle = line,
-                        provider = null,
-                        protocol = null,
-                        providerName = officialLabel,
-                        markId = resolveModelVendorMark(choice, agentId),
-                        rating = ModelRating.ofRow(choice),
-                        switchMode = officialMode,
-                        disabled = officialLocked,
-                        footCaption = caption,
-                        searchText = searchText,
-                        officialChoice = choice,
-                    )
+                val caption = when {
+                    provider.status.state == ProviderConnectionState.UNREACHABLE ->
+                        YuyuStrings.tf("%@ is not running", provider.name)
+                    provider.status.state == ProviderConnectionState.AUTH_ERROR ->
+                        YuyuStrings.tf("Check API key for %@", provider.name)
+                    switchMode is ProviderSwitchMode.Handoff -> YuyuStrings.tf("Handoff \u00B7 %@", model.id)
+                    switchMode == ProviderSwitchMode.SameProtocol -> YuyuStrings.tf("Next turn \u00B7 %@", model.id)
+                    else -> model.id
                 }
-                sections.add(
-                    GroupedPickerSection(
-                        id = "__official__",
-                        title = officialLabel.uppercase(Locale.ROOT),
-                        detail = officialVendorDetail,
-                        warn = false,
-                        entries = entries,
+                return GroupedPickerEntry(
+                    id = id,
+                    title = displayName,
+                    fullName = displayName,
+                    rawModelId = model.id,
+                    origin = origin,
+                    line = origin.line(severalSources, model.ends(agentId, provider.trouble())),
+                    moreDetail = modelWords(
+                        origin.upstream,
+                        YuyuStrings.t("No longer offered").takeIf { model.missingUpstream == true },
                     ),
+                    provider = provider,
+                    protocol = proto,
+                    markId = resolveModelVendorMark(synthChoice, agentId),
+                    rating = ModelRating.ofRow(synthChoice),
+                    switchMode = switchMode,
+                    disabled = provider.trouble() != null || !isOnline,
+                    footCaption = caption,
+                    searchText = "$displayName ${model.id} ${origin.text}",
+                    officialChoice = null,
                 )
             }
 
-            sections
+            val ownMode = AgentProviderRouting.classifySwitch(
+                agentId = agentId,
+                hasTurns = hasTurns,
+                current = currentProviderTarget,
+                next = SessionProviderTarget.Official,
+            )
+            val ownEntries = ownChoices.map { choice ->
+                val origin = origins.getValue(choice.value)
+                val name = choice.modelName
+                GroupedPickerEntry(
+                    id = choice.value,
+                    title = name.short,
+                    fullName = name.full,
+                    rawModelId = choice.rawModelId,
+                    origin = origin,
+                    line = own.line(choice, origin, severalSources),
+                    moreDetail = origin.upstream,
+                    provider = null,
+                    protocol = null,
+                    markId = resolveModelVendorMark(choice, agentId),
+                    rating = ModelRating.ofRow(choice),
+                    switchMode = ownMode,
+                    disabled = !isOnline || (modelOption?.idleOnly == true && running),
+                    footCaption = when (ownMode) {
+                        is ProviderSwitchMode.Handoff -> YuyuStrings.tf("Handoff \u00B7 %@", origin.source)
+                        ProviderSwitchMode.SameProtocol -> YuyuStrings.tf("Next turn \u00B7 %@", origin.source)
+                        ProviderSwitchMode.InPlace -> own.about(choice)
+                    },
+                    searchText = "${choice.name} ${choice.value} ${choice.modelId} ${origin.text}",
+                    officialChoice = choice,
+                )
+            }
+
+            ownEntries.groupBy { it.origin.source }.map { (source, entries) ->
+                GroupedPickerSection(title = source, detail = null, warn = false, entries = entries)
+            } + served.filter { it.third.isNotEmpty() }.map { (provider, proto, models) ->
+                val entries = models.map { servedEntry(provider, proto, it) }
+                val trouble = provider.trouble()
+                GroupedPickerSection(
+                    title = entries.first().origin.source,
+                    detail = trouble ?: ProviderFormat.balance(provider.balance),
+                    warn = trouble != null,
+                    entries = entries,
+                )
+            }
         }
     }
     val mainGroupedEntries = remember(groupedSections, activeProvider, activeGroupedSelectionId) {
-        if (groupedSections.isEmpty()) {
-            emptyList()
-        } else {
-            val sourceEntries = if (activeProvider != null) {
-                groupedSections.firstOrNull { it.id == activeProvider.providerId }?.entries
-            } else {
-                groupedSections.firstOrNull { it.id == "__official__" }?.entries?.takeIf { it.isNotEmpty() }
-            } ?: groupedSections.first().entries
-            val firstFour = sourceEntries.take(4)
-            val chosen = sourceEntries.firstOrNull { it.id == activeGroupedSelectionId }
-            if (chosen != null && firstFour.none { it.id == chosen.id }) {
-                sourceEntries.take(3) + chosen
-            } else {
-                firstFour
-            }
-        }
+        val entries = groupedSections.flatMap { it.entries }
+        val sourceEntries = entries.filter { it.provider?.id == activeProvider?.providerId }
+            .ifEmpty { groupedSections.firstOrNull()?.entries.orEmpty() }
+        val firstFour = sourceEntries.take(4)
+        val chosen = sourceEntries.firstOrNull { it.id == activeGroupedSelectionId }
+        if (chosen != null && firstFour.none { it.id == chosen.id }) sourceEntries.take(3) + chosen else firstFour
     }
     val noModelSources = officialDisabled && groupedSections.isEmpty()
     val moreGroupedTotalCount = remember(groupedSections) {
         groupedSections.sumOf { it.entries.size }
     }
-    val headerSubtitle = remember(activeAgent, agentId, activeProviderName, officialDisabled) {
+    val activeSource = remember(groupedSections, activeProvider, activeGroupedSelectionId) {
+        activeProvider?.let { provider ->
+            groupedSections.firstNotNullOfOrNull { section ->
+                section.entries.firstOrNull { it.id == activeGroupedSelectionId }?.origin?.source
+            } ?: provider.providerId
+        }
+    }
+    val headerSubtitle = remember(activeAgent, agentId, activeSource, officialDisabled) {
         val primary = activeAgent?.name?.takeIf { it.isNotBlank() } ?: agentId.substringBefore('~')
-        val secondary = activeProviderName
+        val secondary = activeSource
             ?: if (officialDisabled) {
                 null
             } else {
@@ -887,7 +818,7 @@ fun ModelPickerSheet(
                                     if (loading && isOnline) {
                                         DotMatrix(
                                             size = 18.dp,
-                                            color = colors.control,
+                                            color = colors.ink3,
                                         )
                                         Text(
                                             text = YuyuStrings.t("Loading models…"),
@@ -1082,6 +1013,7 @@ fun ModelPickerSheet(
                                     DesktopModelRow(
                                         agentId = agentId,
                                         choice = choice,
+                                        line = ownModels.line(choice, ownOrigins.getValue(choice.value), severalOwnSources),
                                         chosen = chosen,
                                         lit = isLit,
                                         dimmed = pressedModelValue != null && pressedModelValue != choice.value,
@@ -1333,6 +1265,11 @@ fun ModelPickerSheet(
                                         .heightIn(min = 42.dp)
                                         .alpha(if (locked) 0.42f else 1f)
                                         .clip(FloatingMenuRowShape)
+                                        .semantics {
+                                            role = Role.Switch
+                                            toggleableState = ToggleableState(checked)
+                                            if (locked) disabled()
+                                        }
                                         .clickable {
                                             if (!isOnline) {
                                                 footHint = YuyuStrings.t("Computer is offline")
@@ -1377,6 +1314,7 @@ fun ModelPickerSheet(
                                             haptics.toggle(next)
                                             onSetOption(opt.id, ConfigValue.Bool(next))
                                         },
+                                        decorative = true,
                                     )
                                 }
                             }
@@ -1433,7 +1371,7 @@ fun ModelPickerSheet(
                             val defaultFooter = if (useGroupedMenu) {
                                 litGrouped?.footCaption
                             } else {
-                                litChoice?.let { splitModelChoice(it).second ?: it.name }
+                                litChoice?.let { ownModels.about(it).ifBlank { it.name } }
                             }
                             val footerLine = footHint
                                 ?: if (!isOnline && hasControls) YuyuStrings.t("Reconnect to switch models.") else null
@@ -1514,35 +1452,12 @@ fun ModelPickerSheet(
                                         )
                                     } else {
                                         filteredSections.forEach { section ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Text(
-                                                    text = section.title,
-                                                    style = YuyuType.tag.copy(
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                    ),
-                                                    color = colors.faint,
-                                                    maxLines = 1,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                if (!section.detail.isNullOrBlank()) {
-                                                    Text(
-                                                        text = section.detail,
-                                                        style = YuyuType.tag.copy(fontSize = 11.sp),
-                                                        color = if (section.warn) colors.warning else colors.faint,
-                                                        maxLines = 1,
-                                                    )
-                                                }
+                                            if (groupedSections.size > 1 || !section.detail.isNullOrBlank()) {
+                                                MoreModelsHeading(section.title, section.detail, section.warn)
                                             }
                                             section.entries.forEach { entry ->
                                                 val chosen = activeGroupedSelectionId == entry.id
-                                                val switchBadge = if (!chosen && hasTurns) {
+                                                val switchBadge = if (!chosen && hasTurns && !entry.disabled) {
                                                     when (entry.switchMode) {
                                                         ProviderSwitchMode.SameProtocol -> YuyuStrings.t("Next turn")
                                                         is ProviderSwitchMode.Handoff -> YuyuStrings.t("Handoff")
@@ -1551,86 +1466,28 @@ fun ModelPickerSheet(
                                                 } else {
                                                     null
                                                 }
-                                                val rowInteraction = remember { MutableInteractionSource() }
-                                                val rowPressed by rowInteraction.collectIsPressedAsState()
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(min = 42.dp)
-                                                        .alpha(if (entry.disabled) 0.45f else 1f)
-                                                        .clip(FloatingMenuRowShape)
-                                                        .background(
-                                                            if (chosen || rowPressed) colors.selected else Color.Transparent,
-                                                        )
-                                                        .clickable(
-                                                            enabled = !entry.disabled,
-                                                            interactionSource = rowInteraction,
-                                                            indication = null,
-                                                        ) {
-                                                            haptics.segmentTick()
-                                                            onPickProvider?.invoke(
-                                                                ModelPickerProviderSelection(
-                                                                    provider = entry.provider,
-                                                                    protocol = entry.protocol,
-                                                                    modelId = entry.officialChoice?.value ?: entry.rawModelId,
-                                                                    modelName = entry.title,
-                                                                ),
-                                                            )
-                                                            dismissAnimated()
-                                                        }
-                                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier.width(20.dp),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        AgentMark(agentId = entry.markId, size = 18.dp)
-                                                    }
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = entry.title,
-                                                            style = YuyuType.rowTitle.copy(
-                                                                fontSize = 15.sp,
-                                                                fontWeight = FontWeight.Medium,
+                                                MoreModelRow(
+                                                    markId = entry.markId,
+                                                    name = entry.fullName,
+                                                    detail = entry.moreDetail,
+                                                    source = entry.origin.source,
+                                                    trouble = entry.provider?.trouble(),
+                                                    badge = switchBadge,
+                                                    chosen = chosen,
+                                                    enabled = !entry.disabled,
+                                                    onClick = {
+                                                        haptics.segmentTick()
+                                                        onPickProvider?.invoke(
+                                                            ModelPickerProviderSelection(
+                                                                provider = entry.provider,
+                                                                protocol = entry.protocol,
+                                                                modelId = entry.officialChoice?.value ?: entry.rawModelId,
+                                                                modelName = entry.title,
                                                             ),
-                                                            color = colors.ink,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
                                                         )
-                                                        if (!entry.moreSubtitle.isNullOrBlank()) {
-                                                            Text(
-                                                                text = entry.moreSubtitle,
-                                                                style = YuyuType.facts.copy(fontSize = 12.5.sp),
-                                                                color = colors.ink3,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        }
-                                                    }
-                                                    if (switchBadge != null) {
-                                                        Text(
-                                                            text = switchBadge,
-                                                            style = YuyuType.tag.copy(
-                                                                fontSize = 11.sp,
-                                                                fontWeight = FontWeight.Medium,
-                                                            ),
-                                                            color = colors.ink3,
-                                                            modifier = Modifier
-                                                                .clip(CircleShape)
-                                                                .background(colors.subtle)
-                                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        )
-                                                    }
-                                                    if (chosen) {
-                                                        YuyuIconView(
-                                                            icon = YuyuIcon.Check,
-                                                            size = 13.dp,
-                                                            tint = colors.control,
-                                                        )
-                                                    }
-                                                }
+                                                        dismissAnimated()
+                                                    },
+                                                )
                                             }
                                         }
                                     }
@@ -1644,18 +1501,12 @@ fun ModelPickerSheet(
                                 else allChoices.filter {
                                     it.name.contains(q, ignoreCase = true) ||
                                         it.value.contains(q, ignoreCase = true) ||
-                                        it.group?.contains(q, ignoreCase = true) == true ||
+                                        ownOrigins.getValue(it.value).text.contains(q, ignoreCase = true) ||
                                         it.description?.contains(q, ignoreCase = true) == true
                                 }
                             }
-                            val grouped = remember(filtered) {
-                                val map = LinkedHashMap<String, MutableList<ConfigOption.Choice>>()
-                                filtered.forEach { ch ->
-                                    val key = ch.group?.takeIf { it.isNotBlank() }
-                                        ?: inferVendorGroupName(ch)
-                                    map.getOrPut(key) { mutableListOf() }.add(ch)
-                                }
-                                map.entries.toList()
+                            val grouped = remember(filtered, ownOrigins) {
+                                filtered.groupBy { ownOrigins.getValue(it.value).source }.toList()
                             }
                             val moreLocked = !isOnline || (modelOption?.idleOnly == true && running)
 
@@ -1697,93 +1548,25 @@ fun ModelPickerSheet(
                                                 .padding(vertical = 24.dp),
                                         )
                                     } else {
-                                        grouped.forEach { (groupName, items) ->
-                                            if (grouped.size > 1 && groupName.isNotBlank()) {
-                                                Text(
-                                                    text = if (groupName == "Other") {
-                                                        YuyuStrings.t("Other")
-                                                    } else {
-                                                        groupName
-                                                    },
-                                                    style = YuyuType.tag.copy(
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                    ),
-                                                    color = colors.faint,
-                                                    modifier = Modifier.padding(
-                                                        start = 12.dp,
-                                                        end = 12.dp,
-                                                        top = 10.dp,
-                                                        bottom = 4.dp,
-                                                    ),
-                                                )
-                                            }
+                                        grouped.forEach { (source, items) ->
+                                            if (severalOwnSources) MoreModelsHeading(source)
                                             items.forEach { choice ->
-                                                val chosen = currentModelValue == choice.value
-                                                val rowInteraction = remember { MutableInteractionSource() }
-                                                val rowPressed by rowInteraction.collectIsPressedAsState()
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(min = 42.dp)
-                                                        .alpha(if (moreLocked) 0.45f else 1f)
-                                                        .clip(FloatingMenuRowShape)
-                                                        .background(
-                                                            if (chosen || rowPressed) colors.selected else Color.Transparent,
-                                                        )
-                                                        .clickable(
-                                                            enabled = !moreLocked,
-                                                            interactionSource = rowInteraction,
-                                                            indication = null,
-                                                        ) {
-                                                            if (modelOption != null) {
-                                                                haptics.segmentTick()
-                                                                onSetOption(modelOption.id, ConfigValue.Text(choice.value))
-                                                                dismissAnimated()
-                                                            }
+                                                MoreModelRow(
+                                                    markId = resolveModelVendorMark(choice, agentId),
+                                                    name = choice.modelName.full,
+                                                    detail = ownOrigins.getValue(choice.value).upstream,
+                                                    source = source,
+                                                    badge = null,
+                                                    chosen = currentModelValue == choice.value,
+                                                    enabled = !moreLocked,
+                                                    onClick = {
+                                                        if (modelOption != null) {
+                                                            haptics.segmentTick()
+                                                            onSetOption(modelOption.id, ConfigValue.Text(choice.value))
+                                                            dismissAnimated()
                                                         }
-                                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier.width(20.dp),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        AgentMark(
-                                                            agentId = resolveModelVendorMark(choice, agentId),
-                                                            size = 18.dp,
-                                                        )
-                                                    }
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = choice.name,
-                                                            style = YuyuType.rowTitle.copy(
-                                                                fontSize = 15.sp,
-                                                                fontWeight = FontWeight.Medium,
-                                                            ),
-                                                            color = colors.ink,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        if (!choice.description.isNullOrBlank()) {
-                                                            Text(
-                                                                text = choice.description!!,
-                                                                style = YuyuType.facts.copy(fontSize = 12.5.sp),
-                                                                color = colors.ink3,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        }
-                                                    }
-                                                    if (chosen) {
-                                                        YuyuIconView(
-                                                            icon = YuyuIcon.Check,
-                                                            size = 13.dp,
-                                                            tint = colors.control,
-                                                        )
-                                                    }
-                                                }
+                                                    },
+                                                )
                                             }
                                         }
                                     }
@@ -2057,9 +1840,9 @@ private fun GroupedMainModelRow(
                     YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.control)
                 }
             }
-            if (!entry.subtitle.isNullOrBlank()) {
+            if (entry.line.isNotBlank()) {
                 Text(
-                    text = entry.subtitle,
+                    text = entry.line,
                     style = YuyuType.facts.copy(fontSize = 12.5.sp),
                     color = colors.ink3,
                     maxLines = 1,
@@ -2085,6 +1868,7 @@ private fun GroupedMainModelRow(
 private fun DesktopModelRow(
     agentId: String,
     choice: ConfigOption.Choice,
+    line: String,
     chosen: Boolean,
     lit: Boolean,
     dimmed: Boolean,
@@ -2095,7 +1879,6 @@ private fun DesktopModelRow(
 ) {
     val colors = Palette.colors
     val rating = remember(choice) { ModelRating.ofRow(choice) }
-    val (shortName, subtitle) = remember(choice) { splitModelChoice(choice) }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
 
@@ -2144,7 +1927,7 @@ private fun DesktopModelRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = shortName,
+                    text = choice.modelName.short,
                     style = YuyuType.rowTitle.copy(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -2158,9 +1941,9 @@ private fun DesktopModelRow(
                     YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.control)
                 }
             }
-            if (!subtitle.isNullOrBlank()) {
+            if (line.isNotBlank()) {
                 Text(
-                    text = subtitle,
+                    text = line,
                     style = YuyuType.facts.copy(fontSize = 12.5.sp),
                     color = colors.ink3,
                     maxLines = 1,
@@ -2228,6 +2011,116 @@ fun ModelRatingBars(
                     )
                 }
             }
+        }
+    }
+}
+
+/** Names the source of the models under it, with its balance or why none of them can be used. */
+@Composable
+private fun MoreModelsHeading(source: String, detail: String? = null, warn: Boolean = false) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp)
+            .semantics(mergeDescendants = true) { heading() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = source,
+            style = YuyuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            color = colors.faint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (!detail.isNullOrBlank()) {
+            Text(
+                text = detail,
+                style = YuyuType.tag.copy(fontSize = 11.sp),
+                color = if (warn) colors.warning else colors.faint,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** A model in More models: its name, and at the end the upstream that serves it. */
+@Composable
+private fun MoreModelRow(
+    markId: String,
+    name: String,
+    detail: String,
+    source: String,
+    trouble: String? = null,
+    badge: String?,
+    chosen: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = Palette.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    // Read out of its group, a row says its source too, and why it cannot be used.
+    val spoken = listOfNotNull(name, source, detail, trouble, badge).filter { it.isNotBlank() }.joinToString(", ")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(FloatingMenuRowShape)
+            .background(if (chosen || pressed) colors.selected else Color.Transparent)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .semantics {
+                contentDescription = spoken
+                selected = chosen
+            }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(modifier = Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+            AgentMark(agentId = markId, size = 18.dp)
+        }
+        Text(
+            text = name,
+            style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+            color = colors.ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (detail.isNotBlank()) {
+            // Two models of one name are told apart by their whole IDs, which must not be cut.
+            Text(
+                text = detail,
+                style = YuyuType.facts.copy(fontSize = 12.5.sp),
+                color = colors.ink3,
+                textAlign = TextAlign.End,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 160.dp),
+            )
+        }
+        if (badge != null) {
+            Text(
+                text = badge,
+                style = YuyuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                color = colors.ink3,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.subtle)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        if (chosen) {
+            YuyuIconView(icon = YuyuIcon.Check, size = 13.dp, tint = colors.control)
         }
     }
 }
@@ -2346,6 +2239,7 @@ internal fun pendingModeBannerMessage(pending: ConfigOption.Pending, modeName: S
 
 @Composable
 fun PermissionModeSheet(
+    agentId: String?,
     option: ConfigOption,
     running: Boolean,
     onSelect: (String) -> Unit,
@@ -2363,8 +2257,9 @@ fun PermissionModeSheet(
     val pendingHint = remember(pending, YuyuStrings.currentLocale) {
         pending?.let(::pendingConfigShortHint)
     }
-    val plainChoices = remember(choices) { choices.filterNot { isFullAccessMode(it.value, it.name) } }
-    val dangerChoices = remember(choices) { choices.filter { isFullAccessMode(it.value, it.name) } }
+    val (dangerChoices, plainChoices) = remember(choices, agentId) {
+        choices.partition { BotPermissionMode.isFullAccess(it.value, agentId, it.name) }
+    }
     val locked = option.idleOnly == true && running
 
     FloatingComposerMenuDialog(
@@ -2392,6 +2287,7 @@ fun PermissionModeSheet(
                 val allowed = isAllowed?.invoke(ch.value) ?: true
                 val rowPendingHint = if (pending?.value == ch.value) pendingHint else null
                 PermissionModeRow(
+                    agentId = agentId,
                     choice = ch,
                     selected = currentVal == ch.value,
                     pendingHint = rowPendingHint,
@@ -2419,6 +2315,7 @@ fun PermissionModeSheet(
                     val allowed = isAllowed?.invoke(ch.value) ?: true
                     val rowPendingHint = if (pending?.value == ch.value) pendingHint else null
                     PermissionModeRow(
+                        agentId = agentId,
                         choice = ch,
                         selected = currentVal == ch.value,
                         pendingHint = rowPendingHint,
@@ -2479,6 +2376,7 @@ fun PermissionModeSheet(
 
 @Composable
 private fun PermissionModeRow(
+    agentId: String?,
     choice: ConfigOption.Choice,
     selected: Boolean,
     pendingHint: String? = null,
@@ -2521,7 +2419,7 @@ private fun PermissionModeRow(
             contentAlignment = Alignment.Center,
         ) {
             YuyuIconView(
-                icon = permissionModeIcon(choice.value, choice.name),
+                icon = permissionModeIcon(agentId, choice.value, choice.name),
                 size = 17.dp,
                 tint = if (dangerous) colors.dangerStrong else colors.iconInk,
             )
@@ -2602,11 +2500,12 @@ fun SessionInfoSheet(
             agents = hostState.agents,
         )
     }
-    val promptCacheSnapshot = remember(view, summary, agent?.account) {
+    val promptCacheSnapshot = remember(view, summary, agent?.account, hostState.clockOffsetMs) {
         resolvePromptCacheSnapshot(
             session = view,
             summary = summary,
             account = agent?.account,
+            clockOffsetMs = hostState.clockOffsetMs,
         )
     }
     var cacheNowMs by remember(promptCacheSnapshot.expiry) {
@@ -2687,7 +2586,7 @@ fun SessionInfoSheet(
                 ) {
                     listDetail.items.forEachIndexed { idx, item ->
                         if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                        val row = formatContextListItem(item)
+                        val row = formatContextListItem(item, listName = listDetail.name)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2727,7 +2626,7 @@ fun SessionInfoSheet(
                         Text(YuyuStrings.t("Session info"), style = YuyuType.navTitle, color = colors.ink)
                         val subtitle = buildList {
                             agent?.name?.let { add(it) }
-                            view?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }?.valueName?.let { add(it) }
+                            sessionState.modelLine(hostState)?.let { add(it) }
                             overview?.requests?.let { add(YuyuStrings.tf("%lld requests", it)) }
                         }.joinToString(" · ")
                         if (subtitle.isNotBlank()) {
@@ -3241,65 +3140,71 @@ private fun ContextStackedBar(
     }
 }
 
+/** The speed of the latest request beside those before it. */
 @Composable
-private fun OutputSpeedSection(speed: OutputSpeed) {
+internal fun OutputSpeedLatest(speed: OutputSpeed) {
     val colors = Palette.colors
     val lastRate = if (speed.last.ms > 0.0) speed.last.tokens * 1000.0 / speed.last.ms else 0.0
     val topRate = max(1.0, speed.recent.maxOfOrNull { it.rate } ?: 1.0)
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "${if (speed.last.approx) "~" else ""}${lastRate.roundToInt()}",
-                        style = YuyuType.hello,
-                        color = colors.ink,
-                    )
-                    Text(
-                        text = "tok/s",
-                        style = YuyuType.facts,
-                        color = colors.ink3,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    )
-                }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
-                    text = YuyuStrings.tf(
-                        "%@ tokens in %@ s",
-                        formatCompactTokenCount(speed.last.tokens),
-                        String.format(Locale.US, "%.1f", speed.last.ms / 1000.0),
-                    ),
-                    style = YuyuType.tag,
+                    text = "${if (speed.last.approx) "~" else ""}${lastRate.roundToInt()}",
+                    style = YuyuType.hello,
+                    color = colors.ink,
+                )
+                Text(
+                    text = "tok/s",
+                    style = YuyuType.facts,
                     color = colors.ink3,
+                    modifier = Modifier.padding(bottom = 4.dp),
                 )
             }
+            Text(
+                text = YuyuStrings.tf(
+                    "%@ tokens in %@ s",
+                    formatCompactTokenCount(speed.last.tokens),
+                    String.format(Locale.US, "%.1f", speed.last.ms / 1000.0),
+                ),
+                style = YuyuType.tag,
+                color = colors.ink3,
+            )
+        }
 
-            // 最近 12 次速率趋势柱状图
-            Row(
-                modifier = Modifier.height(28.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                speed.recent.takeLast(12).forEachIndexed { idx, reading ->
-                    val isNewest = idx == speed.recent.takeLast(12).lastIndex
-                    val barH: Dp = max(3f, (26.0 * reading.rate / topRate).toFloat()).dp
-                    Box(
-                        modifier = Modifier
-                            .width(7.dp)
-                            .height(barH)
-                            .clip(RoundedCornerShape(1.5.dp))
-                            .background(if (isNewest) colors.ink else colors.lineStrong),
-                    )
-                }
+        // 最近 12 次速率趋势柱状图
+        Row(
+            modifier = Modifier.height(28.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            speed.recent.takeLast(12).forEachIndexed { idx, reading ->
+                val isNewest = idx == speed.recent.takeLast(12).lastIndex
+                val barH: Dp = max(3f, (26.0 * reading.rate / topRate).toFloat()).dp
+                Box(
+                    modifier = Modifier
+                        .width(7.dp)
+                        .height(barH)
+                        .clip(RoundedCornerShape(1.5.dp))
+                        .background(if (isNewest) colors.ink else colors.lineStrong),
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun OutputSpeedSection(speed: OutputSpeed) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutputSpeedLatest(speed)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3669,61 +3574,25 @@ internal fun resolveModelVendorMark(choice: ConfigOption.Choice, agentId: String
     return agentId
 }
 
-private fun inferVendorGroupName(choice: ConfigOption.Choice): String {
-    val text = "${choice.name} ${choice.value}".lowercase(Locale.ROOT)
-    return when {
-        "claude" in text || "opus" in text || "sonnet" in text || "haiku" in text -> "Anthropic"
-        "gpt" in text || "openai" in text || "codex" in text || Regex("""\bo[1-9]\b""").containsMatchIn(text) -> "OpenAI"
-        "gemini" in text || "gemma" in text -> "Google"
-        "deepseek" in text -> "DeepSeek"
-        "qwen" in text -> "Qwen"
-        "kimi" in text || "moonshot" in text -> "Moonshot"
-        "glm" in text -> "Zhipu"
-        "grok" in text -> "xAI"
-        "mistral" in text -> "Mistral"
-        else -> "Other"
-    }
-}
-
-/** 拆分模型名称与限定词（如 "Opus 4.5 (1M context)" → "Opus 4.5" + "1M context"）。 */
-internal fun splitModelChoice(choice: ConfigOption.Choice): Pair<String, String?> {
-    val name = choice.name
-    val match = Regex("""\s+(?:·|\()""").find(name) ?: return name to choice.description
-    val head = name.substring(0, match.range.first)
-    var rest = name.substring(match.range.first).trim()
-    if (rest.startsWith("·")) rest = rest.removePrefix("·").trim()
-    if (rest.startsWith("(") && rest.endsWith(")")) rest = rest.substring(1, rest.length - 1).trim()
-    val qualifier = rest.replaceFirstChar { it.uppercase() }
-    val combined = listOfNotNull(
-        qualifier.takeIf { it.isNotEmpty() },
-        choice.description?.takeIf { it.isNotEmpty() },
-    ).joinToString(" · ")
-    return head to combined.ifEmpty { null }
-}
-
-internal fun isFullAccessMode(value: String, name: String): Boolean {
-    val text = "$value $name".lowercase(Locale.ROOT)
-    return listOf("bypass", "full", "yolo", "danger").any { it in text }
-}
-
 /** Picks a permission mode at once, or Full access once verified when the user asked for that. */
 internal fun CoroutineScope.pickMode(
     lock: AppLockController?,
+    agentId: String?,
     choice: ConfigOption.Choice,
     current: String?,
     pick: () -> Unit,
 ) {
-    if (lock == null || choice.value == current || !isFullAccessMode(choice.value, choice.name)) {
+    if (lock == null || choice.value == current || !BotPermissionMode.isFullAccess(choice.value, agentId, choice.name)) {
         pick()
         return
     }
     launch { if (lock.mayChooseFullAccess()) pick() }
 }
 
-internal fun permissionModeIcon(value: String, name: String): YuyuIcon {
+internal fun permissionModeIcon(agentId: String?, value: String, name: String): YuyuIcon {
     val text = "$value $name".lowercase(Locale.ROOT)
     return when {
-        isFullAccessMode(value, name) -> YuyuIcon.Alert
+        BotPermissionMode.isFullAccess(value, agentId, name) -> YuyuIcon.Alert
         "plan" in text || "read" in text -> YuyuIcon.Eye
         "accept" in text || "edit" in text -> YuyuIcon.Edit
         "auto" in text -> YuyuIcon.ShieldCheck
@@ -3796,44 +3665,118 @@ internal sealed interface SessionPlanLimitsPresentation {
  * Localizes host-reported plan limit window labels such as "5-hour", "Weekly", "Session",
  * "Extra usage", or scoped forms like "Weekly · Sonnet", while preserving unknown labels.
  */
-internal fun localizedPlanLimitLabel(rawLabel: String, window: String = ""): String {
+private val PLAN_WINDOW_DURATION_REGEX = Regex("""^(\d+)[-_](minute|hour|day)$""")
+
+private val KNOWN_PLAN_LIMIT_SEGMENTS: Set<String> = setOf(
+    "5-hour", "five_hour", "rolling", "7-day", "seven_day", "weekly",
+    "daily", "1_day", "1-day", "monthly", "annual", "session",
+    "extra usage", "overage", "5-hour limit", "weekly limit", "monthly limit",
+    "5h", "7d", "30d", "1y", "all models",
+)
+
+internal fun localizedPlanLimitDuration(raw: String, isZh: Boolean = YuyuStrings.isChinese()): String? {
+    val lower = raw.trim().lowercase(Locale.US)
+    if (lower.isEmpty()) return null
+    val useStrings = isZh == YuyuStrings.isChinese()
+    if (lower == "daily" || lower == "1_day" || lower == "1-day") {
+        return if (useStrings) YuyuStrings.t("Daily (plan window)") else if (isZh) "每日" else "Daily"
+    }
+    val match = PLAN_WINDOW_DURATION_REGEX.matchEntire(lower) ?: return null
+    val count = match.groupValues[1].toLongOrNull() ?: return null
+    if (count <= 0L) return null
+    val digits = count.toString()
+    return when (match.groupValues[2]) {
+        "minute" -> if (useStrings) YuyuStrings.tf("%@-minute", digits) else if (isZh) "$digits 分钟" else "$digits-minute"
+        "hour" -> if (useStrings) YuyuStrings.tf("%@-hour", digits) else if (isZh) "$digits 小时" else "$digits-hour"
+        "day" -> if (useStrings) YuyuStrings.tf("%@-day", digits) else if (isZh) "$digits 天" else "$digits-day"
+        else -> null
+    }
+}
+
+private fun isKnownPlanLimitSegment(raw: String): Boolean {
+    val lower = raw.trim().lowercase(Locale.US)
+    if (lower.isEmpty()) return false
+    if (lower in KNOWN_PLAN_LIMIT_SEGMENTS) return true
+    val match = PLAN_WINDOW_DURATION_REGEX.matchEntire(lower) ?: return false
+    val count = match.groupValues[1].toLongOrNull() ?: return false
+    return count > 0L
+}
+
+internal fun localizedPlanLimitLabel(
+    rawLabel: String,
+    window: String = "",
+    isZh: Boolean = YuyuStrings.isChinese(),
+): String {
     val trimmed = rawLabel.trim()
-    if (trimmed.isEmpty()) return localizedPlanLimitSegment(window.trim())
+    val windowTrimmed = window.trim()
+    val windowId = windowTrimmed.substringAfterLast(':')
+    if (trimmed.isEmpty()) return localizedPlanLimitSegment(windowId, isZh)
     val sep = " · "
     if (sep in trimmed) {
         val head = trimmed.substringBefore(sep).trim()
         val tail = trimmed.substringAfter(sep).trim()
-        return "${localizedPlanLimitSegment(head)}$sep${localizedPlanLimitSegment(tail)}"
+        val localizedHead = localizedPlanLimitSegment(head, isZh)
+        val localizedTail = localizedPlanLimitSegment(tail, isZh).let { result ->
+            if (result == tail && !isKnownPlanLimitSegment(tail) && ':' in windowTrimmed) {
+                localizedPlanLimitDuration(windowId, isZh) ?: result
+            } else {
+                result
+            }
+        }
+        return "$localizedHead$sep$localizedTail"
     }
-    return localizedPlanLimitSegment(trimmed)
+    val localized = localizedPlanLimitSegment(trimmed, isZh)
+    if (localized != trimmed || isKnownPlanLimitSegment(trimmed)) return localized
+    if (windowId.isNotEmpty()) {
+        localizedPlanLimitDuration(windowId, isZh)?.let { return it }
+    }
+    return localized
 }
 
 internal fun localizedPlanLimitLabel(limit: PlanLimit): String =
     localizedPlanLimitLabel(limit.label, limit.window)
 
-private fun localizedPlanLimitSegment(raw: String): String {
+private fun localizedPlanLimitSegment(raw: String, isZh: Boolean = YuyuStrings.isChinese()): String {
     if (raw.isEmpty()) return raw
+    val useStrings = isZh == YuyuStrings.isChinese()
     return when (raw.lowercase(Locale.US)) {
-        "5-hour", "five_hour", "rolling" -> YuyuStrings.t("5-hour")
-        "7-day", "seven_day" -> YuyuStrings.t("7-day")
-        "weekly" -> YuyuStrings.t("Weekly")
-        "daily", "1_day" -> YuyuStrings.t("Daily")
-        "monthly" -> YuyuStrings.t("Monthly")
-        "annual" -> YuyuStrings.t("Annual")
-        "session" -> YuyuStrings.t("Session")
+        "5-hour", "five_hour", "rolling" ->
+            if (useStrings) YuyuStrings.t("5-hour") else if (isZh) "5 小时" else "5-hour"
+        "7-day", "seven_day" ->
+            if (useStrings) YuyuStrings.t("7-day") else if (isZh) "7 天" else "7-day"
+        "weekly" ->
+            if (useStrings) YuyuStrings.t("Weekly") else if (isZh) "每周" else "Weekly"
+        "daily", "1_day", "1-day" ->
+            if (useStrings) YuyuStrings.t("Daily (plan window)") else if (isZh) "每日" else "Daily"
+        "monthly" ->
+            if (useStrings) YuyuStrings.t("Monthly") else if (isZh) "每月" else "Monthly"
+        "annual" ->
+            if (useStrings) YuyuStrings.t("Annual") else if (isZh) "每年" else "Annual"
+        "session" ->
+            if (useStrings) YuyuStrings.t("Session") else if (isZh) "会话" else "Session"
         "extra usage", "overage" -> {
-            val translated = YuyuStrings.t("Extra usage")
-            if (YuyuStrings.isChinese() && translated == "Extra usage") "额外用量" else translated
+            if (useStrings) {
+                val translated = YuyuStrings.t("Extra usage")
+                if (isZh && translated == "Extra usage") "额外用量" else translated
+            } else if (isZh) {
+                "额外用量"
+            } else {
+                "Extra usage"
+            }
         }
-        "5-hour limit" -> YuyuStrings.t("5-hour limit")
-        "weekly limit" -> YuyuStrings.t("Weekly limit")
-        "monthly limit" -> YuyuStrings.t("Monthly limit")
-        "5h" -> YuyuStrings.t("5h")
-        "7d" -> YuyuStrings.t("7d")
-        "30d" -> if (YuyuStrings.isChinese()) "30天" else "30d"
-        "1y" -> if (YuyuStrings.isChinese()) "1年" else "1y"
-        "all models" -> YuyuStrings.t("All models")
-        else -> raw
+        "5-hour limit" ->
+            if (useStrings) YuyuStrings.t("5-hour limit") else if (isZh) "5 小时限额" else "5-hour limit"
+        "weekly limit" ->
+            if (useStrings) YuyuStrings.t("Weekly limit") else if (isZh) "每周限额" else "Weekly limit"
+        "monthly limit" ->
+            if (useStrings) YuyuStrings.t("Monthly limit") else if (isZh) "每月限额" else "Monthly limit"
+        "5h" -> if (useStrings) YuyuStrings.t("5h") else if (isZh) "5小时" else "5h"
+        "7d" -> if (useStrings) YuyuStrings.t("7d") else if (isZh) "7天" else "7d"
+        "30d" -> if (isZh) "30天" else "30d"
+        "1y" -> if (isZh) "1年" else "1y"
+        "all models" ->
+            if (useStrings) YuyuStrings.t("All models") else if (isZh) "所有模型" else "All models"
+        else -> localizedPlanLimitDuration(raw, isZh) ?: raw
     }
 }
 
@@ -3843,12 +3786,15 @@ internal fun sessionPlanWindowPeriodLabel(limit: PlanLimit): String = when {
     limit.window == "seven_day" || limit.window == "weekly" || limit.window.startsWith("seven_day_") ->
         YuyuStrings.t("7-day")
     limit.window == "daily" || limit.window == "1_day" ->
-        YuyuStrings.t("Daily")
+        YuyuStrings.t("Daily (plan window)")
     limit.window == "monthly" ->
         YuyuStrings.t("Monthly")
     limit.window == "annual" ->
         YuyuStrings.t("Annual")
-    else -> localizedPlanLimitLabel(limit.label.substringBefore(" · "), limit.window)
+    else -> {
+        val raw = if (':' in limit.window) limit.label else limit.label.substringBefore(" · ")
+        localizedPlanLimitLabel(raw, limit.window)
+    }
 }
 
 /**
@@ -3946,12 +3892,37 @@ internal data class ContextListItemDisplay(
     val detail: String?,
 )
 
-/** Display text for a context breakdown list row: built-in Yuyu Code tools use brand names and omit `kettu`. */
-internal fun formatContextListItem(item: ContextList.Item): ContextListItemDisplay {
-    val shown = McpCall.displayTitle(item.name)
-    val isBuiltin = shown != item.name
-    return ContextListItemDisplay(
-        name = shown,
-        detail = if (isBuiltin) null else item.detail?.takeIf { it.isNotBlank() },
-    )
+private val CONTEXT_WRAPPED_KETTU = Regex("^mcp__?kettu_")
+private val CONTEXT_BUILTIN_SERVER = Regex("""^kettu(?:-kettu(?:-\d+)?)?$""")
+
+/** Display text for a context breakdown list row: checks server detail first, then falls back to name. */
+internal fun formatContextListItem(
+    item: ContextList.Item,
+    listName: String? = null,
+): ContextListItemDisplay {
+    val detail = item.detail?.takeIf { it.isNotBlank() }
+    val isMcpList = listName == null || listName.contains("mcp", ignoreCase = true)
+    if (!isMcpList) {
+        return ContextListItemDisplay(name = item.name, detail = detail)
+    }
+    if (detail != null) {
+        // Rule 3: when a server name is given, decide solely from the server name.
+        // Codex's kettu-kettu(-N) aliases count as built-in only in usage/context lists.
+        if (CONTEXT_BUILTIN_SERVER.matches(detail)) {
+            val parsed = McpCall.of(item.name, strict = true)?.singleOrNull()?.takeIf { it.server == McpCall.KETTU }
+                ?: McpCall.of(item.name.replaceFirst(CONTEXT_WRAPPED_KETTU, "kettu: "), strict = true)
+                    ?.singleOrNull()?.takeIf { it.server == McpCall.KETTU }
+            val toolName = parsed?.tool ?: item.name
+            return ContextListItemDisplay(name = McpCall.builtinTitle(toolName), detail = null)
+        }
+        return ContextListItemDisplay(name = item.name, detail = detail)
+    }
+    if (CONTEXT_BUILTIN_SERVER.matches(item.name)) {
+        return ContextListItemDisplay(name = YuyuBrand.shownName(YuyuStrings.isChinese()), detail = null)
+    }
+    val shownTool = McpCall.displayTitle(item.name)
+    if (shownTool != item.name) {
+        return ContextListItemDisplay(name = shownTool, detail = null)
+    }
+    return ContextListItemDisplay(name = item.name, detail = null)
 }

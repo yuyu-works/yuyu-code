@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import type { Project } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { createExec } from './git/exec'
 import {
@@ -60,6 +61,15 @@ function memoryFile(initial: ProjectsFile = { version: 1, projects: [] }): {
     } as unknown as JsonFile<ProjectsFile>,
     current: () => state,
   }
+}
+
+async function addScannedProject(projects: Projects, folder: string): Promise<Project> {
+  const created = await projects.add(folder)
+  // add() can return before discovery finishes. Read the project again once the scan settles.
+  await projects.repositoriesOf(projects.matchPrimary(created.path))
+  const project = projects.list().find((item) => item.path === created.path)
+  if (!project) throw new Error(`Project not listed: ${created.path}`)
+  return project
 }
 
 async function makeRepo(dir: string): Promise<void> {
@@ -254,7 +264,7 @@ describe('Projects repository index, whitelist and rescan', () => {
       rescanDebounceMs: 10,
     })
     await projects.load()
-    const created = await projects.add(projectDir)
+    const created = await addScannedProject(projects, projectDir)
     expect(created.repositories).toEqual([
       { path: projectDir, name: 'workspace', source: 'root', git: false },
       { path: path.join(projectDir, 'api'), name: 'api', source: 'discovered', git: true },
@@ -416,8 +426,8 @@ describe('.code-workspace suggestions', () => {
       { path: otherProjectDir, name: 'other-project' },
     ])
 
-    // Projects integrates suggestions and ignoreRepositories on Project, filtering out other projects' folders
-    // and never auto-authorizing suggested external folders.
+    // Projects integrates suggestions and ignoreRepositories on Project, another project's folder
+    // among them, and never auto-authorizes suggested external folders.
     const projects = new Projects({
       file: memoryFile().file,
       platform: PLATFORM,
@@ -425,11 +435,12 @@ describe('.code-workspace suggestions', () => {
     })
     await projects.load()
     await projects.add(otherProjectDir)
-    const created = await projects.add(projectDir)
+    const created = await addScannedProject(projects, projectDir)
     expect(created.suggestedFolders).toEqual([
       { path: externalApi, name: 'Cloud API' },
       { path: externalDocs, name: 'sibling-docs' },
       { path: alreadyAdded, name: 'already-added' },
+      { path: otherProjectDir, name: 'other-project' },
     ])
     // Suggested external folders are NOT authorized until explicitly added by the user.
     await expect(projects.matchOpen(externalApi)).rejects.toMatchObject({ code: 'not_found' })
@@ -441,7 +452,11 @@ describe('.code-workspace suggestions', () => {
       ignoreRepositories: ['nested'],
     })
     expect(updated.ignoreRepositories).toEqual(['nested'])
-    expect(updated.suggestedFolders?.map((item) => item.path)).toEqual([externalDocs, alreadyAdded])
+    expect(updated.suggestedFolders?.map((item) => item.path)).toEqual([
+      externalDocs,
+      alreadyAdded,
+      otherProjectDir,
+    ])
     expect((await projects.matchOpen(externalApi)).path).toBe(projectDir)
     expect(projects.terminalPaths()).toContain(externalApi)
     projects.dispose()
@@ -654,7 +669,7 @@ describe('Projects deep scan, manual repository selection, persistence and bound
 
     const projects = makeProjects()
     await projects.load()
-    const created = await projects.add(projectDir)
+    const created = await addScannedProject(projects, projectDir)
     // Default shallow scan only finds the top 2 levels.
     expect(created.repositories?.map((r) => r.path)).toEqual([projectDir, shallowRepo])
     await expect(projects.matchOpen(deepRepo)).rejects.toMatchObject({ code: 'not_found' })
@@ -832,7 +847,7 @@ describe('Projects deep scan, manual repository selection, persistence and bound
       watchFolder: () => ({ close() {} }),
     })
     await projects.load()
-    const created = await projects.add(superRepo)
+    const created = await addScannedProject(projects, superRepo)
 
     expect(created.repositories).toEqual([
       { path: superRepo, name: 'super', source: 'root', git: true },

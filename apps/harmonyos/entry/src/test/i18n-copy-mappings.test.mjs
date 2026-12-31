@@ -308,7 +308,9 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
   assert.match(botChan, /yuyuUiCopy\(this\.lang\)\.scopePlaceholder/);
 
   const hostGen = readEts('pages/HostGeneralSettingsPage.ets');
-  assert.match(hostGen, /yuyuUiCopy\(this\.strings\.language\)\.generalIdleReleaseSummary/);
+  assert.match(hostGen, /hostAdminStrings\(this\.strings\.language\)\.generalIdleRule/);
+  assert.match(hostGen, /\.replace\('\{out\}'[\s\S]*?\.replace\('\{in\}'/);
+  assert.equal((readEts('theme/HostAdminStrings.ets').match(/generalIdleRule: '[^'\n]*\{out\}[^'\n]*\{in\}/g) ?? []).length, 2);
 
   const providersPage = readEts('pages/ModelProvidersPage.ets');
   assert.ok(!providersPage.includes("|| 'Ctx'"));
@@ -578,7 +580,7 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
   const enOwn = yuyuUiCopy('en');
   const zhOwn = yuyuUiCopy('zh-CN');
   assert.deepEqual(Object.keys(enOwn).sort(), Object.keys(zhOwn).sort());
-  assert.equal(Object.keys(enOwn).length, 111);
+  assert.equal(Object.keys(enOwn).length, 112);
   for (const key of Object.keys(enOwn)) {
     const enVal = enOwn[key];
     const zhVal = zhOwn[key];

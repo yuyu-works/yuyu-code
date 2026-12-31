@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -34,6 +35,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
+import com.anzhiyu.yuyucode.kit.model.AgentInboxChangedPayload
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.util.concurrent.atomic.AtomicBoolean
@@ -82,6 +84,130 @@ class OverviewDecisionUndoTest {
         put("unread", status == "open")
         put("createdAt", 1000.0)
         put("updatedAt", updatedAt)
+    }
+
+    @Test
+    fun `a stopped computer cannot publish a pending list after removal`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val host = testHost(FixtureChannel().handle("agentInbox.list") {
+            gate.await()
+            buildJsonObject { put("items", buildJsonArray { add(inboxItemJson("msg", "open")) }) }
+        })
+        val store = AgentInboxStore(this)
+        store.scheduleLoad(host)
+        testScheduler.runCurrent()
+        store.removeHost(host.id)
+        host.stop()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(store.state.value.hostItems(host.id).isEmpty())
+        assertFalse(host.id in store.state.value.loadedHosts)
+    }
+
+    @Test
+    fun `late replies respect reopened messages and removed computers`() = runTest {
+        for (failed in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val channel = FixtureChannel()
+                .handle("agentInbox.list") {
+                    buildJsonObject { put("items", buildJsonArray { add(inboxItemJson("msg", "open")) }) }
+                }
+                .handle("agentInbox.answer") {
+                    gate.await()
+                    if (failed) throw HostRpcException("offline", "Offline")
+                    buildJsonObject { put("item", inboxItemJson("msg", "done", 2000.0)) }
+                }
+            val host = testHost(channel)
+            try {
+                val store = AgentInboxStore(this)
+                store.load(host)
+                val original = requireNotNull(store.state.value.itemFor(host.id, "msg"))
+                launch { store.answer(host, "msg", AgentInboxAnswer.Decline) }
+                advanceUntilIdle()
+                assertEquals(AgentInboxStatus.DONE, store.state.value.itemFor(host.id, "msg")?.status)
+                val reopened = original.copy(updatedAt = 3000.0)
+                if (failed) store.removeHost(host.id)
+                else store.receive(host.id, AgentInboxChangedPayload(item = reopened))
+                gate.complete(Unit)
+                advanceUntilIdle()
+                assertEquals(if (failed) null else reopened, store.state.value.itemFor(host.id, "msg"))
+            } finally {
+                host.stop()
+            }
+        }
+    }
+
+    @Test
+    fun `only the acknowledged draft is consumed across a decline and later edits`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel()
+            .handle("agentInbox.list") {
+                buildJsonObject { put("items", buildJsonArray { add(inboxItemJson("msg", "open")) }) }
+            }
+            .handle("agentInbox.answer") { params ->
+                gate.await()
+                val done = buildJsonObject {
+                    put("answer", params.getValue("answer"))
+                    put("at", 2000.0)
+                }
+                buildJsonObject { put("item", JsonObject(inboxItemJson("msg", "done", 2000.0) + ("done" to done))) }
+            }
+        val host = testHost(channel)
+        try {
+            val store = AgentInboxStore(this)
+            store.load(host)
+            fun draft() = store.draft(host.id, "msg")
+            fun type(text: String) = store.editDraft(host.id, "msg") { it.copy(text = text) }
+            val reply = AgentInboxAnswer.Response(text = "Wait")
+            type("Wait")
+            launch { store.answer(host, "msg", reply) }
+            advanceUntilIdle()
+            type("")
+            type("Wait")
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals("Wait", draft().text)
+            assertEquals("", store.draft("other", "msg").text)
+
+            store.load(host)
+            assertTrue(store.answer(host, "msg", AgentInboxAnswer.Decline).isSuccess)
+            assertEquals("Wait", draft().text)
+            store.load(host)
+            store.editDraft(host.id, "msg") { it.copy(suggestion = "Wait") }
+            assertTrue(store.answer(host, "msg", reply).isSuccess)
+            assertNull(draft().suggestion)
+            assertEquals("Wait", draft().text)
+            store.load(host)
+            assertTrue(store.answer(host, "msg", reply).isSuccess)
+            assertEquals("", draft().text)
+
+            store.load(host)
+            type("Try again")
+            channel.fail("agentInbox.answer", "offline")
+            assertTrue(store.answer(host, "msg", AgentInboxAnswer.Decline).isFailure)
+            assertEquals("Try again", draft().text)
+            store.removeHost(host.id)
+            assertEquals("", draft().text)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a verified reply consumes only the original blocking note`() = runTest {
+        val store = AgentInboxStore(this)
+        val key = "blocking:h/s::req::approval"
+        fun type(text: String) = store.editDraft("h", key, blocking = true) { it.copy(text = text) }
+        fun current() = store.draft("h", key, blocking = true)
+        type("Check first")
+        val submitted = current()
+        type("")
+        type("Check first")
+        store.consumeBlockingNote("h", key, submitted)
+        assertEquals("Check first", current().text)
+        assertEquals("", store.draft("h", key).text)
+        store.consumeBlockingNote("h", key, current())
+        assertEquals("", current().text)
     }
 
     @Test

@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
 import com.anzhiyu.yuyucode.android.app.DoneBlockingRecord
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -81,6 +82,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
+import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.common.LocalAnswerPause
@@ -228,17 +230,16 @@ internal fun OverviewDecisionStage(
     var contextSheetArtifactId by remember(item.key) { mutableStateOf<String?>(null) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
-    // Draft state reset per item key
-    var draftNote by remember(item.key) { mutableStateOf("") }
-    var selectedOptionId by remember(item.key) {
-        mutableStateOf(
-            if (item is OverviewReviewItem.InboxMessage && item.item.kind == AgentInboxKind.DEFAULT_CHOSEN) {
-                item.item.options?.firstOrNull { it.recommended == true }?.id
-            } else {
-                null
-            },
-        )
+    val message = (item as? OverviewReviewItem.InboxMessage)?.item
+    val draft = app.agentInbox.draft(item.host.id, message?.id ?: item.key, blocking = message == null)
+    fun updateBlockingNote(text: String) {
+        app.agentInbox.editDraft(item.host.id, item.key, blocking = true) { it.copy(text = text) }
     }
+    fun consumeBlockingNote() {
+        app.agentInbox.consumeBlockingNote(item.host.id, item.key, draft)
+    }
+    val selectedOptionId = draft.selectedOptionId?.takeIf { id -> message?.options?.any { it.id == id } == true }
+        ?: message?.takeIf { it.kind == AgentInboxKind.DEFAULT_CHOSEN }?.options?.firstOrNull { it.recommended == true }?.id
     var busy by remember(item.key) { mutableStateOf(false) }
     var inlineError by remember(item.key) { mutableStateOf<String?>(null) }
 
@@ -321,12 +322,17 @@ internal fun OverviewDecisionStage(
     }
 
     val langVersion = LocalLanguageVersion.current
-    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates, langVersion) {
+    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates, requestSnapshot, langVersion) {
         when (item) {
             is OverviewReviewItem.Blocking -> {
-                val route = item.entry.needItem.openRoute(allHostStates)
+                val taskKind = item.entry.needItem.kind as? NeedItem.Kind.Task
+                val taskView = taskKind?.let { requestSnapshot.taskViewFor(item.host.id, it.task.id) }
+                val route = item.entry.needItem.openRoute(allHostStates, taskView)
                 val label = when (item.entry.needItem.kind) {
-                    is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
+                    is NeedItem.Kind.Task -> {
+                        val isQuestionReply = route is AppRoute.Session
+                        if (isQuestionReply) YuyuStrings.t("Open session to reply") else YuyuStrings.t("Open task")
+                    }
                     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
                     else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) {
                         YuyuStrings.t("Open Bot")
@@ -385,6 +391,7 @@ internal fun OverviewDecisionStage(
         app.agentInbox.recordDoneBlocking(
             DoneBlockingRecord(
                 key = "${item.key}@${System.currentTimeMillis()}",
+                draftKey = item.key,
                 hostId = item.host.id,
                 sessionId = sessionId,
                 taskId = taskId,
@@ -405,7 +412,6 @@ internal fun OverviewDecisionStage(
         sid: String,
         note: String,
         allows: Boolean,
-        targetActive: AtomicBoolean,
         initial: OverviewDecisionNoteDeliveryResult,
         failureMessage: String,
         successMessage: String,
@@ -428,7 +434,7 @@ internal fun OverviewDecisionStage(
             pendingItemId = result.pendingItemId
             pendingRequestId = result.pendingRequestId
             if (result.delivered) {
-                if (targetActive.get() && draftNote.trim() == note) draftNote = ""
+                consumeBlockingNote()
                 onShowToast(successMessage, undoLabel, onUndo)
             } else {
                 showFailure(failureMessage, YuyuStrings.t("Send note"), retry)
@@ -526,8 +532,14 @@ internal fun OverviewDecisionStage(
                 is OverviewReviewItem.InboxMessage -> AgentInboxStageBody(
                     item = item.item,
                     selectedOptionId = selectedOptionId,
-                    onPickOption = { selectedOptionId = it },
-                    onPickSuggestion = { draftNote = it },
+                    onPickOption = { id ->
+                        app.agentInbox.editDraft(item.host.id, item.item.id) { it.copy(selectedOptionId = id) }
+                    },
+                    onPickSuggestion = { text ->
+                        app.agentInbox.editDraft(item.host.id, item.item.id) {
+                            it.copy(suggestion = if (it.suggestion == text) null else text)
+                        }
+                    },
                     onOpenLink = ::openLink,
                 )
             }
@@ -564,8 +576,8 @@ internal fun OverviewDecisionStage(
                         onOpenSession = openSourceLabelAndAction.second,
                         connected = connected,
                         busy = busy,
-                        note = draftNote,
-                        onNoteChange = { draftNote = it },
+                        note = draft.text,
+                        onNoteChange = ::updateBlockingNote,
                         onLater = {
                             app.agentInbox.deferBlocking(item.key)
                             onShowToast(YuyuStrings.t("Moved to the end of the list"), null, null)
@@ -577,7 +589,7 @@ internal fun OverviewDecisionStage(
                             val targetHost = item.host
                             val targetTitle = row.title
                             val targetActive = itemActive
-                            val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
+                            val noteText = draft.text.trim().takeIf { it.isNotEmpty() }
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
                             val optionId = permissionOptionId(req.permission.options, decision, payload)
                             val selectedOption = req.permission.options.firstOrNull { it.id == optionId }
@@ -624,7 +636,6 @@ internal fun OverviewDecisionStage(
                                             sid = sid,
                                             note = noteText.orEmpty(),
                                             allows = selectedOption?.kind?.allows ?: !declined,
-                                            targetActive = targetActive,
                                             initial = noteResult,
                                             failureMessage = failureMessage,
                                             successMessage = answerLabel,
@@ -633,10 +644,8 @@ internal fun OverviewDecisionStage(
                                         )
                                     } else {
                                         recordBlockingResolved(targetTitle, answerLabel, declined, noteText)
-                                        if (targetActive.get()) {
-                                            draftNote = ""
-                                            if (shouldAutoBack) onBack()
-                                        }
+                                        consumeBlockingNote()
+                                        if (targetActive.get() && shouldAutoBack) onBack()
                                         onShowToast(
                                             answerLabel,
                                             if (onUndo != null) YuyuStrings.t("Undo") else null,
@@ -650,8 +659,8 @@ internal fun OverviewDecisionStage(
                     is ThreadRequest.PlanApproval -> PlanApprovalStickyDock(
                         connected = connected,
                         busy = busy,
-                        note = draftNote,
-                        onNoteChange = { draftNote = it },
+                        note = draft.text,
+                        onNoteChange = ::updateBlockingNote,
                         onLater = {
                             app.agentInbox.deferBlocking(item.key)
                             onShowToast(YuyuStrings.t("Moved to the end of the list"), null, null)
@@ -663,7 +672,7 @@ internal fun OverviewDecisionStage(
                             val targetTitle = row.title
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
-                            val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
+                            val noteText = draft.text.trim().takeIf { it.isNotEmpty() }
                             val selectedOption = selectPlanPermissionOption(req.permission.options, allows = true)
                             val decision = selectedOption?.kind?.rawValue ?: "allow_once"
                             val payload = planPermissionAnswerPayload(selectedOption, noteText)
@@ -702,7 +711,6 @@ internal fun OverviewDecisionStage(
                                             sid = sid,
                                             note = noteText.orEmpty(),
                                             allows = selectedOption?.kind?.allows ?: true,
-                                            targetActive = targetActive,
                                             initial = noteResult,
                                             failureMessage = YuyuStrings.t("Plan approved, but the note wasn't sent"),
                                             successMessage = label,
@@ -711,10 +719,8 @@ internal fun OverviewDecisionStage(
                                         )
                                     } else {
                                         recordBlockingResolved(targetTitle, label, declined = false, note = noteText)
-                                        if (targetActive.get()) {
-                                            draftNote = ""
-                                            if (shouldAutoBack) onBack()
-                                        }
+                                        consumeBlockingNote()
+                                        if (targetActive.get() && shouldAutoBack) onBack()
                                         onShowToast(label, YuyuStrings.t("Undo"), onUndo)
                                     }
                                 },
@@ -726,7 +732,7 @@ internal fun OverviewDecisionStage(
                             val targetTitle = row.title
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
-                            val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
+                            val noteText = draft.text.trim().takeIf { it.isNotEmpty() }
                             val selectedOption = selectPlanPermissionOption(req.permission.options, allows = false)
                             val decision = selectedOption?.kind?.rawValue ?: "reject_once"
                             val payload = planPermissionAnswerPayload(selectedOption, noteText)
@@ -758,7 +764,6 @@ internal fun OverviewDecisionStage(
                                             sid = sid,
                                             note = noteText.orEmpty(),
                                             allows = false,
-                                            targetActive = targetActive,
                                             initial = noteResult,
                                             failureMessage = YuyuStrings.t("Changes requested, but the note wasn't sent"),
                                             successMessage = label,
@@ -767,10 +772,8 @@ internal fun OverviewDecisionStage(
                                         )
                                     } else {
                                         recordBlockingResolved(targetTitle, label, declined = true, note = noteText)
-                                        if (targetActive.get()) {
-                                            draftNote = ""
-                                            if (shouldAutoBack) onBack()
-                                        }
+                                        consumeBlockingNote()
+                                        if (targetActive.get() && shouldAutoBack) onBack()
                                         onShowToast(label, null, null)
                                     }
                                 },
@@ -846,8 +849,10 @@ internal fun OverviewDecisionStage(
             is OverviewReviewItem.InboxMessage -> AgentInboxStickyDock(
                 item = item.item,
                 selectedOptionId = selectedOptionId,
-                draftText = draftNote,
-                onDraftTextChange = { draftNote = it },
+                draftText = draft.reply,
+                onDraftTextChange = { text ->
+                    app.agentInbox.editDraft(item.host.id, item.item.id) { it.copy(text = text, suggestion = null) }
+                },
                 connected = connected,
                 busy = busy,
                 onLater = {
@@ -898,7 +903,9 @@ internal fun OverviewDecisionStage(
                         launchAction = app::launchPersistentAction,
                         perform = {
                             targetHost.answers.givenHere(targetKey) {
-                                app.agentInbox.answer(targetHost, targetItemId, AgentInboxAnswer.Decline)
+                                app.agentInbox.answer(
+                                    targetHost, targetItemId, AgentInboxAnswer.Decline, reviewed = item.item, snapshot = draft,
+                                )
                             }
                         },
                         reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
@@ -912,7 +919,7 @@ internal fun OverviewDecisionStage(
                     )
                 },
                 onPrimary = {
-                    val resolution = resolveAgentInboxPrimary(item.item, selectedOptionId, draftNote)
+                    val resolution = resolveAgentInboxPrimary(item.item, selectedOptionId, draft.reply)
                     val answer = resolution.answer
                     if (!resolution.ready || answer == null) {
                         val nudgeMsg = when (resolution.nudge) {
@@ -943,7 +950,7 @@ internal fun OverviewDecisionStage(
                                 if (answer is AgentInboxAnswer.Archive) {
                                     app.agentInbox.archive(targetHost, targetItem.id)
                                 } else {
-                                    app.agentInbox.answer(targetHost, targetItem.id, answer)
+                                    app.agentInbox.answer(targetHost, targetItem.id, answer, reviewed = targetItem, snapshot = draft)
                                 }
                             }
                         },
@@ -952,7 +959,6 @@ internal fun OverviewDecisionStage(
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
                         isStageStillActive = { targetActive.get() },
                         onSettled = { busy = false },
-                        onSuccessLocalCleanup = { draftNote = "" },
                         onAutoBack = onBack,
                         onInlineError = { inlineError = it },
                         onShowToast = onShowToast,
@@ -1231,9 +1237,10 @@ private fun BlockingStageBody(
                 resolvePermissionRisk(req.permission, req.tool.toolKind)
             }
             val presentation = remember(req) { buildPermissionRequestPresentation(req) }
-            val lastAgentText = entry.sessionId?.let { sid ->
+            val lastReply = entry.sessionId?.let { sid ->
                 item.host.cachedLastAgentMessage(sid) ?: requestSnapshot.lastAgentTextFor(item.host.id, sid)
             }
+            val lastAgentText = remember(lastReply) { lastReply?.visibleReplyMarkdown() }
 
             if (risk == PermissionRisk.DESTRUCTIVE) {
                 Column(
@@ -1339,6 +1346,8 @@ private fun BlockingStageBody(
                             requests = botHomeState?.botRequests.orEmpty(),
                             workSessionId = sid,
                             explicitRequestId = sessionSummary?.bot?.requestId,
+                            workHostId = item.host.id,
+                            botId = sessionSummary?.bot?.botId,
                         )
                     } else {
                         null
@@ -1385,8 +1394,8 @@ private fun BlockingStageBody(
                             request = req,
                             compact = false,
                             hostState = item.hostState,
-                            host = targetHost,
-                            sessionId = directRoute.targetSessionId,
+                            host = item.host,
+                            sessionId = sid,
                             onOpenSession = onOpenSource,
                             onOpenRoutine = { rid -> onNavigate(AppRoute.RoutineDetail(item.host.id, rid)) },
                             onAnswer = { decision, payload ->
@@ -1400,6 +1409,10 @@ private fun BlockingStageBody(
                                     payload = payload,
                                     fallbackClient = fallbackHost?.client,
                                     fallbackSessionId = directRoute.fallbackSessionId,
+                                    botWork = botWorkReplyRoute(
+                                        item.host, sid, botHomeHost, req,
+                                        sessionSummary?.bot, matchingWorkReq, directRoute,
+                                    ),
                                     onRestrictedFailure = { directRestricted = true },
                                     onAnswered = {
                                         app.requests.invalidateSession(item.host.id, sid)
@@ -1423,17 +1436,95 @@ private fun BlockingStageBody(
                     val kind = needItem.kind
                     val view = requestSnapshot.taskViewFor(item.host.id, kind.task.id)
                     val need = needItem.taskNeed(view)
+
+                    fun checkCurrentNeed() {
+                        val host = item.host
+                        val current = app.requests.state.value.taskViewFor(host.id, kind.task.id)
+                        check(
+                            app.state.value.hosts.any { it === host } && host.isOnline &&
+                                host.state.value.tasks.any { it == kind.task } &&
+                                needItem.taskNeed(current) == need,
+                        ) { YuyuStrings.t("This request is no longer waiting, so your answer wasn't used.") }
+                    }
+                    val askingQuestion = (need as? TaskNeed.Asking)?.question?.takeIf { it.isNotBlank() }
+                        ?: if (need == null) kind.task.askingQuestionStep?.question?.takeIf { it.isNotBlank() } else null
+                    val askingStepName = when {
+                        need is TaskNeed.Asking -> {
+                            val localeKey = if (YuyuStrings.isChinese()) "zh-CN" else "en"
+                            view?.workflow?.stepName(need.stepId, localeKey)
+                                ?: kind.task.steps.firstOrNull { it.id == need.stepId }?.name
+                                ?: need.stepId
+                        }
+                        askingQuestion != null -> kind.task.askingQuestionStep?.name.orEmpty()
+                        else -> ""
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = view?.text?.takeIf { it.isNotBlank() } ?: kind.task.title,
-                            style = YuyuType.body,
-                            color = colors.ink2,
-                        )
-                        when (need) {
-                            is TaskNeed.Review -> {
-                                AnswerRow {
+                        if (askingQuestion != null) {
+                            Text(
+                                text = if (askingStepName.isNotBlank()) {
+                                    YuyuStrings.tf("Waiting for you · %@ (step)", askingStepName)
+                                } else {
+                                    YuyuStrings.t("Waiting for you (step)")
+                                },
+                                style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
+                                color = colors.ink,
+                            )
+                            YuyuMarkdown(
+                                markdown = askingQuestion,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            YuyuButton(
+                                text = YuyuStrings.t("Open session to reply"),
+                                icon = YuyuIcon.Chat,
+                                style = YuyuButtonStyle.Primary,
+                                maxLines = Int.MAX_VALUE,
+                                onClick = onOpenSource,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Text(
+                                text = view?.text?.takeIf { it.isNotBlank() } ?: kind.task.title,
+                                style = YuyuType.body,
+                                color = colors.ink2,
+                            )
+                            when (need) {
+                                is TaskNeed.Review -> {
+                                    AnswerRow {
+                                        YuyuButton(
+                                            text = YuyuStrings.t("Approve"),
+                                            style = YuyuButtonStyle.Primary,
+                                            enabled = connected && !busy,
+                                            onClick = {
+                                                onBusyChange(true)
+                                                onError(null)
+                                                scope.launch {
+                                                    item.host.answers.verifiedGivenHere(entry.id, allows = true) {
+                                                        runCatching {
+                                                            checkCurrentNeed()
+                                                            item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                        }
+                                                    }?.onSuccess {
+                                                        item.host.scheduleRefresh()
+                                                        onResolved(YuyuStrings.t("Approved"), false, null)
+                                                    }?.onFailure {
+                                                        onError(it.message)
+                                                    }
+                                                    onBusyChange(false)
+                                                }
+                                            },
+                                            modifier = Modifier.mainAnswer().weight(1f),
+                                        )
+                                        YuyuButton(
+                                            text = YuyuStrings.t("Open task"),
+                                            style = YuyuButtonStyle.Subtle,
+                                            onClick = onOpenSource,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                is TaskNeed.Stuck -> {
                                     YuyuButton(
-                                        text = YuyuStrings.t("Approve"),
+                                        text = YuyuStrings.t("Retry step"),
                                         style = YuyuButtonStyle.Primary,
                                         enabled = connected && !busy,
                                         onClick = {
@@ -1442,60 +1533,30 @@ private fun BlockingStageBody(
                                             scope.launch {
                                                 item.host.answers.verifiedGivenHere(entry.id, allows = true) {
                                                     runCatching {
-                                                        item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                        checkCurrentNeed()
+                                                        item.host.client.retryStep(kind.task.id, need.stepId, note = null)
                                                     }
                                                 }?.onSuccess {
                                                     item.host.scheduleRefresh()
-                                                    onResolved(YuyuStrings.t("Approved"), false, null)
+                                                    onResolved(YuyuStrings.t("Retry step"), false, null)
                                                 }?.onFailure {
                                                     onError(it.message)
                                                 }
                                                 onBusyChange(false)
                                             }
                                         },
-                                        modifier = Modifier.mainAnswer().weight(1f),
-                                    )
-                                    YuyuButton(
-                                        text = YuyuStrings.t("Open task"),
-                                        style = YuyuButtonStyle.Subtle,
-                                        onClick = onOpenSource,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                            }
-                            is TaskNeed.Stuck -> {
-                                YuyuButton(
-                                    text = YuyuStrings.t("Retry step"),
-                                    style = YuyuButtonStyle.Primary,
-                                    enabled = connected && !busy,
-                                    onClick = {
-                                        onBusyChange(true)
-                                        onError(null)
-                                        scope.launch {
-                                            item.host.answers.givenHere(entry.id) {
-                                                runCatching {
-                                                    item.host.client.retryStep(kind.task.id, need.stepId, note = null)
-                                                }
-                                            }.onSuccess {
-                                                item.host.scheduleRefresh()
-                                                onResolved(YuyuStrings.t("Retry step"), false, null)
-                                            }.onFailure {
-                                                onError(it.message)
-                                            }
-                                            onBusyChange(false)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            else -> {
-                                YuyuButton(
-                                    text = YuyuStrings.t("Open task"),
-                                    icon = YuyuIcon.External,
-                                    style = YuyuButtonStyle.Primary,
-                                    onClick = onOpenSource,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                else -> {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Open task"),
+                                        icon = YuyuIcon.External,
+                                        style = YuyuButtonStyle.Primary,
+                                        onClick = onOpenSource,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                     }

@@ -20,6 +20,7 @@ import { harnessOf } from '@shared/agents'
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
 import { foldWal, foldWalToClose } from '../wal'
+import { bucketQuery } from './codex-fallback'
 import {
   GAP_PREFIX,
   HIDDEN_PREFIX,
@@ -42,7 +43,7 @@ import {
   type StoredCost,
   type UsageRow,
 } from './model'
-import type { OwnTurn } from './protocol' // yuyu: ours
+import type { LogRemoval, OwnTurn } from './protocol' // yuyu: ours
 import { buildTurnUsage, parseTurnEntryId, type TurnCostRow } from './record'
 import { keepsNewer } from './rows'
 
@@ -942,11 +943,16 @@ const CLOCK_HOUR = `((((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) + $
 
 function prepareAll(db: DatabaseSync) {
   const sql = (text: string): StatementSync => db.prepare(text)
+  const buckets = (text: string) => bucketQuery(db, text)
   const cursor = sql('SELECT * FROM cursors WHERE id = ?')
   // mtime_ns is past 2^53.
   cursor.setReadBigInts(true)
   return {
     cursor,
+    codexOwner: sql(`
+      SELECT agent_id FROM usage INDEXED BY usage_log_sessions
+      WHERE source = 'log' AND session_id = ? AND (agent_id = 'codex' OR agent_id GLOB 'codex~*')
+      LIMIT 1`),
     row: sql('SELECT * FROM usage WHERE key = ?'),
     insertRow: sql(`
       INSERT INTO usage (key, source, agent_id, session_id, project, model, at, input, output,
@@ -1008,7 +1014,7 @@ function prepareAll(db: DatabaseSync) {
         tail = excluded.tail,
         state = excluded.state,
         seen_at = excluded.seen_at`),
-    dayBuckets: sql(`
+    dayBuckets: buckets(`
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.quarter, b.agent_id, b.source, b.model, b.currency`),
@@ -1023,39 +1029,39 @@ function prepareAll(db: DatabaseSync) {
       GROUP BY b.quarter, b.source, b.agent_id, b.model, b.project
       ORDER BY b.quarter, b.source, b.agent_id, b.model, b.project
       LIMIT ?`),
-    filteredDayBuckets: sql(`
+    filteredDayBuckets: buckets(`
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY b.quarter, b.agent_id, b.source, b.model, b.currency`),
     // The local hour each bucket began in: its quarter moved by the offset, normalized to [0, 23].
-    clockBuckets: sql(`
+    clockBuckets: buckets(`
       SELECT ${CLOCK_HOUR} AS hour, b.agent_id, b.source, ${SUMS}
       FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY hour, b.agent_id, b.source, b.currency`),
-    filteredClockBuckets: sql(`
+    filteredClockBuckets: buckets(`
       SELECT ${CLOCK_HOUR} AS hour, b.agent_id, b.source, ${SUMS}
       FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY hour, b.agent_id, b.source, b.currency`),
-    modelBuckets: sql(`
+    modelBuckets: buckets(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.agent_id, b.source, b.model, b.currency`),
-    filteredModelBuckets: sql(`
+    filteredModelBuckets: buckets(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY b.agent_id, b.source, b.model, b.currency`),
-    projectBuckets: sql(`
+    projectBuckets: buckets(`
       SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.agent_id, b.source, b.project, b.model, b.currency`),
-    filteredProjectBuckets: sql(`
+    filteredProjectBuckets: buckets(`
       SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY b.agent_id, b.source, b.project, b.model, b.currency`),
     distinctProjects: sql('SELECT DISTINCT project FROM buckets'),
-    totals: sql(`
+    totals: buckets(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.agent_id, b.source, b.model, b.currency`),
@@ -1108,28 +1114,32 @@ function prepareAll(db: DatabaseSync) {
     closeTotals: sql('UPDATE totals SET until = ? WHERE session_id = ? AND until IS NULL'),
     dropTotals: sql('DELETE FROM totals WHERE session_id = ?'),
     deleteTotals: sql('DELETE FROM totals WHERE agent_id = ?'),
-    deleteTotalsLike: sql('DELETE FROM totals WHERE agent_id LIKE ?'),
     unsettleRecord: sql(`
       INSERT OR IGNORE INTO unsettled (session_id, agent_id)
       SELECT DISTINCT session_id, agent_id FROM usage
       WHERE source = 'kettu' AND agent_id = ? AND session_id IS NOT NULL`),
-    unsettleRecordLike: sql(`
-      INSERT OR IGNORE INTO unsettled (session_id, agent_id)
-      SELECT DISTINCT session_id, agent_id FROM usage
-      WHERE source = 'kettu' AND agent_id LIKE ? AND session_id IS NOT NULL`),
     unsettleGaps: sql(`
       INSERT OR IGNORE INTO unsettled (session_id, agent_id)
       SELECT DISTINCT session_id, agent_id FROM usage
       WHERE ${CLAUDE_KEYS} AND key GLOB '${GAP_PREFIX}*'`),
     deleteRows: sql('DELETE FROM usage WHERE source = ? AND agent_id = ?'),
-    deleteRowsLike: sql('DELETE FROM usage WHERE source = ? AND agent_id LIKE ?'),
     deleteBuckets: sql('DELETE FROM buckets WHERE source = ? AND agent_id = ?'),
-    deleteBucketsLike: sql('DELETE FROM buckets WHERE source = ? AND agent_id LIKE ?'),
     deleteRow: sql('DELETE FROM usage WHERE key = ?'),
     deleteCursor: sql('DELETE FROM cursors WHERE id = ?'),
+    deleteAgentCursor: sql('DELETE FROM cursors WHERE id = ? AND agent_id = ?'),
     harnessCursors: sql('SELECT id, agent_id FROM cursors WHERE agent_id = ? OR agent_id LIKE ?'),
     deleteCursors: sql('DELETE FROM cursors WHERE agent_id = ?'),
-    deleteCursorsLike: sql('DELETE FROM cursors WHERE agent_id LIKE ?'),
+    // Codex rows move between owners, but codexCursorId prefixes each added account's
+    // rollout name with "agentId:". A previous owner must reread that file even after a restart.
+    deleteCodexCursors: sql(`
+      WITH rollouts AS (
+        SELECT id, agent_id,
+          CASE WHEN agent_id = 'codex' THEN id ELSE substr(id, length(agent_id) + 2) END AS name
+        FROM cursors WHERE agent_id IN (SELECT value FROM json_each(?))
+      )
+      DELETE FROM cursors WHERE id IN (
+        SELECT id FROM rollouts WHERE name IN (SELECT name FROM rollouts WHERE agent_id = ?)
+      )`),
     deleteSourceRows: sql('DELETE FROM usage WHERE source = ?'),
     deleteSourceBuckets: sql('DELETE FROM buckets WHERE source = ?'),
   }
@@ -1496,6 +1506,7 @@ export class UsageDb {
       let changed = 0
       this.transaction(db, () => {
         if (totals) this.writeTotals(sql, totals)
+        const previousOwners = cursor ? new Set<AgentId>() : null
         for (const given of rows) {
           const row = this.atTurnPrice(sql, given)
           this.ensureModelPrice(sql, row.model)
@@ -1511,6 +1522,7 @@ export class UsageDb {
               previous.source === 'log' && row.source === 'log' ? row.agentId : previous.agentId
             const agentChanged = agentId !== previous.agentId
             if (agentChanged || keepsNewer(previous, { ...row, cost: billed(row).cost })) {
+              if (agentChanged) previousOwners?.add(previous.agentId)
               this.unsettle(sql, row)
               const sessionId =
                 row.copied || row.source !== 'log'
@@ -1523,6 +1535,13 @@ export class UsageDb {
           changed += this.keepTurnPrice(sql, row)
         }
         if (cursor) {
+          // Drop the previous owner's cursor for this file so a future handoff rereads it cleanly.
+          for (const previousOwner of previousOwners!) {
+            const staleId = peerCursorId(cursor, previousOwner)
+            if (staleId && staleId !== cursor.id) {
+              sql.deleteAgentCursor.run(staleId, previousOwner)
+            }
+          }
           sql.putCursor.run(
             cursor.id,
             cursor.agentId,
@@ -1547,6 +1566,13 @@ export class UsageDb {
       }
       return changed
     }, 0)
+  }
+
+  codexOwner(sessionId: string): AgentId | undefined {
+    return this.guard(
+      (sql) => sql.codexOwner.get(sessionId)?.agent_id as AgentId | undefined,
+      undefined,
+    )
   }
 
   cursor(id: string): FileCursor | null {
@@ -1653,37 +1679,23 @@ export class UsageDb {
           filter?.model !== undefined ? JSON.stringify(this.storedNames(filter.model)) : null
         const projectsFlag = filter?.projects !== undefined ? 1 : null
         const projectsJson = filter?.projects !== undefined ? JSON.stringify(filter.projects) : null
+        const filters = [modelFlag, modelsJson, projectsFlag, projectsJson]
         const queryDays = (a: number, b: number) =>
           filtered
-            ? sql.filteredDayBuckets.all(a, b, modelFlag, modelsJson, projectsFlag, projectsJson)
-            : sql.dayBuckets.all(a, b)
+            ? sql.filteredDayBuckets(sources, a, b, ...filters)
+            : sql.dayBuckets(sources, a, b)
         const queryModels = (a: number, b: number) =>
           filtered
-            ? sql.filteredModelBuckets.all(a, b, modelFlag, modelsJson, projectsFlag, projectsJson)
-            : sql.modelBuckets.all(a, b)
+            ? sql.filteredModelBuckets(sources, a, b, ...filters)
+            : sql.modelBuckets(sources, a, b)
         const queryProjects = (a: number, b: number) =>
           filtered
-            ? sql.filteredProjectBuckets.all(
-                a,
-                b,
-                modelFlag,
-                modelsJson,
-                projectsFlag,
-                projectsJson,
-              )
-            : sql.projectBuckets.all(a, b)
+            ? sql.filteredProjectBuckets(sources, a, b, ...filters)
+            : sql.projectBuckets(sources, a, b)
         const queryClock = (offsetQuarters: number, a: number, b: number) =>
           filtered
-            ? sql.filteredClockBuckets.all(
-                offsetQuarters,
-                a,
-                b,
-                modelFlag,
-                modelsJson,
-                projectsFlag,
-                projectsJson,
-              )
-            : sql.clockBuckets.all(offsetQuarters, a, b)
+            ? sql.filteredClockBuckets(sources, offsetQuarters, a, b, ...filters)
+            : sql.clockBuckets(sources, offsetQuarters, a, b)
 
         const byModel = filter?.model !== undefined
         const counts = (row: Row): boolean =>
@@ -1759,8 +1771,8 @@ export class UsageDb {
   totals(from: number, to: number, sources: SourceMap): (TokenParts & { agentId: AgentId })[] {
     return this.guard((sql) => {
       const agents = new Map<AgentId, TokenParts & { agentId: AgentId }>()
-      for (const row of sql.totals
-        .all(quarterOf(from), quarterOf(to))
+      for (const row of sql
+        .totals(sources, quarterOf(from), quarterOf(to))
         .filter((row) => sources[String(row.agent_id) as AgentId] === String(row.source))) {
         const agentId = String(row.agent_id) as AgentId
         const sum = agents.get(agentId)
@@ -2009,24 +2021,22 @@ export class UsageDb {
     }, 0)
   }
 
-  /** Forgets an agent's imported rows and cursors, so the next scan reads its logs afresh. */
-  removeLogs(agentId: AgentId, includeAdded = !agentId.includes('~')): void {
+  /** Forget only accounts the reader still covers. Removed accounts keep their history. */
+  removeLogs(agentId: AgentId, removal: LogRemoval = {}): void {
     this.guard((sql, db) => {
       let deleted = 0
       this.transaction(db, () => {
-        deleted += Number(sql.deleteRows.run('log', agentId).changes ?? 0)
-        deleted += Number(sql.deleteBuckets.run('log', agentId).changes ?? 0)
-        deleted += Number(sql.deleteCursors.run(agentId).changes ?? 0)
-        sql.deleteTotals.run(agentId)
-        if (harnessOf(agentId) === 'claude-code') sql.unsettleRecord.run(agentId)
-        // Shared base readers (e.g. antigravity) also clear their added instances' rows and cursors.
-        if (includeAdded && !agentId.includes('~')) {
-          const prefix = `${agentId}~%`
-          deleted += Number(sql.deleteRowsLike.run('log', prefix).changes ?? 0)
-          deleted += Number(sql.deleteBucketsLike.run('log', prefix).changes ?? 0)
-          deleted += Number(sql.deleteCursorsLike.run(prefix).changes ?? 0)
-          sql.deleteTotalsLike.run(prefix)
-          if (agentId === 'claude-code') sql.unsettleRecordLike.run(prefix)
+        for (const id of removal.accounts ?? [agentId]) {
+          deleted += Number(sql.deleteRows.run('log', id).changes ?? 0)
+          deleted += Number(sql.deleteBuckets.run('log', id).changes ?? 0)
+          const peers = removal.codexPeers
+          const cursors =
+            harnessOf(id) === 'codex' && peers?.length
+              ? sql.deleteCodexCursors.run(JSON.stringify([id, ...peers]), id)
+              : sql.deleteCursors.run(id)
+          deleted += Number(cursors.changes ?? 0)
+          sql.deleteTotals.run(id)
+          if (harnessOf(id) === 'claude-code') sql.unsettleRecord.run(id)
         }
       })
       if (deleted > 0) this.reclaimDb(db)
@@ -2152,6 +2162,21 @@ export class UsageDb {
       db.close()
     }
   }
+}
+
+/** Cursor id another instance of the same harness would have stored for the same log file. */
+function peerCursorId(cursor: FileCursor, other: AgentId): string | null {
+  const harness = harnessOf(cursor.agentId)
+  if (other === cursor.agentId || harnessOf(other) !== harness) return null
+  const prefix = `${cursor.agentId}:`
+  const bare =
+    cursor.agentId === harness
+      ? cursor.id
+      : cursor.id.startsWith(prefix)
+        ? cursor.id.slice(prefix.length)
+        : null
+  if (!bare) return null
+  return other === harness ? bare : `${other}:${bare}`
 }
 
 /** A row's confirmed cost as it is stored, in dollars while it has none. */

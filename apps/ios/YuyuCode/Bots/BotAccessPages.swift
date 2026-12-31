@@ -21,7 +21,10 @@ struct BotProjectsPage: View {
   /// What it waits for an answer to, read from the chats it asked in.
   private var asking: [(ask: BotGrantAsk, entry: BotTargetAccessEntry)] {
     (bot.grantAsks ?? []).compactMap { ask in
-      guard case .botTargetAccess(let entry)? = asks.ask(host, ask.sessionId, entryId: ask.entryId) else { return nil }
+      guard ask.handoff == nil,
+        case .botTargetAccess(let entry)? = asks.ask(host, ask.sessionId, entryId: ask.entryId),
+        entry.handoff == nil
+      else { return nil }
       return (ask, entry)
     }
   }
@@ -91,7 +94,7 @@ struct BotProjectsPage: View {
     }
     .drawer(isPresented: $adding) {
       BotAddPlacesDrawer(host: host, name: bot.name, existing: bot.effectiveGrants) { added in
-        host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: added)))
+        host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: added)) }
       }
     }
     .alert(
@@ -135,7 +138,7 @@ struct BotProjectsPage: View {
         } label: {
           MenuValue(
             text: Text(verbatim: BotV2Labels.grantLevelShort(level))
-              .foregroundStyle(level == .full ? Palette.att : Palette.ink2)
+              .foregroundStyle(level == .full ? Palette.warning : Palette.ink2)
           )
           .font(Typography.scaled(14, .medium, relativeTo: .footnote))
           .frame(minHeight: 32)
@@ -231,7 +234,7 @@ struct BotProjectsPage: View {
   }
 
   private func change(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: [grant])))
+    host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: [grant])) }
   }
 
   private func unsupportedRow(_ grant: BotGrant) -> some View {
@@ -247,7 +250,7 @@ struct BotProjectsPage: View {
   }
 
   private func remove(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: BotGrant.removing(grant, from: bot.effectiveGrants)))
+    host.editBot(bot.id) { BotChanges(grants: BotGrant.removing(grant, from: $0.effectiveGrants)) }
   }
 }
 
@@ -830,7 +833,7 @@ struct BotPickMark: View {
       .fill(on ? Palette.control : .clear)
       .overlay {
         if on {
-          Image(icon: .check).font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+          Image(icon: .check).font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.onFill)
         } else {
           Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5)
         }
@@ -902,7 +905,7 @@ struct BotServersPage: View {
     }
     .drawer(isPresented: $adding) {
       BotAddServersDrawer(host: host, name: bot.name, existing: bot.effectiveGrants) { added in
-        host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: added)))
+        host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: added)) }
       }
     }
     .task(id: online) { if online { await host.refreshSshServers() } }
@@ -943,7 +946,10 @@ struct BotServersPage: View {
   }
 
   private func change(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: [grant])))
+    host.editBot(bot.id) { current in
+      // A removal may have arrived while this level change was waiting for its turn.
+      BotChanges(grants: current.effectiveGrants.map { $0.id == grant.id ? grant : $0 })
+    }
   }
 
   private func unsupportedRow(_ grant: BotGrant) -> some View {
@@ -959,7 +965,7 @@ struct BotServersPage: View {
   }
 
   private func remove(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: BotGrant.removing(grant, from: bot.effectiveGrants)))
+    host.editBot(bot.id) { BotChanges(grants: BotGrant.removing(grant, from: $0.effectiveGrants)) }
   }
 }
 

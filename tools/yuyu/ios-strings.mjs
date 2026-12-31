@@ -157,6 +157,16 @@ const MISSING_APP_KEYS = [
   "You don't need an account to browse or install. Sign in to Kettu on %@ to publish your own skills, plugins, MCP servers, or workflows.",
 ]
 
+// Both mobile catalogs name the desktop setting in the update failure hint.
+export function updateProxyHint(text) {
+  return text
+    .replace(
+      /(Check Advanced › )Proxy(?= on %@ if the network is the problem\.)/g,
+      '$1Network proxy',
+    )
+    .replace(/(%@ 上的 高级 › )代理(?=。)/g, '$1网络代理')
+}
+
 // Android also imports these old pairing prompts from the iOS catalog.
 export const OLD_DEVICE_LIMIT_KEYS = [
   'Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host.',
@@ -169,22 +179,31 @@ export const OLD_ROUTINE_LIMIT_KEYS = [
   'A run is already going. Runs due meanwhile are skipped, and the time it waits doesn’t count toward its time limit.',
 ]
 
+export const OLD_HEATMAP_GRAY_KEYS = [
+  'days outside %@ are gray',
+  'days outside the last %lld days are gray',
+  'days outside today are gray',
+]
+
 // Remove superseded keys from the main app catalog on sync.
 const STALE_APP_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
   ...OLD_ROUTINE_LIMIT_KEYS,
+  ...OLD_HEATMAP_GRAY_KEYS,
   "Ask before anything that isn't only reading",
   'Each time still asks you',
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
   // The desktop says model provider now, so the model menu has its own text in the Yuyu table.
   'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',
+  'Direct chats start at this default permission level; dispatched project work stays within Access.',
+  'New chats of your own start at this level. Project work never goes beyond what you granted.',
 ]
 
 // What macOS calls the permission to control the computer, by version, as mac-permissions.ts has it
 // for the desktop. A phone does not say which version a computer runs, so it gives every name.
 export const MAC_CONTROL = {
   en: 'Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)',
-  zh: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）',
+  zh: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）',
 }
 export const MAC_SCREEN = { en: 'Screen & System Audio Recording', zh: '录屏与系统录音' }
 
@@ -250,10 +269,164 @@ export const MOBILE_ACCOUNT_TEXT = [
     DEVICE_LIMIT_RETRY.zh,
   ],
 ]
-const SHARED_MOBILE_TEXT = [...MAC_PERMISSION_TEXT, ...MOBILE_ACCOUNT_TEXT]
+// Computer-side credential storage and host jargon shared by iOS and Android catalogs.
+// iPhone's own Keychain strings stay untouched on iOS and are overridden separately on Android.
+export const COMPUTER_STORAGE_TEXT = [
+  [
+    '%@ has no keychain, so passwords and keys sit in a plain file.',
+    '%@ has no secure storage, so passwords and keys sit in a plain file.',
+    '%@ 没有系统安全存储，密码和密钥保存在普通文件里。',
+  ],
+  [
+    "API keys are encrypted in %@'s system keychain and never leave the computer in read requests.",
+    'API keys are encrypted in the system’s secure storage on %@ and never leave the computer in read requests.',
+    'API 密钥加密保存在 %@ 的系统安全存储中，读取配置时绝不会离开电脑。',
+  ],
+  [
+    'Credentials on %@ are stored without system keychain encryption.',
+    'Credentials on %@ are stored without secure storage encryption.',
+    '%@ 上的凭据未使用系统安全存储加密保存。',
+  ],
+  [
+    "Encrypted in %@'s keychain.",
+    'Encrypted in the system’s secure storage on %@.',
+    '加密保存在 %@ 的系统安全存储中。',
+  ],
+  [
+    'Every backup is encrypted, its key kept in the keychain.',
+    'Every backup is encrypted, its key kept in the system’s secure storage.',
+    '所有备份都加密，密钥存在系统安全存储里。',
+  ],
+  [
+    'Goes to %@’s keychain over the encrypted channel. This %@ keeps nothing, and it is never shown again.',
+    'Goes to the system’s secure storage on %@ over the encrypted channel. This %@ keeps nothing, and it is never shown again.',
+    '会通过加密通道存进 %1$@ 的系统安全存储。这台 %2$@ 不保留任何内容，之后也不会再显示。',
+  ],
+  [
+    'Hard-coded keys move to the keychain',
+    'Hard-coded keys move to secure storage',
+    '写死的密钥会移进系统安全存储',
+  ],
+  ['Its key moves into the keychain', 'Its key moves into secure storage', '密钥移进系统安全存储'],
+  [
+    'Its keys go to %@ over the encrypted channel and stay in its keychain, never on this iPhone.',
+    'Its keys go to %@ over the encrypted channel and stay in its secure storage, never on this iPhone.',
+    '密钥经加密通道发到 %@，只存在它的系统安全存储里，不留在这台 iPhone 上。',
+  ],
+  ["Kept in %@'s keychain", "Kept in %@'s secure storage", '存在 %@ 的系统安全存储里'],
+  [
+    "Kept in %@'s keychain. Agents never see it.",
+    'Kept in the system’s secure storage on %@. Agents never see it.',
+    '保存在 %@ 的系统安全存储里，智能体看不到。',
+  ],
+  [
+    "Kept in %@'s keychain. Agents never see them.",
+    'Kept in the system’s secure storage on %@. Agents never see them.',
+    '保存在 %@ 的系统安全存储里，智能体看不到。',
+  ],
+  [
+    "Kept in %@'s keychain. Not stored on this iPhone.",
+    'Kept in the system’s secure storage on %@. Not stored on this iPhone.',
+    '存在 %@ 的系统安全存储里，不存在这台 iPhone 上。',
+  ],
+  [
+    "Kept in %@'s keychain. This %@ keeps no copy.",
+    'Kept in the system’s secure storage on %@. This %@ keeps no copy.',
+    '保存在 %1$@ 的系统安全存储里，这台 %2$@ 不留副本。',
+  ],
+  [
+    'Kept in the computer’s keychain, not on this %@.',
+    'Kept in the computer’s secure storage, not on this %@.',
+    '存在电脑的系统安全存储里，不存在这台 %@ 上。',
+  ],
+  [
+    'Kept in the keychain of each computer you choose, not on this %@.',
+    'Kept in the secure storage of each computer you choose, not on this %@.',
+    '存在所选每台电脑的系统安全存储里，不存在这台 %@ 上。',
+  ],
+  ['Keychain isolated', 'Secure storage isolated', '系统安全存储隔离'],
+  [
+    "Keys stay in %@'s keychain.",
+    'Keys stay in the system’s secure storage on %@.',
+    '密钥只保存在 %@ 的系统安全存储里。',
+  ],
+  [
+    "Private keys and passwords are encrypted in %@'s system keychain and never leave it.",
+    'Private keys and passwords are encrypted in the system’s secure storage on %@ and never leave it.',
+    '私钥和密码加密保存在 %@ 的系统安全存储中，绝不离开电脑。',
+  ],
+  [
+    "Private keys and passwords stay encrypted in %@'s keychain.",
+    'Private keys and passwords stay encrypted in the system’s secure storage on %@.',
+    '私钥与密码均加密保存在 %@ 的系统安全存储中。',
+  ],
+  [
+    'Sent directly to %@ over the encrypted channel and stored in its keychain.',
+    'Sent directly to %@ over the encrypted channel and stored in its secure storage.',
+    '经加密通道直接发送至 %@ 并保存在其系统安全存储中。',
+  ],
+  [
+    'Sent to %@ over the encrypted channel and kept in its keychain. Leave a field empty to keep what is there.',
+    'Sent to %@ over the encrypted channel and kept in its secure storage. Leave a field empty to keep what is there.',
+    '经加密通道发到 %@，存在它的系统安全存储里。留空的项保持原样。',
+  ],
+  [
+    'Sent to %@ over the encrypted channel and kept in its keychain. Not kept on this iPhone, and not shown again.',
+    'Sent to %@ over the encrypted channel and kept in its secure storage. Not kept on this iPhone, and not shown again.',
+    '经加密通道发到 %@，存在它的系统安全存储里。不存在这台 iPhone 上，也不会再显示。',
+  ],
+  [
+    'Sent to %@ over the encrypted channel and kept in its keychain. This %@ keeps nothing, and the value is never shown again.',
+    'Sent to %@ over the encrypted channel and kept in its secure storage. This %@ keeps nothing, and the value is never shown again.',
+    '通过加密通道发给 %1$@，保存在它的系统安全存储里。这台 %2$@ 不保存任何内容，这个值之后不会再显示。',
+  ],
+  ['Set · in the keychain', 'Set · in secure storage', '已设置 · 在系统安全存储里'],
+  [
+    "Stored in %@'s keychain. Not kept on this iPhone.",
+    'Stored in the system’s secure storage on %@. Not kept on this iPhone.',
+    '存在 %@ 的系统安全存储里，不留在这台 iPhone 上。',
+  ],
+  [
+    'This command runs with your permissions. Its keys go to %@ over the encrypted channel and stay in its keychain, never on this iPhone.',
+    'This command runs with your permissions. Its keys go to %@ over the encrypted channel and stay in its secure storage, never on this iPhone.',
+    '这个命令以你的权限运行。密钥经加密通道发到 %@，只存在它的系统安全存储里，不留在这台 iPhone 上。',
+  ],
+  [
+    'This system has no keyring, so the token is stored without the system’s encryption.',
+    'This computer has no secure storage, so the token is stored without the system’s encryption.',
+    '这台电脑没有系统安全存储，token 会以不加密的方式保存。',
+  ],
+  [
+    'Tokens and keys stay in the keychain',
+    'Tokens and keys stay in secure storage',
+    '令牌和密钥都留在系统安全存储里',
+  ],
+  ['Host location', 'Computer', '所在电脑'],
+  [
+    'Only the owner of this host can change these from here, unless they let paired devices use its terminal.',
+    'Only the owner of this computer can change these from here, unless they let paired devices use its terminal.',
+    '只有这台电脑的主人能在这里改这些设置，除非主人允许已配对的设备使用终端。',
+  ],
+  [
+    'The plugin host isn’t running on %@.',
+    'The plugin service isn’t running on %@.',
+    '%@ 上的插件服务未运行。',
+  ],
+]
+const SHARED_MOBILE_TEXT = [
+  ...MAC_PERMISSION_TEXT,
+  ...MOBILE_ACCOUNT_TEXT,
+  ...COMPUTER_STORAGE_TEXT,
+]
+
+function englishPlural(one, other) {
+  const form = (value) => ({ stringUnit: { state: 'translated', value } })
+  return { variations: { plural: { one: form(one), other: form(other) } } }
+}
 
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
+  ['%lld needs you', englishPlural('%lld needs you', '%lld need you')],
   ['Subscription plan', 'Account limits'],
   ['Run now · %@', 'By hand · %@'],
   ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
@@ -280,7 +453,10 @@ const OWN_IOS_EN = new Map([
   ['Paused near plan limit', 'On hold near the plan limit'],
   [
     'Skipped %lld times · Paused near plan limit',
-    'Skipped %lld times · On hold near the plan limit',
+    englishPlural(
+      'Skipped %lld time · On hold near the plan limit',
+      'Skipped %lld times · On hold near the plan limit',
+    ),
   ],
   ['It is off, so nothing runs.', 'This routine is off and won’t run on schedule.'],
   ['Routines paused', 'Routines on hold'],
@@ -586,7 +762,10 @@ function brandEntry(key, entry, chinese) {
   }
   const iosEnglish = OWN_IOS_EN.get(key)
   if (iosEnglish) {
-    localizations.en = { stringUnit: { state: 'translated', value: iosEnglish } }
+    localizations.en =
+      typeof iosEnglish === 'string'
+        ? { stringUnit: { state: 'translated', value: iosEnglish } }
+        : iosEnglish
   } else {
     const english = brand(key)
     if (!localizations.en && english !== key) {
@@ -609,7 +788,9 @@ export function brandCatalogs({ check = false } = {}) {
   let changed = 0
   for (const path of CATALOGS) {
     const file = join(IOS, path)
-    const raw = readFileSync(file, 'utf8')
+    const source = readFileSync(file, 'utf8')
+    const raw = updateProxyHint(source)
+    if (source !== raw) changed++
     const catalog = JSON.parse(raw)
     if (`${JSON.stringify(catalog, null, 2)}\n` !== raw) {
       throw new Error(`${path} is not laid out as Xcode writes it; open it in Xcode once`)

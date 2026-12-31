@@ -66,6 +66,7 @@ import type { ArtifactSummary } from '@shared/artifacts'
 import type { BotView } from '@shared/bots'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { parentOf } from '@renderer/features/session/new-session/host-folders'
+import { useSideChat } from '@renderer/features/side-window/side-context'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { draftAttachments } from '@renderer/stores/attachments'
@@ -185,6 +186,7 @@ import {
 } from './use-plugin-mentions'
 import { useBoxText, type PromptBoxState } from './use-prompt-box'
 import { useSelectableArtifacts, type SelectableArtifactsNote } from './use-selectable-artifacts'
+import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
 
 const HostFilePickerDialog = lazySoon(() =>
   import('./host-file-picker-dialog').then((module) => ({ default: module.HostFilePickerDialog })),
@@ -301,7 +303,7 @@ type PopoverView =
   'slash' | { kind: 'mention'; view: MentionView } | { kind: 'hash'; view: GitHubRefPickerState }
 
 /** Why there are no commands to list yet: none reported so far, or no project chosen. */
-export type SlashNote = 'loading' | 'chooseProject'
+export type SlashNote = 'loading' | 'chooseProject' | 'failed'
 
 const isBotRow = (item: PopoverItem): item is BotMentionRow => 'kind' in item && item.kind === 'bot'
 const isAssignModelEntryRow = (item: PopoverItem): item is AssignModelEntryRow =>
@@ -470,6 +472,7 @@ export const PromptBox = memo(function PromptBox({
   onKeyDown: (event: KeyboardEvent, state?: { popoverOpen: boolean }) => void
 }) {
   const { t } = useTranslation('composer')
+  const inSide = useSideChat() !== null
   const {
     draft,
     projectPath,
@@ -972,12 +975,14 @@ export const PromptBox = memo(function PromptBox({
     projectSessionRows.length,
     browseSessionsEntry,
   ])
+  const projectOwner = usePanelProjectOwner(box.sidePanel)
   const files = useMentionList(
     draft,
     projectPath,
     shown && !sessionBrowseMode && !artifactBrowseMode ? mention!.query : null,
     fileBrowseMode,
     browseFolder,
+    projectOwner,
   )
   const browseFiles = firstScreen && canBrowseFiles && mention?.query === ''
   // The same choice as the `+` menu's Attach artifact.
@@ -1879,6 +1884,18 @@ export const PromptBox = memo(function PromptBox({
       return true
     }
     if (handling === 'popover' || handling === 'choose') {
+      // Enter can already open an exact Bot side command. Tab still completes it for typing.
+      if (
+        sessionBotId &&
+        event.key === 'Enter' &&
+        slashOpen &&
+        slashMatches[active]?.name === 'btw' &&
+        slashMatches[active]?.source?.kind === 'kettu' &&
+        (editor.current?.text() ?? source.text) === '/btw'
+      ) {
+        onKeyDown(event, { popoverOpen: true })
+        if (event.defaultPrevented) return true
+      }
       chooseItem(row)
       return true
     }
@@ -2026,7 +2043,7 @@ export const PromptBox = memo(function PromptBox({
         data-prompt-bot={activeBotId ?? undefined}
         data-prompt-host={hostId ?? undefined}
       >
-        <ResizeGrip editor={editor} />
+        {!inSide && <ResizeGrip editor={editor} />}
         {top}
         <DelegateRecipientChip
           draft={draft}
@@ -2738,6 +2755,21 @@ export const PromptBox = memo(function PromptBox({
                       <span className="flex items-center gap-2">
                         <Spinner className="size-3.5" />
                         {t('slash.loading')}
+                      </span>
+                    ) : noteShown === 'failed' ? (
+                      <span className="flex items-center justify-between gap-2">
+                        <span>{t('slash.loadFailed')}</span>
+                        {onSlashTyped && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => onSlashTyped()}
+                            className="shrink-0 cursor-pointer font-medium text-primary hover:underline"
+                          >
+                            {t('slash.retry')}
+                          </button>
+                        )}
                       </span>
                     ) : (
                       t('slash.chooseProject')

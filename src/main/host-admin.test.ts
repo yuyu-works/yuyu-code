@@ -1,7 +1,8 @@
 // Consolidated HostAdmin exposure and remote trust boundary tests.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { HOST_METHODS } from '@shared/agent-host'
+import { HOST_METHODS, type AgentStatus } from '@shared/agent-host'
+import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +19,9 @@ import {
   type AdminStorage,
   type AdminUpdates,
 } from './host-admin'
+import { MarketKeyVersions } from './market-key-version'
+import { answerSettingsCall } from './settings-call'
+import { AgentFolders } from './agent-folders'
 import { SettingsStore } from './settings'
 import { Sharing, type SharingDeps } from './sharing'
 import type { ComputerUseStatus } from '@shared/computer-use'
@@ -30,9 +34,21 @@ import { setLocale } from './i18n'
 import { createLogger } from './log'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+import { forgetUnread } from './unread-files'
+
+const privacy = vi.hoisted(() => ({ enabled: true }))
+vi.mock('@shared/yuyu/features', async (original) => ({
+  ...(await original<typeof import('@shared/yuyu/features')>()),
+  get PRIVACY_SCREEN() {
+    return privacy.enabled
+  },
+}))
 
 /** The key store of a host whose test changes other settings. */
-const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
+const marketKeys = {
+  versions: new MarketKeyVersions(),
+  editedBy: <T>(_from: string, edit: () => T): T => edit(),
+}
 
 describe('host-admin-cloud', () => {
   const DEVICE_ID = '0123456789abcdef0123456789abcdef'
@@ -340,6 +356,7 @@ describe('host-admin-computer', () => {
       expect('result' in initial && (initial.result as HostSettingsPart).computerUse).toEqual({
         enabled: false,
         allowedApps: [],
+        blockedApps: [],
         pauseOnUse: true,
         stopShortcut: '',
         allowRemoteAgentAutomation: false,
@@ -349,6 +366,7 @@ describe('host-admin-computer', () => {
         computerUse: {
           enabled: true,
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+          blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
           allowRemoteAgentAutomation: true,
@@ -359,6 +377,7 @@ describe('host-admin-computer', () => {
       expect('result' in updated && (updated.result as HostSettingsPart).computerUse).toEqual({
         enabled: true,
         allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+        blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
         pauseOnUse: false,
         stopShortcut: 'Control+Alt+Command+K',
         allowRemoteAgentAutomation: true,
@@ -371,6 +390,7 @@ describe('host-admin-computer', () => {
         expect(events[0].event.settings.computerUse).toEqual({
           enabled: true,
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+          blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
           allowRemoteAgentAutomation: true,
@@ -426,6 +446,20 @@ describe('host-admin-computer', () => {
       admin.settingsChanged(settings.get())
       expect(events).toHaveLength(1)
       expect(events[0]?.event.type).toBe('settings.changed')
+    })
+
+    it('refuses desktop device key recovery from another computer', async () => {
+      const { admin } = createAdmin(await SettingsStore.load(dir))
+      for (const method of [
+        'hosts:retry-device-key',
+        'hosts:answer-device-key-reset',
+        'hosts.retryDeviceKey',
+        'hosts.answerDeviceKeyReset',
+      ]) {
+        expect(await admin.answer(DEVICE_ID, method, true)).toMatchObject({
+          error: { code: 'unknown_method' },
+        })
+      }
     })
 
     it('serves read-only computer.status on desktop host and rejects mutation RPCs', async () => {
@@ -490,6 +524,7 @@ describe('host-admin-remote', () => {
   let dir: string
 
   beforeEach(async () => {
+    privacy.enabled = true
     dir = await mkdtemp(join(tmpdir(), 'kettu-host-admin-remote-'))
     setLocale('en')
   })
@@ -503,11 +538,14 @@ describe('host-admin-remote', () => {
     settings: SettingsStore,
     remoteOverrides: Partial<AdminRemote> = {},
     options: {
+      agentFolders?: AgentFolders
+      agentStatuses?: () => Promise<AgentStatus[]>
       remotePair?: boolean
       allowWebRemoteAdmin?: boolean
       updates?: AdminUpdates | null
       avatars?: { load: (url: string) => Promise<string | null> } | null
       storage?: AdminStorage | null
+      platform?: 'darwin' | 'win32' | 'linux'
       remoteDesktopSupported?: boolean
       sshVault?: SshVault | null
       marketKeys?: Partial<import('./host-admin').HostAdminDeps['marketKeys']>
@@ -632,8 +670,9 @@ describe('host-admin-remote', () => {
     }
     const admin = new HostAdmin({
       settings,
-      agentFolders: {} as never,
-      platform: 'darwin',
+      agentFolders: options.agentFolders ?? ({} as never),
+      agentStatuses: options.agentStatuses,
+      platform: options.platform ?? 'darwin',
       remote,
       remoteStatus: () => status,
       info: async () => ({}) as never,
@@ -657,6 +696,50 @@ describe('host-admin-remote', () => {
     })
     return { admin, remote, events, status }
   }
+
+  it.each(['hex', 'base64'] as const)('checks a legacy login (%s)', async (encoding) => {
+    const settings = await SettingsStore.load(dir)
+    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
+    const agentId = await agentFolders.add('codex', 'Work', null)
+    const account = { kind: 'account', label: 'Plan', email: 'new@example.invalid' } as const
+    const current = { id: agentId, registered: true, account } as AgentStatus
+    const agentStatuses = async (): Promise<AgentStatus[]> => [current]
+    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
+    const remove = (login: string) => {
+      const hash = createHash('sha256').update(`${agentId}\n${login}`).digest(encoding)
+      return admin.answer(CALLER_ID, 'settings.removeAgent', {
+        agentId,
+        trash: false,
+        expectedLoginId: `legacy:${hash}`,
+      })
+    }
+    current.account = { ...account, email: null }
+    expect(await remove('name:Plan')).toHaveProperty('error.code', 'invalid_params')
+    current.account = account
+    expect(await remove('email:old@example.invalid')).toHaveProperty('error.code', 'invalid_params')
+    expect(await remove(`email:${account.email}`)).toEqual({ result: null })
+    await settings.flush()
+  })
+
+  it('refuses to remove a registration whose login changed after confirmation', async () => {
+    const settings = await SettingsStore.load(dir)
+    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
+    const agentId = await agentFolders.add('codex', 'Work', null)
+    const current = { id: agentId, registered: true, account: { id: 'new' } } as AgentStatus
+    const agentStatuses = async (): Promise<AgentStatus[]> => [current]
+    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
+    const remove = (expectedLoginId: string) =>
+      admin.answer(CALLER_ID, 'settings.removeAgent', { agentId, trash: false, expectedLoginId })
+
+    expect(await remove('old')).toMatchObject({ error: { code: 'invalid_params' } })
+    current.signInWaits = true
+    expect(await remove('new')).toMatchObject({ error: { code: 'invalid_params' } })
+    delete current.signInWaits
+    expect(settings.get().addedAgents).toMatchObject([{ id: agentId }])
+    expect(await remove('new')).toEqual({ result: null })
+    expect(settings.get().addedAgents).toEqual([])
+    await settings.flush()
+  })
 
   it('tells devices what a turn that ended leaves running and changed (#10657)', async () => {
     const { admin, events } = createAdmin(await SettingsStore.load(dir))
@@ -1422,9 +1505,29 @@ describe('host-admin-remote', () => {
           codeId: 42,
           add: true,
           name: 'Owner iPhone',
+          attempt: 'attempt_1',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone')
+      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', 'attempt_1')
+
+      expect(
+        await admin.answer(DESKTOP_ID, 'remote.answerPairing', {
+          codeId: 42,
+          add: true,
+          name: 'Owner iPhone',
+        }),
+      ).toEqual({ result: null })
+      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', undefined)
+
+      // Invalid attempt ids are rejected with invalid_params.
+      expect(
+        await admin.answer(DESKTOP_ID, 'remote.answerPairing', {
+          codeId: 42,
+          add: true,
+          name: 'Owner iPhone',
+          attempt: '',
+        }),
+      ).toMatchObject({ error: { code: 'invalid_params' } })
 
       // Disconnecting the owning desktop client automatically closes an active pairing code.
       events.length = 0
@@ -1799,6 +1902,168 @@ describe('host-admin-remote', () => {
       expect(settings.get().general.scratchRoot).toBe(dedicatedDir)
     })
 
+    it.each(['en', 'zh-CN'] as const)(
+      'rechecks paired settings after preflight in %s',
+      async (language) => {
+        setLocale(language)
+        const settings = await SettingsStore.load(dir)
+        settings.update({ remoteDesktop: { shareClipboard: true, autoLockOnDisconnect: false } })
+        const changed = vi.fn()
+        const owner = {
+          settings,
+          desktop: true,
+          platform: 'darwin' as const,
+          facts: () => ({}),
+          changed,
+          beforeChange: async () => {
+            settings.update({ remoteDesktop: { shareClipboard: false } })
+          },
+        }
+        const call = {
+          kind: 'change',
+          remote: true,
+          patch: {
+            remoteDesktop: { shareClipboard: true, autoLockOnDisconnect: true },
+          },
+        }
+        const words = language === 'en' ? enMain : zhMain
+        expect(await answerSettingsCall(call, owner)).toEqual({
+          error: words.hostAdmin.settingLocalOnly,
+        })
+        expect(changed).not.toHaveBeenCalled()
+        expect(settings.get().remoteDesktop).toMatchObject({
+          shareClipboard: false,
+          autoLockOnDisconnect: false,
+        })
+        privacy.enabled = false
+        const patch = { remoteDesktop: { privacyScreen: true } }
+        expect(await answerSettingsCall({ ...call, patch }, owner)).toEqual({
+          error: words.hostAdmin.privacyUnavailable,
+        })
+        await settings.flush()
+      },
+    )
+
+    it.each([true, false])(
+      'rejects a paired privacy card but allows local changes (enabled: %s)',
+      async (enabled) => {
+        privacy.enabled = enabled
+        const settings = await SettingsStore.load(dir)
+        if (!enabled) settings.update({ remoteDesktop: { privacyScreen: true } })
+        const patch = { remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' } }
+        const owner = {
+          settings,
+          desktop: true,
+          platform: 'darwin' as const,
+          facts: () => ({}),
+          beforeChange: async () => {
+            settings.update({ remoteDesktop: { privacyScreen: true } })
+          },
+        }
+        const previous = settings.get().remoteDesktop.defaultQuality
+        const card = { kind: 'change', patch }
+        expect(await answerSettingsCall({ ...card, remote: true }, owner)).toHaveProperty('error')
+        expect(settings.get().remoteDesktop).toMatchObject({
+          privacyScreen: true,
+          defaultQuality: previous,
+        })
+        expect(await answerSettingsCall(card, owner)).toHaveProperty('result')
+        expect(settings.get().remoteDesktop).toMatchObject(patch.remoteDesktop)
+      },
+    )
+
+    it('prevents a stale remote privacy write after directory validation', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings)
+      const scratchRoot = join(dir, 'remote-scratch')
+      await mkdir(scratchRoot)
+      const pending = admin.answer(CALLER_ID, 'settings.update', {
+        patch: {
+          general: { scratchRoot },
+          remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' },
+        },
+      })
+      const newer = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { remoteDesktop: { privacyScreen: true } },
+      })
+      expect(newer).toHaveProperty('result')
+      expect(await pending).toMatchObject({ error: { code: 'forbidden' } })
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(true)
+      await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { remoteDesktop: { defaultQuality: 'smooth' } },
+      })
+      expect(settings.get().remoteDesktop).toMatchObject({
+        privacyScreen: true,
+        defaultQuality: 'smooth',
+      })
+    })
+
+    it.each([DESKTOP_ID, OTHER_ID, ANDROID_ID, HARMONY_ID])(
+      'preserves both privacy settings when an older client only changes quality (%s)',
+      async (id) => {
+        const settings = await SettingsStore.load(dir)
+        const { admin } = createAdmin(settings)
+        const stored = { privacyScreen: true, privacyLook: 'picture' } as const
+        settings.update({ remoteDesktop: stored })
+        const patch = { remoteDesktop: { defaultQuality: 'smooth' } }
+        expect(await admin.answer(id, 'settings.update', { patch })).toMatchObject({
+          result: { remoteDesktop: { ...stored, defaultQuality: 'smooth' } },
+        })
+        expect(settings.get().remoteDesktop).toMatchObject(stored)
+      },
+    )
+
+    const hiddenPrivacy = [
+      { platform: 'darwin', enabled: false },
+      { platform: 'win32', enabled: true },
+      { platform: 'linux', enabled: true },
+    ] as const
+
+    it.each(hiddenPrivacy)(
+      'hides privacy from remote reads and events while preserving the stored values on $platform',
+      async ({ platform, enabled }) => {
+        privacy.enabled = enabled
+        const settings = await SettingsStore.load(dir)
+        // Initialize the direct port before comparing settings broadcasts.
+        settings.update({ remoteDesktop: { defaultQuality: 'smooth' } })
+        const { admin, events } = createAdmin(settings, {}, { platform })
+        const stored = { privacyScreen: true, privacyLook: 'picture' }
+        settings.update({ remoteDesktop: stored })
+        const got = await admin.answer(CALLER_ID, 'settings.get', undefined)
+        expect(JSON.stringify(got)).not.toMatch(/privacy(Screen|Look)/)
+        admin.settingsChanged(settings.get())
+        expect(events).toHaveLength(0)
+        settings.update({ remoteDesktop: { defaultQuality: 'crisp' } })
+        admin.settingsChanged(settings.get())
+        expect(events).toHaveLength(1)
+        expect(JSON.stringify(events)).not.toMatch(/privacy(Screen|Look)/)
+        expect(settings.get().remoteDesktop).toMatchObject(stored)
+      },
+    )
+
+    it.each(hiddenPrivacy)(
+      'rejects both hidden privacy fields from paired writes on $platform',
+      async ({ platform, enabled }) => {
+        privacy.enabled = enabled
+        const settings = await SettingsStore.load(dir)
+        const { admin } = createAdmin(settings, {}, { platform })
+        const owner = { settings, desktop: true, platform, facts: () => ({}) }
+        for (const remoteDesktop of [{ privacyScreen: true }, { privacyLook: 'black' }]) {
+          const patch = { remoteDesktop }
+          expect(await admin.answer(DESKTOP_ID, 'settings.update', { patch })).toMatchObject({
+            error: { code: 'forbidden' },
+          })
+          expect(await answerSettingsCall({ kind: 'change', remote: true, patch }, owner)).toEqual({
+            error: enMain.hostAdmin.privacyUnavailable,
+          })
+        }
+        expect(settings.get().remoteDesktop).toMatchObject({
+          privacyScreen: false,
+          privacyLook: 'clock',
+        })
+      },
+    )
+
     it('forbids remote devices from enabling remoteDesktop while allowing quality updates and disabling', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin } = createAdmin(settings, {})
@@ -2153,9 +2418,10 @@ describe('host-admin-remote', () => {
           codeId: 101,
           add: true,
           name: 'Phone',
+          attempt: 'attempt_web',
         }),
       ).toEqual({ result: null })
-      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone')
+      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone', 'attempt_web')
 
       const desktopCode = await daemon.admin.answer(DESKTOP_ID, 'remote.pair', undefined)
       expect(desktopCode).toEqual({ result: 102 })
@@ -2386,6 +2652,9 @@ describe('host-admin-remote', () => {
         result: {},
       })
       expect(set).toHaveBeenCalledWith(patch, CALLER_ID)
+      const expectedTargetVersion = 'a'.repeat(64)
+      await admin.answer(CALLER_ID, 'marketplace.setKeys', { patch, expectedTargetVersion })
+      expect(set).toHaveBeenLastCalledWith(patch, CALLER_ID, expectedTargetVersion)
       const name = 'Workshop'
       await admin.answer(CALLER_ID, 'settings.update', { patch: { remote: { name } } })
       expect(settings.get().remote.name).toBe(name)
@@ -2429,7 +2698,11 @@ describe('host-admin-remote', () => {
       const own = kept().keyTargets
       expect([own, held()]).toEqual([{ '--notes-key': [first] }, ['--notes-key']])
 
-      const [shown] = await ask('settings.get')
+      const answer = await admin.answer(CALLER_ID, 'settings.get', undefined)
+      const part = (answer as { result: HostSettingsPart }).result
+      expect(part.mcpKeyTargetVersions?.[kept().id]).toMatch(/^[a-f0-9]{64}$/)
+      expect(part.mcpServerRevisions?.[kept().id]).toBe(marketKeys.versions.revision(kept()))
+      const [shown] = part.marketplace.mcp
       expect(shown).toEqual({ ...kept(), keyTargets: { '--notes-key': [untold] } })
       expect(JSON.stringify(events)).toContain(JSON.stringify(shown))
       expect(JSON.stringify(events)).not.toContain(JSON.stringify(first).slice(1, -1))
@@ -2776,5 +3049,122 @@ describe('host-admin-remote', () => {
         },
       })
     })
+  })
+})
+
+describe('host-admin settings persistence guard (#11701)', () => {
+  const CALLER_ID = 'fedcba9876543210fedcba9876543210'
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kettu-host-admin-settings-guard-'))
+  })
+
+  afterEach(async () => {
+    forgetUnread(join(dir, 'unread', 'settings.json'))
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('rejects settings and relay-config writes when settings.json is unreadable or from a newer version', async () => {
+    const unreadDir = join(dir, 'unread')
+    await mkdir(join(unreadDir, 'settings.json'), { recursive: true })
+    const unreadSettings = await SettingsStore.load(unreadDir)
+    const reorderRelays = vi.fn(async () => {})
+    const setRelayMode = vi.fn(async () => {})
+    const useOwnRelay = vi.fn(async () => ({
+      ok: true as const,
+      url: 'https://relay.example.com',
+      pin: null,
+      version: null,
+    }))
+    const makeAdmin = (settings: SettingsStore) =>
+      new HostAdmin({
+        settings,
+        agentFolders: {} as never,
+        platform: 'linux',
+        remote: {
+          pendingDiscovery: () => null,
+          closePairing: vi.fn(),
+          measureRelays: vi.fn(async () => {}),
+          useOwnRelay,
+          reorderRelays,
+          setRelayMode,
+        } as never,
+        remoteStatus: () => ({
+          state: 'on',
+          hostName: 'Host',
+          systemName: 'Host',
+          devices: [
+            {
+              id: CALLER_ID,
+              publicKey: 'pk',
+              name: 'Laptop',
+              kind: 'desktop',
+              platform: 'darwin',
+              model: 'MacBook',
+              addedAt: 1,
+              lastConnectedAt: 1,
+              account: null,
+            },
+          ],
+          online: [CALLER_ID],
+          plainTextKey: false,
+          direct: { state: 'off' },
+          relay: { state: 'off' },
+        }),
+        info: async () => ({}) as never,
+        restart: vi.fn(),
+        sharing: null,
+        updates: null,
+        themes: {} as never,
+        marketKeys: {} as never,
+        thumbnail: null,
+        png: null,
+        remoteAlwaysOn: true,
+        allowWebRemoteAdmin: true,
+        cloudAlwaysOn: true,
+        send: vi.fn(),
+      })
+
+    const unreadAdmin = makeAdmin(unreadSettings)
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'settings.update', {
+        patch: { remote: { name: 'Should Not Save' } },
+      }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.reorderRelays', { order: ['official'] }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.setRelayMode', { mode: 'auto' }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.useOwnRelay', {
+        url: 'https://relay.example.com',
+        key: 'k',
+        pin: null,
+      }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+
+    const newerDir = join(dir, 'newer')
+    await mkdir(newerDir, { recursive: true })
+    await writeFile(join(newerDir, 'settings.json'), JSON.stringify({ version: 999 }), 'utf8')
+    const newerSettings = await SettingsStore.load(newerDir)
+    const newerAdmin = makeAdmin(newerSettings)
+    await expect(
+      newerAdmin.answer(CALLER_ID, 'settings.update', {
+        patch: { remote: { name: 'Should Not Save' } },
+      }),
+    ).resolves.toMatchObject({
+      error: { code: 'unavailable', message: expect.stringMatching(/newer version/i) },
+    })
+    await expect(
+      newerAdmin.answer(CALLER_ID, 'remote.setRelayMode', { mode: 'auto' }),
+    ).resolves.toMatchObject({
+      error: { code: 'unavailable', message: expect.stringMatching(/newer version/i) },
+    })
+    expect(reorderRelays).not.toHaveBeenCalled()
+    expect(setRelayMode).not.toHaveBeenCalled()
+    expect(useOwnRelay).not.toHaveBeenCalled()
   })
 })

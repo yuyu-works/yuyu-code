@@ -3,6 +3,7 @@
 import type {
   AgentAccount,
   AgentProvider,
+  AgentSignInCheck,
   AgentState,
   AgentStatus,
   AgentTask,
@@ -207,6 +208,8 @@ export class Slot {
   launched: AgentRun | null = null
   starting: Promise<AgentRuntime> | null = null
   stopping: Promise<void> | null = null
+  /** The stop of a process whose connection closed, shared by the callers that need a new one. */
+  clearing: Promise<void> | null = null
   /** What the running launch ran, which is the command shown while it runs. */
   launchSpec: LaunchSpec | null = null
   /** The harness's preferred interface, while the launch runs on it instead of its protocol. */
@@ -215,6 +218,8 @@ export class Slot {
   preferredFailed: string | null = null
   /** The configuration folder the running launch got, for an agent whose folder can be chosen. */
   launchConfig: RunningConfig | null = null
+  /** Timestamp (epoch ms) when the current runtime finished initializing; 0 while stopped. */
+  startedAt = 0
   /** Cancels in-flight transient spawn retry backoff when the agent or host stops. */
   launchAbort: AbortController | null = null
   intentionalStop = false
@@ -264,7 +269,9 @@ export class Slot {
   initRecord: RememberedInit | null = null
   /** The account, limits and capabilities as last remembered, so only a change is written. */
   remembered = ''
-  limitsRun: Promise<void> | null = null
+  limitsRun: Promise<AgentSignInCheck | void> | null = null
+  devEcoQuotaAbort: AbortController | null = null
+  devEcoUnsupportedVersion: string | null = null
   /** The `agy usage` read in flight; `done` settles once its token copies are gone. */
   agyUsageRead: { abort: AbortController; done: Promise<void> } | null = null
   /** Whether the in-flight `limitsRun` already probes Antigravity's plan tier. */
@@ -547,6 +554,7 @@ export function rememberedEntry(
   slot: Slot,
   officialDisabled = false,
 ): AgentsFile['agents'][AgentId] | null {
+  if (slot.def.external) return null
   const account = slot.account?.kind === 'none' ? null : slot.account
   const limits = officialDisabled ? [] : [...slot.limits.values()]
   const balances = officialDisabled ? [] : slot.balances
@@ -554,7 +562,8 @@ export function rememberedEntry(
   const signIn = slot.answeredSignIn
   const acceptedEmail = slot.agyAcceptedEmail
   const limitsOwner = officialDisabled ? null : keptLimitsOwner(slot)
-  const refused = limits.length > 0 && slot.agyLimitsReason === 'region-unavailable'
+  const refused =
+    (limits.length > 0 || balances.length > 0) && slot.agyLimitsReason === 'region-unavailable'
   // Partly the user's own words, so kept while the official source is off too.
   const { subscription } = slot
   return account ||

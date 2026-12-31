@@ -5,7 +5,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type {
   Bot,
@@ -23,7 +23,13 @@ import { tempFolder } from '../testing/temp'
 import { unreadableNotices } from '../unreadable'
 import type { BotSessionBridge } from './manager'
 import { BOT_RECORDS_FILE } from './records/db'
-import { BotStorage, type BotHandoffRecord } from './storage'
+import { BotStorage, expectedMoveChecks, type BotHandoffRecord } from './storage'
+
+// Simulate a recipient with move verification. The independent history and grant gates stay real.
+vi.mock('@shared/bot-move', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/bot-move')>()),
+  hostSupportsVerifiedBotMove: () => true,
+}))
 
 const APP = '/Users/dev/app'
 const log = (): void => {}
@@ -69,7 +75,21 @@ describe('unreadable Bot ledger guards', () => {
           : { ok: true, data: destinationRecords },
       )
     }
-    if (call.kind === 'move_bot') movedAway.push(call.bundle)
+    if (call.kind === 'move_bot') {
+      const { workspace, memory } = call.bundle
+      movedAway.push(call.bundle)
+      return Promise.resolve({
+        ok: true,
+        data: {
+          moveVerification: {
+            workspace: expectedMoveChecks(workspace),
+            memory: expectedMoveChecks(memory),
+            avatars: [],
+            preservesExecutable: true,
+          },
+        },
+      })
+    }
     const laptop = {
       version: destinationVersion,
       hostId: 'laptop',
@@ -1014,7 +1034,7 @@ describe('unreadable Bot ledger guards', () => {
       manager = null
       // Its content does not say whose it is, which the database does.
       putRow('req-broken', '{"id":"req-bro')
-      const reason = 'Kettu can\u2019t read part of Ops\u2019s work record'
+      const reason = 'Yuyu Code can\u2019t read part of Ops\u2019s work record'
       const m = await start()
       await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(reason)
 

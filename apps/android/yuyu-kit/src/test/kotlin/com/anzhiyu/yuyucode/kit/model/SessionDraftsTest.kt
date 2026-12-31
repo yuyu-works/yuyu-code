@@ -11,6 +11,18 @@ import java.io.File
 
 class SessionDraftsTest {
 
+    @Test
+    fun `a failed draft read cannot authorize cache cleanup even after warmup`(@TempDir tempDir: File) {
+        val file = File(File(tempDir, "host").apply { mkdirs() }, "draft.json")
+        for (raw in listOf("{", """{"version":2,"draft":{"files":["keep"]}}""")) {
+            file.writeText(raw)
+            val store = DraftStore(tempDir)
+            assertNull(store.referencedFilePaths())
+            store.warmUpAsync().get()
+            assertNull(store.referencedFilePaths())
+        }
+    }
+
     private fun samplePluginMention(
         item: String = "ENG-42",
         word: String = "ENG-42",

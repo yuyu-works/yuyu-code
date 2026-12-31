@@ -1,0 +1,255 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+@Suite struct SessionBoardWorkTests {
+  private func child(_ id: String, parent: String = "p", status: String = "running") throws -> SessionSummary {
+    try JSONDecoder().decode(
+      SessionSummary.self,
+      from: Data(
+        """
+        {"id":"\(id)","agentId":"a","projectPath":"/p","scratch":false,"status":"\(status)","attention":"none",
+         "permissionCount":0,"createdAt":1,"updatedAt":2,"origin":"subagent","missing":false,"parentId":"\(parent)"}
+        """.utf8))
+  }
+
+  private let task = BackgroundTask(id: "t", kind: "shell", title: "Build", status: .running, startedAt: 1)
+
+  @Test func readsOnlyTheTrailingExitCode() {
+    func code(_ summary: String?) -> Int? {
+      var command = task
+      command.status = .failed
+      command.summary = summary
+      return command.exitCode
+    }
+    #expect(code(#"Background command "x" failed with exit code 1"#) == 1)
+    #expect(code(#"Background command "x" completed (exit code 0)"#) == 0)
+    #expect(code("(exit code -1)") == -1)
+    #expect(code("Failed with exit code 2.") == 2)
+    #expect(code("Completed (exit code 0).") == 0)
+    #expect(code(#"Background command "check exit code 3 handling" failed with exit code 1"#) == 1)
+    #expect(code(#"Background command "explain exit code 3" was stopped"#) == nil)
+    #expect(code("Check (exit code 3) was stopped") == nil)
+    #expect(code("Command exited with code 1.") == 1)
+    #expect(code("Command exited with code 0.") == 0)
+    #expect(code("Command exited with code -1.") == -1)
+    #expect(code("Command was terminated by signal or canceled.") == nil)
+    #expect(code(#"Background command "echo exited with code 3" was stopped"#) == nil)
+    #expect(code("Failed with exit code") == nil)
+    #expect(code("") == nil)
+    #expect(code(nil) == nil)
+  }
+
+  @Test func showsHostReasonOnlyForUnrecognizedFailures() {
+    func reason(_ status: BackgroundTask.Status, _ summary: String?) -> String? {
+      var command = task
+      command.status = status
+      command.summary = summary
+      return command.hostFailureReason
+    }
+
+    let message = "The preview server could not start because the port is in use."
+    #expect(reason(.failed, message) == message)
+    #expect(reason(.failed, "Background command failed with exit code 1") == nil)
+    #expect(reason(.failed, "Command exited with code 1.") == nil)
+    #expect(reason(.failed, nil) == nil)
+    #expect(reason(.failed, "") == nil)
+    #expect(reason(.failed, "  \n") == nil)
+    #expect(reason(.stopped, message) == nil)
+    #expect(reason(.completed, message) == nil)
+    #expect(reason(.running, message) == nil)
+  }
+
+  @Test func clearedHostReportOverridesStaleDescendants() throws {
+    func work(_ fields: String, waiting: Bool = false) throws -> SessionBoardWork {
+      let root = try JSONDecoder().decode(
+        SessionSummary.self,
+        from: Data(
+          """
+          {"id":"p","agentId":"a","projectPath":"/p","scratch":false,"status":"ready","attention":"none",
+           "permissionCount":0,"createdAt":1,"updatedAt":2,"origin":"user","missing":false\(fields)}
+          """.utf8))
+      var rows = try ["p": root, "a": child("a"), "b": child("b", parent: "a", status: "starting")]
+      if waiting { rows["ask"] = try child("ask", status: "awaiting_permission") }
+      var stopped = task
+      stopped.status = .stopped
+      return SessionBoardWork(
+        id: "p", summaries: rows, index: HomeTreeBuilder.build(summaries: rows, tasks: [:], projects: []).index,
+        tasks: [stopped], live: true)
+    }
+    #expect(try work("").agentCount == 2)
+    let cleared = try work(#","stillRunning":null"#)
+    #expect(!cleared.hasWork)
+    #expect(cleared.runningAgents.isEmpty)
+    #expect(try work(#","stillRunning":{"commands":1,"subagents":0}"#).agentCount == 0)
+    let waiting = try work(#","stillRunning":{"subagents":1}"#, waiting: true)
+    #expect(waiting.waitingAgents.map(\.id) == ["ask"])
+    #expect(!waiting.hasWork)
+  }
+
+  @Test func detailFollowsLastUpdateAndRequiresFreshSnapshot() {
+    func work(_ tasks: [BackgroundTask], live: Bool = true, awaiting: Bool = false) -> SessionBoardWork {
+      SessionBoardWork(
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks, live: live, awaitingSnapshot: awaiting)
+    }
+    var stopped = task
+    stopped.status = .stopped
+    stopped.title = "Stopped build"
+    let done = work([task, stopped])
+    #expect(done.liveTask("t")?.status == .stopped)
+    #expect(done.liveTask("t")?.title == done.finishedTasks.first?.title)
+    #expect(work([task], live: false).liveTask("t") == nil)
+    #expect(work([task], awaiting: true).liveTask("t") == nil)
+    #expect(work([]).liveTask("t") == nil)
+    #expect(work([stopped, task]).liveTask("t")?.status == .running)
+  }
+
+  @Test func currentThreadAndReconnect() throws {
+    let a = try child("a")
+    let p = try child("p", parent: "other", status: "ready")
+    let summaries = ["p": p, "a": a]
+    let index = HomeTreeBuilder.build(summaries: summaries, tasks: [:], projects: []).index
+    func work(_ id: String, _ tasks: [BackgroundTask], live: Bool = true) -> SessionBoardWork {
+      SessionBoardWork(id: id, summaries: summaries, index: index, tasks: tasks, live: live)
+    }
+    #expect(work("p", []).runningCount == 1)
+    #expect(work("p", [task, task]).runningCount == 2)
+    #expect(work("next", []).runningCount == 0)
+    #expect(work("next", [task]).runningCount == 1)
+    let cached = work("p", [task], live: false)
+    #expect(cached.runningCount == 0)
+    #expect(cached.lastCount == 2)
+    #expect(work("p", [task]).runningCount == 2)
+    let updated = ["p": p, "a": try child("a", status: "closed")]
+    #expect(SessionBoardWork(id: "p", summaries: updated, index: index, tasks: [], live: true).lastCount == 0)
+    for status in [BackgroundTask.Status.completed, .failed, .stopped] {
+      var end = task
+      end.status = status
+      #expect(work("p", [task, end]).runningCount == 1)
+      #expect(work("next", [end]).runningCount == 0)
+    }
+  }
+
+  @Test func traversesOnlyUnarchivedAgents() throws {
+    var rows = try [
+      child("a", status: "closed"), child("b", parent: "a", status: "starting"),
+      child("p", parent: "b"), child("wait", status: "awaiting_permission"), child("ask"),
+      child("old"), child("hidden", parent: "old"), child("user"), child("other", parent: "user"),
+      child("failed", status: "failed"),
+    ]
+    rows[4].permissionCount = 1
+    rows[5].archivedAt = 1
+    rows[7].origin = .user
+    let summaries = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+    let index = HomeTreeBuilder.build(summaries: summaries, tasks: [:], projects: []).index
+    let work = SessionBoardWork(id: "p", summaries: summaries, index: index, tasks: [], live: true)
+    #expect(work.runningAgents.map(\.id) == ["b"])
+  }
+
+  @Test func ignoresIdleServersButKeepsSchedulesAndMonitors() throws {
+    let tasks = try JSONDecoder().decode(
+      [BackgroundTask].self,
+      from: Data(
+        """
+        [{"id":"d","kind":"shell","daemon":true,"title":"","status":"running","startedAt":1},
+         {"id":"m","kind":"monitor","daemon":true,"title":"","status":"running","startedAt":1},
+         {"id":"s","kind":"shell","schedule":{"mode":"timer"},"title":"","status":"running","startedAt":1}]
+        """.utf8))
+    let work = SessionBoardWork(
+      id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks + [task], live: true, hasSwarm: true)
+    #expect(Set(work.runningTasks.map(\.id)) == ["m", "s"])
+    #expect(Set(work.boardTasks.map(\.id)) == ["d", "m", "s", "t"])
+    #expect(
+      SessionBoardWork(id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks, live: true).runningCount == 2)
+  }
+
+  @Test func mergesHostReportsWithoutCountingApprovals() throws {
+    var root = try child("p", parent: "other", status: "ready")
+    root.origin = .user
+    let a = try child("a")
+    let ask = try child("ask", status: "awaiting_permission")
+    let wait = try child("wait", parent: "a", status: "awaiting_permission")
+    let index = HomeTreeBuilder.build(
+      summaries: ["p": root, "a": a, "ask": ask, "wait": wait], tasks: [:], projects: []
+    ).index
+    var timer = task
+    timer.id = "timer"
+    timer.schedule = .object(["mode": .string("timer")])
+    func work(_ still: StillRunning?, live: Bool = true) -> SessionBoardWork {
+      root.stillRunning = still
+      return SessionBoardWork(
+        id: "p", summaries: ["p": root, "a": a, "ask": ask, "wait": wait], index: index,
+        tasks: [task, task, timer], live: live)
+    }
+    let report = StillRunning(commands: 1, subagents: 4, monitors: 1, workflows: 1, scheduled: 2)
+    #expect(work(report).runningCount == 7)
+    #expect(work(report, live: false).lastCount == 7)
+    #expect(work(report, live: false).runningCount == 0)
+    #expect(work(StillRunning(subagents: 3)).runningCount == 3)
+    #expect(work(nil).runningCount == 3)
+  }
+
+  @Test func summaryOnlyWorkAndUnknownCounts() throws {
+    var root = try child("p", parent: "other", status: "ready")
+    root.origin = .user
+    func work(_ still: StillRunning?, id: String = "p") -> SessionBoardWork {
+      root.stillRunning = still
+      return SessionBoardWork(id: id, summaries: ["p": root], index: HomeTreeIndex(), tasks: [], live: true)
+    }
+    let report = StillRunning(subagents: 3, scheduled: 2)
+    #expect(work(report).taskCount == 2)
+    #expect(work(report).agentCount == 3)
+    #expect(work(report).boardTasks.isEmpty)
+    #expect(work(report).runningAgents.isEmpty)
+    #expect(!work(report, id: "other").hasWork)
+    let unnamed = work(StillRunning(unnamed: true))
+    #expect(unnamed.hasWork && unnamed.taskCount == 0)
+    #expect(!work(StillRunning()).hasWork)
+  }
+
+  @Test func rewatchWaitsForTheReplacementSnapshot() {
+    var claims = ScreenClaims(keptCount: 0)
+    let screen = UUID()
+    func work(needsRead: Bool = false, awaiting: Bool = false) -> SessionBoardWork {
+      SessionBoardWork(
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task], live: true,
+        watched: claims.isWatched("p"), needsRead: needsRead, awaitingSnapshot: awaiting)
+    }
+    _ = claims.appear(screen, sessionId: "p")
+    _ = claims.didWatch("p")
+    #expect(work().runningCount == 1)
+    _ = claims.disappear(screen, at: .now)
+    _ = claims.appear(screen, sessionId: "p")
+    #expect(work().runningCount == 0)
+    #expect(work().lastCount == 1)
+    _ = claims.didWatch("p")
+    #expect(work(needsRead: true).refreshing)
+    #expect(work(awaiting: true).runningCount == 0)
+    #expect(work().runningCount == 1)
+  }
+
+  @Test func swarmWorkDoesNotLoseUnrelatedAgentsToApprovals() throws {
+    var root = try child("p", parent: "other", status: "ready")
+    root.origin = .user
+    root.stillRunning = StillRunning(subagents: 3, monitors: 1, scheduled: 1)
+    let rows = try [
+      "p": root, "ask": child("ask", status: "awaiting_permission"),
+      "wait": child("wait", parent: "ask", status: "awaiting_permission"),
+    ]
+    var monitor = task
+    monitor.kind = "monitor"
+    monitor.schedule = .object(["mode": .string("timeout")])
+    let work = SessionBoardWork(
+      id: "p", summaries: rows, index: HomeTreeBuilder.build(summaries: rows, tasks: [:], projects: []).index,
+      tasks: [monitor], live: true, hasSwarm: true,
+      swarmMembers: [
+        SwarmMember(name: "lead", role: .coordinator, state: .working),
+        SwarmMember(name: "ask", sessionId: "ask", state: .working),
+        SwarmMember(name: "build", state: .working), SwarmMember(name: "verify", state: .working),
+      ])
+    #expect(work.agentCount == 2)
+    #expect(work.taskCount == 2)
+    #expect(work.runningCount == 4)
+  }
+}

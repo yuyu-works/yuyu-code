@@ -95,6 +95,9 @@ struct UsageBoard {
   var activeDays: Int
   var dayCount: Int
   var hourly: Bool
+  var needsHours: Bool
+  var readingHours: Bool
+  var isPreview: Bool
   /// The range ends with today.
   var current: Bool
   var trend: Trend
@@ -136,6 +139,9 @@ struct UsageBoard {
     self.ask = ask
     self.calendar = calendar
     self.hourly = hourly
+    needsHours = page.needsHourlySummary
+    readingHours = page.readingHours
+    isPreview = page.isPreview
     self.current = current
     today = page.today
     range = page.range
@@ -235,7 +241,7 @@ struct UsageBoard {
     let rawAgents: [DayUsage] = rawWideSource.hours.map(\.summary.days) ?? Self.days(rawWideSource)
     let chosen = focus.map { Set($0.places.values.flatMap(\.self)) }
     rows[.agent] = Self.rows(
-      agents.map { ($0.agentId, nil, $0.parts) },
+      agents.filter { !$0.agentId.isEmpty }.map { ($0.agentId, nil, $0.parts) },
       raw: rawAgents.map { ($0.agentId, $0.parts) },
       metric, scope, on: nil
     ).map { row in
@@ -250,7 +256,7 @@ struct UsageBoard {
     }
     self.rows = rows
 
-    activity = Self.activity(days, page: page, ask: ask, now: now)
+    activity = Self.activity(days, page: page, ask: ask)
     let clock: [Double] =
       if hourly, let fine {
         fine.totals.reduce(into: [Double](repeating: 0, count: 24)) { sums, hour in
@@ -258,7 +264,7 @@ struct UsageBoard {
           sums[index] += metric.value(hour.parts, scope) ?? 0
         }
       } else {
-        UsageCalendar.hourValues(page.summary.clock, agent: nil, metric: metric, scope: scope)
+        UsageCalendar.hourValues(page.chartClock, agent: nil, metric: metric, scope: scope)
       }
     if let peak = clock.indices.max(by: { clock[$0] < clock[$1] }), clock[peak] > 0 {
       let lowest = clock.indices.filter { clock[$0] > 0 }.min { clock[$0] < clock[$1] } ?? peak
@@ -338,7 +344,7 @@ struct UsageBoard {
       .sorted { $0.value == $1.value ? $0.id < $1.id : $0.value > $1.value }
   }
 
-  private static func activity(_ days: [DayTotal], page: UsagePage, ask: UsageAsk, now: Double) -> Activity {
+  private static func activity(_ days: [DayTotal], page: UsagePage, ask: UsageAsk) -> Activity {
     let calendar = page.calendar
     let heat = calendar.heatmapRange(today: page.today)
     let shown = days.filter { $0.day >= heat.from && $0.day < heat.to }
@@ -436,7 +442,11 @@ enum UsageWords {
   static func value(_ value: Double, _ kind: UsageMetric.Kind, currency: String = "USD", symbols: UsageCurrencySymbols)
     -> String
   {
-    kind == .cost ? UsageFormat.cost(value, currency, symbols: symbols) : UsageFormat.figure(value)
+    switch kind {
+    case .tokens: UsageFormat.tokenFigure(value)
+    case .requests, .turns: UsageFormat.figure(value)
+    case .cost: UsageFormat.cost(value, currency, symbols: symbols)
+    }
   }
 
   /// Formats one or more per-currency totals without adding distinct currencies together.

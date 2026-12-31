@@ -3,13 +3,20 @@
 // Field names match the host JSON contract; timestamps are milliseconds since 1970.
 
 import type { BotLimits } from './BotLimits';
-import type { SessionSummary } from './DomainModels';
+import type { ConfigChoice, SessionSummary } from './DomainModels';
 import { hostMessageText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
 import {
+  botPermissionHarness,
+  defaultBotPermissionMode,
+  hasRankedPermissionHarness,
   isBotChatDefaultCandidate,
   isBotChatOutsideGroup,
+  isExactBotFullAccessMode,
+  isBotPermissionModeAllowed,
   minBotGrantLevel,
+  normalizeBotPermissionModeAlias,
+  widestAllowedRankedPermissionMode,
 } from './BotModelsV2';
 import type {
   BotDeliverable,
@@ -481,6 +488,7 @@ export const BOT_IDLE_THRESHOLD_MS: number = 30 * 24 * 60 * 60 * 1000;
 export const BOT_DEFAULT_CHAT_LEVEL: BotGrantLevel = 'commands';
 
 export interface BotView {
+  showWorkInProjects?: boolean;
   id: string;
   hostId: string;
   name: string;
@@ -566,6 +574,7 @@ export interface BotChanges {
   clearModel?: boolean;
   clearEffort?: boolean;
   grants?: BotGrant[];
+  baseGrants?: BotGrant[];
   authorizedHosts?: BotAuthorizedHost[];
   unassignedTargetPolicy?: BotUnassignedTargetPolicy;
   targetMode?: BotTargetMode;
@@ -730,6 +739,7 @@ export interface BotRequest {
   summary?: string;
   error?: string;
   errorMessage?: HostMessage;
+  failureSeen?: boolean;
   dedupKey?: string;
   createdAt: number;
   updatedAt: number;
@@ -781,6 +791,7 @@ export function botRequestGroupTaskId(req: BotRequest): string {
 export type BotSessionRole = 'main' | 'work';
 
 export interface BotSessionRef {
+  visibility?: 'project' | 'bot_private';
   botId: string;
   role: BotSessionRole;
   requestId?: string;
@@ -1271,6 +1282,87 @@ export function effectiveBotChatLevel(bot: BotView, chat: BotChat | undefined): 
   return minBotGrantLevel(raw, ceiling);
 }
 
+/**
+ * Whether a Bot chat inherits the selected agent's configured default `startMode`.
+ * Applies only to personal chats (not channel DMs or outside groups) when neither the chat nor
+ * the Bot pins an explicit permission level.
+ */
+export function shouldBotChatInheritAgentStartMode(
+  bot: BotView,
+  chat: BotChat | undefined,
+): boolean {
+  if (chat !== undefined && (chat.kind === 'channel' || isBotChatOutsideGroup(chat))) {
+    return false;
+  }
+  return chat?.level === undefined && bot.chatLevel === undefined;
+}
+
+/**
+ * Resolves the displayed permission mode value before a Bot chat's first message:
+ * 1. Explicit pick in the composer (capped by entry ceiling on outside groups);
+ * 2. Selected agent's `startMode` for personal chats with no pinned Bot/chat level, when offered
+ *    in `choices` (mapping cross-agent full-access aliases to an offered full-access choice so
+ *    Full access is never under-displayed);
+ * 3. Kimi preserves the host-reported value until the user picks one;
+ * 4. Mapped default mode for `chat.level ?? bot.chatLevel ?? 'commands'` capped by entry ceiling,
+ *    falling back to `fallbackValue`.
+ */
+export function resolveBotEmptyPermissionMode(
+  agentId: string,
+  bot: BotView,
+  chat: BotChat | undefined,
+  choices: ConfigChoice[],
+  explicitMode: string | undefined,
+  agentStartMode: string | undefined,
+  fallbackValue: string,
+): string {
+  const harnessId = botPermissionHarness(agentId);
+  const ranked = hasRankedPermissionHarness(harnessId);
+  const outside = chat !== undefined && isBotChatOutsideGroup(chat);
+  const ceiling = botChatCeiling(bot, chat);
+  const choiceSet: Set<string> = new Set();
+  let offersFullAccess = false;
+  for (let i = 0; i < choices.length; i++) {
+    const val = choices[i].value;
+    choiceSet.add(val);
+    if (isExactBotFullAccessMode(val, agentId)) offersFullAccess = true;
+  }
+
+  // 1. Explicit composer pick (outside groups remain capped at entry ceiling).
+  const trimmedExplicit = (explicitMode ?? '').trim();
+  if (trimmedExplicit.length > 0) {
+    const normalized = ranked ? normalizeBotPermissionModeAlias(harnessId, trimmedExplicit) : trimmedExplicit;
+    if (choiceSet.has(normalized) && (!outside || isBotPermissionModeAllowed(agentId, normalized, ceiling))) {
+      return normalized;
+    }
+  }
+
+  // 2. Personal chat with no pinned Bot/chat level inherits the selected agent's startMode.
+  if (shouldBotChatInheritAgentStartMode(bot, chat)) {
+    const trimmedStart = (agentStartMode ?? '').trim();
+    if (trimmedStart.length > 0) {
+      const normalized = ranked ? normalizeBotPermissionModeAlias(harnessId, trimmedStart) : trimmedStart;
+      if (choiceSet.has(normalized)) {
+        return normalized;
+      }
+      if (ranked && isExactBotFullAccessMode(normalized, agentId) && !offersFullAccess) {
+        const clamped = widestAllowedRankedPermissionMode(harnessId, 4, false, choiceSet);
+        if (clamped !== undefined && choiceSet.has(clamped)) {
+          return clamped;
+        }
+      }
+    }
+  }
+
+  // 3. Kimi keeps the host-reported value until the user explicitly chooses another mode.
+  if (harnessId === 'kimi') {
+    return fallbackValue;
+  }
+
+  // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
+  return defaultBotPermissionMode(choices, effectiveBotChatLevel(bot, chat), agentId) ?? fallbackValue;
+}
+
 export function botLastWorkTimestamp(bot: BotView): number | undefined {
   const persisted = (bot.lastWorkAt !== undefined && bot.lastWorkAt > 0) ? bot.lastWorkAt : undefined;
   const live = (bot.lastActivityAt !== undefined && bot.lastActivityAt > 0) ? bot.lastActivityAt : undefined;
@@ -1311,6 +1403,7 @@ export function botTotalWaitingCount(bot: BotView): number {
 /** A shallow copy of `bot`, field by field since ArkTS has no object spread. */
 function copyOfBot(bot: BotView): BotView {
   return {
+    showWorkInProjects: bot.showWorkInProjects,
     id: bot.id,
     hostId: bot.hostId,
     name: bot.name,

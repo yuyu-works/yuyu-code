@@ -11,6 +11,8 @@ struct ProjectPage: View {
   let path: String?
   @Environment(AppModel.self) private var app
   @Environment(\.isSplitRoot) private var isSplitRoot
+  // yuyu: A route can switch computers in place, even when the project path stays the same.
+  @State private var activeHostId: String
   /// 当前展示的项目路径，支持通过顶栏菜单原地切换同电脑的其他项目而不堆叠导航栈。
   @State private var activePath: String?
   @State private var runs = RunLines()
@@ -25,20 +27,37 @@ struct ProjectPage: View {
   @State private var status: GitStatus?
   @State private var importing = false
   @State private var editingProject = false
-  @State private var askingArchive = false
+  @State private var archiveTarget: Project?
   @State private var askingRemove = false
   @State private var removing = false
   @State private var failure: String?
   @State private var pushed: Pushed?
-  @State private var expandedDates: Set<ProjectSessionGroup.Kind> = []
+  @State private var expansion = SessionListExpansionState<ExpansionScope, SectionSlot>()
+  @State private var record = false
 
   init(host: HostModel, path: String?) {
     self.host = host
     self.path = path
+    _activeHostId = State(initialValue: host.id)
     _activePath = State(initialValue: path)
   }
 
   private enum Pushed: Hashable { case terminal, worktreeSettings, worktrees, archived, work(String) }
+
+  private nonisolated struct ExpansionScope: Hashable, Sendable {
+    let hostId: String
+    let path: String?
+  }
+
+  private nonisolated enum SectionSlot: Hashable, Sendable {
+    case waiting, running, group(ProjectSessionGroup.Kind)
+  }
+
+  private struct ExpansionSync: Equatable {
+    let scope: ExpansionScope
+    let slots: [SessionListGroupSlot<SectionSlot>]
+    let searching: Bool
+  }
 
   private var project: Project? { activePath.flatMap { path in host.projects.first { $0.path == path } } }
   private var online: Bool { host.state.isConnected }
@@ -79,7 +98,7 @@ struct ProjectPage: View {
         page(covered ?? projectList)
       }
     }
-    .onChange(of: activePath) { expandedDates = [] }
+    .onChange(of: host.id) { _, _ in switchProject(to: path) }
     .onChange(of: path) { _, next in
       switchProject(to: next)
     }
@@ -89,21 +108,55 @@ struct ProjectPage: View {
   private func page(_ list: HomeProject) -> some View {
     let nodes = list.nodes
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    let shown = trimmed.isEmpty ? nodes : nodes.filter { $0.matches(trimmed) }
+    let searching = !trimmed.isEmpty
+    let shown = trimmed.isEmpty ? nodes : (nodes + recorded(list)).filter { $0.matches(trimmed) }
     // Group a Bot's work before assigning its section, so one batch never splits across dates.
-    let sections = groups(shown, foldingIn: trimmed.isEmpty ? project?.path : nil)
+    let sections = ProjectListSections(
+      groups(shown, foldingIn: trimmed.isEmpty ? project?.path : nil), byHand: sort == .custom)
+    let scope = ExpansionScope(hostId: host.id, path: activePath)
+    let slots = sectionSlots(sections)
+    let openSlots = expansion.visibleExpanded(for: slots, scope: scope, searching: searching)
+    let openDates = Set(openSlots.compactMap { slot -> ProjectSessionGroup.Kind? in
+      if case .group(let kind) = slot { return kind }
+      return nil
+    })
+    let beforeCard =
+      !searching && sections.waiting.isEmpty && sections.running.isEmpty
+      && (sections.rest.first.map { $0.kind.startsClosed && !openDates.contains($0.kind) } ?? false)
+    let sync = ExpansionSync(scope: scope, slots: slots, searching: searching)
     let archived = archivedCount
     return List {
       if !online { SessionListOffline(host: host) }
       if trimmed.isEmpty { tiles.plainRow() }
       if !nodes.isEmpty {
-        SessionListSearch(query: $query, prompt: Text("Search ^[\(list.sessionCount) session](inflect: true)"))
+        SessionListSearch(
+          query: $query, prompt: Text("Search ^[\(list.sessionCount) session](inflect: true)"),
+          beforeCard: beforeCard)
       }
-      listed(sections, searching: !trimmed.isEmpty)
-      if archived > 0 && trimmed.isEmpty { SessionListArchive(count: archived) { pushed = .archived }.plainRow() }
+      listed(sections, openDates: openDates, searching: searching) { kind in
+        expansion.toggle(.group(kind), scope: scope, groups: slots, searching: searching)
+      }
+      if trimmed.isEmpty {
+        let ended = list.workflowHistory.count
+        if ended > 0 {
+          SessionListMore(
+            icon: .flow, title: Text("Stopped and finished workflows", tableName: "Yuyu"), count: ended
+          ) { record = true }
+          .plainRow()
+        }
+        if archived > 0 {
+          SessionListMore(
+            icon: .archive, title: Text("Archived sessions"), count: archived, apart: ended == 0
+          ) { pushed = .archived }
+          .plainRow()
+        }
+      }
       if shown.isEmpty { empty(trimmed).plainRow() }
     }
     .sessionCardList()
+    .onChange(of: sync, initial: true) { _, next in
+      expansion.sync(scope: next.scope, groups: next.slots, searching: next.searching)
+    }
     .yuyuAnchoredBottomBar(extraBottomMargin: 24, ignoresKeyboardOnContent: false) { newSessionBar }
     .navigationTitle(name)
     .navigationBarTitleDisplayMode(.inline)
@@ -115,20 +168,24 @@ struct ProjectPage: View {
     }
     .toolbar { toolbar }
     .navigationDestination(item: $pushed) { page in destination(page) }
+    .drawer(isPresented: $record) { WorkflowRecord(item: item) }
     .sheet(isPresented: $importing) {
       if let project { ImportSessionsSheet(host: host, project: project).popHost() }
     }
     .sheet(isPresented: $editingProject) {
       if let project { EditProjectSheet(host: host, project: project) { app.goBack() }.popHost() }
     }
-    .removeProjectConfirmation($askingRemove, host: host, project: project, remove: remove)
+    .removeProjectConfirmation($askingRemove, host: host, project: project) { target in
+      remove(target)
+    }
     .alert(
-      Text("Archive \u{201C}\(project?.name ?? "")\u{201D}?"),
-      isPresented: $askingArchive
-    ) {
-      Button("Archive", role: .destructive) { archive() }
+      Text("Archive \u{201C}\(archiveTarget?.name ?? "")\u{201D}?"),
+      isPresented: Binding(get: { archiveTarget != nil }, set: { if !$0 { archiveTarget = nil } }),
+      presenting: archiveTarget
+    ) { target in
+      Button("Archive", role: .destructive) { archive(target) }
       Button("Cancel", role: .cancel) {}
-    } message: {
+    } message: { _ in
       Text("Its sessions are archived and hidden from Home. The folder on \(host.displayName) stays.")
     }
     .onAppear {
@@ -173,6 +230,13 @@ struct ProjectPage: View {
     }
   }
 
+  /// The workflows in the record, which a search finds as well.
+  private func recorded(_ list: HomeProject) -> [HomeNode] {
+    list.workflowHistory.map { task in
+      HomeNode(host: host, core: HomeTreeBuilder.taskNode(task, summaries: host.summaries, index: host.homeIndex))
+    }
+  }
+
   @ViewBuilder private func empty(_ trimmed: String) -> some View {
     if trimmed.isEmpty, let notice = ListGapNotice(host, of: [.sessions]) {
       notice.padding(.top, 14)
@@ -183,13 +247,18 @@ struct ProjectPage: View {
     }
   }
 
-  /// 原地切换到同电脑的另一个项目（或无项目页），清空临时搜索词并触发新项目 Git 状态刷新。
+  /// Switches in place to another project (or No project), clearing transient
+  /// search/confirmation state and cancelling any pending removal check for the previous project.
   private func switchProject(to nextPath: String?) {
-    guard nextPath != activePath else { return }
+    guard nextPath != activePath || activeHostId != host.id else { return }
+    activeHostId = host.id
     activePath = nextPath
     query = ""
     status = nil
     covered = nil
+    askingRemove = false
+    archiveTarget = nil
+    expansion.reset()
   }
 
   private var emptyNote: Text {
@@ -200,18 +269,36 @@ struct ProjectPage: View {
 
   // MARK: Rows
 
+  private var sort: SessionSort {
+    (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
+  }
+
   private func groups(_ nodes: [HomeNode], foldingIn path: String?) -> [ProjectSessionGroup] {
-    let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
     let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
     return ProjectSessionOrder.groups(
       nodes, foldingIn: path, sort: sort, order: order, pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
       pinnedOrder: host.noProject?.pinnedSessionOrder)
   }
 
-  @ViewBuilder private func listed(_ groups: [ProjectSessionGroup], searching: Bool) -> some View {
-    let sections = ProjectListSections(groups)
+  private func sectionSlots(_ sections: ProjectListSections) -> [SessionListGroupSlot<SectionSlot>] {
+    var slots: [SessionListGroupSlot<SectionSlot>] = []
+    if !sections.waiting.isEmpty { slots.append(SessionListGroupSlot(key: .waiting, kind: .open)) }
+    if !sections.running.isEmpty { slots.append(SessionListGroupSlot(key: .running, kind: .open)) }
+    for group in sections.rest {
+      slots.append(
+        SessionListGroupSlot(key: .group(group.kind), kind: group.kind.startsClosed ? .closedDate : .open))
+    }
+    return slots
+  }
+
+  @ViewBuilder private func listed(
+    _ sections: ProjectListSections,
+    openDates: Set<ProjectSessionGroup.Kind>,
+    searching: Bool,
+    toggle: @escaping (ProjectSessionGroup.Kind) -> Void
+  ) -> some View {
     let dates = sections.rest.map(\.kind).filter(\.startsClosed)
-    let folds = SessionListFold.groups(dates, expanded: $expandedDates)
+    let folds = SessionListFold.groups(dates, opened: openDates, toggle: toggle)
     section(Text("Needs you").foregroundStyle(Palette.att), sections.waiting, state: .needsYou)
     section(Text("Running"), sections.running, state: .running)
     ForEach(sections.rest) { group in
@@ -282,9 +369,13 @@ struct ProjectPage: View {
   @ViewBuilder private var titleControl: some View {
     let choices = switcherChoices
     if choices.count > 1 {
-      PopButton(items: { switcher(choices) }) { titleLabel(caret: true) }
-        .buttonStyle(.plain)
-        .accessibilityHint(Text("Switch project"))
+      PickButton(
+        title: Text("Switch project"), prompt: Text("Search projects"), items: switcher(choices)
+      ) {
+        titleLabel(caret: true)
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(Text("Switch project"))
     } else {
       titleLabel(caret: false)
     }
@@ -330,6 +421,7 @@ struct ProjectPage: View {
       .truncationMode(.middle)
     }
     .lineLimit(1)
+    .modifier(TitleGround())
     .frame(maxWidth: 238)
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
@@ -359,8 +451,10 @@ struct ProjectPage: View {
       .row(String(localized: "Edit project…"), icon: .edit, disabled: !online) { editingProject = true },
       .row(String(localized: "Import sessions…"), icon: .download, disabled: !ready) { importing = true },
       .line,
-      .row(String(localized: "Archive project…"), icon: .archive, disabled: !online) { askingArchive = true },
-      .row(String(localized: "Remove project…"), icon: .trash, danger: true, disabled: !online || removing) {
+      .row(String(localized: "Archive project…"), icon: .archive, disabled: !online) { archiveTarget = project },
+      .row(
+        String(localized: "Remove project…"), icon: .trash, danger: true, disabled: !online || removing || askingRemove
+      ) {
         askingRemove = true
       },
     ]
@@ -400,8 +494,10 @@ struct ProjectPage: View {
     let extra = work.map { summary in
       HomeNode(host: host, core: HomeTreeBuilder.sessionNode(summary, summaries: host.summaries, index: host.homeIndex))
     }
-    return HomeProject(
+    var whole = HomeProject(
       host: host, project: current.project, nodes: current.nodes + extra, sessionCount: current.sessionCount)
+    whole.workflowHistory = current.workflowHistory
+    return whole
   }
 
   private var newSessionBar: some View {
@@ -458,26 +554,31 @@ struct ProjectPage: View {
     return Dictionary(grouping: live.compactMap(\.worktree), by: \.path)
   }
 
-  private func archive() {
-    guard let project else { return }
+  private func archive(_ target: Project) {
+    let archivedPath = target.path
     Task {
       do {
-        _ = try await host.client.archiveProject(project.path)
-        app.goBack()
+        _ = try await host.client.archiveProject(archivedPath)
+        if activeHostId == host.id, activePath == archivedPath {
+          app.goBack()
+        }
       } catch {
         failure = error.localizedDescription
       }
     }
   }
 
-  private func remove() {
-    guard let project else { return }
+  private func remove(_ target: Project) {
+    guard !removing else { return }
     removing = true
+    let removedPath = target.path
     Task {
       defer { removing = false }
       do {
-        try await host.client.removeProject(project.path)
-        app.goBack()
+        try await host.client.removeProject(removedPath)
+        if activeHostId == host.id, activePath == removedPath {
+          app.goBack()
+        }
       } catch {
         failure = error.localizedDescription
       }

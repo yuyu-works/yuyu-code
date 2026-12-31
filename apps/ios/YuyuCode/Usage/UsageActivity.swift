@@ -15,12 +15,12 @@ struct UsageActivityCard: View {
         UsageRead(
           name: UsageFormat.weekdayDay(activity.days[picked]),
           value: activity.tokens[picked] > 0
-            ? UsageFormat.figure(Double(activity.tokens[picked])) : String(localized: "None"))
+            ? UsageFormat.tokenFigure(Double(activity.tokens[picked])) : String(localized: "None"))
       } else {
         HStack(spacing: 3) {
           Text("Less").padding(.trailing, 3)
           ForEach(0..<5, id: \.self) { level in
-            RoundedRectangle(cornerRadius: 3).fill(Palette.usageHeat(level, inside: true)).frame(width: 11, height: 11)
+            RoundedRectangle(cornerRadius: 3).fill(Palette.usageHeat(level)).frame(width: 11, height: 11)
           }
           Text(LocalizedStringResource("Activity scale: More", defaultValue: "More").shown).padding(.leading, 3)
         }
@@ -28,7 +28,7 @@ struct UsageActivityCard: View {
         .accessibilityHidden(true)
       }
     } content: {
-      Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3).padding(.top, 4)
+      Text("Last 12 months").font(Typography.facts).foregroundStyle(Palette.ink3).padding(.top, 4)
         .fixedSize(horizontal: false, vertical: true)
       grid.padding(.top, 12)
       facts.padding(.top, 14).padding(.bottom, 2)
@@ -37,25 +37,12 @@ struct UsageActivityCard: View {
     .onChange(of: activity.days) { picked = nil }
   }
 
-  private var note: String {
-    let year = String(localized: "Last 12 months")
-    guard activity.inside != nil else { return year }
-    let outside =
-      switch board.ask.range {
-      case _ where board.ask.span != nil, .custom:
-        String(localized: "days outside \(UsageWords.span(board.range, board.calendar)) are gray")
-      case .days(1): String(localized: "days outside today are gray")
-      case .days(let n): String(localized: "days outside the last \(n) days are gray")
-      case .all: ""
-      }
-    return "\(year) · \(outside)"
-  }
-
   // MARK: The days
 
   private let pitch: CGFloat = 15.5
   private let cell: CGFloat = 12.5
   private let head: CGFloat = 18
+  private let edge: CGFloat = 2
 
   /// The place of the first day in its week, from the calendar's first weekday.
   private var lead: Int {
@@ -69,12 +56,14 @@ struct UsageActivityCard: View {
       weekdays
       ScrollView(.horizontal) {
         Canvas { context, _ in draw(context) }
-          .frame(width: CGFloat((lead + activity.days.count + 6) / 7) * pitch, height: head + 7 * pitch)
+          .frame(width: edge * 2 + CGFloat((lead + activity.days.count + 6) / 7) * pitch, height: head + 7 * pitch)
           .contentShape(Rectangle())
           .onTapGesture(coordinateSpace: .local) { point in
             let row = Int((point.y - head) / pitch)
-            let index = Int(point.x / pitch) * 7 + row - lead
-            guard point.y >= head, (0..<7).contains(row), activity.days.indices.contains(index) else { return }
+            let index = Int((point.x - edge) / pitch) * 7 + row - lead
+            guard point.x >= edge, point.y >= head, (0..<7).contains(row), activity.days.indices.contains(index) else {
+              return
+            }
             picked = picked == index ? nil : index
           }
           .padding(.trailing, 14).padding(.vertical, 1)
@@ -106,7 +95,8 @@ struct UsageActivityCard: View {
     guard let picked, activity.days.indices.contains(picked) else {
       return String(localized: "\(activity.active) active days")
     }
-    return "\(UsageFormat.weekdayDay(activity.days[picked])), \(UsageFormat.figure(Double(activity.tokens[picked])))"
+    return
+      "\(UsageFormat.weekdayDay(activity.days[picked])), \(UsageFormat.tokenFigure(Double(activity.tokens[picked])))"
   }
 
   private var weekdays: some View {
@@ -126,6 +116,8 @@ struct UsageActivityCard: View {
   private func draw(_ context: GraphicsContext) {
     var month = -1
     let calendar = board.calendar.calendar
+    var todayShape: Path?
+    var pickedShape: Path?
     for (index, day) in activity.days.enumerated() {
       let place = lead + index
       let (column, row) = (place / 7, place % 7)
@@ -136,18 +128,45 @@ struct UsageActivityCard: View {
           context.draw(
             Text(verbatim: UsageFormat.date(day).formatted(.dateTime.month(.abbreviated))).font(.system(size: 11))
               .foregroundStyle(Palette.ink3),
-            at: CGPoint(x: CGFloat(column) * pitch, y: 0), anchor: .topLeading)
+            at: CGPoint(x: edge + CGFloat(column) * pitch, y: 0), anchor: .topLeading)
         }
       }
-      let rect = CGRect(x: CGFloat(column) * pitch + 1, y: head + CGFloat(row) * pitch, width: cell, height: cell)
+      let rect = CGRect(x: edge + CGFloat(column) * pitch, y: head + CGFloat(row) * pitch, width: cell, height: cell)
       let shape = Path(roundedRect: rect, cornerRadius: 3)
-      let inside = activity.inside?.contains(day) ?? true
-      context.fill(shape, with: .color(Palette.usageHeat(activity.levels[index], inside: inside)))
+      context.fill(shape, with: .color(Palette.usageHeat(activity.levels[index])))
       if index == picked {
-        context.stroke(shape, with: .color(Palette.control), lineWidth: 2.2)
+        pickedShape = shape
       } else if day == board.today {
-        context.stroke(shape, with: .color(Palette.ink), lineWidth: 1.5)
+        todayShape = shape
       }
+    }
+    let loops = UsageHeatmapOutline.rings(
+      days: activity.days, lead: lead, inside: activity.inside, today: board.today)
+    if !loops.isEmpty {
+      let halfGap = (pitch - cell) / 2
+      let originX = edge - halfGap
+      let originY = head - halfGap
+      var outline = Path()
+      for ring in loops {
+        let points = ring.map {
+          CGPoint(x: originX + CGFloat($0.col) * pitch, y: originY + CGFloat($0.row) * pitch)
+        }
+        guard let last = points.last, let first = points.first else { continue }
+        outline.move(to: CGPoint(x: (last.x + first.x) / 2, y: (last.y + first.y) / 2))
+        for i in points.indices {
+          outline.addArc(tangent1End: points[i], tangent2End: points[(i + 1) % points.count], radius: 3.5)
+        }
+        outline.closeSubpath()
+      }
+      context.stroke(
+        outline, with: .color(Palette.ink.opacity(0.55)),
+        style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+    }
+    if let todayShape {
+      context.stroke(todayShape, with: .color(Palette.ink), lineWidth: 1.5)
+    }
+    if let pickedShape {
+      context.stroke(pickedShape, with: .color(Palette.control), lineWidth: 2.2)
     }
   }
 
@@ -161,7 +180,7 @@ struct UsageActivityCard: View {
       fact(
         Text("Active days"), "\(activity.active)",
         Text("of \(UsageBoard.activityDays)"))
-      fact(Text("Daily average"), UsageFormat.figure(activity.average), nil)
+      fact(Text("Daily average"), UsageFormat.tokenFigure(activity.average), nil)
       if let weekday = activity.weekday {
         fact(
           Text("Busiest weekday"),
@@ -295,7 +314,7 @@ struct UsageHoursCard: View {
         Path(
           roundedRect: rect,
           cornerRadii: RectangleCornerRadii(topLeading: 2.5, bottomLeading: 1, bottomTrailing: 1, topTrailing: 2.5)),
-        with: .color(strong ? Palette.attDot : Palette.usageHeat(2, inside: true)))
+        with: .color(strong ? Palette.attDot : Palette.usageHeat(2)))
     }
   }
 }

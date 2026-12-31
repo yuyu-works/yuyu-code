@@ -1,4 +1,13 @@
 {
+  "roleReview": {
+    "full": "View proposed role",
+    "empty": "Empty role",
+    "title": "Review ROLE.md changes",
+    "description": "This role changed during or after an outside task. You or the task may have made the edits. Review the differences below.",
+    "desktop": "Review this change on the Bot’s home computer.",
+    "accept": "Use this version",
+    "reject": "Keep the original"
+  },
   "title": "Bots",
   "newBot": "New Bot",
   "editBot": "Edit Bot",
@@ -37,7 +46,8 @@
     "ledeActiveWebhook_one": "Deleted permanently and can’t be recovered; its {{count}} active job stops first, and {{webhooks}} URLs stop working immediately.",
     "ledeActiveWebhook_other": "Deleted permanently and can’t be recovered; its {{count}} active jobs stop first, and {{webhooks}} URLs stop working immediately.",
     "tools_one": "<b>{{count}} skill or MCP server</b> only it uses, uninstalled with it",
-    "tools_other": "<b>{{count}} skills and MCP servers</b> only it uses, uninstalled with it"
+    "tools_other": "<b>{{count}} skills and MCP servers</b> only it uses, uninstalled with it",
+    "replicaSynced": "<b>Copies on other synced computers</b>, including their chats, memory and workspace"
   },
   "paused": "Paused",
   "pause": "Pause",
@@ -97,8 +107,12 @@
       "delete": "Delete Bot…",
       "importBot": "Import Bot…",
       "openBotPage": "Open Bot page",
-      "sortChatsByActivity": "Sort chats by activity"
+      "sortChatsByActivity": "Sort chats by activity",
+      "hidePaused": "Hide paused Bots"
     },
+    "hiddenPaused_one": "{{count}} paused Bot hidden",
+    "hiddenPaused_other": "{{count}} paused Bots hidden",
+    "showPaused": "Show paused Bots",
     "chatCount_one": "{{count}} chat",
     "chatCount_other": "{{count}} chats",
     "workCount_one": "{{count}} task",
@@ -138,6 +152,7 @@
     "queued": "Queued",
     "waiting_host": "Waiting for computer",
     "running": "Working",
+    "waiting_limit": "Waiting for limit reset",
     "waiting_user": "Needs approval",
     "delivered": "Done",
     "failed": "Failed",
@@ -239,13 +254,13 @@
     "ownTitle": "{{name}}'s {{noun}}",
     "oneBot": "Each {{noun}} serves one Bot, so nobody types a handle there.",
     "connectHint": "Create {{name}}'s own {{noun}}, with {{name}}'s name and picture, then enter its credentials here.",
-    "keptOn": "Credentials kept in {{home}}'s keychain · {{home}} sends and receives",
+    "keptOn": "Credentials kept in the system’s secure storage on {{home}} · {{home}} sends and receives",
     "changeField": "Change {{field}}",
     "changeCredentials": "Change credentials",
     "changeTitle": "Change the credentials of {{name}}'s {{noun}}",
     "connectTitle": "Connect {{channel}} to {{name}}",
     "secretKept": "Leave empty to keep the current one.",
-    "dialogNote": "It is tested before it is saved. Credentials stay only in {{home}}'s keychain, never in plugin settings or logs.",
+    "dialogNote": "It is tested before it is saved. Credentials stay only in the system’s secure storage on {{home}}, never in plugin settings or logs.",
     "save": "Save",
     "cancel": "Cancel",
     "pairTitle": "Pair your {{channel}} account",
@@ -712,6 +727,7 @@
     "askRowUnregisterProjects_one": "Remove {{count}} project from sidebar",
     "askRowUnregisterProjects_other": "Remove {{count}} projects from sidebar",
     "handoffTitle": "Hand this to @{{handle}}?",
+    "handoffIncomplete": "The full task text is unavailable. You can only decline this handoff.",
     "handoffAllow": "Hand it over",
     "handoffDecline": "No",
     "handoffAllowedLine": "Allowed handing it to <b>@{{handle}}</b>",
@@ -721,6 +737,11 @@
     "askRead": "reading",
     "askWrite": "changing",
     "askHost": "using",
+    "handoffExternal": "hand work to {{name}}",
+    "handoffLeaves": "These words go to {{name}} and stay in your {{name}} account",
+    "handoffOnce": "Just this once",
+    "handoffAlways": "Always allow",
+    "handoffAlwaysLine": "Work for <b>@{{handle}}</b> goes without asking from now on",
     "askRowLevel": {
       "read": "Allow reading {{name}}",
       "write": "Allow editing files in {{name}}",
@@ -769,7 +790,11 @@
     "revealFile": "Show {{name}} in its workspace",
     "revealFailed": "The file could not be shown.",
     "privacy": "{{from}} cannot see {{name}}’s memory or workspace, only what this job handed back",
-    "privacySession": "This session cannot see {{name}}’s memory or workspace, only what this job handed back"
+    "privacySession": "This session cannot see {{name}}’s memory or workspace, only what this job handed back",
+    "ticketExternal": "Sent to your {{name}} account",
+    "backLater": "later added",
+    "privacyExternal": "{{from}} sees only the answer to this job, none of your other conversations with {{name}}",
+    "privacyExternalSession": "This session sees only the answer to this job, none of your other conversations with {{name}}"
   },
   "collab": {
     "privateMark": "Private: only you",
@@ -861,6 +886,7 @@
     "online": "{{platform}} · Online",
     "offline": "Offline · usable once online",
     "unanswered": "Can't check right now",
+    "paused": "Can't check: macOS paused Kettu, out of memory",
     "added": "Added",
     "noProjects": "No projects on this computer yet",
     "noMatch": "Nothing matches",
@@ -875,6 +901,8 @@
     "addCount_one": "Add {{count}}",
     "addCount_other": "Add {{count}}",
     "loading": "Reading computers…",
+    "loadFailed": "Couldn’t read computers and projects.",
+    "noComputers": "No computers available",
     "removeNamed": "Remove {{name}}",
     "sshFrom": "Servers Kettu holds on {{home}}",
     "access": {
@@ -923,9 +951,11 @@
     "places": "Projects and computers",
     "ssh": "SSH servers",
     "sshNote": "Only servers Kettu holds are listed.",
-    "footNote": "Add entries and webhooks in its Settings › Triggers & Collab once it is created",
+    "footNote": "Add channels and webhooks in its Settings › Channels and Webhooks once it is created",
     "cancel": "Cancel",
     "create": "Create",
+    "createdToast": "Created “{{name}}”",
+    "openCreated": "Open",
     "missingName": "Give it a name first",
     "badHandle": "A handle uses lowercase letters, digits, - and _",
     "noAgent": "No agent on this computer can run a Bot",
@@ -1163,7 +1193,7 @@
     "chatAgentHint": "New chats, and channel chats whose entry picks none, start on it; each chat can switch in its tray",
     "chatLevel": "Level",
     "chatLevelFollowAgent": "Follow agent default",
-    "chatLevelHint": "By default, personal chats follow each agent’s permission mode in Settings › Agents; pick a level here to pin this Bot instead. Project work never goes beyond its grants.",
+    "chatLevelHint": "By default, personal chats follow each agent’s permission mode in Settings › Agents; pick a level here to pin this Bot instead. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.",
     "roleSub": "Written for the agent doing the work: what {{name}} looks after, how it works, how it delivers and what it leaves alone. Every session it starts begins with it, and its first sentence is its summary.",
     "roleChanged": "Changed {{when}}",
     "roleLines_one": "{{count}} line",
@@ -1193,6 +1223,7 @@
     "homeOffline": "It is offline now.",
     "sentenceSep": " ",
     "moveHomeNone": "No other computer is online",
+    "targetsLoadFailed": "Couldn’t load computers for moving.",
     "notify": "Notifications",
     "notifyKinds": {
       "waiting": "When it waits for you",
@@ -1336,6 +1367,12 @@
     "webhookRotateOnce": "The new secret is shown only once.",
     "moveLedgerMove": "Moved",
     "moveLedgerMoveItem": "Role, memory, workspace, grants, and work records",
+    "moveLedgerStops": "Stops",
+    "moveLedgerWebhooks_one": "<b>{{names}}</b> is deleted and its URL stops working immediately; recreate it on {{host}}",
+    "moveLedgerWebhooks_other": "<b>{{names}}</b> are deleted and their URLs stop working immediately; recreate them on {{host}}",
+    "moveLedgerRoutine": "<b>Routine “{{name}}”</b> is turned off on {{host}} and is not moved",
+    "moveLedgerRoutines_one": "<b>{{count}} Routine</b> is turned off on {{host}} and is not moved",
+    "moveLedgerRoutines_other": "<b>{{count}} Routines</b> are turned off on {{host}} and are not moved",
     "moveLedgerStaysChats_one": "<b>{{count}} chat</b>, in Archived on {{home}}, to read but not continue",
     "moveLedgerStaysChats_other": "<b>{{count}} chats</b>, in Archived on {{home}}, to read but not continue",
     "moveLedgerChatsItem": "Earlier chats, which stay on {{host}} and can be read there",
@@ -1439,6 +1476,17 @@
     "takeoverLedgerReconnect": "Reconnect",
     "takeoverLedgerReconnectItem": "External channels here as needed"
   },
+  "unavailable": {
+    "title": "Bot temporarily unavailable",
+    "body": "This Bot can't be opened right now. It may still be loading, its computer may be offline, or it may no longer exist.",
+    "loadingTitle": "Loading Bot…",
+    "loadingBody": "Loading Bots on this computer.",
+    "loadingHostBody": "Loading Bots from {{host}}.",
+    "offlineTitle": "{{host}} is offline",
+    "offlineBody": "This Bot lives on {{host}}. You can open it once that computer is back online.",
+    "retry": "Retry",
+    "goBack": "Go back"
+  },
   "syncMode": {
     "title": "Cross-device sync",
     "singleHost": "Single instance (Home Host)",
@@ -1475,9 +1523,11 @@
     "starterWeek": "Summarize this week's changes",
     "placeholderNew": "Say what this chat is for…",
     "placeholderIn": "Carry on in “{{title}}”…",
-    "modeNote": "Applies to this Bot's chat in its workspace; work sessions dispatched to projects stay within",
+    "modeNote": "Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant. Change grants in",
     "modeNoteLink": "Settings › Access & Limits",
     "modeNoteEnd": ".",
+    "modeNoteOutside": "Applies to this Bot's chat in its workspace; work sessions dispatched to projects stay within",
+    "modeNoteOutsideEnd": ".",
     "defaultBadge": "Default",
     "defaultSubtitle": "Default chat · receives @{{handle}} and task reports",
     "defaultTooltip": "Default chat · receives @{{handle}} and task reports",
@@ -1563,6 +1613,7 @@
     "working": "Working",
     "replying": "Replying",
     "waitingForYou": "Waiting for you",
+    "scheduled": "{{count}} scheduled",
     "idle": "Idle",
     "paused": "Paused",
     "offline": "Offline",
@@ -1572,9 +1623,11 @@
     "replyingEmptyHint": "Background work sessions will appear here when {{name}} starts one.",
     "barWaiting": "{{count}} waiting",
     "barWorking": "{{count}} working",
+    "barScheduled": "{{count}} scheduled",
     "workingTime": "Working · {{time}}",
     "footToday": "{{count}} today",
     "footWorking": "{{count}} working",
+    "footScheduled": "{{count}} scheduled",
     "footNothingRunning": "nothing running",
     "allowOnce": "Allow once",
     "alwaysAllow": "Always allow",
@@ -1607,6 +1660,7 @@
     "groups": {
       "you": "Waiting for you",
       "running": "Working",
+      "scheduled": "Scheduled",
       "queued": "Queued",
       "host": "Waiting for a computer",
       "paused": "Came in while paused",
@@ -1616,6 +1670,8 @@
       "day": "{{date}}"
     },
     "all": "All {{count}}",
+    "showAllToday": "Show all {{count}}",
+    "showLessToday": "Show less",
     "doneTitle": "Done",
     "doneSub": "Last 7 days · {{count}}",
     "byChat": "By chat",
@@ -1682,6 +1738,9 @@
     "cleanedCount_one": "Cleaned up {{count}} task · kept in Work record",
     "cleanedCount_other": "Cleaned up {{count}} tasks · kept in Work record",
     "interrupted": "Interrupted",
+    "waitingLimit": "Waiting for limit reset",
+    "waitingLimitAt": "Resets {{time}}",
+    "stepWaitingLimit": "Waiting for limit reset · continues at {{time}}",
     "interruptedMeta": "Paused mid-run · resume or clean up",
     "interruptedTitle": "Interrupted mid-run",
     "interruptedHint": "This task paused mid-run. Its work session is still available to resume, or you can stop and clean it up.",
@@ -1767,7 +1826,13 @@
     "pausedWebhook": "Webhook: {{name}}",
     "pausedDirect": "Private chat",
     "pausedSep": ": ",
-    "moveToFront": "Move to front"
+    "moveToFront": "Move to front",
+    "scheduledWaiting": "Waiting for trigger",
+    "scheduledNext": "Next {{time}}",
+    "scheduledInChat": "In {{chat}}",
+    "openScheduledChat": "Open chat",
+    "scheduledCount_one": "{{count}} scheduled task",
+    "scheduledCount_other": "{{count}} scheduled tasks"
   },
   "space": {
     "filesCount_one": "{{count}} file",
@@ -1823,6 +1888,7 @@
     "open": "Open in Tasks",
     "status": {
       "running": "Working",
+      "limit": "Waiting for limit",
       "queued": "Queued",
       "host": "Waiting for computer",
       "needs": "Needs you",
@@ -1991,6 +2057,9 @@
     "kinds": {
       "waiting": "Needs approval",
       "interrupted": "Interrupted",
+      "waitingLimit": "Waiting for limit reset",
+      "waitingLimitAt": "Resets {{time}}",
+      "stepWaitingLimit": "Waiting for limit reset · continues at {{time}}",
       "delivery": "Delivery",
       "timeout": "Timed out",
       "failed": "Failed",
@@ -2053,6 +2122,17 @@
     "memoriesCount": "{{count}} clean Markdown memories",
     "workspaceMarkdownCount": "{{count}} Markdown reference files",
     "workspaceFilesCount": "{{count}} workspace files",
+    "workspaceFilesCapped": "{{imported}} of {{total}} workspace files",
+    "workspaceOverflowTitle": "Some workspace files won’t be imported",
+    "workspaceOverflowBody_one": "Only the first {{max}} workspace files are imported. {{count}} file will be skipped: {{files}}.",
+    "workspaceOverflowBody_other": "Only the first {{max}} workspace files are imported. {{count}} files will be skipped: {{files}}.",
+    "workspaceOverflowBodyMore_one": "Only the first {{max}} workspace files are imported. {{count}} file will be skipped, including {{files}} (+{{more}} more).",
+    "workspaceOverflowBodyMore_other": "Only the first {{max}} workspace files are imported. {{count}} files will be skipped, including {{files}} (+{{more}} more).",
+    "workspaceOverflowUnknown": "Only the first {{max}} of {{total}} workspace files are imported; the remaining {{count}} will be skipped.",
+    "workspaceSkippedBody_one": "{{count}} workspace file exceeds the import limit and will be skipped: {{files}}.",
+    "workspaceSkippedBody_other": "{{count}} workspace files exceed the import limit and will be skipped: {{files}}.",
+    "workspaceSkippedBodyMore_one": "{{count}} workspace file exceeds the import limit and will be skipped, including {{files}} (+{{more}} more).",
+    "workspaceSkippedBodyMore_other": "{{count}} workspace files exceed the import limit and will be skipped, including {{files}} (+{{more}} more).",
     "skillHintsCount": "{{count}} .agents/skills hints to link",
     "routinesPausedBadge": "{{count}} · Off by default",
     "projectAccess": "Project access for this Bot",
@@ -2078,6 +2158,11 @@
     "importFailedTitle": "Import failed",
     "importFailed": "Could not create the imported Bot.",
     "importedToast": "Imported standalone Bot “{{name}}”",
+    "importedWithWarningsTitle": "Imported “{{name}}” with warnings",
+    "importedWithWarningsSummary_one": "The Bot was created, but {{count}} item was skipped or could not be imported:",
+    "importedWithWarningsSummary_other": "The Bot was created, but {{count}} items were skipped or could not be imported:",
+    "importedWithWarningsMore": "+{{count}} more",
+    "footerImportedWithWarnings": "Created standalone Bot “{{name}}” with warnings",
     "footerSummaryWithRoutines": "Will create standalone Bot “{{name}}” · routines stay off",
     "footerSummary": "Will create standalone Bot “{{name}}”",
     "footerIdle": "Creates a new standalone Bot without modifying existing ones",
@@ -2162,6 +2247,250 @@
       "many_one": "{{count}} Bot",
       "many_other": "{{count}} Bots",
       "none": "No Bot uses it"
+    }
+  },
+  "external": {
+    "keyNote": "Kept in the system’s secure storage on this computer. <page>Create one at Manus</page>",
+    "kind": {
+      "muse": "Unofficial",
+      "cue": "Official API",
+      "dots": "Experimental"
+    },
+    "account": {
+      "muse": "Your Muse account",
+      "cue": "Your cue account",
+      "dots": "Your ChatGPT account"
+    },
+    "connect": {
+      "own": "Build in Kettu",
+      "external": "Connect an account",
+      "choose": "Choose an account",
+      "chooseNote": "Its main chat opens as soon as you are connected. Talking to it here is talking to your account there.",
+      "kept": "Your sign-in stays on this computer and never passes through Kettu's servers.",
+      "what": {
+        "muse": "Go on with your Muse chats, or start new ones",
+        "cue": "Go on with your cue chats",
+        "dots": "One chat, text only"
+      },
+      "count_one": "{{count}} account connected",
+      "count_other": "{{count}} accounts connected",
+      "connect": "Connect",
+      "connectTo": "Connect {{name}}",
+      "another": "Add another",
+      "anotherOf": "Connect another {{name}}",
+      "on": "Runs on {{host}}",
+      "identity": "Name and color",
+      "identityNote": "To tell your accounts apart; you can change them later",
+      "color": "Color",
+      "program": "Connector",
+      "programNote": "mused {{version}}, open source (MIT)",
+      "programReady": "Installed",
+      "programLater": "Downloads at sign-in, 4 MB",
+      "programNone": "Not for this computer",
+      "signIn": "Sign-in",
+      "signInNote": "Stays on this computer and never passes through Kettu's servers",
+      "signInApart": "Kept apart from your other accounts",
+      "can": "What you can do",
+      "canMuse": "Go on with your Muse chats, start new ones and approve what it wants to do",
+      "dotsSignIn": "Sign-in",
+      "dotsSignInNote": "Uses the ChatGPT sign-in of Codex on this computer",
+      "dotsSignedOut": "Codex on this computer is not signed in, so you sign in to ChatGPT in your browser",
+      "dotsOther": "Sign in to another ChatGPT account in your browser",
+      "dotsNoCodex": "Install Codex on this computer first",
+      "signedIn": "Signed in",
+      "codex": {
+        "signed_out": "Not signed in",
+        "missing": "Not installed"
+      },
+      "dotsChats": "Chats",
+      "dotsChatsNote": "Only one, with no new chats and no switching",
+      "dotsSend": "What you can send",
+      "dotsSendNote": "Text only, no images or files",
+      "browser": "Sign in with browser",
+      "waiting": "Sign in to {{name}} in your browser",
+      "waitingNote": "A new window opens. You come back here once you have signed in.",
+      "reopen": "Open browser again",
+      "preparing": "Getting ready",
+      "checking": "Checking the account",
+      "moment": "This takes a moment.",
+      "percent": "{{percent}}% downloaded",
+      "duplicate": "This account is already connected",
+      "duplicateNote": "It is \"{{name}}\" in the sidebar. To add another one, sign in with a different account.",
+      "open": "Open {{name}}",
+      "otherAccount": "Use another account",
+      "olderHost": "Kettu on that computer is too old. Update it to connect an account there."
+    },
+    "failed": {
+      "signed_out": "You were not signed in. Try again.",
+      "wrong_key": "This key does not work. Check that you copied all of it.",
+      "other_account": "That is a different account. To connect it, add it from New Bot.",
+      "other_account_named": "That is a different account ({{name}}). To connect it, add it from New Bot.",
+      "no_browser": "No browser that can be used was found on this computer. Install Chrome or Edge first.",
+      "no_codex": "Codex is not installed on this computer. Install it, then connect.",
+      "no_dot": "This ChatGPT account has no dots yet. Open it in ChatGPT first.",
+      "not_for_computer": "{{name}} cannot be connected on this computer yet.",
+      "unreachable": "{{name}} did not answer. Try again in a moment, and check your network if it still fails.",
+      "failed": "Not connected: {{message}}"
+    },
+    "riskMuse": "<b>Muse does not provide this connection, and it may break Muse’s terms.</b> It may stop working when Muse changes, and your account may be restricted or disabled. By signing in with your browser you accept this.",
+    "riskDots": "<b>This is experimental. OpenAI does not provide this connection, and it may break OpenAI’s terms.</b> It may stop working at any time, and your account may be restricted or disabled. By going on you accept this.",
+    "line": {
+      "signed_out": "Sign in again",
+      "unreachable": "Cannot be reached, trying again"
+    },
+    "disconnect": {
+      "menu": "Disconnect…",
+      "title": "Disconnect \"{{name}}\"?",
+      "note": "Your chats at {{service}} stay as they are, and you can connect again later.",
+      "goes": "Removed from Kettu",
+      "signIn": "The <b>sign-in</b> on its computer",
+      "chats_one": "Kettu's copy of <b>{{count}} chat</b>",
+      "chats_other": "Kettu's copies of <b>{{count}} chats</b>",
+      "confirm": "Disconnect"
+    },
+    "chats": {
+      "open": "Open in Kettu",
+      "others": "Other conversations in {{name}}",
+      "older_one": "Show {{count}} older conversation",
+      "older_other": "Show {{count}} older conversations",
+      "mainHint": "@{{handle}} elsewhere sends here",
+      "archiveNote": "Archiving only puts a conversation away in Kettu. It stays in {{name}}."
+    },
+    "composer": {
+      "say": "Message {{name}}…",
+      "to": {
+        "muse": "Goes to your Muse account",
+        "cue": "Goes to your cue account",
+        "dots": "Goes to your dots"
+      },
+      "toNamed": {
+        "muse": "Goes to the Muse account of {{name}}",
+        "cue": "Goes to the cue account of {{name}}",
+        "dots": "Goes to the dots of {{name}}"
+      },
+      "addImages": "Add images",
+      "textOnly": "{{name}} takes text only",
+      "imagesOnly": "{{name}} takes text and images only. Remove the other files first.",
+      "newNote": "This starts a new conversation in your {{name}} account, which the {{name}} app shows too.",
+      "sending": "Sending to {{name}}…",
+      "signedOut": "Sign in again to send messages",
+      "unreachable": "You can send messages once it is connected",
+      "paused": "Resume to send messages"
+    },
+    "away": {
+      "signedOut": "<b>The sign-in to {{name}} ran out</b> · Sign in again to go on. Your conversations are still here.",
+      "unreachable": "<b>{{name}} does not answer</b> · Trying again by itself.",
+      "synced": " Last synced {{time}}.",
+      "retry": "Try now",
+      "signIn": "Sign in again",
+      "title": "Sign in to {{name}} again",
+      "note": "Use the same {{name}} account. Your conversations are still here.",
+      "noteKey": "Enter a new key of the same {{name}} account. Your conversations are still here.",
+      "done": "Signed in to {{name}} again",
+      "paused": "Messages from this time arrive once you resume."
+    },
+    "status": {
+      "ready": "Connected",
+      "signedOut": "Sign in again",
+      "unreachable": "Not reachable",
+      "asks": "Needs your approval"
+    },
+    "panel": {
+      "receive": "Messages it sends on its own",
+      "receiveNote": "Kettu tells you when it writes to you",
+      "open": {
+        "muse": "Open in Muse",
+        "cue": "Open in Manus",
+        "dots": "Open in ChatGPT"
+      },
+      "openNote": {
+        "muse": "Change what it may do and remembers there",
+        "cue": "Change its settings there",
+        "dots": "Approve what it asks for there"
+      },
+      "jobs": "Handed to it",
+      "noJobs": "Work other Bots and sessions hand to it shows up here.",
+      "from": "From {{name}}",
+      "fromSession": "From a session",
+      "back": "Handed back",
+      "working": "Working on it",
+      "yesterday": "Yesterday"
+    },
+    "handoff": {
+      "row": "Hand work to {{name}}"
+    },
+    "settings": {
+      "pages": {
+        "agent": "Connection",
+        "lifecycle": "Pause & disconnect"
+      },
+      "subs": {
+        "role": "The name, handle and color that tell your {{service}} accounts apart.",
+        "agent": "How Kettu reaches your {{service}} account.",
+        "bots": "Whether other Bots can hand work to {{name}}.",
+        "notifications": "When {{name}} lets you know.",
+        "computer": "The computer {{name}} is connected on.",
+        "lifecycle": "Hold {{name}} for a while, or take it out of Kettu."
+      },
+      "color": "Color",
+      "colorNote": "The ground of its avatar, the same wherever it shows",
+      "account": "Account",
+      "signedInOn": "Signed in on {{host}}",
+      "synced": "Synced {{when}}",
+      "sep": " · ",
+      "newKey": "Change key",
+      "receiveNote": "When {{name}} writes to you on its own, it shows up here",
+      "via": {
+        "program": "Connection program",
+        "way": "Connected through"
+      },
+      "through": {
+        "cue": "Manus API",
+        "dots": "The ChatGPT sign-in of Codex"
+      },
+      "throughNote": {
+        "muse": "Open source (MIT), runs on {{host}}, updated with Kettu",
+        "cue": "With the key you made, kept in the system’s secure storage on {{host}}",
+        "dots": "An experiment, which a change at OpenAI may break"
+      },
+      "there": "Managed in {{name}}",
+      "rights": "Permissions and memory",
+      "rightsNote": "What {{name}} can reach and remembers is changed in {{name}}",
+      "open": {
+        "muse": "Open Muse",
+        "cue": "Open Manus",
+        "dots": "Open ChatGPT"
+      },
+      "accept": "Other Bots can hand work over while you are there",
+      "acceptNote": {
+        "muse": "The work is sent to your Muse account, and the result goes back only to the Bot that handed it over",
+        "cue": "The work is sent to your cue account, and the result goes back only to the Bot that handed it over",
+        "dots": "The work is sent to your ChatGPT account, and the result goes back only to the Bot that handed it over"
+      },
+      "oneWay": "{{name}} only answers the work it is given. It never turns to the Bots in Kettu.",
+      "allowed": "Allowed without asking",
+      "allowedNote": "Bots you chose “Always allow” for hand work over without asking you.",
+      "allowedAt": "Allowed {{when}}",
+      "today": "today, {{time}}",
+      "askAgain": "Ask every time",
+      "notify": {
+        "waiting": "When it needs you",
+        "done": "When a message arrives",
+        "failed": "When something fails"
+      },
+      "notifyNote": {
+        "waiting": "It asks you to approve something",
+        "done": "It answered you, or wrote on its own",
+        "failed": "A message was not sent, or the service had an error"
+      },
+      "homeHolds": "The sign-in and the copies of its chats are only on this computer",
+      "homeStays": "It cannot move. To use it on another computer, connect the account there.",
+      "paused": "Paused",
+      "pausedNote": "Once resumed, the messages from this time are filled in",
+      "pauseNote": "Kettu stops sending and receiving; {{name}} itself goes on",
+      "disconnect": "Disconnect",
+      "disconnectNote": "Takes it out of Kettu; the chats in {{name}} stay",
+      "disconnectOpen": "Disconnect…"
     }
   }
 }

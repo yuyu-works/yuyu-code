@@ -1,5 +1,6 @@
 import {
   canonicalMediaFileKey,
+  displayYuyuToolMediaName,
   formatToolShortName,
   mediaCarriedSourceKey,
   parseMarkdown,
@@ -142,8 +143,8 @@ export struct WorkLine {
 
   private shortDisplay(entry: ThreadEntry): ToolShortDisplay | null {
     if (entry.tool === undefined || entry.tool.name.length === 0) return null;
-    const formatted = formatToolShortName(entry.tool.name, this.language);
-    if (formatted.name !== entry.tool.name || formatted.server !== undefined) {
+    const formatted = formatToolShortName(entry.tool.name, this.language, entry.tool.category, entry.tool.rawInput);
+    if (formatted.keepName || formatted.name !== entry.tool.name || formatted.server !== undefined) {
       return formatted;
     }
     return null;
@@ -443,7 +444,7 @@ export struct WorkLine {
       if (this.entryTime(entry) !== undefined) {
         Text(`${compact ? '· ' : ''}${stepTime(this.entryTime(entry) ?? 0, this.language === 'zh-CN')}`)
           .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(entry.tool?.status === 'running' ?
-            this.palette.control : this.palette.threadFaint).maxLines(1);
+            this.palette.att : this.palette.threadFaint).maxLines(1);
       }
     }.width('100%').constraintSize({ minHeight: 28 });
   }
@@ -502,7 +503,7 @@ export struct WorkLine {
                 canonicalKey: canonicalMediaFileKey(key),
                 sourceKind: 'carried',
                 mediaKind: 'image',
-                name: `${entry.tool?.name ?? 'tool'}-${index + 1}.png`,
+                name: `${displayYuyuToolMediaName(entry.tool?.name ?? 'tool', this.language === 'zh-CN', entry.tool?.category, entry.tool?.rawInput)}-${index + 1}.png`,
                 sessionId: this.sessionId,
                 dataUrl: source,
                 carriedKey: key,
@@ -584,7 +585,7 @@ export struct WorkLine {
               Column({ space: 4 }) {
                 Row({ space: 8 }) {
                   Column().width(8.5).height(8.5).borderRadius(5)
-                    .backgroundColor(item.item.tool?.status === 'running' ? this.palette.control : this.palette.threadRail);
+                    .backgroundColor(item.item.tool?.status === 'running' ? this.palette.fox : this.palette.threadRail);
                   Column() { this.StepLabel(item.item, false); }.layoutWeight(1);
                 }.width('100%').onClick((): void => {
                   if (item.item.kind === 'memory' && item.item.memoryWrite?.layer === 'bot') {

@@ -167,6 +167,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // from another archives nothing until its own user saw how many sessions would go.
   'general.archiveInactiveDays',
   'general.documentProjectFiles',
+  'general.replyCards',
   'general.lightModel',
   'general.localizeUpstreamTitles',
   'general.sessionTitleConstraints',
@@ -179,9 +180,12 @@ export const PORTABLE_SETTINGS_KEYS = [
   // Note: appearance.trustInKettuLook stays local-only: it keeps themes away from approvals and
   // sign-in, so one computer's choice never takes that away on another.
   'appearance.appIcon',
+  // Note: appearance.macSyncAppBundleIcon stays local-only because writing custom icon metadata
+  // onto a macOS .app bundle affects strict codesign verification and must be opted into per Mac.
   // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
   // colored tray choice does not overwrite a macOS monochrome template preference across machines.
-  // Note: appearance.backgroundMotion stays local-only: it depends on what each computer can spare.
+  // Note: appearance.backgroundMotion and appearance.powerSaving stay local-only: they depend on
+  // what each computer can spare.
   // Note: appearance.uiSize stays local-only: it depends on each computer's screen.
   'appearance.effortStyle',
   'appearance.effortGlow',
@@ -235,6 +239,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.turnEnded',
   'notifications.error',
   'notifications.routines',
+  'notifications.subSessions',
   'notifications.botWork',
   'notifications.updates',
   'notifications.planLimits',
@@ -244,6 +249,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.sound',
   'notifications.soundTiming',
   'notifications.sounds',
+  'notifications.toastDuration',
   'notifications.badge',
   'notifications.island',
   'terminal.fontSize',
@@ -268,6 +274,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'usage.sidebar',
   'usage.limits',
   'usage.tokenUnit',
+  'usage.turnDisplay',
   'usage.indicators',
   'usage.indicators.cacheHit',
   'updates.automatic',
@@ -842,6 +849,8 @@ export interface LocalSyncInput {
   skills?: {
     disabledBuiltinSkills?: string[]
     refs?: MarketSkill[]
+    /** Device-only metadata for restoring a custom skill from a local snapshot. */
+    customRefs?: MarketSkill[]
     custom?: LocalCustomSkillInput[]
   }
   mcp?: {
@@ -969,7 +978,7 @@ export interface LocalOriginals {
 export function localOriginals(input: LocalSyncInput): LocalOriginals {
   return structuredClone({
     servers: input.mcp?.servers ?? [],
-    skills: input.skills?.refs ?? [],
+    skills: [...(input.skills?.refs ?? []), ...(input.skills?.customRefs ?? [])],
     modelProviders: (input.optional?.modelProviders ?? []).map(({ id, endpoints, headers }) => ({
       id,
       endpoints,
@@ -1135,7 +1144,8 @@ export function extractPortableSettings(
       continue
     }
 
-    out[key] = cloneJson(withoutSplitParts(key, raw))
+    const value = withoutSplitParts(key, raw)
+    if (value !== undefined) out[key] = cloneJson(value)
   }
 
   return out

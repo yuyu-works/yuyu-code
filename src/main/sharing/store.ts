@@ -41,6 +41,7 @@ export const YUYU_PAGE = /^(?:[a-z2-7]{10}|[a-z2-7]{20})$/
 export const YUYU_ACCOUNT = /^[A-Za-z0-9-]{1,64}$/
 const MAX_URL_CHARS = 2_048
 const MAX_EMAIL_CHARS = 320
+const DIAGRAMS_DIGEST = /^[A-Za-z0-9._-]{1,128}$/
 
 /**
  * A page's address as a target gave it: https, or http on a loopback name, which only a
@@ -97,6 +98,11 @@ export interface PublishedPage {
   code: string | null
   /** The widest level the page may have while a change to it is without an answer. */
   unconfirmed?: ShareAccess
+  /**
+   * Fingerprint of the embedded diagrams baked into this published copy. Absent when the
+   * published artifact had no diagrams or was saved before fingerprint tracking.
+   */
+  diagramsDigest?: string
 }
 
 /**
@@ -234,6 +240,11 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
     }
     ownerAccountId = raw.ownerAccountId
   }
+  // Only a hint for "a diagram changed": a bad one is dropped, never the page's record with it.
+  const diagramsDigest =
+    typeof raw.diagramsDigest === 'string' && DIAGRAMS_DIGEST.test(raw.diagramsDigest)
+      ? raw.diagramsDigest
+      : undefined
   return {
     id,
     target,
@@ -249,6 +260,7 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
     ...(target === 'kettu' && SHARE_ACCESS.includes(raw.unconfirmed as ShareAccess)
       ? { unconfirmed: raw.unconfirmed as ShareAccess }
       : {}),
+    ...(diagramsDigest ? { diagramsDigest } : {}),
   }
 }
 
@@ -294,6 +306,10 @@ function parseUnanswered(raw: unknown): UnansweredPublish | null {
     Array.isArray(before) &&
     before.length <= MAX_PAGES_BEFORE &&
     before.every((ref) => typeof ref === 'string' && YUYU_PAGE.test(ref))
+  const diagramsDigest =
+    typeof raw.diagramsDigest === 'string' && DIAGRAMS_DIGEST.test(raw.diagramsDigest)
+      ? raw.diagramsDigest
+      : undefined
   return {
     id,
     publishId,
@@ -305,6 +321,7 @@ function parseUnanswered(raw: unknown): UnansweredPublish | null {
     bytes: bytes as number,
     before: known ? (before as string[]) : null,
     ...(raw.unmatched === true ? { unmatched: true as const } : {}),
+    ...(diagramsDigest ? { diagramsDigest } : {}),
   }
 }
 

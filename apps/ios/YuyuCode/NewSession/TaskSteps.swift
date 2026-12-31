@@ -29,7 +29,7 @@ struct TaskSteps: View {
         row(step, index: index)
       }
       ForEach(notes, id: \.self) { note in
-        Text(verbatim: note).font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.att)
+        Text(verbatim: note).font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.warning)
           .fixedSize(horizontal: false, vertical: true)
           .padding(.horizontal, 16)
           .padding(.top, 8)
@@ -69,7 +69,7 @@ struct TaskSteps: View {
   }
 
   private func tag(_ text: Text) -> some View {
-    text.font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.att).lineLimit(1).fixedSize()
+    text.font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineLimit(1).fixedSize()
   }
 
   private func who(_ step: WorkflowStep, index: Int) -> some View {
@@ -86,7 +86,7 @@ struct TaskSteps: View {
         Text("You")
       } else if let pick {
         AgentMark(pick.agentId, size: 13)
-        Text(verbatim: host.pickNames(pick).model ?? host.agentName(pick.agentId))
+        ModelName(model: host.pickNames(pick).model ?? ModelTitle(name: host.agentName(pick.agentId)))
       } else {
         Image(icon: .sparkles).font(Typography.icon(13))
         // A review goes to someone other than who did the work.

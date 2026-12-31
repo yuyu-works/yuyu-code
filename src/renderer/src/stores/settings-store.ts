@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
+import type { SettingsUpdate } from '@shared/ipc'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 
 /**
  * Recursively merges plain JSON values so unchanged sub-objects and arrays keep their previous
@@ -54,7 +55,7 @@ export interface SettingsStore {
   loaded: boolean
   /** Why another host's settings could not be read, while it has never sent them. */
   error?: string | null
-  update(patch: SettingsPatch): Promise<void>
+  update(patch: SettingsUpdate): Promise<void>
 }
 
 export function applySettings(settings: SettingsFile, options?: { loaded?: boolean }): void {

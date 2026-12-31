@@ -53,7 +53,7 @@ function route(t, hostId = 'a') {
   });
   const page = open(YuyuBotAboutRoute, { store, hostId, botId: 'bot', palette: {},
     getUIContext: () => ({ showAlertDialog: options => dialogs.push(options) }),
-    onOpenChat: (...args) => opened.push(args) });
+    onOpenChat: (...args) => opened.push(args), onDispatch: (...args) => opened.push(['job', ...args]) });
   t.after(() => page.aboutToDisappear());
   const props = () => { textOn(page); return child; };
   const profile = () => model.botAbout(page.hostId, page.botId, store.hosts, store.bots,
@@ -61,6 +61,43 @@ function route(t, hostId = 'a') {
   props();
   return { writes, dialogs, messages, opened, reviews, page, props, profile, store, replies, requests, events, connections, failed, accountSession, generations };
 }
+
+test('Bot details accept desktop space, memory proposals and uncached schedules together', async t => {
+  const f = route(t, 'c');
+  f.store.bots = [protocol.parseBotView({ id: 'bot', name: 'Helper' }, 'a')];
+  f.store.routinesLoadedByHost.a = false;
+  const now = 1700000000000;
+  const file = { name: 'Plan.md', path: 'notes/Plan.md', kind: 'file', size: 19, updatedAt: now };
+  const proposal = { sessionId: 'chat', entryId: 'entry', title: 'Plan', description: 'Review', createdAt: now };
+  const replies = {
+    'bots.spaceList': { botId: 'bot', displayPath: '/sample/space', totalBytes: 19, notes: [file], inbox: [], temp: [] },
+    'bots.memoryProposals': [proposal],
+    'routines.list': { problem: null, timeZone: 'Asia/Singapore', routines: [{
+      id: 'r-123456789abc', botId: 'bot', name: 'Review', prompt: 'Read the plan', agentId: 'codex',
+      projectPath: null, options: [], trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: now } },
+      scope: { level: 'read', web: false }, timeLimitMinutes: 60, keptRunSessions: 10, enabled: false,
+      createdAt: now, updatedAt: now, checkedThrough: now, state: 'off', nextRunAt: null, pause: null,
+      activeRun: null, lastRun: null, unseen: { failed: 0, ended: 0 }, runs: 0, sessions: 0,
+    }] },
+  };
+  f.store.requestHost = async (id, method, params) => {
+    f.requests.push([id, method, params]);
+    return replies[method];
+  };
+  f.page.hostId = 'a';
+  f.props();
+  await settle();
+  assert.equal(f.profile().state, 'ready');
+  assert.deepEqual(f.requests.map(([, method]) => method).sort(), Object.keys(replies).sort());
+  for (const [host, method, params] of f.requests) {
+    assert.equal(host, 'a');
+    assert.deepEqual(params, method === 'routines.list' ? null : { botId: 'bot' });
+  }
+  const read = f.props().readings[0];
+  assert.equal(read.space.notes[0].path, file.path);
+  assert.equal(read.reviews, 1);
+  assert.equal(read.routines[0].botId, 'bot');
+});
 
 test('Bot details distinguish online, failed and disconnected computers and hide unavailable files', async t => {
   const f = route(t);
@@ -244,6 +281,43 @@ test('pause asks once and rechecks Bot, connection, account and the direction of
   }
 });
 
+test('a paused Bot opens an empty chat without resuming, even when its state changes during the request', async t => {
+  for (const resumed of [false, true]) {
+    const f = route(t);
+    await settle();
+    const paused = { ...f.profile().bot, paused: true };
+    f.store.bots = [paused];
+    for (const fn of f.events) fn('a', { type: 'bot.changed' });
+    await settle();
+    const gate = Promise.withResolvers();
+    f.store.newBotChat = (...args) => { f.writes.push(args); return gate.promise; };
+    const ui = f.props();
+    ui.onNewChat('a', 'bot');
+    ui.onNewChat('a', 'bot');
+    assert.equal(f.writes.length, 1);
+    assert.deepEqual(f.writes[0].slice(0, 2), ['a', 'bot']);
+    assert.deepEqual(f.dialogs, []);
+    f.store.bots = [{ ...paused, paused: !resumed }];
+    gate.resolve({ bot: f.store.bots[0], chatId: 'empty' });
+    await settle();
+    assert.deepEqual(f.opened, [['a', 'bot', 'empty']]);
+    assert.equal(f.store.bots[0].paused, !resumed);
+  }
+});
+
+test('a job tap rechecks the live Bot before opening dispatch', async t => {
+  const f = route(t);
+  await settle();
+  const dispatch = f.props().onDispatch;
+  const bot = f.profile().bot;
+  f.store.bots = [{ ...bot, paused: true }];
+  dispatch('a', 'bot');
+  assert.deepEqual(f.opened, []);
+  f.store.bots = [bot];
+  dispatch('a', 'bot');
+  assert.deepEqual(f.opened, [['job', 'a', 'bot']]);
+});
+
 test('resume and chat are single flight and only a valid chat reply can navigate', async t => {
   for (const resume of [true, false]) {
     for (const outcome of ['ok', 'error', 'account', 'reconnect', 'removed', 'opposite', 'malformed']) {
@@ -261,7 +335,7 @@ test('resume and chat are single flight and only a valid chat reply can navigate
       const tap = () => resume ? props.onSetPaused('a', 'bot', false) : props.onNewChat('a', 'bot');
       tap();
       tap();
-      if (outcome === 'opposite') {
+      if (resume && outcome === 'opposite') {
         assert.deepEqual(f.writes, []);
         continue;
       }
@@ -270,12 +344,12 @@ test('resume and chat are single flight and only a valid chat reply can navigate
       if (outcome === 'account') f.accountSession.sessionGeneration++;
       if (outcome === 'reconnect') f.generations.a++;
       if (outcome === 'removed') f.store.bots = [];
-      assert.equal(f.writes[0].at(-1)(), ['ok', 'error', 'malformed'].includes(outcome));
+      assert.equal(f.writes[0].at(-1)(), ['ok', 'error', 'malformed', 'opposite'].includes(outcome));
       if (outcome === 'error') gate.reject(new Error('transport'));
       else if (resume) gate.resolve({ ...bot, paused: outcome === 'malformed' });
       else gate.resolve({ bot, chatId: outcome === 'malformed' ? '' : 'chat' });
       await settle();
-      assert.deepEqual(f.opened, !resume && outcome === 'ok' ? [['a', 'bot', 'chat']] : []);
+      assert.deepEqual(f.opened, !resume && ['ok', 'opposite'].includes(outcome) ? [['a', 'bot', 'chat']] : []);
       assert.equal(f.messages.length, outcome === 'error' || outcome === 'malformed' ? 1 : 0);
     }
   }

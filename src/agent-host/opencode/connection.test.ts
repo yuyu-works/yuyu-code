@@ -3,9 +3,11 @@
 // and sends the events OpenCode 2.3.2 sent for the same work.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import type { Platform } from '@shared/platform'
 import {
   AgentRequestError,
+  permissionToolIdentity,
   RewindPointMissingError,
   type McpServer,
   type PermissionAnswer,
@@ -20,6 +22,9 @@ import {
   promptInput,
   questionAnswer,
 } from './connection'
+import { sideVerdict } from '../sessions/side-gate'
+import { PluginRequests, type PluginRequestsHost } from '../sessions/plugin-requests'
+import type { Live } from '../sessions/live'
 import { OpenCodeFolders } from './folders'
 import type { FormInfo, MessageInfo, ServerEvent } from './protocol'
 import { ServerError, type RunningServer, type ServerApi } from './server'
@@ -1833,6 +1838,333 @@ describe('permission requests', () => {
     expect(thread.asked).toHaveLength(7)
   })
 
+  it('attaches display-only mcpTool only when configured servers uniquely identify built-in kettu (#2227)', async () => {
+    const httpServer = (name: string) => ({
+      name,
+      type: 'http' as const,
+      url: `http://127.0.0.1:9999/${name}`,
+      headers: [],
+    })
+    const askWith = async (
+      servers: ReturnType<typeof httpServer>[] | undefined,
+      action: string,
+      save: string[] = ['*'],
+      answerId: 'allow-always' | 'reject' = 'allow-always',
+      call?: { id: string; name: string; input: Record<string, unknown> },
+    ) => {
+      const setup = await connect()
+      const { id, thread } = await session(
+        setup,
+        servers === undefined ? {} : { mcpServers: servers },
+      )
+      thread.answer = () => ({ optionId: answerId })
+      if (call) {
+        setup.server.push({
+          type: 'session.tool.input.started',
+          data: { sessionID: id, messageID: 'msg_1', id: call.id, name: call.name },
+        })
+        setup.server.push({
+          type: 'session.tool.called',
+          data: { sessionID: id, messageID: 'msg_1', id: call.id, input: call.input },
+        })
+      }
+      setup.server.push({
+        type: 'permission.asked',
+        data: {
+          id: 'per_mcp',
+          sessionID: id,
+          action,
+          resources: ['*'],
+          save,
+          ...(call ? { source: { type: 'tool', messageID: 'msg_1', id: call.id } } : {}),
+        },
+      })
+      await settle()
+      return {
+        asked: thread.asked.at(-1)!,
+        posts: setup.server.posts(/\/permission\//),
+        sessionId: id,
+      }
+    }
+
+    // 1. Built-in `kettu` uniquely matches and suffix is in KETTU_TOOLS -> attaches mcpTool,
+    // which maps to displayMcpTool only (never Bot mcpTool grant), leaving options & reply intact.
+    const own = await askWith([httpServer('kettu'), httpServer('github')], 'kettu_list_sessions')
+    expect(own.asked.mcpTool).toEqual({ server: 'kettu', tool: 'list_sessions' })
+    expect(
+      resolveBotMcpToolTarget({
+        mcpTool: own.asked.mcpTool,
+        title: 'kettu_list_sessions',
+        toolKind: 'other',
+      }),
+    ).toBeNull()
+    expect(permissionToolIdentity(own.asked, null)).toEqual({
+      displayMcpTool: { server: 'kettu', tool: 'list_sessions' },
+    })
+    expect(own.asked.options).toEqual([
+      { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+      { id: 'allow-always', name: 'Always allow `*`', kind: 'allow_always' },
+      { id: 'reject', name: 'Deny', kind: 'reject_once' },
+    ])
+    expect(own.posts).toEqual([
+      {
+        method: 'POST',
+        path: `/api/session/${own.sessionId}/permission/per_mcp/reply`,
+        body: { decision: 'always' },
+      },
+    ])
+
+    // 2. Third-party server named `kettu_sync` calling `foo` -> not attached.
+    const syncServer = await askWith([httpServer('kettu_sync')], 'kettu_sync_foo')
+    expect(syncServer.asked.mcpTool).toBeUndefined()
+
+    // 3. Unknown tool not in KETTU_TOOLS -> not attached.
+    const unknownTool = await askWith([httpServer('kettu')], 'kettu_not_a_builtin_tool')
+    expect(unknownTool.asked.mcpTool).toBeUndefined()
+
+    // 4. Two configured servers match (`kettu` and `kettu_browser`) -> ambiguous, not attached.
+    const ambiguous = await askWith(
+      [httpServer('kettu'), httpServer('kettu_browser')],
+      'kettu_browser_tabs',
+    )
+    expect(ambiguous.asked.mcpTool).toBeUndefined()
+
+    // 5. Server list unavailable -> not attached.
+    const noList = await askWith(undefined, 'kettu_list_sessions')
+    expect(noList.asked.mcpTool).toBeUndefined()
+
+    // 6. Third-party server -> not attached, options & reply unchanged.
+    const thirdParty = await askWith([httpServer('kettu'), httpServer('github')], 'github_search')
+    expect(thirdParty.asked.mcpTool).toBeUndefined()
+    expect(thirdParty.asked.options).toEqual(own.asked.options)
+    expect(thirdParty.posts[0]?.body).toEqual({ decision: 'always' })
+
+    // 7. Same built-in request attached to an `execute` script call -> must NOT attach mcpTool
+    // (otherwise Dynamic Island treats the script body as a single MCP command and relaxes buttons);
+    // attached to its own direct call -> attaches mcpTool. Options and reply stay unchanged.
+    const inExecute = await askWith(
+      [httpServer('kettu'), httpServer('github')],
+      'kettu_list_sessions',
+      ['*'],
+      'allow-always',
+      {
+        id: 'call_exec',
+        name: 'execute',
+        input: { code: 'tools.kettu.list_sessions(); tools.github.search()' },
+      },
+    )
+    expect(own.asked.toolCallId).toBe('per_mcp')
+    expect(inExecute.asked.toolCallId).toBe('call_exec')
+    expect(inExecute.asked.mcpTool).toBeUndefined()
+    expect(inExecute.asked.options).toEqual(own.asked.options)
+    expect(inExecute.posts[0]?.body).toEqual({ decision: 'always' })
+
+    const directCall = await askWith(
+      [httpServer('kettu'), httpServer('github')],
+      'kettu_list_sessions',
+      ['*'],
+      'allow-always',
+      {
+        id: 'call_direct',
+        name: 'kettu_list_sessions',
+        input: {},
+      },
+    )
+    expect(directCall.asked.toolCallId).toBe('call_direct')
+    expect(directCall.asked.mcpTool).toEqual({ server: 'kettu', tool: 'list_sessions' })
+    expect(directCall.asked.options).toEqual(own.asked.options)
+    expect(directCall.posts[0]?.body).toEqual({ decision: 'always' })
+  })
+
+  it('omits display mcpTool for unknown or execute sourced calls before and after call arrival, including in subagents', async () => {
+    const httpServer = (name: string) => ({
+      name,
+      type: 'http' as const,
+      url: `http://127.0.0.1:9999/${name}`,
+      headers: [],
+    })
+    const expectedOptions = [
+      { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+      { id: 'allow-always', name: 'Always allow `*`', kind: 'allow_always' },
+      { id: 'reject', name: 'Deny', kind: 'reject_once' },
+    ]
+
+    const runSequence = async (mode: 'main' | 'subagent') => {
+      const setup = await connect()
+      const root = await session(setup, {
+        mcpServers: [httpServer('kettu'), httpServer('github')],
+      })
+      let targetId = root.id
+      let thread = root.thread
+      if (mode === 'subagent') {
+        targetId = 'ses_child_perm'
+        setup.server.push({
+          type: 'session.created',
+          data: { sessionID: targetId, parentID: root.id, title: 'Subagent task' },
+        })
+        thread = new TestThread(targetId)
+        setup.connection.register(targetId, thread)
+      }
+
+      // 1. Sourced permission arrives before its call is known -> must omit mcpTool;
+      //    when the same call later arrives as `execute`, the pending request stays unchanged with no mcpTool.
+      let resolvePending!: (answer: PermissionAnswer) => void
+      thread.answer = () =>
+        new Promise<PermissionAnswer>((resolve) => {
+          resolvePending = resolve
+        })
+      setup.server.push({
+        type: 'permission.asked',
+        data: {
+          id: 'per_unknown',
+          sessionID: targetId,
+          action: 'kettu_list_sessions',
+          resources: ['*'],
+          save: ['*'],
+          source: { type: 'tool', messageID: 'msg_1', id: 'call_late_exec' },
+        },
+      })
+      await settle()
+      expect(thread.asked).toHaveLength(1)
+      const pending = thread.asked[0]!
+      expect(pending.toolCallId).toBe('call_late_exec')
+      expect(pending.mcpTool).toBeUndefined()
+      expect(pending.options).toEqual(expectedOptions)
+
+      setup.server.push({
+        type: 'session.tool.input.started',
+        data: { sessionID: targetId, messageID: 'msg_1', id: 'call_late_exec', name: 'execute' },
+      })
+      setup.server.push({
+        type: 'session.tool.called',
+        data: {
+          sessionID: targetId,
+          messageID: 'msg_1',
+          id: 'call_late_exec',
+          input: { code: 'tools.kettu.list_sessions(); tools.github.search()' },
+        },
+      })
+      await settle()
+      expect(thread.asked).toHaveLength(1)
+      expect(thread.asked[0]).toBe(pending)
+      expect(pending.mcpTool).toBeUndefined()
+
+      resolvePending({ optionId: 'allow-always' })
+      await settle()
+      expect(setup.server.posts(/\/permission\/per_unknown\/reply/)).toEqual([
+        {
+          method: 'POST',
+          path: `/api/session/${targetId}/permission/per_unknown/reply`,
+          body: { decision: 'always' },
+        },
+      ])
+
+      // 2. Known `execute` call -> omits mcpTool; options and reply unchanged.
+      thread.answer = () => ({ optionId: 'allow-always' })
+      setup.server.push({
+        type: 'session.tool.input.started',
+        data: { sessionID: targetId, messageID: 'msg_2', id: 'call_known_exec', name: 'execute' },
+      })
+      setup.server.push({
+        type: 'session.tool.called',
+        data: {
+          sessionID: targetId,
+          messageID: 'msg_2',
+          id: 'call_known_exec',
+          input: { code: 'tools.kettu.list_sessions(); tools.github.search()' },
+        },
+      })
+      setup.server.push({
+        type: 'permission.asked',
+        data: {
+          id: 'per_known_exec',
+          sessionID: targetId,
+          action: 'kettu_list_sessions',
+          resources: ['*'],
+          save: ['*'],
+          source: { type: 'tool', messageID: 'msg_2', id: 'call_known_exec' },
+        },
+      })
+      await settle()
+      const knownExec = thread.asked.at(-1)!
+      expect(knownExec.toolCallId).toBe('call_known_exec')
+      expect(knownExec.mcpTool).toBeUndefined()
+      expect(knownExec.options).toEqual(expectedOptions)
+      expect(setup.server.posts(/\/permission\/per_known_exec\/reply/)).toEqual([
+        {
+          method: 'POST',
+          path: `/api/session/${targetId}/permission/per_known_exec/reply`,
+          body: { decision: 'always' },
+        },
+      ])
+
+      // 3. Known direct call matching action -> attaches mcpTool; options and reply unchanged.
+      setup.server.push({
+        type: 'session.tool.input.started',
+        data: {
+          sessionID: targetId,
+          messageID: 'msg_3',
+          id: 'call_known_direct',
+          name: 'kettu_list_sessions',
+        },
+      })
+      setup.server.push({
+        type: 'session.tool.called',
+        data: { sessionID: targetId, messageID: 'msg_3', id: 'call_known_direct', input: {} },
+      })
+      setup.server.push({
+        type: 'permission.asked',
+        data: {
+          id: 'per_known_direct',
+          sessionID: targetId,
+          action: 'kettu_list_sessions',
+          resources: ['*'],
+          save: ['*'],
+          source: { type: 'tool', messageID: 'msg_3', id: 'call_known_direct' },
+        },
+      })
+      await settle()
+      const knownDirect = thread.asked.at(-1)!
+      expect(knownDirect.toolCallId).toBe('call_known_direct')
+      expect(knownDirect.mcpTool).toEqual({ server: 'kettu', tool: 'list_sessions' })
+      expect(knownDirect.options).toEqual(expectedOptions)
+      expect(setup.server.posts(/\/permission\/per_known_direct\/reply/)).toEqual([
+        {
+          method: 'POST',
+          path: `/api/session/${targetId}/permission/per_known_direct/reply`,
+          body: { decision: 'always' },
+        },
+      ])
+
+      // 4. Standalone request (no source) -> attaches mcpTool; options and reply unchanged.
+      setup.server.push({
+        type: 'permission.asked',
+        data: {
+          id: 'per_standalone',
+          sessionID: targetId,
+          action: 'kettu_list_sessions',
+          resources: ['*'],
+          save: ['*'],
+        },
+      })
+      await settle()
+      const standalone = thread.asked.at(-1)!
+      expect(standalone.toolCallId).toBe('per_standalone')
+      expect(standalone.mcpTool).toEqual({ server: 'kettu', tool: 'list_sessions' })
+      expect(standalone.options).toEqual(expectedOptions)
+      expect(setup.server.posts(/\/permission\/per_standalone\/reply/)).toEqual([
+        {
+          method: 'POST',
+          path: `/api/session/${targetId}/permission/per_standalone/reply`,
+          body: { decision: 'always' },
+        },
+      ])
+    }
+
+    await runSequence('main')
+    await runSequence('subagent')
+  })
+
   it('answers once, and denies with what the user wrote', async () => {
     const once = await start(() => ({ optionId: 'allow-once' }))
     expect(once.setup.server.posts(/\/permission\//)[0]!.body).toEqual({ decision: 'once' })
@@ -1864,6 +2196,74 @@ describe('permission requests', () => {
     expect(setup.server.posts(/\/permission\//).map((sent) => sent.body)).toEqual([
       { decision: 'reject' },
     ])
+  })
+})
+
+describe('OpenCode waiting snapshots', () => {
+  const permission = (sessionID: string, id: string) => ({
+    id,
+    sessionID,
+    action: 'edit',
+    resources: ['file.ts'],
+  })
+
+  it('skips an answer received while forms load without dropping another request', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const forms = Promise.withResolvers<{ data: FormInfo[] }>()
+    setup.server.on('GET', /\/permission$/, () => ({
+      data: [permission(id, 'old'), permission(id, 'other')],
+    }))
+    setup.server.on('GET', /\/form$/, () => forms.promise)
+    await setup.connection.resumeSession(id, CWD)
+    setup.server.push({
+      type: 'permission.replied',
+      data: { sessionID: id, requestID: 'old', reply: 'reject' },
+    })
+    forms.resolve({ data: [] })
+    await settle()
+    expect(thread.asked.map((request) => request.toolCallId)).toEqual(['other'])
+    expect(setup.server.posts(/\/permission\/old\/reply$/)).toHaveLength(0)
+  })
+
+  it('keeps a local reply pending and allows a fresh read after a failed post', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const request = permission(id, 'local')
+    const reply = Promise.withResolvers<void>()
+    setup.server.on('GET', /\/permission$/, () => ({ data: [request] }))
+    setup.server.on('POST', /\/permission\/local\/reply$/, () => reply.promise)
+    setup.server.push({ type: 'permission.asked', data: request })
+    await settle()
+    expect(setup.server.posts(/\/permission\//)).toHaveLength(1)
+    await setup.connection.resumeSession(id, CWD)
+    await settle()
+    expect(thread.asked).toHaveLength(1)
+    expect(setup.server.posts(/\/permission\//)).toHaveLength(1)
+
+    reply.reject(new Error('Unable to send'))
+    await settle()
+    setup.server.on('POST', /\/permission\/local\/reply$/, () => ({}))
+    await setup.connection.resumeSession(id, CWD)
+    await settle()
+    expect(thread.asked).toHaveLength(2)
+    expect(setup.server.posts(/\/permission\//)).toHaveLength(2)
+  })
+
+  it('skips a cancelled form while permissions load', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const permissions = Promise.withResolvers<{ data: never[] }>()
+    const event = as(recorded('question'), id).find((e) => e.type === 'form.created')
+    const { form } = event?.data as { form: FormInfo }
+    setup.server.on('GET', /\/permission$/, () => permissions.promise)
+    setup.server.on('GET', /\/form$/, () => ({ data: [form] }))
+    await setup.connection.resumeSession(id, CWD)
+    setup.server.push({ type: 'form.cancelled', data: { sessionID: id, id: form.id } })
+    permissions.resolve({ data: [] })
+    await settle()
+    expect(thread.asked).toHaveLength(0)
+    expect(setup.server.posts(/\/form\//)).toHaveLength(0)
   })
 })
 
@@ -3394,5 +3794,344 @@ describe('forgetting an active turn', () => {
       thread.effects.flatMap((effect) => (effect.kind === 'agentTurn' ? [effect.phase] : [])),
     ).toEqual(['started', 'failed'])
     expect(setup.connection.has(id)).toBe(false)
+  })
+
+  it('emits roundResumed when a steered inbox item delivers after a stop step, not after tool-calls', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const prompt = setup.connection.prompt(id, text('Check status'))
+    await settle()
+
+    setup.server.push(
+      { type: 'session.execution.started', data: { sessionID: id } },
+      { type: 'session.step.started', data: { sessionID: id } },
+      {
+        type: 'session.step.ended',
+        data: { sessionID: id, assistantMessageID: 'm1', finish: 'tool-calls' },
+      },
+      { type: 'session.inbox.delivered', data: { sessionID: id, inboxID: 'steer_mid_tool' } },
+      { type: 'session.step.started', data: { sessionID: id } },
+      {
+        type: 'session.text.ended',
+        data: { sessionID: id, assistantMessageID: 'm2', ordinal: 0, text: 'Complete reply.' },
+      },
+      {
+        type: 'session.step.ended',
+        data: { sessionID: id, assistantMessageID: 'm2', finish: 'stop' },
+      },
+      { type: 'session.inbox.delivered', data: { sessionID: id, inboxID: 'steer_after_reply' } },
+      { type: 'session.execution.succeeded', data: { sessionID: id } },
+    )
+    await prompt
+
+    expect(thread.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([
+      { kind: 'roundResumed', background: false },
+    ])
+  })
+})
+
+describe('OpenCode folder tools', () => {
+  const server = (name: string): McpServer => ({
+    type: 'http',
+    name,
+    url: 'http://127.0.0.1:9999/mcp',
+    headers: [],
+  })
+  const list = (names: string[]) => ({ data: names.map((name) => ({ name, status: 'connected' })) })
+  async function start(action: string, mounted: string[], read: () => unknown, script?: string) {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/mcp\?/, read)
+    const { id, thread } = await session(setup, { mcpServers: mounted.map(server) })
+    const messageID = 'message'
+    const name = script ? 'execute' : action
+    const call = { sessionID: id, assistantMessageID: messageID, id: 'call' }
+    thread.answer = () => ({ optionId: 'allow-once' })
+    setup.server.push(
+      { type: 'session.tool.input.started', data: { ...call, name } },
+      { type: 'session.tool.called', data: { ...call, input: script ? { code: script } : {} } },
+      {
+        type: 'permission.asked',
+        data: {
+          id: 'ask',
+          sessionID: id,
+          action,
+          resources: ['*'],
+          save: ['*'],
+          source: { type: 'tool', messageID, id: call.id },
+        },
+      },
+    )
+    return { ...setup, id, thread }
+  }
+
+  async function verify(
+    setup: Awaited<ReturnType<typeof start>>,
+    action: string,
+    own: boolean | null,
+    display: boolean,
+    plugin: boolean,
+  ) {
+    const { thread, server, id } = setup
+    const request = thread.asked[0]!
+    expect(thread.asked).toHaveLength(1)
+    expect(request.ownTool).toBe(own)
+    expect(request.mcpTool).toEqual(
+      display ? { server: 'kettu', tool: 'list_sessions' } : undefined,
+    )
+    expect(permissionToolIdentity(request, null)).toEqual(
+      display ? { displayMcpTool: request.mcpTool } : {},
+    )
+    expect(JSON.stringify(thread.state)).not.toContain('ownTool')
+    const entry = thread.state.byId[request.toolEntryId]
+    if (entry?.kind !== 'tool') throw new Error('Expected a tool')
+    expect(sideVerdict('opencode', entry, request)).toBe(own ? 'go' : 'stop')
+    const live = { id, record: { origin: 'user' }, thread: thread.state } as Live
+    const check = vi.fn().mockResolvedValue(null)
+    const plugins = new PluginRequests({
+      live: new Map([[id, live]]),
+      isHeld: () => false,
+      summary: () => ({}),
+      deps: { plugins: { wants: () => true, check } },
+    } as unknown as PluginRequestsHost)
+    await plugins.check(live, request, new AbortController().signal)
+    expect(check.mock.calls[0]?.[2]).toEqual({ approve: plugin })
+    expect(request.options).toEqual([
+      { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+      ...(action === 'shell'
+        ? []
+        : [{ id: 'allow-always', name: 'Always allow `*`', kind: 'allow_always' }]),
+      { id: 'reject', name: 'Deny', kind: 'reject_once' },
+    ])
+    expect(server.posts(/\/permission\//)).toEqual([
+      {
+        method: 'POST',
+        path: `/api/session/${id}/permission/ask/reply`,
+        body: { decision: 'once' },
+      },
+    ])
+    expect(server.sent.filter((sent) => sent.path.startsWith('/api/mcp?'))).toHaveLength(
+      action.startsWith('kettu_') ? 1 : 0,
+    )
+  }
+
+  const script = 'tools.kettu.list_sessions()'
+  const own = ['kettu', 'github']
+  const cases: [string, string[], string[], boolean | null, boolean, boolean, string?][] = [
+    ['kettu_list_sessions', own, own, true, true, false],
+    ['kettu_list_sessions', own, own, true, false, false, script],
+    ['kettu_tidy__sort', own, own, true, false, false],
+    ['kettu_notes_add', own, [...own, 'kettu_notes'], null, false, false],
+    ['kettu_notes_add', own, ['kettu_notes'], false, false, false],
+    ['kettu_list_sessions', own, [...own, 'kettu.list'], null, false, false],
+    ['kettu_list_sessions', ['github'], own, false, false, false],
+    ['github_create_issue', own, own, false, false, false, script],
+    ['shell', own, own, false, false, false, script],
+    ['github_create_issue', own, own, false, false, true],
+    ['kettu_tidy__sort', own, own, true, false, false, 'tools.github.search()'],
+    ['kettu_notes_add', own, [...own, 'kettu_notes'], null, false, false, 'tools.github.search()'],
+  ]
+  it.each(cases)(
+    'matches %s against the folder servers (%#)',
+    async (action, mounted, names, value, display, plugin, code) => {
+      const setup = await start(action, mounted, () => list(names), code)
+      await settle()
+      await verify(setup, action, value, display, plugin)
+    },
+  )
+
+  it.each(['missing', 'timeout'])('uses mounted names on a %s response', async (kind) => {
+    const action = 'kettu_list_sessions'
+    vi.useFakeTimers()
+    try {
+      const setup = await start(action, own, () =>
+        kind === 'timeout' ? new Promise(() => {}) : undefined,
+      )
+      await vi.advanceTimersByTimeAsync(2000)
+      await verify(setup, action, true, true, false)
+      expect(setup.log.some((line) => line.includes('MCP'))).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('completes a standalone tool row after the folder lookup and reply', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/mcp\?/, () => list(own))
+    const { id, thread } = await session(setup, { mcpServers: own.map(server) })
+    thread.answer = () => ({ optionId: 'allow-once' })
+    setup.server.push({
+      type: 'permission.asked',
+      data: { id: 'ask', sessionID: id, action: 'kettu_list_sessions', resources: ['*'] },
+    })
+    await settle()
+    expect(thread.asked[0]?.ownTool).toBe(true)
+    expect(thread.tool('ask')?.status).toBe('completed')
+  })
+
+  it('uses the script replayed while reading folder servers', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof list>>()
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/mcp\?/, () => pending.promise)
+    const { id, thread } = await session(setup, { mcpServers: own.map(server) })
+    const call = { sessionID: id, assistantMessageID: 'message', id: 'call' }
+    const code = 'tools.kettu.list_sessions(); tools.github.search()'
+    thread.answer = () => ({ optionId: 'allow-once' })
+    setup.server.push({
+      type: 'permission.asked',
+      data: {
+        id: 'ask',
+        sessionID: id,
+        action: 'kettu_list_sessions',
+        resources: ['*'],
+        source: { type: 'tool', messageID: call.assistantMessageID, id: call.id },
+      },
+    })
+    expect(thread.asked).toEqual([])
+    setup.server.push(
+      { type: 'session.tool.input.started', data: { ...call, name: 'execute' } },
+      { type: 'session.tool.called', data: { ...call, input: { code } } },
+    )
+    pending.resolve(list(own))
+    await settle()
+    expect(thread.asked).toHaveLength(1)
+    const request = thread.asked[0]!
+    expect(request.ownTool).toBe(true)
+    expect(request.mcpTool).toBeUndefined()
+    expect(thread.state.byId[request.toolEntryId]).toMatchObject({
+      title: 'kettu.list_sessions, github.search',
+      toolKind: 'other',
+      rawInput: code,
+    })
+  })
+
+  it('honors an answer received while reading folder servers', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof list>>()
+    const setup = await start('kettu_list_sessions', own, () => pending.promise)
+    setup.server.push({
+      type: 'permission.asked',
+      data: { sessionID: setup.id, id: 'ask', action: 'kettu_list_sessions', resources: ['*'] },
+    })
+    expect(setup.server.sent.filter((sent) => sent.path.startsWith('/api/mcp?'))).toHaveLength(1)
+    expect(setup.thread.asked).toEqual([])
+    setup.server.push({
+      type: 'permission.replied',
+      data: { sessionID: setup.id, requestID: 'ask', reply: 'once' },
+    })
+    pending.resolve(list(own))
+    await settle()
+    expect(setup.thread.asked).toEqual([])
+    expect(setup.server.posts(/\/permission\//)).toEqual([])
+  })
+
+  const permission = { id: 'ask', sessionID: SES, action: 'kettu_list_sessions', resources: ['*'] }
+
+  async function failedLoad() {
+    const { server: api, connection } = await connect()
+    const pending = Promise.withResolvers<ReturnType<typeof list>>()
+    const first = new TestThread(SES)
+    const next = new TestThread(SES)
+    first.answer = () => ({ optionId: 'allow-once' })
+    next.answer = first.answer
+    const load = () => connection.loadSession(SES, CWD, { mcpServers: own.map(server) })
+    const lookups = () => api.sent.filter(({ path }) => path.startsWith('/api/mcp?'))
+    api.on('GET', /^\/api\/mcp\?/, () => pending.promise)
+    api.on('GET', /\/permission$/, () => ({ data: [permission] }))
+    api.on('GET', /\/message\?/, () => {
+      api.push({ type: 'permission.asked', data: permission })
+      throw new ServerError(500, null, 'Could not load messages')
+    })
+    connection.register(SES, first)
+    await expect(load()).rejects.toThrow('Could not load messages')
+    expect(lookups()).toHaveLength(1)
+    expect(first.asked).toEqual([])
+    api.on('GET', /\/message\?/, () => ({ data: [] }))
+    const replace = (thread: TestThread) => {
+      connection.unregister(SES, first)
+      connection.register(SES, thread)
+    }
+    const replied = () => {
+      api.on('GET', /\/permission$/, () => ({ data: [] }))
+      api.push({
+        type: 'permission.replied',
+        data: { sessionID: SES, requestID: permission.id, reply: 'once' },
+      })
+    }
+    return { api, first, next, pending, load, replace, replied, lookups }
+  }
+
+  it.each(['before', 'after'])(
+    'asks the new thread when folder servers arrive %s the new load',
+    async (when) => {
+      const { api, first, next, pending, load, replace, lookups } = await failedLoad()
+      replace(next)
+      if (when === 'before') {
+        pending.resolve(list(own))
+        await settle()
+        expect(next.asked).toEqual([])
+      }
+      await load()
+      await settle()
+      expect(lookups()).toHaveLength(2)
+      if (when === 'after') {
+        expect(next.asked).toEqual([])
+        pending.resolve(list(own))
+        await settle()
+      }
+      expect(first.asked).toEqual([])
+      expect(next.asked).toHaveLength(1)
+      expect(api.posts(/\/permission\//)).toEqual([
+        {
+          method: 'POST',
+          path: '/api/session/ses_1/permission/ask/reply',
+          body: { decision: 'once' },
+        },
+      ])
+    },
+  )
+
+  it.each(['before', 'after'])(
+    'honors an answer received %s changing threads during the folder lookup',
+    async (when) => {
+      const { api, first, next, pending, load, replace, replied } = await failedLoad()
+      if (when === 'before') replied()
+      replace(next)
+      await load()
+      await settle()
+      if (when === 'after') replied()
+      pending.resolve(list(own))
+      await settle()
+      expect(first.asked).toEqual([])
+      expect(next.asked).toEqual([])
+      expect(api.posts(/\/permission\//)).toEqual([])
+    },
+  )
+
+  it('keeps the folder lookup when the same thread registers again', async () => {
+    const { api, first, pending, load, replace, lookups } = await failedLoad()
+    replace(first)
+    await load()
+    await settle()
+    expect(lookups()).toHaveLength(1)
+    pending.resolve(list(own))
+    await settle()
+    expect(first.asked).toHaveLength(1)
+    expect(api.posts(/\/permission\//)).toHaveLength(1)
+  })
+
+  it('keeps an open permission card when another thread loads the same request', async () => {
+    const { api, first, next, pending, load, replace, lookups } = await failedLoad()
+    const answer = Promise.withResolvers<PermissionAnswer>()
+    first.answer = () => answer.promise
+    pending.resolve(list(own))
+    await settle()
+    expect(first.asked).toHaveLength(1)
+    replace(next)
+    await load()
+    await settle()
+    expect(lookups()).toHaveLength(1)
+    expect(next.asked).toEqual([])
+    answer.resolve({ optionId: 'allow-once' })
+    await settle()
+    expect(api.posts(/\/permission\//)).toHaveLength(1)
   })
 })

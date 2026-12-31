@@ -20,7 +20,8 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as messageScroller from '@renderer/components/ui/message-scroller'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Thread } from '@renderer/features/session/thread'
-import SideChatPane from '@renderer/features/side-chat/side-chat-rail'
+import LegacySideChat from '@renderer/features/side-window/legacy-side'
+import { DiffAskBar } from '@renderer/features/files/diff-ask-bar'
 import { PreviewFloatingChat } from '@renderer/features/files/preview-floating-chat'
 import { Composer } from '@renderer/features/session/composer/composer'
 import { ChangesCard } from '@renderer/features/session/entries/changes-card'
@@ -45,16 +46,28 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { leaveThread } from '@renderer/features/session/reading-position'
 import { setDraftDelegateTarget } from '@renderer/features/session/composer/delegation'
-import { clearDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { revealMessage, useRevealStore } from '@renderer/stores/reveal'
 import { forgetSession, rewatchAll, useThreadsStore, type Replica } from '@renderer/stores/threads'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
+import type { MarketServer } from '@shared/marketplace'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { ListingPage } from '@renderer/features/marketplace/listing'
+import { onHost } from '@renderer/lib/host-paths'
+import { scopeOfHost } from '@renderer/stores/host-scope'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { useViewStore } from '@renderer/stores/view'
 import { shownPage } from '@renderer/stores/session-pages'
-import { setPreviewChatDraft, setPreviewChatMode } from '@renderer/stores/preview-chat'
+import {
+  resetPreviewChatStore,
+  setPreviewChatDraft,
+  setPreviewChatMode,
+} from '@renderer/stores/preview-chat'
 import { askSide, steerSide, unqueueSide } from '@renderer/stores/side-chat'
+import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -65,6 +78,7 @@ const originalMessageScrollerContent = messageScroller.MessageScrollerContent
 
 let refreshes: {
   method: string
+  params?: unknown
   answer(result: unknown): void
   fail(error: unknown): void
 }[] = []
@@ -185,16 +199,18 @@ beforeEach(() => {
     from: 'older-start',
     older: 100,
   })
-  const request = (method: string) => {
+  const request = (method: string, params?: unknown) => {
     if (method === 'sessions.watch') return Promise.resolve(undefined)
-    return new Promise((answer, fail) => refreshes.push({ method, answer, fail }))
+    return new Promise((answer, fail) => refreshes.push({ method, params, answer, fail }))
   }
   window.kettu.agents = new Proxy({} as typeof window.kettu.agents, {
     get: (_target, key) => (key === 'request' ? request : () => () => {}),
   })
   window.kettu.hosts = new Proxy({} as typeof window.kettu.hosts, {
     get: (_target, key) =>
-      key === 'request' ? (_hostId: string, method: string) => request(method) : () => () => {},
+      key === 'request'
+        ? (_hostId: string, method: string, params: unknown) => request(method, params)
+        : () => () => {},
   })
 })
 
@@ -231,6 +247,19 @@ describe('returning to a reading position from a kept page', () => {
       after: null,
       ...(cause ? { cause } : {}),
     }
+    const retryable = cause === 'turn_failed' || cause === 'protocol_conversion_failed'
+    if (retryable) {
+      notice.retryTurnId = 'turn-1'
+      const { byId, upsert } = useSessionsStore.getState()
+      upsert({
+        ...byId[SESSION]!,
+        status: page.session.status,
+        turnStartedAt: null,
+        phase: null,
+        supportsTargetedRetry: true,
+        lastTurn: { reason: 'failed', endedAt: page.session.updatedAt },
+      })
+    }
     page.entries = [page.entries[0]!, notice]
     const install = (kept: boolean) => {
       const replica = useThreadsStore.getState().replicas[SESSION]!
@@ -266,16 +295,94 @@ describe('returning to a reading position from a kept page', () => {
     }
     act(() => install(false))
     await settle()
-    if (cause === 'turn_failed' || cause === 'protocol_conversion_failed') {
+    if (retryable) {
       expect(enabledActions()).toContain('Retry')
-    }
-    if (cause === 'protocol_conversion_failed') {
-      expect(enabledActions()).toContain('Use another provider')
+      if (cause === 'protocol_conversion_failed') {
+        expect(enabledActions()).toContain('Use another provider')
+      }
+
+      const { byId, upsert } = useSessionsStore.getState()
+      const summary = byId[SESSION]!
+      act(() => upsert({ ...summary, supportsTargetedRetry: undefined }))
+      expect(enabledActions()).not.toContain('Retry')
+      act(() => upsert({ ...summary, lastTurn: null }))
+      expect(enabledActions()).not.toContain('Retry')
     }
     if (cause === 'agent_stopped' || cause === 'update_resume_blocked') {
       expect(enabledActions()).toContain('Resume')
     }
     guard.expectNoCrash('Saved error notice')
+  })
+
+  it('retries the current legacy failure once and keeps the draft without a receipt', async () => {
+    const page = snapshot()
+    page.entries = [
+      page.entries[0]!,
+      {
+        kind: 'notice',
+        id: 'failure',
+        severity: 'error',
+        title: 'The previous turn failed',
+        cause: 'protocol_conversion_failed',
+      },
+    ]
+    const { byId, upsert } = useSessionsStore.getState()
+    upsert({
+      ...byId[SESSION]!,
+      status: 'ready',
+      turnStartedAt: null,
+      phase: null,
+      supportsTargetedRetry: undefined,
+      lastTurn: { reason: 'failed', endedAt: page.session.updatedAt },
+    })
+    const replica = useThreadsStore.getState().replicas[SESSION]!
+    const install = (kept: boolean) =>
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION]: {
+            ...replica,
+            status: kept ? 'loading' : 'ready',
+            kept: kept || undefined,
+            state: threadFromSnapshot(page),
+          },
+        },
+      })
+    install(true)
+    writeDraft(SESSION, 'Saved tail 0')
+    const view = render(<NoticeEntry sessionId={SESSION} entryId="failure" />)
+    const button = (label: string) =>
+      Array.from(view.container.querySelectorAll('button')).find(
+        (item) => !item.disabled && item.textContent?.trim() === label,
+      )
+    const calls = () => refreshes.filter((r) => r.method === 'sessions.retry')
+    expect(button('Retry')).toBeUndefined()
+    await expect(retrySession(SESSION)).resolves.toBe('skipped')
+    act(() => install(false))
+    await settle()
+    const summary = useSessionsStore.getState().byId[SESSION]!
+    const failure = { noticeId: 'failure', turnId: `legacy-${page.session.updatedAt}` }
+    act(() => upsert({ ...summary, lastTurn: { reason: 'failed', endedAt: 6 } }))
+    await expect(retrySession(SESSION, { failure })).resolves.toBe('skipped')
+    expect(calls()).toHaveLength(0)
+    act(() => upsert(summary))
+    expect(button('Use another provider')).toBeDefined()
+    const retry = button('Retry')
+    expect(retry).toBeDefined()
+    fireEvent.click(retry!)
+    fireEvent.click(retry!)
+    await settle()
+    expect(calls()).toHaveLength(1)
+    expect(calls()[0]!.params).toStrictEqual({ sessionId: SESSION })
+    calls()[0]!.fail(new Error('Disconnected'))
+    await settle()
+    expect(button('Retry')).toBeDefined()
+    fireEvent.click(button('Retry')!)
+    await settle()
+    expect(calls()).toHaveLength(2)
+    calls()[1]!.answer(undefined)
+    await settle()
+    expect(button('Retry')).toBeUndefined()
+    expect(readDraft(SESSION)).toBe('Saved tail 0')
   })
 
   it('holds scheduled-continue cancellation until the notice is current', async () => {
@@ -1844,6 +1951,8 @@ describe('returning to a reading position from a kept page', () => {
       'host.shortage.watch',
       'providers.list',
       'agentProviders.listAll',
+      'plugins.list',
+      'sessions.sides',
       'plugins.refs',
       'browser.tabs',
       'roles.list',
@@ -1969,6 +2078,153 @@ describe('returning to a reading position from a kept page', () => {
     guard.expectNoCrash('Sending from a kept page')
   })
 
+  describe('file preview draft ownership', () => {
+    afterEach(() => {
+      act(resetPreviewChatStore)
+    })
+
+    function editor(kind: 'diff' | 'preview') {
+      const onSent = vi.fn()
+      const body = (
+        <TooltipProvider>
+          {kind === 'preview' ? (
+            <PreviewFloatingChat panel="preview" sessionId={SESSION} paneRef={{ current: null }} />
+          ) : (
+            <DiffAskBar
+              sessionId={SESSION}
+              draftKey="diff-draft"
+              target={{
+                path: 'test.ts',
+                lines: null,
+                side: 'mixed',
+                commitRef: null,
+                text: '',
+                source: 'file',
+              }}
+              focusTick={1}
+              maximized={false}
+              onClose={vi.fn()}
+              onSent={onSent}
+            />
+          )}
+        </TooltipProvider>
+      )
+      const view = render(body)
+      const input = () => view.container.querySelector('textarea')!
+      const sendButton = () =>
+        view.container.querySelector<HTMLButtonElement>(
+          '[data-preview-chat-send], [data-diff-ask-send]',
+        )!
+      const send = () => {
+        fireEvent.click(sendButton())
+      }
+      const edit = (value: string) => fireEvent.change(input(), { target: { value } })
+      const request = () => refreshes.findLast(({ method }) => method === 'sessions.queue')!
+      const reopen = () => {
+        view.rerender(<></>)
+        view.rerender(body)
+      }
+      return { input, sendButton, send, edit, request, reopen, onSent }
+    }
+
+    it.each(['New question', 'Continue'])(
+      'keeps a reopened diff bar and its new draft "%s" after an older send succeeds',
+      async (next) => {
+        const bar = editor('diff')
+        bar.edit('Continue')
+        bar.send()
+        const first = bar.request()
+        bar.reopen()
+        bar.edit('')
+        bar.edit(next)
+        await act(async () => first.answer({ itemId: null }))
+        expect(bar.input().value).toBe(next)
+        expect(bar.onSent).not.toHaveBeenCalled()
+        bar.send()
+        await act(async () => bar.request().answer({ itemId: null }))
+        expect(bar.input().value).toBe('')
+        expect(bar.onSent).toHaveBeenCalledTimes(1)
+      },
+    )
+
+    it('keeps unsent identical text after a late preview receipt', async () => {
+      const bar = editor('preview')
+      bar.edit('Go on')
+      bar.send()
+      await act(async () => bar.request().fail({ code: 'timeout', message: 'Timed out' }))
+      const receipt = refreshes.find(({ method }) => method === 'sessions.checkSend')!
+      bar.edit('')
+      bar.edit('Go on')
+      await act(async () => receipt.answer({ sent: true }))
+      expect(bar.input().value).toBe('Go on')
+    })
+
+    it.each(['preview', 'diff'] as const)(
+      'distinguishes a retyped %s draft from a retry while a receipt is pending',
+      async (kind) => {
+        const bar = editor(kind)
+        bar.edit('Continue')
+        bar.send()
+        const first = bar.request()
+        await act(async () => first.fail({ code: 'timeout', message: 'Timed out' }))
+        const receipt = refreshes.find(({ method }) => method === 'sessions.checkSend')!
+        expect(bar.input().disabled).toBe(false)
+        bar.edit('')
+        bar.edit('Continue')
+        bar.send()
+        const second = bar.request()
+        await act(async () => receipt.answer({ sent: true }))
+        expect(bar.input().value).toBe('Continue')
+        expect(second.params).not.toMatchObject({
+          requestId: (first.params as { requestId: string }).requestId,
+        })
+        await act(async () => second.answer({ itemId: null }))
+        expect(bar.input().value).toBe('')
+      },
+    )
+
+    it.each(['preview', 'diff'] as const)(
+      'reuses the request for an unchanged %s draft after reopening',
+      async (kind) => {
+        const bar = editor(kind)
+        bar.edit('Unchanged')
+        bar.send()
+        const first = bar.request()
+        await act(async () => first.fail({ code: 'timeout', message: 'Timed out' }))
+        const receipt = refreshes.find(({ method }) => method === 'sessions.checkSend')!
+        bar.reopen()
+        bar.send()
+        const retry = bar.request()
+        expect(retry).not.toBe(first)
+        expect(retry.params).toEqual(first.params)
+        await act(async () => retry.answer({ itemId: null }))
+        await act(async () => receipt.answer({ sent: true }))
+        expect(bar.input().value).toBe('')
+      },
+    )
+
+    it.each(['preview', 'diff'] as const)(
+      'keeps the %s send button busy and sends once after reopening while in flight',
+      async (kind) => {
+        const bar = editor(kind)
+        bar.edit('In flight')
+        bar.send()
+        const sends = () => refreshes.filter(({ method }) => method === 'sessions.queue')
+        expect(sends()).toHaveLength(1)
+        const first = bar.request()
+        bar.reopen()
+        const button = bar.sendButton()
+        expect(button.disabled).toBe(true)
+        expect(button.getAttribute('aria-busy')).toBe('true')
+        fireEvent.click(button)
+        expect(sends()).toHaveLength(1)
+        await act(async () => first.answer({ itemId: null }))
+        expect(bar.input().value).toBe('')
+        expect(bar.sendButton().getAttribute('aria-busy')).not.toBe('true')
+      },
+    )
+  })
+
   it('holds side-chat and preview stop and clear actions until the snapshot arrives', async () => {
     const kept = snapshot()
     kept.session = {
@@ -2011,7 +2267,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     const view = render(
       <TooltipProvider>
-        <SideChatPane sessionId={SESSION} />
+        <LegacySideChat sessionId={SESSION} />
         <PreviewFloatingChat
           panel="test-preview"
           sessionId={SESSION}
@@ -2177,7 +2433,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
     await settle()
-    const firstRead = refreshes.find((request) => request.method.startsWith('sessions.'))
+    const firstRead = refreshes.find((request) => request.method === 'sessions.open')
     expect(firstRead).toBeDefined()
     await act(async () => {
       firstRead!.fail(Object.assign(new Error('offline'), { code: 'host_offline' }))
@@ -2257,7 +2513,7 @@ describe('returning to a reading position from a kept page', () => {
     leaveThread(SESSION, { item: 'm79', entry: 'm79', offset: 18, from: 'm0', older: 100 })
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
-    await settle()
+    // Install the layout before the first alignment frame, while the return anchor is live.
     const viewport = document.querySelector<HTMLElement>(
       '[data-kettu-region="thread"] [aria-label]',
     )!
@@ -2283,11 +2539,12 @@ describe('returning to a reading position from a kept page', () => {
       })
     try {
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 450))
+        await new Promise<number>((resolve) => requestAnimationFrame(resolve))
       })
       expect(content.querySelector('[data-return-item]')?.getAttribute('data-message-id')).toBe(
         'm79',
       )
+      expect(viewport.scrollTop).toBe(79 * 40 - 18)
       for (let attempt = 0; attempt < 12; attempt++) {
         viewport.scrollTop = Math.max(0, viewport.scrollTop - 300)
         fireEvent.wheel(viewport, { deltaY: -300 })
@@ -2308,7 +2565,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
     await settle()
-    const firstRead = refreshes.find((request) => request.method.startsWith('sessions.'))!
+    const firstRead = refreshes.find((request) => request.method === 'sessions.open')!
     await act(async () => {
       firstRead.fail(Object.assign(new Error('offline'), { code: 'host_offline' }))
       await settle()
@@ -2969,7 +3226,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     const view = render(
       <TooltipProvider>
-        <SideChatPane sessionId={SESSION} />
+        <LegacySideChat sessionId={SESSION} />
       </TooltipProvider>,
       guard.rootOptions,
     )
@@ -3329,5 +3586,327 @@ describe('returning to a reading position from a kept page', () => {
     expect(labels).not.toContain('Report a problem')
     expect(labels).not.toContain('Retry')
     guard.expectNoCrash('Kept failed notice without retryable content')
+  })
+})
+
+describe('MCP notice action button', () => {
+  const makeServer = (id: string, name = 'context7'): MarketServer => ({
+    id,
+    name,
+    title: name,
+    source: 'manual',
+    version: null,
+    spec: { type: 'stdio', command: 'npx', args: ['-y', name], env: [] },
+    agents: 'all',
+    on: true,
+  })
+
+  function mountNotice(sessionId: string, entry: Extract<ThreadEntry, { kind: 'notice' }>) {
+    const page = snapshot()
+    page.session = { ...page.session, id: sessionId }
+    page.entries = [page.entries[0]!, entry]
+    useThreadsStore.setState((current) => ({
+      replicas: {
+        ...current.replicas,
+        [sessionId]: {
+          state: threadFromSnapshot(page),
+          seq: 5,
+          status: 'ready' as const,
+          error: null,
+          older: 0,
+          loadingOlder: false,
+          olderFailure: null,
+          gap: null,
+          plan: null,
+          writingStalled: false,
+        },
+      },
+    }))
+    const guard = mountGuard()
+    const view = render(<NoticeEntry sessionId={sessionId} entryId={entry.id} />, guard.rootOptions)
+    return { guard, view }
+  }
+
+  afterEach(() => {
+    useSettingsStore.setState({ settings: DEFAULT_SETTINGS, loaded: true, error: null })
+    useViewStore.setState({
+      main: { kind: 'launch' },
+      lastMarketplaceView: null,
+      hostFilter: null,
+    })
+  })
+
+  it('shows the right label per why, falls back to Open server for unknown why, and renders no button without mcpServer', async () => {
+    const server = makeServer('manual:context7')
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [server] },
+      },
+      loaded: true,
+      error: null,
+    })
+
+    const cases: { why: string; en: string; zh: string }[] = [
+      { why: 'held', en: 'Review changes', zh: '查看改动' },
+      { why: 'key', en: 'Fill in', zh: '去填写' },
+      { why: 'sign-in', en: 'Sign in', zh: '去登录' },
+      { why: 'failed', en: 'Open server', zh: '打开服务器' },
+      { why: 'future-reason', en: 'Open server', zh: '打开服务器' },
+    ]
+
+    for (const item of cases) {
+      applyLanguage('en')
+      const { guard, view } = mountNotice(SESSION, {
+        kind: 'notice',
+        id: `mcp-${item.why}`,
+        severity: 'warning',
+        title: 'context7 needs attention',
+        description: 'Open the server page in the Marketplace.',
+        mcpServer: {
+          id: server.id,
+          why: item.why as 'held' | 'key' | 'sign-in' | 'failed',
+        },
+      })
+      await settle()
+      expect(view.getByRole('button', { name: item.en })).toBeTruthy()
+      await act(async () => {
+        applyLanguage('zh-CN')
+        await settle()
+      })
+      expect(view.getByRole('button', { name: item.zh })).toBeTruthy()
+      guard.expectNoCrash(`MCP notice label for ${item.why}`)
+      view.unmount()
+    }
+
+    applyLanguage('en')
+    const { guard, view } = mountNotice(SESSION, {
+      kind: 'notice',
+      id: 'mcp-old',
+      severity: 'warning',
+      title: 'context7 has 2 tools held back',
+      description: 'Older host without mcpServer field.',
+    })
+    await settle()
+    expect(view.queryByRole('button')).toBeNull()
+    guard.expectNoCrash('Older MCP notice without mcpServer')
+  })
+
+  it('opens the matching Marketplace page on this computer with explicit hostId null even when sidebar filters another host, without calling acceptMcpTools', async () => {
+    const manual = makeServer('manual:context7')
+    const community = makeServer('kettu:abcdefgh23', 'ctx-community')
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [manual, community] },
+      },
+      loaded: true,
+      error: null,
+    })
+    useViewStore.setState({ hostFilter: 'studio' })
+
+    const { guard, view } = mountNotice(SESSION, {
+      kind: 'notice',
+      id: 'mcp-local-held',
+      severity: 'warning',
+      title: 'context7 has 2 tools held back',
+      description: 'Review and accept the changes.',
+      mcpServer: { id: manual.id, why: 'held' },
+    })
+    await settle()
+
+    fireEvent.click(view.getByRole('button', { name: 'Review changes' }))
+    await settle()
+
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'marketplace',
+      item: 'mcp:manual:context7',
+      tab: 'installed',
+      subtab: 'all',
+      hostId: null,
+      from: { kind: 'session', sessionId: SESSION, projectPath: '/Users/me/code/app' },
+    })
+    expect(refreshes.map((r) => r.method)).not.toContain('market.acceptMcpTools')
+    guard.expectNoCrash('Local MCP notice click')
+    view.unmount()
+
+    const { guard: g2, view: v2 } = mountNotice(SESSION, {
+      kind: 'notice',
+      id: 'mcp-community-key',
+      severity: 'warning',
+      title: 'ctx-community needs a key',
+      description: 'Fill it in on the server page.',
+      mcpServer: { id: community.id, why: 'key' },
+    })
+    await settle()
+    fireEvent.click(v2.getByRole('button', { name: 'Fill in' }))
+    await settle()
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'marketplace',
+      item: 'community:abcdefgh23',
+      tab: 'installed',
+      subtab: 'all',
+      hostId: null,
+      from: { kind: 'session', sessionId: SESSION, projectPath: '/Users/me/code/app' },
+    })
+    expect(refreshes.map((r) => r.method)).not.toContain('market.acceptMcpTools')
+    g2.expectNoCrash('Community MCP notice click')
+  })
+
+  it('opens the server page on the remote session host when the session belongs to another computer', async () => {
+    const remoteHostId = 'a'.repeat(32)
+    const remoteSessionId = `${remoteHostId}::remote-s1`
+    const remotePath = onHost(remoteHostId, '/Users/studio/repo')
+    const existing = useSessionsStore.getState().byId[SESSION]!
+    // Local settings do not have this server; the remote host does.
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [] },
+      },
+      loaded: true,
+      error: null,
+    })
+    useSessionsStore.getState().upsert({
+      ...existing,
+      id: remoteSessionId,
+      projectPath: remotePath,
+    })
+    const remoteScope = scopeOfHost(remoteHostId)
+    remoteScope.useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [makeServer('manual:context7')] },
+      },
+      loaded: true,
+      error: null,
+    })
+
+    const { guard, view } = mountNotice(remoteSessionId, {
+      kind: 'notice',
+      id: 'mcp-remote-signin',
+      severity: 'warning',
+      title: 'context7 needs sign-in',
+      description: 'Sign in on the server page.',
+      mcpServer: { id: 'manual:context7', why: 'sign-in' },
+    })
+    await settle()
+
+    fireEvent.click(view.getByRole('button', { name: 'Sign in' }))
+    await settle()
+
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'marketplace',
+      item: 'mcp:manual:context7',
+      tab: 'installed',
+      subtab: 'all',
+      hostId: remoteHostId,
+      from: { kind: 'session', sessionId: remoteSessionId, projectPath: remotePath },
+    })
+    expect(refreshes.map((r) => r.method)).not.toContain('market.acceptMcpTools')
+    forgetSession(remoteSessionId)
+    guard.expectNoCrash('Remote MCP notice click')
+  })
+
+  it('hides the button once loaded host settings omit the server, and keeps showing it while settings are unread or failed', async () => {
+    const entry: Extract<ThreadEntry, { kind: 'notice' }> = {
+      kind: 'notice',
+      id: 'mcp-deleted-check',
+      severity: 'warning',
+      title: 'context7 did not connect',
+      description: 'Check its page in the Marketplace.',
+      mcpServer: { id: 'manual:context7', why: 'failed' },
+    }
+
+    // Loaded without error and server absent -> button hidden.
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [] },
+      },
+      loaded: true,
+      error: null,
+    })
+    const { guard, view } = mountNotice(SESSION, entry)
+    await settle()
+    expect(view.queryByRole('button', { name: 'Open server' })).toBeNull()
+
+    // Unread settings -> button shown.
+    await act(async () => {
+      useSettingsStore.setState({ loaded: false, error: null })
+      await settle()
+    })
+    expect(view.getByRole('button', { name: 'Open server' })).toBeTruthy()
+
+    // Failed settings read -> button still shown.
+    await act(async () => {
+      useSettingsStore.setState({ loaded: true, error: 'Host unreachable' })
+      await settle()
+    })
+    expect(view.getByRole('button', { name: 'Open server' })).toBeTruthy()
+    guard.expectNoCrash('MCP notice button visibility with settings state')
+  })
+
+  it('lets Back on an MCP server page opened from a session return to that session', async () => {
+    const server = makeServer('manual:context7')
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [server] },
+      },
+      loaded: true,
+      error: null,
+    })
+    const from = {
+      kind: 'session' as const,
+      sessionId: SESSION,
+      projectPath: '/Users/me/code/app',
+    }
+    const guard = mountGuard()
+    const view = render(
+      <ListingPage item="mcp:manual:context7" tab="installed" hostId={null} from={from} />,
+      guard.rootOptions,
+    )
+    await settle()
+    const backBtn = view.getByRole('button', { name: /Back to the session/i })
+    fireEvent.click(backBtn)
+    await settle()
+    expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: SESSION })
+    guard.expectNoCrash('MCP server page back to session')
+    view.unmount()
+
+    useViewStore.setState({ main: { kind: 'launch' } })
+    const g2 = mountGuard()
+    const v2 = render(
+      <ListingPage item="community:abcdefgh23" tab="installed" hostId={null} from={from} />,
+      g2.rootOptions,
+    )
+    await settle()
+    fireEvent.click(v2.getByRole('button', { name: /Back to the session/i }))
+    await settle()
+    expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: SESSION })
+    g2.expectNoCrash('Community MCP listing page back to session')
+  })
+
+  it('renders without a button when settings are unread and mcpServer is empty', async () => {
+    useSettingsStore.setState({ settings: DEFAULT_SETTINGS, loaded: false, error: null })
+    const entry = {
+      kind: 'notice' as const,
+      id: 'mcp-malformed',
+      severity: 'warning' as const,
+      title: 'context7 did not connect',
+      description: 'Open its page in the Marketplace.',
+      mcpServer: {} as unknown as NonNullable<
+        Extract<ThreadEntry, { kind: 'notice' }>['mcpServer']
+      >,
+    }
+    const { guard, view } = mountNotice(SESSION, entry)
+    await settle()
+    expect(view.container.textContent).toContain(entry.title)
+    expect(view.container.textContent).toContain(entry.description)
+    expect(view.queryByRole('button')).toBeNull()
+    const alert = view.container.querySelector('[data-slot="alert"]')
+    expect(alert?.className).not.toContain('has-data-[slot=alert-action]:pr-36')
+    guard.expectNoCrash('Malformed mcpServer while settings unread')
   })
 })

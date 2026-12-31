@@ -23,11 +23,12 @@ import { toast } from '@renderer/components/ui/toast'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { agentName } from '@renderer/stores/agents'
+import { deferFileRead } from '@renderer/stores/file-panels'
 import {
-  asksBeforeClose,
   autoSaveFile,
-  closeFileTab,
   closeFileTabsBatch,
+  requestCloseFileTab,
+  showOpenFile,
   useFilesStore,
   type BatchCloseBlockedTab,
 } from '@renderer/stores/files'
@@ -125,27 +126,14 @@ export function FileTabBar({
         void autoSaveFile(projectPath, activePath)
       }
       selectFileTab(panel, docKey(tab))
+      if (deferFileRead(projectPath, tab)) showOpenFile(projectPath, tab, true)
       onSelectTab?.()
     },
     [activePath, onSelectTab, panel, projectPath],
   )
 
   const requestClose = useCallback(
-    (tab: FileDocTab) => {
-      const open = useFilesStore.getState().open[projectPath]?.find((f) => f.path === tab.id)
-      if ((open?.dirty || open?.saving) && !open.changedOnDisk && !open.agent) {
-        void autoSaveFile(projectPath, tab.id).then((saved) => {
-          if (saved) closeFileTab(panel, projectPath, tab.id)
-          else if (!asksBeforeClose(panel, projectPath, tab.id)) {
-            closeFileTab(panel, projectPath, tab.id)
-          }
-        })
-        return
-      }
-      if (!asksBeforeClose(panel, projectPath, tab.id)) {
-        closeFileTab(panel, projectPath, tab.id)
-      }
-    },
+    (tab: FileDocTab) => requestCloseFileTab(panel, projectPath, tab.id),
     [panel, projectPath],
   )
 

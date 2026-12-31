@@ -1,5 +1,5 @@
 import {
-  emptyHarmonyUpdateSnapshot, initialAccountState, IOS_PARITY_UI, KETTU_THEME_BUILTIN_ID,
+  displayHostOfOrigin, emptyHarmonyUpdateSnapshot, initialAccountState, IOS_PARITY_UI, KETTU_THEME_BUILTIN_ID,
   OFFICIAL_INSTANCE_ID, TEAM_INSTANCES, YUYU_HOST, YUYU_REPOSITORY,
 } from '@yuyu/kit';
 import type { AccountViewState, HarmonyUpdateSnapshot } from '@yuyu/kit';
@@ -17,7 +17,7 @@ import { formatBytes } from '../../state/DeviceCache';
 import { resolveEffectiveDeviceName } from '../../state/DeviceNameModel';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../../state/InstanceStore';
 import { emptyRelaySnapshot, RELAY_REGION_STATE_KEY, RelayRegionSnapshot } from '../../state/RelayRegionStore';
-import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../../state/SecurityLockStore';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
 import { THEME_SELECTED_ID_KEY, THEME_SELECTED_NAME_KEY } from '../../state/ThemeStore';
 import { VOLCENGINE_SELECTED } from '../../state/VoiceVault';
 import { hostAdminStrings } from '../../theme/HostAdminStrings';
@@ -35,7 +35,7 @@ import { accountMatchesInstance, canManageDevices, youBenefits, youConnections, 
 import type { YouBenefit, YouConnections, YouProfile, YouTarget } from './YuyuYouModel';
 import { youLanguageName, youWords, YouWords } from './YuyuYouText';
 
-export type YouAccountAction = 'signIn' | 'retry' | 'signOut' | 'clearSignIn';
+export type YouAccountAction = 'signIn' | 'retry' | 'cancel' | 'signOut' | 'clearSignIn';
 
 interface Setting {
   target: YouTarget;
@@ -88,8 +88,13 @@ export struct YuyuYouPage {
   }
 
   private profile(): YouProfile {
-    return youProfile(this.account, this.instance.activeId, this.instance.activeInstance.name,
-      this.instance.policy, this.strings.language);
+    const server = this.instance.activeInstance;
+    const view = youProfile(this.account, this.instance.activeId, server.name, this.instance.policy,
+      this.strings.language);
+    if (this.instance.policy.isPrivateInstance && !view.id && view.state !== 'reading' && server.origin) {
+      view.note = displayHostOfOrigin(server.origin);
+    }
+    return view;
   }
 
   private problem(): string {
@@ -254,19 +259,20 @@ export struct YuyuYouPage {
   private menu(): PopEntry[] {
     const icon = this.setting('appIcon');
     const items = [PopEntry.row(icon.title, icon.icon, (): void => this.onOpen('appIcon'))];
+    const act = this.accountHandler();
     const id = this.profile().id;
     const server = this.instance.activeId;
     if (id) {
       items.push(PopEntry.row(this.strings.accountSignOut, 'logout', (): void => {
         if (id === this.profile().id && server === this.instance.activeId && !this.account.busy) {
-          this.onAccount('signOut');
+          act('signOut');
         }
       }).dangerous());
     } else if (this.account.error === 'storage' && this.profile().state === 'failed') {
       items.push(PopEntry.row(this.words().clearSignIn, 'logout', (): void => {
         if (server === this.instance.activeId && this.account.error === 'storage' &&
           this.profile().state === 'failed' && !this.profile().id && !this.account.busy) {
-          this.onAccount('clearSignIn');
+          act('clearSignIn');
         }
       }).dangerous());
     }
@@ -277,11 +283,13 @@ export struct YuyuYouPage {
   private Picture(side: number) {
     if (this.profile().id) {
       AccountAvatar({ accountId: this.profile().id, name: this.profile().name,
-        url: this.profile().avatar, avatarSize: side });
+        url: this.profile().avatar, avatarSize: side })
+        .accessibilityLevel('no-hide-descendants');
     } else if (this.instance.policy.isPrivateInstance) {
-      YuyuIcon({ icon: 'server-stack', iconSize: side * 0.75, tint: this.palette.control });
+      YuyuIcon({ icon: 'server-stack', iconSize: side * 0.75, tint: this.palette.control })
+        .accessibilityLevel('no-hide-descendants');
     } else {
-      Image($r('app.media.startIcon')).width(side).height(side).borderRadius(side * 0.25);
+      Image($r('app.media.startIcon')).width(side).height(side).borderRadius(side * 0.25).accessibilityLevel('no');
     }
   }
 
@@ -292,8 +300,10 @@ export struct YuyuYouPage {
       if (this.compact) {
         this.Picture(BarSize.avatar);
         Text(this.profile().name || this.strings.youTitle).fontColor(this.palette.ink)
-          .fontSize(this.fontPoints(TypeSize.navTitle)).fontWeight(FontWeight.Medium)
-          .layoutWeight(1).wordBreak(WordBreak.BREAK_WORD);
+          .maxFontSize(this.fontPoints(TypeSize.navTitle)).minFontSize(Math.min(13, this.fontPoints(TypeSize.navTitle)))
+          .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD).fontWeight(FontWeight.Medium)
+          .layoutWeight(1);
       } else {
         Blank();
       }
@@ -306,7 +316,8 @@ export struct YuyuYouPage {
   @Builder
   private Benefit(icon: string, label: string) {
     Row({ space: 12 }) {
-      YuyuIcon({ icon, iconSize: 20, tint: this.palette.ink2 });
+      YuyuIcon({ icon, iconSize: 20, tint: this.palette.ink2 })
+        .accessibilityLevel('no-hide-descendants');
       Text(label).fontSize(this.fontPoints(TypeSize.detail)).fontColor(this.palette.ink).layoutWeight(1);
     }.width('100%').constraintSize({ minHeight: HomeSize.row }).padding({ top: 6, bottom: 6 });
   }
@@ -332,12 +343,18 @@ export struct YuyuYouPage {
           .textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_WORD);
       }
     }
-    .width('100%').padding({ top: BarSize.gap, bottom: BarSize.gap })
-    .scale({ x: this.compact ? 0.8 : 1, y: this.compact ? 0.8 : 1 })
+    .width('100%').constraintSize({ minHeight: BarSize.button }).padding({ top: BarSize.gap, bottom: BarSize.gap })
+    .opacity(this.compact ? 0.88 : 1)
     .animation({ duration: this.store.reduceMotion ? 0 : Motion.bar, curve: Curve.EaseOut })
-    .accessibilityGroup(true).onClick((): void => { if (this.signingIn() || this.profile().id) this.onOpen('account'); });
+    .accessibilityGroup(true)
+    .accessibilityRole(this.signingIn() || !!this.profile().id ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.TEXT)
+    .onClick((): void => { if (this.signingIn() || this.profile().id) this.onOpen('account'); });
 
-    if (this.profile().id) {
+    if (this.signingIn() && !this.instance.policy.isPrivateInstance) {
+      Text(this.strings.actionCancel).fontSize(this.fontPoints(TypeSize.row)).fontColor(this.palette.control)
+        .width('100%').constraintSize({ minHeight: BarSize.button }).padding(12).textAlign(TextAlign.Center)
+        .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.cancelTap());
+    } else if (this.profile().id) {
       this.SettingsCard('account');
     } else if (this.canOpenSignIn()) {
       if (this.profile().state === 'empty' && !this.instance.policy.isPrivateInstance && this.benefits().length > 0) {
@@ -354,7 +371,7 @@ export struct YuyuYouPage {
       .width('100%').constraintSize({ minHeight: BarSize.button }).padding(12)
       .backgroundColor(this.palette.controlTint).borderRadius(HomeSize.selectedRadius)
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.signInLabel())
-      .onClick((): void => this.openSignIn());
+      .onClick(this.signInTap());
     }
     if (canManageDevices(this.account, this.instance.activeId, this.instance.policy)) {
       Text(this.words().manageDevices.replace('%s', YUYU_HOST))
@@ -366,6 +383,25 @@ export struct YuyuYouPage {
 
   private benefits(): YouBenefit[] {
     return youBenefits(this.instance.policy, this.strings.language);
+  }
+
+  private accountHandler(): (action: YouAccountAction) => void {
+    const key = this.actionKey;
+    const server = this.instance.activeId;
+    const status = this.account.status;
+    const error = this.account.error;
+    const locks = this.security.locked ? -1 : securityLock.lockCount;
+    return (action: YouAccountAction): void => {
+      if (key === this.actionKey && server === this.instance.activeId && status === this.account.status &&
+        error === this.account.error && !securityLock.isLocked && locks === securityLock.lockCount) this.onAccount(action);
+    };
+  }
+
+  private cancelTap(): () => void {
+    const act = this.accountHandler();
+    return (): void => {
+      if (this.signingIn() && !this.instance.policy.isPrivateInstance) act('cancel');
+    };
   }
 
   private canOpenSignIn(): boolean {
@@ -384,24 +420,25 @@ export struct YuyuYouPage {
     return this.profile().canSignIn && this.profile().state === 'empty' ? this.words().signIn : this.strings.retry;
   }
 
-  private openSignIn(): void {
-    const view = this.profile();
-    if (!this.canOpenSignIn()) return;
-    if (this.instance.policy.isPrivateInstance) {
-      const company = companyAccountView(this.instance, this.account, this.strings.language);
-      if (company.primaryActionKind !== 'signIn' || !view.canSignIn) {
+  private signInTap(): () => void {
+    const act = this.accountHandler();
+    return (): void => {
+      const view = this.profile();
+      if (!this.canOpenSignIn()) return;
+      if (this.instance.policy.isPrivateInstance) {
         this.onOpen('account');
         return;
       }
-    }
-    this.onAccount(view.canSignIn && view.state === 'empty' ? 'signIn' : 'retry');
+      act(view.canSignIn && view.state === 'empty' ? 'signIn' : 'retry');
+    };
   }
 
   @Builder
   private Star() {
     Column({ space: BarSize.gap }) {
       Row({ space: BarSize.gap }) {
-        YuyuIcon({ icon: 'github', iconSize: 19, tint: this.palette.ink });
+        YuyuIcon({ icon: 'github', iconSize: 19, tint: this.palette.ink })
+          .accessibilityLevel('no-hide-descendants');
         Text(YUYU_REPOSITORY).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
           .wordBreak(WordBreak.BREAK_WORD).layoutWeight(1);
         GlassButton({ icon: 'close', label: hostAdminStrings(this.strings.language).close,
@@ -410,9 +447,10 @@ export struct YuyuYouPage {
       Text(this.strings.youStarLead + this.strings.youStarAccent)
         .fontSize(this.fontPoints(TypeSize.row)).fontColor(this.palette.ink);
       Row({ space: BarSize.gap }) {
-        YuyuIcon({ icon: 'star', iconSize: 19, tint: this.palette.control });
+        YuyuIcon({ icon: 'star', iconSize: 19, tint: this.palette.control })
+          .accessibilityLevel('no-hide-descendants');
         Text(this.store.starBusy ? this.strings.starStarring : this.strings.youStarButton)
-          .fontSize(this.fontPoints(TypeSize.detail)).fontWeight(FontWeight.Medium)
+          .fontSize(this.fontPoints(TypeSize.detail)).fontWeight(FontWeight.Medium).flexShrink(1)
           .fontColor(this.palette.control).layoutWeight(1);
       }
       .width('100%').padding(12).constraintSize({ minHeight: BarSize.button })
@@ -442,7 +480,8 @@ export struct YuyuYouPage {
           Divider().color(this.palette.lineSubtle).margin({ left: 48 });
         }
         Row({ space: 12 }) {
-          YuyuIcon({ icon: item.icon, iconSize: 21, tint: this.palette.ink2 });
+          YuyuIcon({ icon: item.icon, iconSize: 21, tint: this.palette.ink2 })
+            .accessibilityLevel('no-hide-descendants');
           Column({ space: 3 }) {
             Text(item.title).fontSize(this.fontPoints(TypeSize.row)).fontColor(this.palette.ink);
             if (item.detail) {
@@ -450,7 +489,8 @@ export struct YuyuYouPage {
                 .wordBreak(WordBreak.BREAK_WORD);
             }
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-          YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .constraintSize({ minHeight: HomeSize.row }).width('100%').padding(12)
         .backgroundColor(item.target === this.selected ? this.palette.controlTint : this.palette.card)

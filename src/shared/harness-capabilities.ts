@@ -334,6 +334,13 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     sideChat: SUPPORTED,
   }),
   plugin: acpProfile(LIMITS_NOT_YET_SUPPORTED),
+  // The other service's assistant works in its own cloud, so nothing of a session here applies.
+  external: acpProfile(UNAVAILABLE, {
+    fork: UNAVAILABLE,
+    mcp: UNAVAILABLE,
+    additionalDirectories: UNAVAILABLE,
+    workflowsAndRoutines: UNAVAILABLE,
+  }),
   'fake-agent': acpProfile(SUPPORTED, {
     fork: SUPPORTED,
     contextBreakdown: SUPPORTED,
@@ -345,6 +352,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   codebuddy: acpProfile(SUPPORTED, { contextBreakdown: SUPPORTED }),
   copilot: acpProfile(SUPPORTED),
   cursor: acpProfile(SUPPORTED),
+  deveco: acpProfile(SUPPORTED),
   devin: acpProfile(SUPPORTED),
   droid: acpProfile(SUPPORTED),
   grok: acpProfile(SUPPORTED, { usageHistory: SUPPORTED }),
@@ -385,7 +393,6 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   autohand: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   bob: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   'corust-agent': acpProfile(LIMITS_NOT_YET_SUPPORTED),
-  deveco: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   dimcode: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   doubao: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   glm: acpProfile(LIMITS_NOT_YET_SUPPORTED),
@@ -398,6 +405,12 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     additionalDirectories: UPSTREAM_UNAVAILABLE,
   }),
   omp: acpProfile(LIMITS_NOT_YET_SUPPORTED),
+  profer: acpProfile(LIMITS_NOT_YET_SUPPORTED, {
+    fork: UPSTREAM_UNAVAILABLE,
+    mcp: UPSTREAM_UNAVAILABLE,
+    additionalDirectories: UPSTREAM_UNAVAILABLE,
+    imageInput: UPSTREAM_UNAVAILABLE,
+  }),
   stakpak: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   trae: acpProfile(LIMITS_NOT_YET_SUPPORTED),
 }

@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -244,9 +244,11 @@ internal fun SessionTopBar(
     onBack: () -> Unit,
     onTitleClick: () -> Unit,
     onPanelsClick: () -> Unit,
+    workflowSwitch: (@Composable () -> Unit)? = null,
     swarmChip: (@Composable () -> Unit)? = null,
 ) {
     SessionTopBarFrame(
+        workflowSwitch = workflowSwitch,
         title = title,
         subtitle = subtitle,
         isSubSession = isSubSession,
@@ -299,6 +301,7 @@ private fun SessionTopBarFrame(
     backButton: @Composable () -> Unit,
     onTitleClick: () -> Unit,
     onPanelsClick: () -> Unit,
+    workflowSwitch: (@Composable () -> Unit)? = null,
     swarmChip: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -319,7 +322,7 @@ private fun SessionTopBarFrame(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .heightIn(min = 54.dp)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -343,8 +346,10 @@ private fun SessionTopBarFrame(
                     backButton()
                 }
 
-                // Centered stable dual-line title label
-                SessionTitleLabel(
+                // Centered stable dual-line title label, or the switch to the workflow it started
+                if (workflowSwitch != null) Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    workflowSwitch()
+                } else SessionTitleLabel(
                     title = title,
                     subtitle = subtitle,
                     showChevron = !isSubSession,
@@ -490,7 +495,7 @@ private fun SessionTitleLabel(
                         color = when (subtitle.visual) {
                             HostLinkVisual.Online -> colors.ok
                             HostLinkVisual.Reconnecting -> colors.warning
-                            HostLinkVisual.Connecting -> colors.control
+                            HostLinkVisual.Connecting -> colors.ink3
                             else -> colors.ink3
                         },
                         maxLines = 1,
@@ -499,11 +504,9 @@ private fun SessionTitleLabel(
                 }
 
                 is SessionTitleSubtitle.SubSession -> {
-                    YuyuIconView(
-                        icon = if (subtitle.isSubagent) YuyuIcon.Subagent else YuyuIcon.Subsession,
-                        size = 11.dp,
-                        tint = colors.ink3,
-                    )
+                    if (!subtitle.isSubagent) {
+                        YuyuIconView(icon = YuyuIcon.Subsession, size = 11.dp, tint = colors.ink3)
+                    }
                     Text(
                         text = subtitle.label,
                         style = YuyuType.tag.copy(fontSize = 11.5.sp),

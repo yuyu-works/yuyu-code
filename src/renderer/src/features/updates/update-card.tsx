@@ -170,6 +170,7 @@ function batchEntry(item: BatchItem): StackEntry {
 const BADGES = {
   updated: { icon: Tick02Icon, fill: 'bg-success' },
   failed: { icon: Cancel01Icon, fill: 'bg-danger' },
+  // color-role: the update waits for sessions to end, not for the user
   waiting: { icon: Clock01Icon, fill: 'bg-warning' },
 } as const
 
@@ -866,6 +867,7 @@ function BatchCard({
         aside={total > 1 && t('batch.of', { done: updated, total })}
         below={
           waiting && (
+            // color-role: the update waits for sessions to end, not for the user
             <div className="truncate text-[calc(11px*var(--ui-scale))] leading-3.5 text-warning">
               {t('batch.waits', { name: waiting.name })}
             </div>

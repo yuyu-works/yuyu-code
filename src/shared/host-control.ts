@@ -12,6 +12,7 @@ import type { RuntimeAnswer } from './artifact-capabilities'
 import type { ArtifactImportResult } from './artifacts'
 import type { ArtifactExportFormat, ArtifactTypeInfo, ExportedFile } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
+import type { DiagramExportPictures, ResolvedEmbeddedDiagrams } from './diagram-embed'
 import type { AttachmentGrant } from './attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from './bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from './host-dispatch'
@@ -47,8 +48,7 @@ import type { KeyTargets } from './yuyu/mcp-key-targets'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { ComputerLiveReason } from './remote/computer-live'
 import type { ComputerLiveBinding } from './remote/computer-live-port'
-import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
-import type { DeviceSessionReport } from './remote/sessions'
+import type { NewDevice, PortDevice } from './remote/device'
 import type {
   DiscoveredHosts,
   DiscoveryApprover,
@@ -92,7 +92,6 @@ import type { PairingState } from './remote/pairing'
 import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
-import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/relay-host'
 import type { NodeTokens, RelayGroup, RelayRoutingMode } from './remote/relay'
 import type {
   DirectSettings,
@@ -104,10 +103,19 @@ import type {
   TerminalSettings,
 } from './settings'
 import type { ThemeGithubSource, ThemeInstallResult, ThemeMarketplaceInstallResult } from './themes'
-import type { LiveQuickOptions } from './remote/push'
+import type { FollowStepState, LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
 import type { UpdateResumeSession } from './update-resume'
 import type { HeldProviderQueries } from './yuyu/key-origins'
+import type { OwnRelayInit, RelayInit, RemoteHostStatus } from './relay-status'
+export {
+  type OwnRelayInit,
+  type RelayInit,
+  type RemoteHostStatus,
+  type OwnRelayStatus,
+  type DirectStatus,
+  type DirectUnavailable,
+} from './relay-status'
 
 export type { ReportBuildResult }
 
@@ -193,6 +201,8 @@ export type MainToHost =
       clineHostPath: string
       // The MCP bridge among the helpers, where the build has one; absent from older mains.
       mcpBridgePath?: string | null
+      // The macOS addon that tells whether the system suspended main, this host's parent.
+      processControlPath?: string | null
       // The daemon's own `kettu`, which its entries in agents' files run; absent in the desktop app.
       mcpCommandPath?: string | null
       // The AppImage the desktop app runs from, whose own files move at every start.
@@ -259,7 +269,12 @@ export type MainToHost =
   | { type: 'host:busy-request'; requestId: number }
   | { type: 'host:main-pong' }
   // Daemon CLI 查询对外开放 Kettu MCP 的实时状态，或轮换本地 HTTP 令牌。
-  | { type: 'host:external-mcp-status-request'; requestId: number; rotateToken?: boolean }
+  | {
+      type: 'host:external-mcp-status-request'
+      requestId: number
+      rotateToken?: boolean
+      retry?: boolean
+    }
   // User sessions currently interrupted by an immediate update restart; answered by host:update-resume.
   | { type: 'host:update-resume-request'; requestId: number }
   // A problem report's bundle, answered by host:report. The parent adds its own part; the host
@@ -305,6 +320,15 @@ export type MainToHost =
       sheet?: number
       /** For a workbook, its formula cells' results as a viewer worked them out. */
       results?: SheetResults
+      /** For a document or slide deck, rendered pictures of its embedded diagrams. */
+      diagrams?: DiagramExportPictures
+    }
+  // `artifact.embeddedDiagrams`: resolved embedded diagrams for print, thumbnails, export and publishing.
+  | {
+      type: 'host:artifact-embedded-diagrams-request'
+      requestId: number
+      id: string
+      version: number | null
     }
   | { type: 'host:power'; state: 'suspend' | 'resume' }
   // The window's color mode, right after host:init at every start and whenever it changes.
@@ -515,7 +539,7 @@ export type SettingsCall =
   | { kind: 'read' }
   | { kind: 'confirmPluginKeys'; serverId: string; now: string[] }
   // `plugins` and `copies` are for the plugin and skill services' own patches.
-  | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }
+  | { kind: 'change'; patch: SettingsPatch; remote?: boolean; plugins?: true; copies?: true }
   | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
 
 /** The snapshot after the call, or why the owner refused the change, which changed nothing. */
@@ -606,6 +630,13 @@ export type BotFileResult =
 /** The host's answer to `host:artifact-export-request`. */
 export type ArtifactExportResult =
   | { kind: 'exported'; title: string; files: ExportedFile[] }
+  | { kind: 'not_found' }
+  | { kind: 'failed'; message: string }
+
+/** The host's answer to `host:artifact-embedded-diagrams-request`. */
+export type ArtifactEmbeddedDiagramsResult =
+  | { kind: 'resolved'; resolved: ResolvedEmbeddedDiagrams }
+  | { kind: 'unsupported' }
   | { kind: 'not_found' }
   | { kind: 'failed'; message: string }
 
@@ -719,6 +750,82 @@ export interface HostActivityWaitingMeta {
   project?: string
 }
 
+/**
+ * Ownership and outcome metadata for one session or task entry in `HostActivitySnapshot`, kept
+ * under `HostActivitySnapshot.follow` so older consumers and existing snapshot shapes stay intact.
+ */
+export interface HostActivitySessionMeta {
+  /** Owning local Bot id (omitted for sessions whose Bot lives on another host). */
+  botId?: string
+  /** Owning local Bot display name when known. */
+  botName?: string
+  /** True for a Bot's main chat (`origin === 'bot_main'`), excluded from project coverage. */
+  botMain?: true
+  /** Primary project folder path (omitted for scratch sessions and Bot main chats). */
+  projectPath?: string
+  /** True for a scratch ("No project") session, excluded from project coverage. */
+  scratch?: true
+  /** Parent session id for subagents, used to include children under a followed session. */
+  parentId?: string
+  /** Owning workflow task id for task entries or local step sessions. */
+  taskId?: string
+  /** Ordered workflow step states for a workflow task entry. */
+  steps?: FollowStepState[]
+  /** Open pull request number when known. */
+  pullRequest?: number
+  /** Changed files count on the latest turn when known. */
+  files?: number
+  /** Latest turn summary or error line for a followed subject. */
+  lastLine?: string
+  /** True when the session's latest turn ended in failure (even if already read on desktop). */
+  failed?: true
+  /** Timestamp (ms) when the session's latest turn ended. */
+  endedAt?: number
+  /** Count of waiting scheduled jobs (timers/crons) on this session, when any. */
+  scheduled?: number
+  /** Earliest next trigger time (epoch ms) among waiting scheduled jobs, when known. */
+  nextScheduledAt?: number
+}
+
+/** Workflow task summary carried in `HostActivitySnapshot.follow.tasks`. */
+export interface HostActivityFollowTask {
+  title: string
+  projectPath?: string
+  status: 'running' | 'done'
+  /** True when the task awaits user review, decision, reply, circuit breaker, or blocked step. */
+  needsYou?: true
+  /** True when the task is stuck or merge-failed with no active parallel work. */
+  error?: true
+  steps?: FollowStepState[]
+  done?: number
+  total?: number
+  line?: string
+  since?: number
+  endedAt?: number
+  /** Local session ids (step sessions + task id) associated with this task. */
+  sessionIds?: string[]
+}
+
+/**
+ * Ownership metadata and entity existence catalog for followed Live Activities and v4 grouped
+ * `running` rows. Never forwarded verbatim to older phones.
+ */
+export interface HostActivityFollowData {
+  bySession: Record<string, HostActivitySessionMeta>
+  /** Running entries beyond the general `running` cap so followed subjects stay resolved. */
+  running?: HostActivityRunning[]
+  /** Background-waiting entries omitted from or beyond the general `background` list. */
+  background?: HostActivityBackground[]
+  /** Unarchived, non-prepared public session ids currently on this host. */
+  sessions?: string[]
+  /** Local Bots currently on this host (excluding relocated Bots), keyed by `botId`. */
+  bots?: Record<string, { name: string; mainSessionId?: string | null; paused?: true }>
+  /** Unarchived projects currently registered on this host, keyed by primary `path`. */
+  projects?: Record<string, { name: string }>
+  /** Non-archived, non-cancelled, non-dropped workflow tasks on this host, keyed by `taskId`. */
+  tasks?: Record<string, HostActivityFollowTask>
+}
+
 export interface HostActivitySnapshot {
   running: HostActivityRunning[]
   error: HostActivityRecent[]
@@ -726,6 +833,8 @@ export interface HostActivitySnapshot {
   background?: HostActivityBackground[]
   limit: HostActivityLimit | null
   waitingMeta: Record<string, HostActivityWaitingMeta>
+  /** Ownership metadata and entity catalog for followed cards and v4 grouped `running` rows. */
+  follow?: HostActivityFollowData
 }
 
 /** Who had the session in front when it happened: any window or device, whether a local window, and which devices. */
@@ -851,6 +960,9 @@ export type HostToMain =
   | { type: 'host:renewing' }
   // It moves stored files before it can be ready, which may take longer than a start does.
   | { type: 'host:slow-start' }
+  // Names the startup phase advancing before host:ready, so the parent keeps waiting up to its
+  // total startup ceiling and can log where a stalled start stopped.
+  | { type: 'host:startup-progress'; step: string }
   // Every change of a project's folder made here, oldest first, sent at each start: what is stored
   // by the old folder outside the host follows. Whoever takes them makes each once, by its id.
   | { type: 'host:project-moves'; moves: ProjectFolderMove[] }
@@ -868,6 +980,11 @@ export type HostToMain =
   | { type: 'host:artifact-import'; requestId: number; result: NonNullable<ArtifactImportResult> }
   | { type: 'host:artifact-runtime-answer'; requestId: number; answer: RuntimeAnswer }
   | { type: 'host:artifact-export'; requestId: number; result: ArtifactExportResult }
+  | {
+      type: 'host:artifact-embedded-diagrams'
+      requestId: number
+      result: ArtifactEmbeddedDiagramsResult
+    }
   | { type: 'host:media-grant'; grant: MediaGrantRecord }
   | { type: 'host:media-revoke'; sessionId: string | null } // null drops them all
   // A window's or device's answer to the new origin main's page asked for, from the session's card.
@@ -1537,8 +1654,9 @@ export type MainToRemoteHost =
   // The session's page is gone: its forwards on that host close.
   | { type: 'remote-host:forward-close'; hostId: string; sessionId: string }
   // The computer woke from sleep, maybe on another network: the direct addresses are read again
-  // and the hosts not connected are tried at once.
-  | { type: 'remote-host:resume' }
+  // and the hosts not connected are tried at once. When `retry` is true, explicit offline retry
+  // aborts any stalled automatic dial and exposes retrying state.
+  | { type: 'remote-host:resume'; retry?: boolean }
   // Renames a paired device; answered by remote-host:device-renamed when requestId is given.
   | {
       type: 'remote-host:rename-device'
@@ -1553,7 +1671,13 @@ export type MainToRemoteHost =
   // The asker closed Add device, which voids its code.
   | { type: 'remote-host:pair-close'; codeId: number }
   // The asker's answer to a device whose secret checked out, with the name to add it under.
-  | { type: 'remote-host:pair-answer'; codeId: number; add: boolean; name: string }
+  | {
+      type: 'remote-host:pair-answer'
+      codeId: number
+      add: boolean
+      name: string
+      attempt?: string
+    }
   // A device's activity; answered by remote-host:activity.
   | { type: 'remote-host:activity'; requestId: number; id: string }
   | { type: 'remote-host:host-name'; name: string }
@@ -1680,142 +1804,6 @@ export type MainToRemoteHost =
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
-/** A self-hosted relay entry handed to remote-host with its isolated access key. */
-export interface OwnRelayInit {
-  id?: string
-  name?: string | null
-  url: string
-  pin: string | null
-  /** The relay's access key. Never logged. */
-  key: string
-}
-
-/** What the remote host starts the relay with. */
-export interface RelayInit {
-  /** The main relay's origin, which lists the regions. */
-  url: string
-  /** Whether any cloud relay pool (official or community) is enabled. */
-  enabled: boolean
-  /** Whether the paid official relay pool is enabled on this host. */
-  officialEnabled?: boolean
-  /** Whether the community relay pool is enabled on this host. */
-  communityEnabled?: boolean
-  /** Cloud relay groups entitled by the signed-in account. */
-  relayGroups?: RelayGroup[]
-  /** Host routing mode (`'priority'` or `'auto'`). */
-  mode?: RelayRoutingMode
-  /** Host routing slot priority order (`'official'`, `'community'`, `'own:<id>'`). */
-  order?: string[]
-  /**
-   * The 32-byte Ed25519 seed the host signs in with, in base64; absent while remote access is
-   * off. Never logged.
-   */
-  key?: string
-  /** The account's access token; null while this computer is not signed in. Never logged. */
-  token: string | null
-  /**
-   * The relay token the relays get in the access token's place, once the main relay takes them;
-   * null or absent before. Never logged.
-   */
-  relayToken?: string | null
-  /** What each listed node gets instead, by region id. Never logged. */
-  nodeTokens?: NodeTokens
-  /** Whether nodes other people share are passed over. */
-  officialOnly?: boolean
-  /** Legacy primary self-hosted relay; null or absent for none. */
-  own?: OwnRelayInit | null
-  /** All enabled self-hosted relays in host priority order, each with its own access key. */
-  owns?: OwnRelayInit[]
-  /** Explicit host-selected official relay region ids, or null/absent for automatic selection. */
-  regions?: string[] | null
-  /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
-  preference?: string
-}
-
-/** What the remote host reports to main, for Settings. */
-export interface RemoteHostStatus {
-  /** The host's X25519 public key, in base64, for pairing codes. */
-  publicKey: string
-  plainTextKey: boolean
-  devices: PairedDevice[]
-  /** The ids of the devices with a session open now. */
-  online: string[]
-  /** Each connected device's session: its path, relay, round trip and standby. */
-  sessions?: DeviceSessionReport[]
-  /**
-   * Connections refused since the remote host started: at their first message, or by the limits
-   * on direct connections' handshakes.
-   */
-  refused: number
-  direct: DirectStatus
-  /**
-   * The port channels from SSH reach, on 127.0.0.1 alone; null when none could listen. Absent
-   * in the desktop app.
-   */
-  sshPort?: number | null
-  /** Combined cloud relays the host signs in to and how each is doing. */
-  relays: RelayStatus[]
-  /** Paid official-tier relay connections when enabled and entitled. */
-  officialRelays?: RelayStatus[]
-  /** Community-tier and fallback main relay connections when enabled. */
-  communityRelays?: RelayStatus[]
-  /** Every usable cloud region from the signed list with connection state and measured RTT. */
-  availableRelays?: RelayRegionStatus[]
-  /** Legacy primary self-hosted relay status, kept for backward compatibility. */
-  ownRelay?: OwnRelayStatus
-  /** All enabled self-hosted relays with their live status, version, RTT, and features. */
-  ownRelays?: OwnRelayStatus[]
-}
-
-/** Live status of one self-hosted relay reported by the remote host. */
-export interface OwnRelayStatus {
-  id?: string
-  name?: string | null
-  url?: string
-  pinned?: boolean
-  /** The relay program's version, null until it says. */
-  version: string | null
-  /** The host's round trip to it in milliseconds, null before the first. */
-  rtt: number | null
-  /** It serves the web client, which a browser pairs on. */
-  web: boolean
-  /** Independent connection state of the own relay socket. */
-  connection?: RelayConnection
-  /** Discovered features from `GET /v1`, when known. */
-  features?: string[]
-}
-
-/** Direct connections, as the remote host runs them. */
-export type DirectStatus =
-  | { state: 'off' }
-  /**
-   * `port` is open on every interface, or on the addresses in `on` alone when the owner picked
-   * where to listen; `addresses` are what devices are told, the owner's first. `unavailable` says
-   * which of the picked ones it is not open on now.
-   */
-  | {
-      state: 'listening'
-      port: number
-      addresses: DirectAddress[]
-      on?: string[]
-      unavailable?: DirectUnavailable[]
-    }
-  /** The port is open nowhere. Picked interfaces and addresses are tried again by themselves. */
-  | {
-      state: 'failed'
-      port: number
-      reason: DirectUnavailable['reason']
-      unavailable?: DirectUnavailable[]
-    }
-
-/** A picked interface or address direct connections do not listen on, and why. */
-export interface DirectUnavailable {
-  /** As the owner types it: an address, or an interface's name. */
-  target: string
-  /** `address_missing`: the computer does not have it now. */
-  reason: 'port_in_use' | 'not_permitted' | 'address_missing' | 'other'
-}
-
 /** 跨进程 JSON 安全的配置同步在线热推变更条目载荷。 */
 export interface RemoteSyncPeerChangeWire {
   domain: ConfigSyncDomain
@@ -1902,6 +1890,7 @@ export type RemoteHostToMain =
   | { type: 'remote-host:two-way-revoked'; hostId: string }
   // The known hosts, their connections, and client relay node snapshots, whenever they change.
   | { type: 'remote-host:hosts'; hosts: HostStatus[]; relayNodes?: ClientRelayNodes }
+  | { type: 'remote-host:hosts-read-failed' }
   // Whether the file holds every known host as it is in memory.
   | { type: 'remote-host:hosts-written'; requestId: number; written: boolean }
   | { type: 'remote-host:host-pairing'; pairId: number; pairing: HostPairingState }
@@ -1935,6 +1924,7 @@ export type RemoteHostToMain =
   // An official relay refused the active credential (4401); parent refreshes if still current.
   // Never logged.
   | { type: 'remote-host:relay-unauthorized'; token: string }
+  | { type: 'remote-host:network-changed' }
   // A listed relay node has no token here, or did not take the one it got; new ones are to be had.
   | { type: 'remote-host:node-tokens-missing' }
   // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。

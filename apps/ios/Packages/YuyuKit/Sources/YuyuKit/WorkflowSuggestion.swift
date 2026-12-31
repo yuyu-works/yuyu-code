@@ -183,7 +183,8 @@ public struct WorkflowSuggestion: Decodable, Hashable, Sendable, Identifiable {
   public var approves: Bool
   public var task: String
   public var title: String?
-  public var pace: Pace
+  /// Only hosts that still pick a pace send one, and its reason with it.
+  public var pace: Pace?
   public var paceReason: String?
   /// The agent that suggested or wrote it.
   public var agentId: String
@@ -210,7 +211,7 @@ public struct WorkflowSuggestion: Decodable, Hashable, Sendable, Identifiable {
     approves = try c.decode(Bool.self, forKey: .approves)
     task = try c.decode(String.self, forKey: .task)
     title = try c.decodeIfPresent(String.self, forKey: .title)
-    pace = try c.decodeIfPresent(Pace.self, forKey: .pace) ?? .balanced
+    pace = try c.decodeIfPresent(Pace.self, forKey: .pace)
     paceReason = try c.decodeIfPresent(String.self, forKey: .paceReason)
     agentId = try c.decode(String.self, forKey: .agentId)
     tools = try c.decode([Tool].self, forKey: .tools)
@@ -284,6 +285,8 @@ public struct TaskDeliveryEntry: Decodable, Hashable, Sendable {
   /// The steps that ran, and how long the task took from its start.
   public var steps: Int
   public var durationMs: Double
+  public var heldForUser: Bool?
+  public var conclusion: String?
   public var deliverables: [Deliverable]
   public var written: Written?
   /// When the user last asked the session's agent to publish that workflow.

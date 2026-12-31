@@ -41,6 +41,17 @@ export const LEFT_WORK_RETRY_MS = 24 * 60 * 60_000
 /** Default inactivity window (ms) after a final reply or report_delivery before sending a non-destructive stall notice. */
 export const DEFAULT_WORK_STALL_NOTICE_MS = 5 * 60_000
 
+/**
+ * Multiplier for stall notices when a Bot work turn has already finished (`ready`) and only
+ * non-daemon background commands keep the work open. Longer than the running-turn window because
+ * background builds and test suites routinely run past five minutes.
+ */
+export const WORK_STALL_IDLE_BACKGROUND_MULTIPLIER = 3
+
+/** Default wait (ms) before reminding about a finished Bot work session held only by background commands. */
+export const DEFAULT_WORK_STALL_IDLE_BACKGROUND_NOTICE_MS =
+  DEFAULT_WORK_STALL_NOTICE_MS * WORK_STALL_IDLE_BACKGROUND_MULTIPLIER
+
 /** The most characters of what someone outside asked that a notice keeps. */
 export const ASKED_CHARS = 280
 

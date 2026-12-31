@@ -1,11 +1,11 @@
 // Pure ArkTS-strict routing and execution-level helpers for direct in-place approvals in
 // `bot_work` sessions (Kettu#4795, #4023), with transparent `restricted` fallback for older hosts.
 
-import type { SessionConfig } from './DomainModels';
+import type { SessionConfig, ThreadEntry } from './DomainModels';
 import type { BotRequest } from './BotModels';
 import { isBotRequestTerminal } from './BotModels';
-import { botPermissionHarness, isBotFullAccessMode } from './BotModelsV2';
-import type { BotGrantLevel } from './BotModelsV2';
+import { botPermissionHarness, botWorkRequestWaits, isBotFullAccessMode } from './BotModelsV2';
+import type { BotGrantLevel, BotWorkRequestEntry } from './BotModelsV2';
 import type { OpenRequestKind } from './OpenRequests';
 
 /**
@@ -50,40 +50,27 @@ export function isBotRequestCutOff(request: BotRequest | undefined): boolean {
 }
 
 /**
- * Finds the best matching BotRequest for a `bot_work` session, preferring unarchived,
- * non-superseded requests that are currently awaiting approval or active.
+ * The caller scopes requests to a home computer and Bot. Work session ids are local to the
+ * target computer. Never substitute another job for an explicit id, or break ties by recency.
+ * The execution-level display can also ask about running work, outside the approval flow.
  */
 export function findBotWorkRequest(
   requests: BotRequest[],
   workSessionId: string,
   explicitRequestId?: string,
+  workHostId?: string,
 ): BotRequest | undefined {
-  if (explicitRequestId !== undefined && explicitRequestId.trim().length > 0) {
-    for (let i = 0; i < requests.length; i++) {
-      if (requests[i].id === explicitRequestId) return requests[i];
-    }
+  if (isBlank(workSessionId)) return undefined;
+  let match: BotRequest | undefined = undefined;
+  for (const req of requests) {
+    if (!isBlank(explicitRequestId) && req.id !== explicitRequestId) continue;
+    if (isBlank(req.id) || req.sessionId !== workSessionId || req.archivedAt !== undefined ||
+      req.supersededBy !== undefined || isBotRequestTerminal(req.status)) continue;
+    if (workHostId !== undefined && (req.targetHostId ?? req.hostId) !== workHostId) continue;
+    if (match !== undefined) return undefined;
+    match = req;
   }
-  let best: BotRequest | undefined = undefined;
-  let bestRank = -1;
-  for (let i = 0; i < requests.length; i++) {
-    const req = requests[i];
-    if (req.sessionId !== workSessionId) continue;
-    let rank = 0;
-    if (req.archivedAt === undefined && req.supersededBy === undefined && isBotRequestAwaitingApproval(req)) {
-      rank = 4;
-    } else if (req.archivedAt === undefined && req.supersededBy === undefined && !isBotRequestTerminal(req.status)) {
-      rank = 3;
-    } else if (req.archivedAt === undefined && req.supersededBy === undefined) {
-      rank = 2;
-    } else if (req.archivedAt === undefined) {
-      rank = 1;
-    }
-    if (rank > bestRank || (rank === bestRank && best !== undefined && req.updatedAt >= best.updatedAt)) {
-      best = req;
-      bestRank = rank;
-    }
-  }
-  return best;
+  return match;
 }
 
 export type BotWorkApprovalRouteKind = 'direct' | 'fallback_banner';
@@ -94,6 +81,40 @@ export interface BotWorkApprovalRoute {
   targetSessionId: string;
   fallbackHostId?: string;
   fallbackSessionId?: string;
+  /** Also distinguishes jobs that use the same escalation chat. */
+  workKey?: string;
+  escalatedEntryId?: string;
+  /** An answer started before bots.list may only go to the original work session. */
+  localOnly?: boolean;
+}
+
+// The Bot adds its reason to the chat's display text and assigns a new request id. Compare
+// the actual step, including form fields, choices and their meanings, before using that id.
+function workStepKey(entry: ThreadEntry, chatReason?: string): string {
+  const q = entry.question;
+  if (q !== undefined && !q.submitted) {
+    return JSON.stringify([entry.kind, q.title, q.header, q.prompt, q.multiSelect, q.allowsText, q.secret, q.choices, q.prompts]);
+  }
+  const p = entry.permission;
+  if (!p || p.resolvedOptionId !== undefined || p.rawInputDigest !== undefined) return '';
+  return JSON.stringify([entry.kind, p.actionKind, p.toolKind, p.title, p.titleMessage,
+    chatReason && p.summary === chatReason ? '' : p.summary,
+    chatReason && p.description === chatReason ? undefined : p.description,
+    p.questionText, p.command, p.commandInput, p.commandPreview, p.rawInput, p.filePath, p.locationPaths,
+    p.mcpTool, p.displayMcpTool, p.risk, p.risky, p.reason, p.texts, p.hasOtherContent, p.diff, p.diffs,
+    p.plan, p.planVersion, p.elicitation, p.askedElicitation, p.options]);
+}
+
+export function botWorkChatRequestId(workSession: string, source: ThreadEntry, entryId: string,
+  card: BotWorkRequestEntry): string | undefined {
+  const step = card.step;
+  const permission = card.permission;
+  if (!step || !permission || !botWorkRequestWaits(card) || !permission.requestId ||
+    card.id !== entryId || step.id !== entryId || !card.workHostId ||
+    card.workHostId + '/' + card.workSessionId !== workSession ||
+    (step.permission?.requestId ?? step.question?.requestId) !== permission.requestId) return undefined;
+  const key = workStepKey(source);
+  return key && key === workStepKey(step, card.reason) ? permission.requestId : undefined;
 }
 
 export interface BotWorkApprovalRecipients {
@@ -117,6 +138,7 @@ export interface BotWorkApprovalRouteInput {
   workRequest?: BotRequest;
   botHomeHostId?: string;
   botHomeHostOnline: boolean;
+  botHomeHostPaired?: boolean;
   botMainSessionId?: string;
   directRestrictedByHost?: boolean;
 }
@@ -143,11 +165,25 @@ export function resolveBotWorkApprovalRoute(input: BotWorkApprovalRouteInput): B
     return direct;
   }
 
-  const escalatedSessionId = (input.workRequest?.escalatedSessionId ?? '').trim();
-  const mainSessionId = (input.botMainSessionId ?? '').trim();
-  const resolvedMainSid = escalatedSessionId.length > 0 ? escalatedSessionId : mainSessionId;
   const homeRaw = (input.botHomeHostId ?? '').trim();
   const resolvedHomeHostId = homeRaw.length > 0 ? homeRaw : input.workHostId;
+  const job = input.workRequest;
+  // No usable job means no escalation and no retry against an arbitrary main chat. When
+  // the home is unpaired only the local work session itself can still be addressed.
+  if (job === undefined || job.hostId !== resolvedHomeHostId ||
+    (job.targetHostId ?? job.hostId) !== input.workHostId || job.sessionId !== input.workSessionId ||
+    isBlank(job.id) || job.supersededBy !== undefined || !isBotRequestAwaitingApproval(job)) {
+    if (job !== undefined || input.botHomeHostPaired === true || input.botHomeHostOnline ||
+      input.directRestrictedByHost === true) {
+      return { kind: 'fallback_banner', targetHostId: resolvedHomeHostId, targetSessionId: '' };
+    }
+    return { kind: 'direct', targetHostId: input.workHostId, targetSessionId: input.workSessionId,
+      fallbackHostId: undefined, fallbackSessionId: undefined };
+  }
+  const workKey = JSON.stringify([job.hostId, job.botId, job.id, job.escalatedEntryId ?? '']);
+  const escalatedSessionId = (job.escalatedSessionId ?? '').trim();
+  const mainSessionId = (input.botMainSessionId ?? '').trim();
+  const resolvedMainSid = escalatedSessionId.length > 0 ? escalatedSessionId : mainSessionId;
   const isCrossHostEscalation = escalatedSessionId.length > 0 &&
     resolvedHomeHostId !== input.workHostId &&
     input.botHomeHostOnline;
@@ -157,6 +193,8 @@ export function resolveBotWorkApprovalRoute(input: BotWorkApprovalRouteInput): B
       kind: 'direct',
       targetHostId: resolvedHomeHostId,
       targetSessionId: escalatedSessionId,
+      workKey,
+      escalatedEntryId: job.escalatedEntryId,
     };
     return cross;
   }
@@ -177,6 +215,8 @@ export function resolveBotWorkApprovalRoute(input: BotWorkApprovalRouteInput): B
     kind: 'direct',
     targetHostId: input.workHostId,
     targetSessionId: input.workSessionId,
+    workKey,
+    escalatedEntryId: job.escalatedEntryId,
     fallbackHostId: hasUsableFallback ? resolvedHomeHostId : undefined,
     fallbackSessionId: hasUsableFallback ? resolvedMainSid : undefined,
   };
@@ -214,7 +254,7 @@ export function resolveBotWorkExecutionLevel(
   if (modeVal.length === 0) return undefined;
   const lower = modeVal.toLowerCase();
   if (lower === 'plan' || lower === 'read-only' || lower === 'read') return 'read';
-  if (isBotFullAccessMode(modeVal)) return 'full';
+  if (isBotFullAccessMode(modeVal, agentId)) return 'full';
   const harness = botPermissionHarness(agentId);
   if (harness === 'claude-code') {
     if (modeVal === 'auto') return 'commands';

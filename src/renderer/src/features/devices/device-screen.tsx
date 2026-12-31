@@ -26,6 +26,7 @@ import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@renderer/components/affect/button'
 import { HeldBubble } from '@renderer/components/control/held-bubble'
 import { useHeldBubble } from '@renderer/components/control/use-held-bubble'
+import { toast } from '@renderer/components/ui/toast'
 import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { errorCode, errorMessage } from '@renderer/lib/host'
@@ -145,6 +146,13 @@ export function DeviceScreen({
   // Where the user's finger landed, each a ripple for a moment.
   const [taps, setTaps] = useState<{ id: number; x: number; y: number }[]>([])
   const tapId = useRef(0)
+  const [tapTimers] = useState(() => new Set<number>())
+  useEffect(() => {
+    return () => {
+      for (const timer of tapTimers) window.clearTimeout(timer)
+      tapTimers.clear()
+    }
+  }, [tapTimers])
   const [picture, setPicture] = useState<{ width: number; height: number }>(() =>
     device.platform === 'ios' ? { width: 1179, height: 2556 } : { width: 1080, height: 2400 },
   )
@@ -485,13 +493,20 @@ export function DeviceScreen({
     }
   }, [id, sessionId, attempt, videoCapable])
 
-  // Input the host refuses means the stream is gone, even before the host says so.
-  const inputFailed = (reason: unknown): void =>
+  // Input the host refuses means the stream is gone, unless a single text input failed.
+  const inputFailed = (reason: unknown): void => {
+    const detail = (reason as { data?: { reason?: unknown } } | null)?.data?.reason
+    if (detail === 'text_input_failed') {
+      toast(errorMessage(reason))
+      return
+    }
+    if (detail === 'stopped') return
     setStream((now) =>
       now.state === 'live' || (now.state === 'ready' && errorCode(reason) === 'forbidden')
         ? { state: 'error', error: refusal(reason) }
         : now,
     )
+  }
 
   const point = (event: PointerEvent<HTMLCanvasElement> | WheelEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -587,7 +602,11 @@ export function DeviceScreen({
     if (!at) return
     const id = ++tapId.current
     setTaps((all) => [...all, { id, ...at }])
-    setTimeout(() => setTaps((all) => all.filter((tap) => tap.id !== id)), 700)
+    const timer = window.setTimeout(() => {
+      tapTimers.delete(timer)
+      setTaps((all) => all.filter((tap) => tap.id !== id))
+    }, 700)
+    tapTimers.add(timer)
   }
 
   const agent: DeviceAgentActs | null = control

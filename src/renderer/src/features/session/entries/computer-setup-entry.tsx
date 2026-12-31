@@ -1,4 +1,6 @@
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { currentLocale } from '@renderer/lib/i18n'
+import { permissionGuide } from '@renderer/lib/mac-permissions'
+import { productName } from '@shared/yuyu/brand-text'
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   CheckmarkCircle02Icon,
@@ -15,7 +17,7 @@ import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { BrandIcon } from '@renderer/components/brand'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, hostOfSessionKey, sessionKeyForHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb, isWindows, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -119,7 +121,7 @@ function Picture({ step, waiting }: { step: ComputerSetupStep; waiting: boolean 
         <Icon icon={glyph} size={12} />
         <span className="truncate">{t(`computerSetup.${step}.pane`)}</span>
       </span>
-      <PictureRow icon={<BrandIcon size={12} />} label={PRODUCT_NAME} on marked />
+      <PictureRow icon={<BrandIcon size={12} />} label={productName(currentLocale())} on marked />
       <PictureRow icon={blank} label="" on />
     </div>
   )
@@ -182,6 +184,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
   }, [waiting])
 
   if (!entry) return null
+  const workSessionId = sessionKeyForHost(entry.workSessionId, hostOfSessionKey(sessionId))
 
   if (!waiting || !step) {
     const ready = entry.outcome === 'ready'
@@ -193,13 +196,13 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
             <span className="ks-answered__title">
               {t(`computerSetup.outcome.${entry.outcome ?? 'timeout'}`)}
             </span>
-            {entry.workSessionId && entry.workSessionTitle && (
+            {workSessionId && entry.workSessionTitle && (
               <button
                 type="button"
                 className="ks-answered__device underline decoration-current/40 underline-offset-2 hover:text-primary"
                 onClick={() => {
-                  const work = useSessionsStore.getState().byId[entry.workSessionId!]
-                  openSession(entry.workSessionId!, work?.projectPath ?? '')
+                  const work = useSessionsStore.getState().byId[workSessionId]
+                  openSession(workSessionId, work?.projectPath ?? '')
                 }}
               >
                 · {t('computerSetup.fromWorkSession', { title: entry.workSessionTitle })}
@@ -222,6 +225,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
     )
   }
 
+  const guide = step === 'enable' ? null : permissionGuide(step, here)
   const index = entry.steps.indexOf(step)
   const granting = step !== 'enable' && asked.has(step)
   // 开关步骤（enable）可在任意已配对客户端远程开启，仅系统级权限授权受 OS 限制须在目标主机本机完成
@@ -244,7 +248,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
           { hint: 'allowed' },
         )
       } else {
-        await window.kettu.computer.requestPermission(step)
+        await window.kettu.computer.requestPermission(step, true)
         setAsked((was) => new Set(was).add(step))
       }
     } catch (caught) {
@@ -295,15 +299,16 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
                 {canAct
                   ? `${t(`computerSetup.${step}.body`, { agent: agentName })}${note ? ` ${note}` : ''}`
                   : t('computerSetup.elsewhereBody', { agent: agentName })}
-                {entry.workSessionId && entry.workSessionTitle && (
+                {guide && <> {guide.description}</>}
+                {workSessionId && entry.workSessionTitle && (
                   <>
                     {' '}
                     <button
                       type="button"
                       className="underline decoration-current/40 underline-offset-2 hover:text-primary"
                       onClick={() => {
-                        const work = useSessionsStore.getState().byId[entry.workSessionId!]
-                        openSession(entry.workSessionId!, work?.projectPath ?? '')
+                        const work = useSessionsStore.getState().byId[workSessionId]
+                        openSession(workSessionId, work?.projectPath ?? '')
                       }}
                     >
                       {t('computerSetup.fromWorkSession', {
@@ -333,7 +338,9 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
             preview={
               canAct ? (
                 <div className="ks-setup__body">
-                  <Picture step={step} waiting={granting} />
+                  {(guide?.kind !== 'control' || granting) && (
+                    <Picture step={step} waiting={granting} />
+                  )}
                   <div className="ks-setup__steps">
                     <span className="ks-plan__label">
                       {t('computerSetup.step', { n: index + 1, count: entry.steps.length })}

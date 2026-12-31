@@ -118,6 +118,7 @@ import type {
   BotSshAccessOutcome,
   BotSshGrantLevel,
   BotStatus,
+  BotRegistrationStatus,
   BotTargetAccessEntry,
   BotTargetAccessOutcome,
   BotTargetAccessProjectItem,
@@ -150,7 +151,6 @@ import type {
   PermissionScope,
   PermissionScopeLevel,
   PluginSetting,
-  PluginSettingOption,
   FromHandoff,
   SessionConfig,
   SshVaultSnapshot,
@@ -171,6 +171,7 @@ import {
   hostMessage,
   isBotAvatarLookId,
   isBotDeliverableArtifactType,
+  isBotGrantLevel,
   isBotId,
   isBotRoutingMode,
   isBotWebhookAuthMode,
@@ -389,6 +390,11 @@ function optGrantLevel(value: unknown): BotGrantLevel | undefined {
   const s = optStr(value);
   if (s === undefined) return undefined;
   return parseGrantLevel(s, 'read');
+}
+
+function strictOptGrantLevel(value: unknown): BotGrantLevel | undefined {
+  if (typeof value === 'string' && isBotGrantLevel(value)) return value;
+  return undefined;
 }
 
 function parseSshGrantLevel(value: unknown, fallback: BotSshGrantLevel = 'read'): BotSshGrantLevel {
@@ -1554,6 +1560,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     model: optStr(raw.model),
     effort: optStr(raw.effort),
     grants: parseBotGrants(raw.grants),
+    showWorkInProjects: optBool(raw.showWorkInProjects),
     authorizedHosts: parseBotAuthorizedHosts(raw.authorizedHosts),
     unassignedTargetPolicy: optStr(raw.unassignedTargetPolicy),
     targetMode: optStr(raw.targetMode),
@@ -1662,6 +1669,7 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
     summary: optStr(raw.summary),
     error: optStr(raw.error),
     errorMessage: hostMessage(raw.errorCode, raw.errorParams),
+    failureSeen: optBool(raw.failureSeen),
     dedupKey: optStr(raw.dedupKey),
     createdAt: num(raw.createdAt, 0),
     updatedAt: num(raw.updatedAt, 0),
@@ -1883,6 +1891,8 @@ export function parseBotSessionRef(value: unknown): BotSessionRef | undefined {
   return {
     botId,
     role: str(raw.role) === 'main' ? 'main' : 'work',
+    visibility: raw.visibility === 'project' ? 'project' :
+      raw.visibility === undefined ? undefined : 'bot_private',
     requestId: optStr(raw.requestId),
     homeHostId: optStr(raw.homeHostId),
     botName: optStr(raw.botName),
@@ -2354,6 +2364,24 @@ export function parseBotEventEntry(raw: WireObj): BotEventEntry | undefined {
   };
 }
 
+function parseBotRegistrationStatus(raw: unknown): BotRegistrationStatus | undefined {
+  const obj = asObj(raw);
+  if (obj === undefined) return undefined;
+  const levelRaw = obj.availableLevel;
+  let availableLevel: BotGrantLevel | null;
+  if (levelRaw === null) {
+    availableLevel = null;
+  } else {
+    const parsed = strictOptGrantLevel(levelRaw);
+    if (parsed === undefined) return undefined;
+    availableLevel = parsed;
+  }
+  if (obj.archived !== undefined && typeof obj.archived !== 'boolean') {
+    return undefined;
+  }
+  return obj.archived === true ? { availableLevel, archived: true } : { availableLevel };
+}
+
 export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | undefined {
   const id = str(raw.id);
   if (id.length === 0) return undefined;
@@ -2372,13 +2400,19 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     if (decision === 'allow_once' || decision === 'allow_permanent') {
       const rawMode = str(rawOutcome.projectMode, 'selected_projects');
       const projectMode: BotHostProjectMode = rawMode === 'all_projects' ? 'all_projects' : 'selected_projects';
+      const registrationIncomplete = rawOutcome.registrationIncomplete === true ? true : undefined;
+      const registrationStatus = registrationIncomplete === true
+        ? parseBotRegistrationStatus(rawOutcome.registrationStatus)
+        : undefined;
       outcome = {
         kind: 'allowed',
         permanent: decision === 'allow_permanent',
         projectMode,
         projectPaths: strArray(rawOutcome.projectPaths),
-        level: optGrantLevel(rawOutcome.level),
+        level: strictOptGrantLevel(rawOutcome.level),
         promotedProject: optBool(rawOutcome.promotedProject),
+        registrationIncomplete,
+        registrationStatus,
       };
     } else if (decision === 'decline') {
       outcome = { kind: 'declined' };
@@ -2415,8 +2449,11 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectPath: optStr(raw.requestedProjectPath),
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
+    grantsChecked: raw.grantsChecked === true ? true : undefined,
     registerProjectOnly: optBool(raw.registerProjectOnly),
     unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
+    existingFolderGrantLevel: strictOptGrantLevel(raw.existingFolderGrantLevel),
+    existingComputerGrantLevel: strictOptGrantLevel(raw.existingComputerGrantLevel),
     availableProjects,
     existingProjects: strArray(raw.existingProjects),
     reason: str(raw.reason),
@@ -2607,6 +2644,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       mcpTool,
       displayMcpTool,
       rawInput: optStr(raw.rawInput),
+      commandPreview: optStr(rawPerm.commandPreview),
+      commandInput: raw.commandInput == null ? undefined : typeof raw.commandInput === 'string' ? raw.commandInput : '',
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
@@ -2614,6 +2653,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
       hasOtherContent: hasOtherRequestContent(raw.content) || undefined,
       options,
+      ownAnswers: rawPerm.questions != null || rawPerm.plan != null || rawPerm.elicitation != null ? true : undefined,
       resolvedOptionId: permissionResult !== undefined
         ? (permissionResult.optionId ?? permissionResult.kind)
         : undefined,

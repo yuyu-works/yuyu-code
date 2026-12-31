@@ -90,7 +90,7 @@ struct UsageTiles: View {
     if let tile, let day, tile.spark.indices.contains(day) {
       let bar = tile.spark[day]
       HStack(spacing: 8) {
-        number(UsageFormat.figure(bar.value))
+        number(UsageFormat.tokenFigure(bar.value))
         Text(verbatim: UsageFormat.dayInTwo(bar.from)).modifier(TileWords())
       }
       .frame(minHeight: 34)
@@ -111,9 +111,9 @@ struct UsageTiles: View {
       .padding(.top, 8)
       Group {
         if let cost = UsageWords.costSummary(tile.currencyCosts, fallback: tile.cost, symbols: currencySymbols) {
-          Text("30d \(Text.figure(UsageFormat.figure(Double(tile.month)))) · \(Text.figure(cost))")
+          Text("30d \(Text.figure(UsageFormat.tokenFigure(Double(tile.month)))) · \(Text.figure(cost))")
         } else {
-          Text("30d \(Text.figure(UsageFormat.figure(Double(tile.month))))")
+          Text("30d \(Text.figure(UsageFormat.tokenFigure(Double(tile.month))))")
         }
       }
       .modifier(TileFoot())
@@ -131,7 +131,7 @@ struct UsageTiles: View {
   }
 
   @ViewBuilder private func today(_ tile: UsageTile, words: String) -> some View {
-    number(UsageFormat.figure(Double(tile.today)))
+    number(UsageFormat.tokenFigure(Double(tile.today)))
     Text(verbatim: words).modifier(TileWords())
   }
 
@@ -162,12 +162,14 @@ struct UsageTiles: View {
   @ViewBuilder private func reading(_ ring: QuotaBoard.Ring) -> some View {
     let window = ring.rings.max { $0.percent < $1.percent }
     let color = window?.tone == .bad ? Palette.usageBad : window?.tone == .warn ? Palette.usageWarn : Palette.ink
+    let windowLabel = window.map { window in
+      let name = QuotaWindowRow.name(window.limit)
+      return ring.group.map { "\(QuotaCardView.name($0)) \(name)" } ?? name
+    }
     HStack(spacing: 8) {
       number(percent(ring), color: color)
-      Text(
-        verbatim: [ring.name, window.map { QuotaWindowRow.name($0.limit) }].compactMap(\.self).joined(separator: "\n")
-      )
-      .modifier(TileWords())
+      Text(verbatim: [ring.name, windowLabel].compactMap(\.self).joined(separator: "\n"))
+        .modifier(TileWords())
     }
     .fixedSize(horizontal: false, vertical: true)
     .frame(minHeight: 34)

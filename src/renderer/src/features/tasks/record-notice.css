@@ -1,0 +1,47 @@
+/* One line under a conversation's top bar, across the sheet. */
+.k-recn {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: calc(40px * var(--ui-scale));
+  padding: 0 10px 0 22px;
+  border-bottom: var(--border-width) solid var(--thread-line);
+  font-size: var(--text-control);
+  white-space: nowrap;
+  color: var(--thread-quiet);
+}
+.k-recn > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-recn__see {
+  flex: none;
+  color: var(--control-on);
+  cursor: pointer;
+}
+.k-recn__see:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.k-recn__close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
+  border-radius: var(--button-radius-sm);
+  color: var(--thread-muted);
+  cursor: pointer;
+}
+.k-recn__close:hover {
+  color: var(--thread-ink);
+  background: var(--thread-chip);
+}
+.k-recn :is(.k-recn__see, .k-recn__close):focus-visible {
+  border-radius: var(--button-radius-sm);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+}

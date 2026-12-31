@@ -218,7 +218,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       if let name, !name.isEmpty { return name }
       return serverId
     case .mcpTool(let server, let tool, _):
-      if server == "kettu" { return YuyuBrand.toolTitle("kettu: \(tool)") }
+      if server == "kettu" { return YuyuBrand.builtinToolTitle(tool) }
       return server.isEmpty ? tool : "\(server) / \(tool)"
     case .unsupported:
       return ty("Unrecognized grant")
@@ -325,7 +325,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       let grantedAt: Int64?
       switch obj["grantedAt"] {
       case .int(let intVal)?: grantedAt = Int64(intVal)
-      case .double(let doubleVal)?: grantedAt = Int64(doubleVal.rounded())
+      case .double(let doubleVal)?: grantedAt = GeometrySafety.finiteInt64(doubleVal, rounding: .toNearestOrAwayFromZero)
       default: grantedAt = nil
       }
       return .mcpTool(server: server, tool: tool, grantedAt: grantedAt)
@@ -654,6 +654,8 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
   /// 对应会话 ID；新建空白对话尚未发首条消息时为 nil。
   public var sessionId: String?
   public var title: String
+  /// True when the user manually renamed this chat; absent/nil when auto-titled or untitled.
+  public var titleManuallySet: Bool?
   public var archived: Bool
   public var createdAt: Double
   public var updatedAt: Double
@@ -671,8 +673,38 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     kind == .channel && channel?.direct != true
   }
 
+  /// Resolves the chat's display title, honoring `titleManuallySet`:
+  /// - Default (main) chats return a title only when manually renamed; otherwise `nil` so callers
+  ///   show the localized "Main chat" label even if an auto-title is present.
+  /// - Channel chats prefer `channel.chatTitle` unless manually renamed, in which case `title`
+  ///   and `summaryTitle` win.
+  /// - Non-default personal chats (and archived chats) prefer `title`, then `summaryTitle`, then
+  ///   `channel.chatTitle`.
+  public func resolvedTitle(summaryTitle: String? = nil, isDefault: Bool = false) -> String? {
+    let manual = titleManuallySet == true
+    if isDefault {
+      guard manual else { return nil }
+      return Self.firstNonEmpty([title, summaryTitle])
+    }
+    if kind == .channel && !manual {
+      return Self.firstNonEmpty([channel?.chatTitle, title, summaryTitle])
+    }
+    return Self.firstNonEmpty([title, summaryTitle, channel?.chatTitle])
+  }
+
+  private static func firstNonEmpty(_ candidates: [String?]) -> String? {
+    for candidate in candidates {
+      guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+        continue
+      }
+      return trimmed
+    }
+    return nil
+  }
+
   public init(
     id: String, kind: BotChatKind, sessionId: String? = nil, title: String = "",
+    titleManuallySet: Bool? = nil,
     archived: Bool = false, createdAt: Double = 0, updatedAt: Double = 0,
     level: BotGrantLevel? = nil, channel: BotChatChannel? = nil
   ) {
@@ -680,6 +712,7 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     self.kind = kind
     self.sessionId = sessionId
     self.title = title
+    self.titleManuallySet = titleManuallySet
     self.archived = archived
     self.createdAt = createdAt
     self.updatedAt = updatedAt
@@ -693,11 +726,28 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     kind = try c.decodeIfPresent(BotChatKind.self, forKey: .kind) ?? .user
     sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
     title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+    titleManuallySet = try c.decodeIfPresent(Bool.self, forKey: .titleManuallySet)
     archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
     updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0
     level = try c.decodeIfPresent(BotGrantLevel.self, forKey: .level)
     channel = try c.decodeIfPresent(BotChatChannel.self, forKey: .channel)
+  }
+}
+
+/// What the menus offer for one of a Bot's chats.
+public struct BotChatChoices: Equatable, Sendable {
+  public var rename: Bool
+  /// Make it the Bot's main chat.
+  public var makeMain: Bool
+  public var archive: Bool
+  public var delete: Bool
+
+  public init(rename: Bool = false, makeMain: Bool = false, archive: Bool = false, delete: Bool = false) {
+    self.rename = rename
+    self.makeMain = makeMain
+    self.archive = archive
+    self.delete = delete
   }
 }
 
@@ -721,6 +771,59 @@ public struct BotChatStart: Codable, Hashable, Sendable {
 
 /// Bot 原生权限模式上限校验与默认模式映射（与桌面端 `permission-modes.ts` 保持一致）。
 public enum BotPermissionMode {
+  private static let fullAccessModes: Set<String> = [
+    "bypassPermissions",
+    "fullAccess",
+    "agent-full-access",
+    "danger-full-access",
+    "dangerously-skip-permissions",
+    "yolo",
+    "full-access",
+    "bypass_permissions",
+  ]
+
+  private static let unrestrictedSandboxModes: Set<String> = [
+    "danger-full-access-ask",
+  ]
+
+  private static let unrankedFullAccessAliases: Set<String> = Set(
+    fullAccessModes.map { $0.lowercased() }
+  ).union([
+    "full_access",
+    "fullaccess",
+    "full access",
+    "always-approve",
+    "always_approve",
+    "bypass",
+  ])
+
+  private static let safeUnrankedModes: Set<String> = [
+    "default",
+    "ask",
+    "read-only",
+    "read_only",
+    "readonly",
+    "plan",
+  ]
+
+  private static let botGatedHarnesses: Set<String> = [
+    "claude-code",
+    "codex",
+    "pi",
+  ]
+
+  private static let qoderRanks: [String: Int] = [
+    "default": 1,
+    "dontAsk": 1,
+    "acceptEdits": 2,
+    "auto": 3,
+    "yolo": 4,
+  ]
+
+  private static let qoderModeOrder: [String] = [
+    "default", "acceptEdits", "auto", "yolo",
+  ]
+
   private static let rankedModes: [String: [String: Int]] = [
     "claude-code": [
       "plan": 1,
@@ -734,6 +837,7 @@ public enum BotPermissionMode {
       "read-only": 1,
       "workspace-write": 2,
       "agent": 3,
+      "danger-full-access-ask": 3,
       "agent-full-access": 4,
     ],
     "deepseek": [
@@ -742,34 +846,190 @@ public enum BotPermissionMode {
       "workspace-write": 2,
       "danger-full-access": 4,
     ],
+    "qoder": qoderRanks,
+    "qoder-cn": qoderRanks,
+    "codebuddy": [
+      "plan": 1,
+      "default": 1,
+      "dontAsk": 1,
+      "acceptEdits": 2,
+      "auto": 3,
+      "bypassPermissions": 4,
+      "fullAccess": 4,
+    ],
     "antigravity": [
       "default": 1,
       "plan": 1,
       "accept-edits": 2,
       "auto": 3,
+      "dangerously-skip-permissions": 4,
+    ],
+    "grok": [
+      "plan": 1,
+      "default": 1,
+      "auto": 3,
+      "bypassPermissions": 4,
+    ],
+    "pi": [
+      "default": 1,
+      "accept-edits": 2,
+      "auto": 3,
+      "plan": 1,
+      "full-access": 4,
+    ],
+    "omp": [
+      "default": 1,
+      "auto": 3,
+      "plan": 1,
       "full-access": 4,
     ],
   ]
 
-  /// 剥离账号后缀（如 `claude-code~work` -> `claude-code`）。
+  private static let rankedModeOrder: [String: [String]] = [
+    "claude-code": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
+    "codex": ["read-only", "workspace-write", "agent", "agent-full-access"],
+    "deepseek": ["plan", "read-only", "workspace-write", "danger-full-access"],
+    "qoder": qoderModeOrder,
+    "qoder-cn": qoderModeOrder,
+    "codebuddy": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
+    "antigravity": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
+    "grok": ["default", "auto", "plan", "bypassPermissions"],
+    "pi": ["default", "accept-edits", "auto", "plan", "full-access"],
+    "omp": ["default", "auto", "plan", "full-access"],
+  ]
+
+  private static let rankedFullAccessIds: [String: String] = [
+    "claude-code": "bypassPermissions",
+    "codex": "agent-full-access",
+    "deepseek": "danger-full-access",
+    "qoder": "yolo",
+    "qoder-cn": "yolo",
+    "codebuddy": "bypassPermissions",
+    "antigravity": "dangerously-skip-permissions",
+    "grok": "bypassPermissions",
+    "pi": "full-access",
+    "omp": "full-access",
+  ]
+
+  private static let modeTierAliases: [String: Int] = [
+    "ask": 1,
+    "default": 1,
+    "read-only": 1,
+    "read_only": 1,
+    "readonly": 1,
+    "accept-edits": 2,
+    "accept_edits": 2,
+    "accept edits": 2,
+    "acceptedits": 2,
+    "workspace-write": 2,
+    "workspace_write": 2,
+    "auto": 3,
+    "agent": 3,
+    "full-access": 4,
+    "full_access": 4,
+    "full access": 4,
+    "fullaccess": 4,
+    "bypasspermissions": 4,
+    "bypass-permissions": 4,
+    "bypass_permissions": 4,
+    "always-approve": 4,
+    "always_approve": 4,
+    "agent-full-access": 4,
+    "danger-full-access": 4,
+  ]
+
+  private static let scopeAskingModes: [String: [String: String]] = [
+    "claude-code": ["read": "default", "edit": "default", "commands": "default"],
+    "codex": ["read": "read-only", "edit": "workspace-write", "commands": "workspace-write"],
+    "qoder": ["read": "default", "edit": "default", "commands": "default"],
+    "qoder-cn": ["read": "default", "edit": "default", "commands": "default"],
+    "codebuddy": ["read": "default", "edit": "default", "commands": "default"],
+    "antigravity": ["read": "default", "edit": "default", "commands": "default"],
+    "grok": ["read": "default", "edit": "default", "commands": "default"],
+    "pi": ["read": "default", "edit": "default", "commands": "default"],
+    "omp": ["read": "plan", "edit": "default", "commands": "default"],
+    "deepseek": ["read": "read-only", "edit": "workspace-write", "commands": "workspace-write"],
+    "opencode": ["read": "plan", "edit": "build", "commands": "build"],
+    "zcode": ["read": "plan", "edit": "edit", "commands": "build"],
+    "trae": ["read": "plan", "edit": "default", "commands": "default"],
+    "cline": ["read": "plan"],
+    "fake-agent": ["read": "ask", "edit": "ask", "commands": "ask"],
+  ]
+
+  /// Strips any account suffix (e.g. `claude-code~work` -> `claude-code`).
   public static func harness(of agentId: String) -> String {
     let base = agentId.split(separator: "~", maxSplits: 1).first.map(String.init) ?? agentId
     return base.lowercased()
   }
 
-  /// 是否属于无确认完全访问模式。
-  public static func isFullAccess(_ mode: String) -> Bool {
-    let lower = mode.lowercased()
-    return lower == "bypasspermissions" || lower == "agent-full-access"
-      || lower == "danger-full-access" || lower == "full-access"
-      || ["bypass", "full", "yolo", "danger"].contains { lower.contains($0) }
+  /// Kimi's auto also runs without confirmation. Keep yolo on the shared full access path.
+  public static func isKimiAuto(agentId: String, mode: String) -> Bool {
+    mode.lowercased() == "auto" && harness(of: agentId) == "kimi"
   }
 
-  /// 校验指定原生权限模式是否在入口权限上限（`read` / `write` / `commands` / `full`）允许范围内。
+  /// Whether the mode runs without confirmation, using its native ID before any display name.
+  public static func isFullAccess(_ mode: String, agentId: String = "", name: String = "") -> Bool {
+    if isKimiAuto(agentId: agentId, mode: mode) { return true }
+    let text = "\(mode) \(name)".lowercased()
+    return ["bypass", "full", "yolo", "danger"].contains { text.contains($0) }
+  }
+
+  /// Exact host full-access check matching `src/shared/agents.ts:isFullAccessMode` (no substring guesses).
+  static func isExactFullAccess(_ mode: String, agentId: String = "") -> Bool {
+    if mode == "auto" && harness(of: agentId) == "kimi" { return true }
+    return fullAccessModes.contains(mode)
+  }
+
+  private static func isUnrestrictedSandbox(_ mode: String) -> Bool {
+    unrestrictedSandboxModes.contains(mode)
+  }
+
+  private static func isUnrankedFullAccess(_ mode: String, agentId: String) -> Bool {
+    let lower = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return isExactFullAccess(lower, agentId: agentId) || unrankedFullAccessAliases.contains(lower)
+  }
+
+  private static func isSafeUnranked(_ mode: String) -> Bool {
+    safeUnrankedModes.contains(mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+  }
+
+  private static func widestAllowedRankedMode(
+    harness: String,
+    ceiling: Int,
+    allowFullAccess: Bool,
+    choices: Set<String>?
+  ) -> String? {
+    guard let ordered = rankedModeOrder[harness], let ranks = rankedModes[harness] else { return nil }
+    var best: String?
+    for mode in ordered {
+      if mode == "plan" { continue }
+      guard let rank = ranks[mode], rank <= ceiling else { continue }
+      if !allowFullAccess && rank == 4 { continue }
+      if let choices, !choices.contains(mode) { continue }
+      best = mode
+    }
+    return best
+  }
+
+  /// Normalizes cross-harness aliases on ranked harnesses to the harness's native mode ID.
+  public static func normalizeModeAlias(harness: String, value: String) -> String {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let ranks = rankedModes[harness] else { return trimmed }
+    if ranks[trimmed] != nil { return trimmed }
+    guard let tier = modeTierAliases[trimmed.lowercased()] else { return trimmed }
+    if tier == 4 { return rankedFullAccessIds[harness] ?? trimmed }
+    return widestAllowedRankedMode(harness: harness, ceiling: tier, allowFullAccess: false, choices: nil) ?? trimmed
+  }
+
+  /// Checks whether native permission `mode` is within `ceiling`, matching `botModeAllowedByCeiling`.
   public static func isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel) -> Bool {
     if ceiling == .full { return true }
-    if isFullAccess(mode) { return false }
     let harnessId = harness(of: agentId)
+    if harnessId == "kimi" {
+      if isUnrankedFullAccess(mode, agentId: agentId) { return false }
+      return isSafeUnranked(mode)
+    }
+    if isExactFullAccess(mode, agentId: agentId) || isUnrestrictedSandbox(mode) { return false }
     if let table = rankedModes[harnessId] {
       let maxRank: Int =
         switch ceiling {
@@ -782,29 +1042,219 @@ public enum BotPermissionMode {
       return ceiling != .read
     }
     if ceiling == .read {
-      let lower = mode.lowercased()
-      return lower == "plan" || lower == "read" || lower == "read-only" || lower == "ask"
-        || lower == "default"
+      return mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
     }
     return true
   }
 
-  /// 根据 Bot 对话预设级别，为尚未启动的空白对话挑选与后端一致的默认原生模式值。
-  public static func defaultMode(choices: [ConfigOption.Choice], level: BotGrantLevel) -> String? {
+  /// Picks the host-consistent fallback native permission mode for an unstarted Bot chat at `level`,
+  /// matching Step 3 of `src/shared/bots.ts:resolveBotEmptyPermissionMode`.
+  public static func defaultMode(
+    choices: [ConfigOption.Choice], level: BotGrantLevel, agentId: String = ""
+  ) -> String? {
+    let harnessId = harness(of: agentId)
+    guard harnessId != "kimi" else { return nil }
+    let choiceSet = Set(choices.map(\.value))
+    let ranked = rankedModes[harnessId] != nil
+    let offersFullAccess = choices.contains { isExactFullAccess($0.value, agentId: agentId) }
     func firstMatching(_ predicate: (String) -> Bool) -> String? {
       choices.first(where: { predicate($0.value) })?.value
     }
+
+    if level == .full {
+      if let full = firstMatching({ isExactFullAccess($0, agentId: agentId) }) { return full }
+      if ranked,
+        let clamped = widestAllowedRankedMode(
+          harness: harnessId, ceiling: 4, allowFullAccess: false, choices: choiceSet
+        ),
+        choiceSet.contains(clamped)
+      {
+        return clamped
+      }
+      return nil
+    }
+
+    let scopeKey = level == .read ? "read" : (level == .write ? "edit" : "commands")
+    if botGatedHarnesses.contains(harnessId) {
+      if let asking = scopeAskingModes[harnessId]?[scopeKey], choiceSet.contains(asking) {
+        return asking
+      }
+      return nil
+    }
+
+    if ranked {
+      let rank = level == .read ? 1 : (level == .write ? 2 : 3)
+      if let mapped = widestAllowedRankedMode(
+        harness: harnessId, ceiling: rank, allowFullAccess: offersFullAccess, choices: choiceSet
+      ), choiceSet.contains(mapped) {
+        return mapped
+      }
+      return nil
+    }
+
+    if let asking = scopeAskingModes[harnessId]?[scopeKey], choiceSet.contains(asking) {
+      return asking
+    }
     switch level {
-    case .full:
-      return firstMatching { isFullAccess($0) }
     case .commands:
-      return firstMatching { $0 == "auto" || $0 == "agent" }
+      return firstMatching { $0 == "auto" || $0 == "agent" || $0 == "workspace-write" || $0 == "build" }
     case .write:
-      return firstMatching { $0 == "accept-edits" || $0 == "acceptEdits" || $0 == "workspace-write" }
+      return firstMatching {
+        $0 == "accept-edits" || $0 == "acceptEdits" || $0 == "workspace-write" || $0 == "edit" || $0 == "build"
+      }
     case .read:
-      return firstMatching { $0 == "default" || $0 == "read-only" || $0 == "ask" }
+      return firstMatching { $0 == "default" || $0 == "read-only" || $0 == "ask" || $0 == "plan" }
+    case .full:
+      return nil
     }
   }
+
+  /// Whether a Bot chat inherits the selected agent's configured default `startMode`.
+  /// Applies only to personal chats (not channel DMs or outside groups) when neither the chat nor
+  /// the Bot pins an explicit permission level.
+  public static func shouldInheritAgentStartMode(bot: BotView, chat: BotChat?) -> Bool {
+    if let chat, chat.kind == .channel || chat.isOutsideGroup { return false }
+    return chat?.level == nil && bot.chatLevel == nil
+  }
+
+  /// Resolves the displayed permission mode value before a Bot chat's first message, matching
+  /// `src/shared/bots.ts:resolveBotEmptyPermissionMode`.
+  public static func resolveEmptyMode(
+    agentId: String,
+    bot: BotView,
+    chat: BotChat?,
+    choices: [ConfigOption.Choice],
+    explicitMode: String?,
+    agentStartMode: String?,
+    fallbackValue: String?
+  ) -> String? {
+    let harnessId = harness(of: agentId)
+    let ranked = rankedModes[harnessId] != nil
+    let outside = chat?.isOutsideGroup == true
+    let ceiling = bot.chatCeiling(for: chat)
+    let choiceSet = Set(choices.map(\.value))
+    let offersFullAccess = choices.contains { isExactFullAccess($0.value, agentId: agentId) }
+
+    // 1. Explicit composer pick (outside groups remain capped at their entry ceiling).
+    if let rawExplicit = explicitMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawExplicit.isEmpty {
+      let normalized = ranked ? normalizeModeAlias(harness: harnessId, value: rawExplicit) : rawExplicit
+      if choiceSet.contains(normalized),
+        !outside || isAllowed(agentId: agentId, mode: normalized, ceiling: ceiling)
+      {
+        return normalized
+      }
+    }
+
+    // 2. Personal chat with no pinned Bot/chat level inherits the selected agent's startMode.
+    if shouldInheritAgentStartMode(bot: bot, chat: chat),
+      let rawStart = agentStartMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawStart.isEmpty
+    {
+      let normalized = ranked ? normalizeModeAlias(harness: harnessId, value: rawStart) : rawStart
+      if choiceSet.contains(normalized) {
+        return normalized
+      }
+      if ranked, isExactFullAccess(normalized, agentId: agentId), !offersFullAccess,
+        let clamped = widestAllowedRankedMode(
+          harness: harnessId, ceiling: 4, allowFullAccess: false, choices: choiceSet
+        ), choiceSet.contains(clamped)
+      {
+        return clamped
+      }
+    }
+
+    // 3. Kimi preserves the host-reported value until the user explicitly chooses another mode.
+    if harnessId == "kimi" {
+      return fallbackValue
+    }
+
+    // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
+    return defaultMode(choices: choices, level: bot.effectiveChatLevel(for: chat), agentId: agentId)
+      ?? fallbackValue
+  }
+
+  /// Whether following the agent's default permission mode runs with (or could run with) Full access.
+  /// Unlisted and unrecognized defaults are treated conservatively as possibly Full access.
+  public static func isAgentDefaultFullAccess(
+    agentId: String,
+    agentOptions: AgentOptions?
+  ) -> Bool {
+    guard let entry = agentOptions else { return false }
+    let harnessId = harness(of: agentId)
+    let ranked = rankedModes[harnessId] != nil
+    let modeOption = entry.config.first { $0.category == .mode && !$0.isBoolean }
+    let choices = modeOption?.choices ?? []
+    let choiceSet = Set(choices.map(\.value))
+    let offersFullAccess = choices.contains { isExactFullAccess($0.value, agentId: agentId) }
+    let fallback = modeOption?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+    func isDangerousMode(_ value: String) -> Bool {
+      isExactFullAccess(value, agentId: agentId)
+        || isUnrestrictedSandbox(value)
+        || (!ranked && isUnrankedFullAccess(value, agentId: agentId))
+    }
+
+    if let rawStart = entry.startMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawStart.isEmpty {
+      let normalized = ranked ? normalizeModeAlias(harness: harnessId, value: rawStart) : rawStart
+      if choiceSet.contains(normalized) {
+        return isDangerousMode(normalized)
+      }
+      if ranked, let rank = rankedModes[harnessId]?[normalized] {
+        if choices.isEmpty { return isDangerousMode(normalized) }
+        if isExactFullAccess(normalized, agentId: agentId) && !offersFullAccess {
+          return false
+        }
+        if isDangerousMode(normalized) { return true }
+        if rank < 4 {
+          let resolved = defaultMode(choices: choices, level: .commands, agentId: agentId) ?? fallback
+          return !resolved.isEmpty && isDangerousMode(resolved)
+        }
+      }
+      return true
+    }
+
+    guard !fallback.isEmpty else { return false }
+    if harnessId == "kimi" {
+      if choiceSet.contains(fallback) { return isExactFullAccess(fallback, agentId: agentId) }
+      return !isSafeUnranked(fallback)
+    }
+    let resolved = defaultMode(choices: choices, level: .commands, agentId: agentId) ?? fallback
+    guard !resolved.isEmpty else { return false }
+    if choiceSet.contains(resolved) { return isDangerousMode(resolved) }
+    if ranked, let rank = rankedModes[harnessId]?[resolved] {
+      return rank == 4 || isUnrestrictedSandbox(resolved)
+    }
+    return !isSafeUnranked(resolved)
+  }
+
+  /// Action taken when choosing a Bot's chat level in settings (`nil` = Follow agent default).
+  public static func chatLevelSelectionAction(
+    current: BotGrantLevel?,
+    target: BotGrantLevel?,
+    agentId: String,
+    agentOptions: AgentOptions?
+  ) -> BotChatLevelSelectionAction {
+    if target == current { return .ignore }
+    guard let target else {
+      guard agentOptions != nil else { return .ignore }
+      let changes = BotChanges(clearChatLevel: true)
+      if current != .full && isAgentDefaultFullAccess(agentId: agentId, agentOptions: agentOptions) {
+        return .confirmFullAccess(changes)
+      }
+      return .apply(changes)
+    }
+    let changes = BotChanges(chatLevel: target)
+    if target == .full {
+      return .confirmFullAccess(changes)
+    }
+    return .apply(changes)
+  }
+}
+
+/// Decision for a chat-level selection in Bot settings.
+public enum BotChatLevelSelectionAction: Equatable, Sendable {
+  case ignore
+  case apply(BotChanges)
+  case confirmFullAccess(BotChanges)
 }
 
 /// `bots.newChat` 返回的新对话 ID 与刷新后的 Bot 快照。
@@ -1048,13 +1498,14 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
   public var unregisterProjectOnly: Bool = false
   public var unregisterProjectCount: Int?
   public var ssh: SshAsk?
+  public var handoff: BotTargetAccessEntry.Handoff?
 
   public var id: String { "\(sessionId):\(entryId)" }
 
   public init(
     sessionId: String, entryId: String, projectName: String? = nil, hostName: String = "",
     level: BotGrantLevel = .read, expiresAt: Double = 0, registerProjectOnly: Bool = false,
-    ssh: SshAsk? = nil
+    ssh: SshAsk? = nil, handoff: BotTargetAccessEntry.Handoff? = nil
   ) {
     self.sessionId = sessionId
     self.entryId = entryId
@@ -1064,6 +1515,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     self.expiresAt = expiresAt
     self.registerProjectOnly = registerProjectOnly
     self.ssh = ssh
+    self.handoff = handoff
   }
 
   public init(from decoder: any Decoder) throws {
@@ -1078,6 +1530,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
     unregisterProjectCount = try? c.decode(Int.self, forKey: .unregisterProjectCount)
     ssh = try c.decodeIfPresent(SshAsk.self, forKey: .ssh)
+    handoff = try c.decodeIfPresent(BotTargetAccessEntry.Handoff.self, forKey: .handoff)
   }
 }
 
@@ -1266,9 +1719,20 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     steps.contains { $0.kind != .cleanup }
   }
 
+  /// Whether something may still be decided on it: the user has not gone on in the chat, and it is not
+  /// merged, discarded or cleaned up.
+  private var isOpen: Bool {
+    empty != true && choice != .discard && cleanedAt == nil && passedAt == nil && !isMerged
+  }
+
+  /// Whether the user went on in the chat, or its session is back at work, so nothing is answered on it any more.
+  public var isPassed: Bool {
+    passedAt != nil && choice != .discard && cleanedAt == nil && !isMerged
+  }
+
   /// First non-cleanup step that failed, or (after `stoppedAt`) remains unfinished while not held.
   public var stuckStep: (step: BotDeliveryStep, failed: Bool)? {
-    guard empty != true, choice != .discard, cleanedAt == nil, passedAt == nil, !isMerged else { return nil }
+    guard isOpen else { return nil }
     let nonCleanup = steps.filter { $0.kind != .cleanup }
     if let failed = nonCleanup.first(where: { $0.state == .failed }) {
       return (failed, true)
@@ -1285,22 +1749,28 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     stuckStep != nil
   }
 
-  /// Whether the user still picks what happens to the change. The steps tell, not `rule`: a work
-  /// session can push and open a pull request in a project whose role file says nothing.
+  /// Whether no step delivers the change by itself and the user has not picked what happens to it.
   public var awaitsChoice: Bool {
-    !hasSteps && choice == nil && empty != true && cleanedAt == nil && passedAt == nil
+    isOpen && choice == nil && !hasSteps
   }
 
-  /// Whether the delivery waits for the user, by the computer's own rule (`botDeliveryWaits`).
-  public var waitsForUser: Bool {
-    guard !isMerged, passedAt == nil else { return false }
-    return awaitsChoice || isUnfinished
+  /// Whether the delivery waits for the user, as the desktop's `botDeliveryWaits` says. The cards,
+  /// the tasks, the counts and the marks of references all go by this.
+  public var waits: Bool {
+    awaitsChoice || isUnfinished
+  }
+
+  public var waitsForUser: Bool { waits }
+
+  /// Whether the user holds it before its merge.
+  public var isHeld: Bool {
+    isOpen && held == true
   }
 
   /// Whether the delivery is auto-advancing and can still be held before merging.
   public var canHold: Bool {
-    !isMerged && rule != nil && held != true && stoppedAt == nil && cleanedAt == nil && passedAt == nil
-      && empty != true && steps.contains { $0.state == .todo || $0.state == .running }
+    isOpen && rule != nil && held != true && stoppedAt == nil
+      && steps.contains { $0.state == .todo || $0.state == .running }
   }
 
   public init(
@@ -2040,11 +2510,31 @@ public enum BotTargetAccessDecision: String, Codable, Hashable, Sendable {
   case allowPermanent = "allow_permanent"
 }
 
+/// Permanent access checked after an incomplete registration, independent of the saved level.
+public struct BotRegistrationStatus: Hashable, Sendable {
+  public var availableLevel: BotGrantLevel?
+  public var archived: Bool
+
+  public init(availableLevel: BotGrantLevel? = nil, archived: Bool = false) {
+    self.availableLevel = availableLevel
+    self.archived = archived
+  }
+}
+
+/// Unconfirmed project-registration state attached to an allowed `bot_target_access` outcome.
+public struct BotIncompleteRegistration: Hashable, Sendable {
+  public var status: BotRegistrationStatus?
+
+  public init(status: BotRegistrationStatus? = nil) {
+    self.status = status
+  }
+}
+
 /// Settled outcome recorded on a `bot_target_access` thread entry.
 public enum BotTargetAccessOutcome: Hashable, Sendable {
   case allowed(
     permanent: Bool, projectMode: BotHostProjectMode, projectPaths: [String], level: BotGrantLevel?,
-    promotedProject: Bool = false)
+    promotedProject: Bool = false, incompleteRegistration: BotIncompleteRegistration? = nil)
   case declined
   case expired
   case ended
@@ -2057,14 +2547,40 @@ public enum BotTargetAccessOutcome: Hashable, Sendable {
       let paths: [String] = (try? (json["projectPaths"] ?? .array([])).decode()) ?? []
       let level = (json["level"]?.stringValue).flatMap(BotGrantLevel.init(rawValue:))
       let promotedProject = json["promotedProject"]?.boolValue == true
+      let incompleteRegistration: BotIncompleteRegistration? =
+        json["registrationIncomplete"]?.boolValue == true
+        ? BotIncompleteRegistration(status: Self.parseRegistrationStatus(json["registrationStatus"]))
+        : nil
       self = .allowed(
         permanent: decision == "allow_permanent", projectMode: mode, projectPaths: paths, level: level,
-        promotedProject: promotedProject)
+        promotedProject: promotedProject, incompleteRegistration: incompleteRegistration)
     case "decline": self = .declined
     case "expired": self = .expired
     case "ended": self = .ended
     default: return nil
     }
+  }
+
+  private static func parseRegistrationStatus(_ value: JSONValue?) -> BotRegistrationStatus? {
+    guard let obj = value?.objectValue, let levelVal = obj["availableLevel"] else { return nil }
+    let availableLevel: BotGrantLevel?
+    switch levelVal {
+    case .null:
+      availableLevel = nil
+    case .string(let raw):
+      guard let parsed = BotGrantLevel(rawValue: raw) else { return nil }
+      availableLevel = parsed
+    default:
+      return nil
+    }
+    let archived: Bool
+    if let archivedVal = obj["archived"] {
+      guard case .bool(let flag) = archivedVal else { return nil }
+      archived = flag
+    } else {
+      archived = false
+    }
+    return BotRegistrationStatus(availableLevel: availableLevel, archived: archived)
   }
 }
 
@@ -2116,10 +2632,16 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public var requestedProjectPath: String?
   public var requestedProjectName: String?
   public var requestedFolder: Bool?
+  /// True when the host checked both path and computer grants for this receipt.
+  public var grantsChecked: Bool = false
   /// True when this card asks only to register an unregistered local folder as a sidebar project.
   public var registerProjectOnly: Bool
   /// Sidebar removal can only be confirmed on a computer.
   public var unregisterProjectOnly: Bool = false
+  /// Existing exact same-path permanent folder grant level recorded on the card.
+  public var existingFolderGrantLevel: BotGrantLevel?
+  /// Existing local whole-computer grant level recorded on the card.
+  public var existingComputerGrantLevel: BotGrantLevel?
   public var availableProjects: [ProjectItem]
   public var existingProjects: [String]
   public var reason: String
@@ -2140,8 +2662,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case id, botId, botName, botHandle, hostId, hostName, platform, online
-    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, registerProjectOnly,
-      unregisterProjectOnly
+    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, grantsChecked,
+      registerProjectOnly, unregisterProjectOnly, existingFolderGrantLevel, existingComputerGrantLevel
     case availableProjects, existingProjects, reason, level, handoff, expiresAt, outcome, device, after
   }
 
@@ -2153,7 +2675,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     registerProjectOnly: Bool = false, availableProjects: [ProjectItem] = [],
     existingProjects: [String] = [], reason: String = "", level: BotGrantLevel? = nil,
     handoff: Handoff? = nil, expiresAt: Double = 0, outcome: BotTargetAccessOutcome? = nil,
-    device: FromDevice? = nil, after: String? = nil
+    device: FromDevice? = nil, after: String? = nil, grantsChecked: Bool = false,
+    existingFolderGrantLevel: BotGrantLevel? = nil, existingComputerGrantLevel: BotGrantLevel? = nil
   ) {
     self.id = id
     self.botId = botId
@@ -2177,6 +2700,9 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     self.outcome = outcome
     self.device = device
     self.after = after
+    self.grantsChecked = grantsChecked
+    self.existingFolderGrantLevel = existingFolderGrantLevel
+    self.existingComputerGrantLevel = existingComputerGrantLevel
   }
 
   public init(from decoder: any Decoder) throws {
@@ -2193,8 +2719,13 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectPath = try c.decodeIfPresent(String.self, forKey: .requestedProjectPath)
     requestedProjectName = try c.decodeIfPresent(String.self, forKey: .requestedProjectName)
     requestedFolder = try c.decodeIfPresent(Bool.self, forKey: .requestedFolder)
+    grantsChecked = (try? c.decode(Bool.self, forKey: .grantsChecked)) == true
     registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
     unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
+    existingFolderGrantLevel = (try? c.decode(String.self, forKey: .existingFolderGrantLevel))
+      .flatMap(BotGrantLevel.init(rawValue:))
+    existingComputerGrantLevel = (try? c.decode(String.self, forKey: .existingComputerGrantLevel))
+      .flatMap(BotGrantLevel.init(rawValue:))
     availableProjects = try c.decodeIfPresent([ProjectItem].self, forKey: .availableProjects) ?? []
     existingProjects = try c.decodeIfPresent([String].self, forKey: .existingProjects) ?? []
     reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
@@ -2344,6 +2875,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
   public var toolKind: ToolEntry.Kind
   public var locations: [ToolEntry.Location]
   public var rawInput: String?
+  public var commandInput: String?
   /// The lists of the access it asks for; empty where it asks for none or its computer sent no list.
   public var content: [ToolContent]
   public var permission: PendingPermission?
@@ -2398,6 +2930,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       permission: asked,
       permissionResult: permissionResult,
       rawInput: rawInput,
+      commandInput: commandInput,
       rawInputDigest: nil,
       description: nil,
       label: nil,
@@ -2447,6 +2980,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     toolKind = try c.decodeIfPresent(ToolEntry.Kind.self, forKey: .toolKind) ?? .other
     locations = try c.decodeIfPresent([ToolEntry.Location].self, forKey: .locations) ?? []
     rawInput = try c.decodeIfPresent(String.self, forKey: .rawInput)
+    commandInput = try c.decodeIfPresent(String.self, forKey: .commandInput)
     content = try c.decodeIfPresent([ToolContent].self, forKey: .content) ?? []
     permission = try c.decodeIfPresent(PendingPermission.self, forKey: .permission)
     permissionResult = try c.decodeIfPresent(PermissionResult.self, forKey: .permissionResult)

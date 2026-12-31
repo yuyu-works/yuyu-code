@@ -19,9 +19,9 @@ struct HomeFamilyCard: View {
 
   var body: some View {
     let members = node.session.map { host.swarmSidebarMembers(for: $0) } ?? []
-    let agents = SubagentList.listed(node.subagents, showFinished: showFinished)
+    let agents = node.subagents.filter { showFinished || $0.working }
     let tag = disclosure(members: members.count, agents: agents.count)
-    let status = HomeCardStatus(node: node, run: run)
+    let status = HomeCardStatus(node: node, run: run, decides: node.onlyDecides(in: app))
     let detail = HomeCardStatus.joined([
       childStatus ?? status.detail,
       pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
@@ -38,8 +38,10 @@ struct HomeFamilyCard: View {
           unread: status.unread, tag: tag, open: open
         )
         .popover(isPresented: $listing) {
-          SubagentList(host: host, subagents: node.subagents) { listing = false }
-            .presentationCompactAdaptation(.popover)
+          if let session = node.session {
+            SubagentList(host: host, session: session, subagents: node.subagents) { listing = false }
+              .presentationCompactAdaptation(.popover)
+          }
         }
       } else {
         Button(action: open) {
@@ -73,7 +75,9 @@ struct HomeFamilyCard: View {
               }
             }
           }
-          if !agents.isEmpty { SubagentBadge(host: host, subagents: node.subagents) }
+          if !agents.isEmpty, let session = node.session {
+            SubagentBadge(host: host, session: session, subagents: node.subagents)
+          }
         }.padding(.bottom, 9).transition(.identity)
       }
     }
@@ -107,12 +111,12 @@ struct HomeFamilyCard: View {
 
   private func disclosure(members: Int, agents: Int) -> HomeCardTag? {
     let title: Text
-    if let task = node.task, !task.steps.isEmpty {
-      if let at = task.at, task.running || task.needsYou || task.error {
-        title = Text("Step \(at) of \(task.steps.count)")
-      } else {
-        title = Text("\(task.steps.count) steps")
-      }
+    var spoken: Text?
+    if let task = node.task {
+      // Once it ended, or while nobody knows how far it is, its steps are on its own page.
+      guard task.status == .running, !host.isCutOff, !task.steps.isEmpty else { return nil }
+      title = Text(verbatim: "\(task.workflowStepAt)/\(task.steps.count)")
+      spoken = Text("Step \(task.workflowStepAt) of \(task.steps.count)")
     } else if members > 0 {
       title = Text("\(members) members")
     } else if !node.children.isEmpty {
@@ -124,7 +128,7 @@ struct HomeFamilyCard: View {
     } else {
       return nil
     }
-    return HomeCardTag(title: title, expanded: expanded) {
+    return HomeCardTag(title: title, spoken: spoken, inline: node.isTask, expanded: expanded) {
       withAnimation(reduceMotion ? nil : .homeFold) { expanded.toggle() }
     }
   }
@@ -139,23 +143,21 @@ struct HomeFamilyCard: View {
         ?? HomeChild(kind: .step(step, session: step.sessionId.flatMap { host.summary($0) }), level: 1)
     }
     // The last visible mark can belong to a descendant of the final step.
-    return (node.children.filter(\.startedHere) + steps).flatMap { child in
+    return steps.flatMap { child in
       [child] + (branches[child.id] ?? []).map { node.children[$0] }
     }
   }
 
   private func childRow(_ child: HomeChild, isLast: Bool) -> some View {
-    let step: TaskStepSummary? = if case .step(let value, _) = child.kind { value } else { nil }
-    let name = child.startedHere ? Text("Started here") : Text(verbatim: step?.name ?? child.session?.shownTitle ?? "")
+    let step = child.step
+    let name = Text(verbatim: step?.name ?? child.session?.shownTitle ?? "")
     let note = child.session?.activity?.shownText.map { Text(verbatim: $0) }
     let round = step.flatMap { $0.rounds > 1 ? Text("Round \($0.rounds)") : nil }
     return HomeBranchRow(
       name: name, note: round ?? note, deep: child.level > 1, isLast: isLast, selected: isSelected(child.sessionId),
       action: child.sessionId.map { id in { open(id) } }
     ) {
-      if child.startedHere {
-        Image(icon: .chat)
-      } else if let id = child.session?.agentId ?? child.agentId, !id.isEmpty {
+      if let id = child.session?.agentId ?? child.agentId, !id.isEmpty {
         AgentMark(id, size: 16)
       } else if let step {
         switch step.state {
@@ -168,7 +170,9 @@ struct HomeFamilyCard: View {
         Image(icon: .chat)
       }
     } end: {
-      if !child.subagents.isEmpty { SubagentBadge(host: host, subagents: child.subagents) }
+      if !child.subagents.isEmpty, let session = child.session {
+        SubagentBadge(host: host, session: session, subagents: child.subagents)
+      }
       if child.waits || step?.state == .needsYou {
         HomeCardEnd.waiting(max(1, child.asking?.permissionCount ?? 0))
       } else if child.running {
@@ -180,7 +184,7 @@ struct HomeFamilyCard: View {
       } else if let session = child.session {
         HomeCardStatus.time(session.updatedAt)
       } else {
-        Text("Not reached", tableName: "Yuyu")
+        Text("Not started", tableName: "Yuyu")
       }
     }
   }

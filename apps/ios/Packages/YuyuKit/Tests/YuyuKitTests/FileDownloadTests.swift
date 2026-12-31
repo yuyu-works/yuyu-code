@@ -9,11 +9,14 @@ import Testing
     enum Scenario { case missing, empty, disconnected, legacy, complete, growing }
 
     let scenario: Scenario
-    let name = UUID().uuidString
+    let name: String
     var folder: URL?
     var lengths: [Int] = []
 
-    init(_ scenario: Scenario) { self.scenario = scenario }
+    init(_ scenario: Scenario, name: String = UUID().uuidString) {
+      self.scenario = scenario
+      self.name = name
+    }
 
     nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
 
@@ -50,6 +53,32 @@ import Testing
     }
   }
 
+  private struct FirstRead: HostChannel {
+    let result: String
+    func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+
+    func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+      #expect(method == "file.read")
+      switch result {
+      case "cancelled": throw CancellationError()
+      case "unknown_method", "offline": throw HostRequestError(code: result, message: result)
+      default: return ["kind": .string(result)]
+      }
+    }
+  }
+
+  @Test func onlyAnUnknownFirstReadAllowsTheLegacyReader() async throws {
+    func read(_ result: String) async throws -> URL? {
+      try await HostClient(channel: FirstRead(result: result)).downloadFileIfAvailable(path: "a", projectPath: nil)
+    }
+    let legacy = try await read("unknown_method")
+    #expect(legacy == nil)
+    for result in ["forbidden", "not_found", "is_directory", "offline", "malformed", "granted"] {
+      await #expect(throws: HostRequestError.self) { _ = try await read(result) }
+    }
+    await #expect(throws: CancellationError.self) { _ = try await read("cancelled") }
+  }
+
   @Test func missingMiddleChunk() async throws { try await checkFailure(.missing) }
   @Test func emptyMiddleChunk() async throws { try await checkFailure(.empty) }
   @Test func disconnectedMidDownload() async throws { try await checkFailure(.disconnected) }
@@ -82,6 +111,23 @@ import Testing
     let folder = try #require(await channel.folder)
     defer { try? FileManager.default.removeItem(at: folder) }
     #expect(!FileManager.default.fileExists(atPath: folder.path))
+  }
+
+  @Test func downloadsUseOnlySingleFileNames() async throws {
+    for (name, expected) in [
+      ("take..2.mp4", "take..2.mp4"), ("notes 2.txt", "notes 2.txt"),
+      ("folder\\notes.txt", "report.txt"), ("folder/notes.txt", "report.txt"),
+      (".", "report.txt"), ("", "report.txt"), (String(repeating: "x", count: 256), "report.txt"),
+    ] {
+      let client = HostClient(channel: DownloadChannel(.complete, name: name))
+      let file = try await client.downloadFileToTemp(path: "docs/report.txt")
+      let folder = file.url.deletingLastPathComponent()
+      try #require(folder.lastPathComponent.hasPrefix("kettu-dl-"))
+      defer { try? FileManager.default.removeItem(at: folder) }
+      #expect(file.name == expected)
+      #expect(file.url.lastPathComponent == expected)
+      #expect(try Data(contentsOf: file.url) == Data("abcde".utf8))
+    }
   }
 
   @Test func completeDownload() async throws {

@@ -1,12 +1,16 @@
 import type { ThreadEntry } from '@shared/thread'
+import { isEntryWaiting } from '@shared/thread-waiting'
 import type { PermissionConfirmKey } from '@renderer/components/affect/permission-request'
 import { ANSWER_PAUSE_MS, type AnswerPause } from '@renderer/lib/answer-pause'
 import {
+  belongsToSession,
   collectAncestorClipRects,
   findHiddenProtectedEntry,
+  ownerSessionIdOf,
   queryProtectedEntryControl,
 } from '@renderer/lib/protected-surface'
 import { resolveClippedVisibleRect } from '@renderer/lib/protected-surface-core'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSuggestion } from './entries/workflow-tools'
 
@@ -16,33 +20,9 @@ function* waiting(sessionId: string): Generator<ThreadEntry> {
   if (!state) return
   for (const id of state.order) {
     const entry = state.byId[id]
-    const waits =
-      (entry?.kind === 'tool' && !!entry.permission) ||
-      (entry?.kind === 'bot_work_request' && !!entry.permission) ||
-      (entry?.kind === 'browser_origin' && entry.decision === null) ||
-      (entry?.kind === 'device_access' && entry.decision === null) ||
-      (entry?.kind === 'surface_access' && entry.decision === null) ||
-      (entry?.kind === 'computer_app' && entry.decision === null) ||
-      (entry?.kind === 'project_mcp' && !entry.notice && entry.decision === null) ||
-      (entry?.kind === 'project_hooks' && entry.decision === null) ||
-      (entry?.kind === 'computer_setup' && entry.outcome === null) ||
-      (entry?.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) ||
-      (entry?.kind === 'control_ask' && entry.outcome === null) ||
-      (entry?.kind === 'market_publish' && entry.outcome === null) ||
-      (entry?.kind === 'settings_change' && entry.outcome === null) ||
-      (entry?.kind === 'routine_change' && entry.outcome === null) ||
-      (entry?.kind === 'mcp_change' && entry.outcome === null) ||
-      (entry?.kind === 'extension_change' && entry.outcome === null) ||
-      (entry?.kind === 'bot_change' && entry.outcome === null) ||
-      (entry?.kind === 'bot_target_access' && entry.outcome === null) ||
-      (entry?.kind === 'bot_ssh_access' && entry.outcome === null) ||
-      (entry?.kind === 'ssh_access' && entry.outcome === null) ||
-      (entry?.kind === 'ssh_exec' &&
-        (entry.phase === 'pending_exec' || entry.phase === 'pending_rollout')) ||
-      (entry?.kind === 'genui' && entry.status === 'waiting') ||
-      (entry?.kind === 'decision' && entry.status === 'waiting') ||
-      (entry?.kind === 'bot_channel_reply' && entry.state === 'waiting')
-    if (entry && waits) yield entry
+    // Memory proposals and problem reports have their own controls, outside the card shortcuts.
+    if (!entry || entry.kind === 'memory' || entry.kind === 'problem_report') continue
+    if (isEntryWaiting(entry)) yield entry
   }
   // A suggestion to start a task waits below the work, so the requests above go first.
   const suggestion = openSuggestion(state)
@@ -108,11 +88,19 @@ export function waitingCardConfirmKey(
   return kind === 'project_mcp' || kind === 'project_hooks' ? 'mod-enter' : 'enter'
 }
 
-function findOffscreenEntry(entryId: string, target: HTMLElement): HTMLElement | null {
-  const hidden = findHiddenProtectedEntry(entryId)
+function findOffscreenEntry(
+  sessionId: string,
+  entryId: string,
+  target: HTMLElement,
+): HTMLElement | null {
+  const hidden = findHiddenProtectedEntry(entryId, sessionId)
   if (hidden) return hidden
   if (target.getRootNode() !== document) return null
-  const anchor = target.closest<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`) ?? target
+  if (!belongsToSession(target, sessionId)) return null
+  const closestEntry = target.closest<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`)
+  const closestOwner = ownerSessionIdOf(closestEntry)
+  const anchor =
+    closestEntry && (closestOwner === null || closestOwner === sessionId) ? closestEntry : target
   const rect = anchor.getBoundingClientRect()
   if (rect.width <= 0 && rect.height <= 0) return null
   const viewport = { width: window.innerWidth, height: window.innerHeight }
@@ -156,8 +144,9 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
           : `:is([data-answer-option="${key}"], [data-review-row="${key - 1}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`
   const selector = `${scope} ${controlSelector}`
   const target =
-    [...document.querySelectorAll<HTMLElement>(selector)].find((el) => !el.closest('[inert]')) ??
-    queryProtectedEntryControl(id, controlSelector)
+    [...document.querySelectorAll<HTMLElement>(selector)].find(
+      (el) => belongsToSession(el, sessionId) && !isOutOfReach(el) && el.checkVisibility(),
+    ) ?? queryProtectedEntryControl(id, controlSelector, sessionId)
   if (!target) return false
   // Any primary control marked `data-confirm-key="mod-enter"` refuses bare Enter.
   if (key === 'enter' && target.getAttribute('data-confirm-key') === 'mod-enter') {
@@ -171,7 +160,7 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
     return true
   }
   if (key === 'enter' || key === 'confirm') {
-    const hiddenAnchor = findOffscreenEntry(id, target)
+    const hiddenAnchor = findOffscreenEntry(sessionId, id, target)
     if (hiddenAnchor) {
       hiddenAnchor.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
       revealPauses.set(sessionId, { entryId: id, until: performance.now() + ANSWER_PAUSE_MS })

@@ -26,6 +26,7 @@ import type { AcpHooks } from './connection'
 import { createAcpStderrTracker, ensureBinaryDirOnPath } from './crow-mcp'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
+import { OpenCodeRequestLog } from './opencode-log'
 
 function mergeEnv(
   base: Env,
@@ -46,8 +47,14 @@ function connect(
   extraHooks?: Pick<AcpHooks, 'agyGeminiDir' | 'stderr'>,
 ): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
-  const requestLog =
-    harnessOf(def.id) === 'omp' && env && platform ? OmpRequestLog.of(env, home, platform) : null
+  const harness = harnessOf(def.id)
+  let requestLog
+  if (env && platform) {
+    if (harness === 'omp') requestLog = OmpRequestLog.of(env, home, platform)
+    if (harness === 'deveco' || harness === 'kilo') {
+      requestLog = OpenCodeRequestLog.of(harness, env, home, platform)
+    }
+  }
   return DualAcpConnection.connect(transport, {
     ...hooks,
     ...(requestLog ? { requestLog } : {}),
@@ -253,7 +260,13 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
             )
             return own
           },
-          { cwd, log: context.hooks.log },
+          {
+            cwd,
+            log: context.hooks.log,
+            ...(context.waitForProviderRunsReady
+              ? { waitForRunsReady: context.waitForProviderRunsReady }
+              : {}),
+          },
         ),
     })
     return folders
@@ -275,6 +288,8 @@ export interface StartOnRunOptions {
   stopDaemon?: (daemon: ProviderDaemon, run: PrivateRun) => Promise<void>
   /** Injectable private-run factory, for deterministic cleanup tests. */
   createRun?: typeof createPrivateRun
+  /** Waits (bounded) for leftover provider-run recovery before creating a new private run. */
+  waitForRunsReady?: () => Promise<void>
   /** Maximum time (ms) to wait for the spawned child to exit before removing the private run dir. */
   childExitTimeoutMs?: number
 }
@@ -312,6 +327,7 @@ export async function startOnRun<C extends { closed: Promise<void> }>(
     if (!runs) {
       throw new Error('This host has no folder for the files of a session on a model provider')
     }
+    await options.waitForRunsReady?.()
     run = await createRun(runs, {
       files: launch.files ?? {},
       ...(options.cwd ? { cwd: options.cwd } : {}),
@@ -547,6 +563,9 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
           {
             cwd,
             log: context.hooks.log,
+            ...(context.waitForProviderRunsReady
+              ? { waitForRunsReady: context.waitForProviderRunsReady }
+              : {}),
             stopDaemon: (daemon, run) =>
               stopHermesGateway({
                 home: path.join(run.dir, daemon.home),

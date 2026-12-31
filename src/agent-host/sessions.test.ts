@@ -1,3 +1,5 @@
+import * as mappedPaths from './mapped-paths'
+import { mapConfig, mapSessionUpdate } from './acp/mapper'
 import { execFileSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -12,14 +14,17 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
+import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
 import { botSessionTitle, DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
+import { FailedTurnRetry } from '@shared/continue-turn'
 import type { ContextBreakdown, ContextReport } from '@shared/context'
 import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
 import {
@@ -27,6 +32,7 @@ import {
   KETTU_ALLOW_SESSION_OPTION_ID,
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
+import { pluginCallerId } from '@shared/plugin-caller'
 import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
 import { needsYou } from '@shared/session-groups'
 import { noticeTemplateText, templateText } from '@shared/template-text'
@@ -49,11 +55,12 @@ import type { AgentManager } from './agents'
 import type { AgentRuntime, AgentSessionHooks } from './agent-manager/deps'
 import { writeAgyTokenFile } from './antigravity-token'
 import { Attachments } from './attachments'
-import { CLAUDE_CODE, DEEPSEEK } from './catalog'
+import { buildCatalog, CLAUDE_CODE, DEEPSEEK, modelCatalogScopeOf } from './catalog'
 import { ZCODE } from './agents/zcode'
 import { claudeSdkDriver } from './claude/driver'
 import type { PreToolUseHookInput, SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
+import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { DshConnection } from './dsh/connection'
 import { ZCodeTurnMapper } from './zcode/mapper'
 import { evaluateZCodePreToolUse } from './zcode/permission-bridge'
@@ -67,6 +74,7 @@ import {
   type RequeuedMessage,
   type SessionOptions,
   type SessionTarget,
+  type PermissionRequest,
   type UpstreamSync,
 } from './connection'
 import { Diagnostics } from './diagnostics'
@@ -84,6 +92,7 @@ import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
 import { folderServers, folderSettings, type FolderSettings } from './project-settings'
+import { AgentProviderManager } from './providers/manager'
 import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
@@ -169,6 +178,8 @@ afterEach(async () => {
 
 const log = () => {}
 
+const BUILTIN_CATALOG_BY_ID = new Map(buildCatalog(null).map((def) => [def.id, def]))
+
 /** A manager over real index files in `dir`, with no agent, git or thread store behind it. */
 function manager(
   projects: Partial<Projects> = {},
@@ -177,6 +188,7 @@ function manager(
     file?: SessionManagerDeps['file']
     userDataPath?: string
     platform?: Platform
+    mappedDriveResolver?: mappedPaths.MappedDriveResolver
     appVersion?: string
     hostId?: string
     agents?: Record<string, unknown>
@@ -240,6 +252,7 @@ function manager(
   const rootDir = extra.dataDir ?? dir
   const deps = {
     platform: extra.platform ?? 'darwin',
+    mappedDriveResolver: extra.mappedDriveResolver,
     ...(extra.appVersion !== undefined ? { appVersion: extra.appVersion } : {}),
     ...(extra.hostId ? { hostId: extra.hostId } : {}),
     agents: {
@@ -252,6 +265,8 @@ function manager(
       status: () => ({ capabilities: null }),
       whileOpening: (_agentId: string, start: Promise<unknown>) => start,
       runtime: () => null,
+      modelCatalogScope: (agentId: AgentId) =>
+        modelCatalogScopeOf(BUILTIN_CATALOG_BY_ID.get(harnessOf(agentId))),
       ...extra.agents,
     } as unknown as AgentManager,
     projects: (projects instanceof Projects
@@ -1467,24 +1482,42 @@ describe('archiving a session without its sub-sessions', () => {
     expect(savedProj?.pinnedAt).toBeUndefined()
     expect(savedProj?.pinScope).toBeUndefined()
 
-    // Scratch sessions normalize project pin requests to global pin.
+    // Scratch (No project) user sessions can be pinned inside No project or globally in sidebar.
     reloaded.pin('scratch', true, 'project')
     expect(reloaded.summary('scratch')).toMatchObject({
       pinnedAt: expect.any(Number),
-      pinScope: 'global',
+      pinScope: 'project',
     })
     await reloaded.flush()
-    expect(
-      (await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope,
-    ).toBeUndefined()
+    expect((await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope).toBe(
+      'project',
+    )
 
-    // Archiving a project-pinned session clears both pinnedAt and pinScope.
-    reloaded.pin('proj', true, 'project')
-    await reloaded.archive('proj')
-    expect(reloaded.summary('proj').pinnedAt).toBeNull()
-    expect(reloaded.sessionInfo('proj')).toMatchObject({ archived: true, pinned: false })
-    expect(reloaded.summary('proj').pinScope).toBeUndefined()
+    reloaded.pin('scratch', true, 'sidebar')
+    expect(reloaded.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'sidebar',
+    })
     await reloaded.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope).toBe(
+      'sidebar',
+    )
+
+    // Reloading preserves sidebar pinScope, and archiving clears both pinnedAt and pinScope.
+    const { sessions: reloaded2 } = manager()
+    await reloaded2.load()
+    expect(reloaded2.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'sidebar',
+    })
+
+    // Archiving a project-pinned or sidebar-pinned session clears both pinnedAt and pinScope.
+    reloaded2.pin('proj', true, 'sidebar')
+    await reloaded2.archive('proj')
+    expect(reloaded2.summary('proj').pinnedAt).toBeNull()
+    expect(reloaded2.sessionInfo('proj')).toMatchObject({ archived: true, pinned: false })
+    expect(reloaded2.summary('proj').pinScope).toBeUndefined()
+    await reloaded2.flush()
     const archivedProj = (await index())?.sessions.find((item) => item.id === 'proj')
     expect(archivedProj?.pinnedAt).toBeUndefined()
     expect(archivedProj?.pinScope).toBeUndefined()
@@ -6311,13 +6344,18 @@ describe('agent-given session titles', () => {
 })
 
 describe('agent-started turns and empty turn_end deduplication', () => {
-  async function claudeSetup(options?: { wakeupHandoffMs?: number }) {
+  async function claudeSetup(
+    options?: { wakeupHandoffMs?: number },
+    host?: { platform: Platform; projects: Projects; resolver: mappedPaths.MappedDriveResolver },
+  ) {
     const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-turn-end-'))
     const entry = path.join(sdkDir, 'sdk.mjs')
     await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
     const sdk = new FakeClaudeSdk()
+    const spawned: (string | undefined)[] = []
     const connection = claudeSdkDriver(async () => sdk, options).connect({
       def: CLAUDE_CODE,
+      platform: host?.platform,
       hooks: {
         traffic: () => {},
         account: () => {},
@@ -6333,7 +6371,10 @@ describe('agent-started turns and empty turn_end deduplication', () => {
       },
       env: { PATH: '/usr/bin', HOME: dir },
       claudeSettingsDir: path.join(sdkDir, 'settings'),
-      spawn: () => new FakeChild() as never,
+      spawn: ({ cwd }) => {
+        spawned.push(cwd)
+        return new FakeChild() as never
+      },
     })
     const init = await connection.initialize('1.0.0')
     const runtime = { agentId: 'claude-code' as const, kettu: false, init, connection }
@@ -6347,10 +6388,131 @@ describe('agent-started turns and empty turn_end deduplication', () => {
       runtime: () => runtime,
       ensureReady: async () => runtime,
     }
-    const { sessions } = manager({}, { agents })
+    const { sessions } = manager(host?.projects, {
+      agents,
+      platform: host?.platform,
+      mappedDriveResolver: host?.resolver,
+    })
     await sessions.load()
-    return { sdk, connection, sessions }
+    return { sdk, connection, sessions, spawned }
   }
+
+  const unc = '\\\\server\\share\\repo'
+  async function mappedClaude(share = 'share') {
+    const projects = new Projects({
+      file: projectsFile(dir, log),
+      platform: 'win32',
+      realpath: async (folder) =>
+        folder.replace(/^[YZ]:\\/i, '\\\\?\\UNC\\server\\' + share + '\\'),
+      isDirectory: async () => true,
+    })
+    await projects.load()
+    const resolver = new mappedPaths.MappedDriveResolver({
+      platform: 'win32',
+      realpath: (value) => projects.resolveDirectory(value),
+    })
+    const check = vi
+      .spyOn(mappedPaths, 'recheckLaunchCwd')
+      .mockImplementation(
+        async (cwd, canonical) => (await resolver.resolveExistingLaunchCwd(cwd, canonical)).cwd,
+      )
+    cleanups.push(() => {
+      check.mockRestore()
+    })
+    const host = await claudeSetup(undefined, { platform: 'win32', projects, resolver })
+    cleanups.push(() => {
+      host.connection.close()
+      projects.dispose()
+    })
+    return { ...host, projects }
+  }
+
+  it('starts Claude Code on the mapped drive while keeping the UNC project identity (#11463)', async () => {
+    const { sdk, sessions, spawned, projects } = await mappedClaude()
+    const id = await sessions.startFromTool(EXTERNAL_MCP_STARTER, {
+      agentId: 'claude-code',
+      projectPath: 'Z:/work/../repo/',
+      prompt: 'Read your project instructions',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    expect(sessions.summary(id).projectPath).toBe(unc)
+    await projects.add(unc)
+    expect(projects.list().map((project) => project.path)).toEqual([unc])
+    expect(spawned[0]).toBe('Z:\\repo')
+    expect(sdk.queries[0]?.options.cwd).toBe('Z:\\repo')
+    await sessions.flush()
+    await projects.flush()
+    expect((await sessionsFile(dir, log).load()).sessions[0]).toMatchObject({
+      projectPath: unc,
+      launchCwd: 'Z:\\repo',
+    })
+    expect((await projectsFile(dir, log).load()).projects[0]).toMatchObject({
+      path: unc,
+      mappedPath: 'Z:\\repo',
+    })
+  })
+
+  it('keeps the mapped drive of a prepared session and its children after reopening the share', async () => {
+    const { sessions, spawned, projects } = await mappedClaude()
+    const { path: projectPath } = await projects.add('Z:\\repo', { own: true })
+    await projects.flush()
+    await projects.load()
+    const params = { projectPath, agentId: 'claude-code' as const }
+    const prepared = await sessions.prepare(params, 'window')
+    const parent = await sessions.create({ ...params, preparedId: prepared.id }, 'window')
+    expect(parent.id).toBe(prepared.id)
+    expect(spawned[0]).toBe('Z:\\repo')
+    await projects.add('Y:\\repo', { own: true })
+    const child = await sessions.startFromTool(parent.id, {
+      prompt: 'Check the project',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(sessions.summary(child).status).toBe('ready'))
+    expect(spawned[1]).toBe('Z:\\repo')
+    await sessions.create(params)
+    expect(spawned[2]).toBe('Y:\\repo')
+    expect(projects.known()).toHaveLength(1)
+    await sessions.create({
+      ...params,
+      existingWorktree: { path: dir, branch: 'feature', base: 'main', baseOid: 'a'.repeat(40) },
+    })
+    expect(spawned[3]).toBe(dir)
+  })
+
+  it.each([
+    ['share', 'Z:\\repo'],
+    ['other', unc],
+  ])('rechecks the mapped drive when resuming with Z: mapped to %s', async (share, expected) => {
+    const first = await mappedClaude()
+    const parent = await first.sessions.create({ agentId: 'claude-code', projectPath: 'C:\\local' })
+    const id = await first.sessions.startFromTool(parent.id, {
+      projectPath: 'Z:\\repo',
+      prompt: 'Check the project',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(first.sessions.summary(id).status).toBe('ready'))
+    expect(first.spawned.slice(0, 2)).toEqual(['C:\\local', 'Z:\\repo'])
+    const sessionId = first.sessions.summary(id).acpSessionId!
+    await first.sessions.flush()
+    first.connection.close()
+    const next = await mappedClaude(share)
+    next.sdk.history.set(sessionId, [
+      {
+        type: 'user',
+        uuid: 'u1',
+        session_id: sessionId,
+        parent_tool_use_id: null,
+        message: { content: 'Check the project' },
+      },
+    ])
+    await next.sessions.open(id)
+    expect(next.spawned[0]).toBe(expected)
+    expect(next.sdk.last.options.resume).toBe(sessionId)
+  })
 
   function fakeAgentHarness() {
     const targets = new Map<string, SessionTarget>()
@@ -17153,7 +17315,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     expect(prompt).not.toHaveBeenCalled()
   })
 
-  it('retries a failed turn after release even when the latest stored page cuts off the user prompt', async () => {
+  it('retries after a plan update when the latest stored page cuts off the user prompt', async () => {
     const repo = path.join(dir, 'repo-paged-retry')
     await mkdir(repo, { recursive: true })
 
@@ -17200,6 +17362,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
       description: 'API Error: HTTP 503 service temporarily unavailable',
       cause: 'turn_failed',
     }
+    const plan: ThreadEntry = { kind: 'plan', id: 'p:503', items: [] }
     const stored: StoredThread = {
       head: { agentId: 'claude-code', acpSessionId: 'acp-long-1' },
       session: EMPTY_SESSION,
@@ -17207,6 +17370,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
         { pos: 0, entry: userEntry },
         { pos: 501, entry: middleWork },
         { pos: 502, entry: failedNotice },
+        { pos: 503, entry: plan },
       ],
       setAside: [],
     }
@@ -17215,7 +17379,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
         head: stored.head,
         session: stored.session,
         // Simulates a PAGE_LIMIT cut that omits the turn's opening user prompt at pos 0.
-        entries: [middleWork, failedNotice],
+        entries: [middleWork, failedNotice, plan],
         from: 501,
         older: 501,
         plan: null,
@@ -17235,6 +17399,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
           acpSessionId: 'acp-long-1',
           projectPath: repo,
           title: 'Long failed turn',
+          lastTurn: { reason: 'failed', endedAt: now },
           createdAt: now,
           updatedAt: now,
           lastViewedAt: now,
@@ -17268,11 +17433,20 @@ describe('sessions.retry error recovery and subagent guard', () => {
     )
     await sessions.load()
 
-    await sessions.retry('sess-paged-retry')
+    const retry = (endedAt: number) =>
+      sessions.retry('sess-paged-retry', 'client', undefined, {
+        noticeId: failedNotice.id,
+        turnId: `legacy-${endedAt}`,
+      })
+    expect(await retry(now - 1)).toBe('skipped')
+    expect(await retry(now)).toBe('resent')
     await vi.waitFor(() => {
       expect(promptCalls).toHaveLength(1)
     })
     expect(promptCalls[0]).toEqual([{ type: 'text', text: 'Retry this long turn' }])
+    await vi.waitFor(() => expect(sessions.summary('sess-paged-retry').status).toBe('ready'))
+    await sessions.retry('sess-paged-retry')
+    expect(promptCalls).toHaveLength(1)
   })
 
   it('continues in place instead of resending a stale user prompt when retrying a failure after an earlier turn_end', async () => {
@@ -17967,7 +18141,8 @@ describe('sessions.retry error recovery and subagent guard', () => {
         putOrigin: async () => undefined,
       }
 
-      const seed = manager({}, { threads })
+      const dataDir = path.join(dir, item.id)
+      const seed = manager({}, { dataDir, threads })
       const now = Date.now()
       seed.file.save({
         version: 1,
@@ -17994,6 +18169,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
       const { sessions } = manager(
         {},
         {
+          dataDir,
           ...(item.appVersion !== undefined ? { appVersion: item.appVersion } : {}),
           threads,
           agents: {
@@ -20894,7 +21070,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
             })
           ).sessionId
         }
-        await checkAgyApproval(fx, caller, 'ask')
+        await checkAgyApproval(fx, caller, origin === 'routine' ? 'allow' : 'ask')
         if (origin !== 'task') await sshCommand(sessions)(caller, 'deny')
         await vi.waitFor(() => expect(sessions.summary(caller).status).toBe('ready'))
         fx.holdPrompt()
@@ -23909,6 +24085,422 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     }
   }
 
+  describe('read-only step approvals', () => {
+    const grant = '__kettu_allow_read_only__'
+    async function setup(remote = false) {
+      const repo = path.join(dir, 'review')
+      await mkdir(repo, { recursive: true })
+      let target!: SessionTarget
+      const connection = {
+        newSession: async () => ({ sessionId: 'review', config: [makeClaudeMode()] }),
+        resumeSession: async () => ({ sessionId: 'review', config: [makeClaudeMode()] }),
+        register: (_: string, t: SessionTarget) => {
+          target = t
+        },
+        unregister: () => {},
+        reopen: () => {},
+        closeSession: async () => {},
+        cancel: async () => {},
+        prompt: vi.fn(() => new Promise(() => {})),
+        isClosed: false,
+        setConfigOption: vi.fn(async (_: string, _key: string, value: string) => [
+          makeClaudeMode(value),
+        ]),
+      }
+      const runtime = () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection,
+      })
+      const offersFullAccess = true
+      const agents = {
+        name: () => 'Claude Code',
+        offersFullAccess: () => offersFullAccess,
+        status: () => ({ limits: [], capabilities: { prompt: {} } }),
+        signedIn: () => {},
+        runtime,
+        ensureReady: async () => runtime(),
+      }
+      const stored = new Map<string, StoredThread>()
+      const threads: Partial<ThreadStore> = {
+        write: async (id, change) => {
+          const prev = stored.get(id)
+          const session = change.session ?? prev?.session
+          if (session)
+            stored.set(
+              id,
+              structuredClone({
+                head: change.head,
+                session,
+                entries: change.entries,
+                setAside: change.setAside ?? prev?.setAside ?? [],
+              }),
+            )
+        },
+        load: async (id) => structuredClone(stored.get(id) ?? null),
+        putOrigin: async () => undefined,
+      }
+      const { sessions } = manager({}, { agents, threads })
+      await sessions.load()
+
+      const base = { agentId: 'claude-code' as const, projectPath: repo }
+      const step = {
+        ...base,
+        worktree: null,
+        prepare: false,
+        options: {},
+        prompt: 'Review',
+        title: 'Audit',
+        task: { taskId: 't', stepId: 's', roundId: 'r', round: 1 },
+        permission: { source: 'explicit' as const, level: 'ask' as const, readOnly: true },
+      }
+      const { id } = remote
+        ? await sessions.create({
+            ...base,
+            permissionMode: 'ask',
+            remoteStartedBy: { hostId: 'peer', sessionId: 'starter' },
+          })
+        : await sessions.createStep(step)
+      await sessions.open(id)
+      let mgr = sessions
+      let seq = 0
+      async function send(
+        raw: string,
+        kind: NonNullable<Parameters<typeof toolRequest>[1]>['toolKind'] = 'execute',
+        extra: Partial<PermissionRequest> = {},
+      ) {
+        const key = 'req-' + ++seq
+        const req = toolRequest(key, {
+          toolKind: kind,
+          rawInput: raw,
+          locations: kind === 'execute' || !raw ? [] : [{ path: raw }],
+        })
+        req.output.patches[0]!.entry.title = 'Review'
+        const result = target.requestPermission({ ...req, ...extra }, new AbortController().signal)
+        const entry = (await mgr.snapshot(id))?.entries.find((e) => e.id === key)
+        if (entry?.kind !== 'tool') throw new Error('missing tool ' + raw)
+        const card = entry.permission
+        const option = card?.options.find((o) => o.id === grant)
+        const answer = async (value = grant) => {
+          if (!card) throw new Error('missing card ' + raw)
+          await mgr.respond(id, card.requestId, { optionId: value })
+          return result
+        }
+        return { key, card, option, answer, result, entry }
+      }
+      const live = sessions['live'].get(id)!
+      async function restart() {
+        const old = target
+        sessions.shutdown()
+        await sessions.flush()
+        mgr = manager({}, { agents, threads }).sessions
+        await mgr.load()
+        await mgr.sendFromKettu(id, 'Continue')
+        await vi.waitFor(() => expect(target).not.toBe(old))
+        return mgr['live'].get(id)!
+      }
+      return {
+        send,
+        live,
+        id,
+        sessions,
+        step,
+        connection,
+        restart,
+        get target() {
+          return target
+        },
+      }
+    }
+
+    it('offers one round of reads without changing mode or policy', async () => {
+      const { send, live, connection } = await setup()
+      const policy = structuredClone(live.record.permissionPolicy)
+      const scope = live.routineScope
+      const first = await send('git status')
+      expect(first.card?.options[1]).toMatchObject({
+        id: grant,
+        kind: 'allow_always',
+        nameTemplate: { key: 'permission.allowReadOnly' },
+        descriptionTemplate: { key: 'permission.allowReadOnlyDescription' },
+      })
+      expect(first.option?.name).toMatch(
+        /这一步里只看不改的不再问|Don't ask again for read-only actions in this step/,
+      )
+      expect(first.option?.description).toMatch(
+        /包括工作目录外的文件|Includes files outside the working folder/,
+      )
+      await first.answer('allow-once')
+      const next = await send('../other/file', 'read')
+      expect(next.option).toBeDefined()
+      expect(await next.answer()).toEqual({ optionId: 'allow-once' })
+      for (const cmd of [
+        'git log --oneline | head -20',
+        'grep -rn foo src/ 2>/dev/null',
+        'ls ../other/*.ts',
+        'cat .env.example',
+        'cd ../other && git log',
+        'cd ../other && cat README.md',
+        'rg --hidden foo .',
+        'grep -r foo .',
+        'grep -rn "a:b" src',
+        'grep -v "//" a.ts',
+        "sed -n 's/^origin.main://p' a.txt",
+        'ls src/*.ts',
+        '../other/file',
+      ]) {
+        const r = await send(cmd, cmd.startsWith('../') ? 'read' : 'execute')
+        expect(r.entry.permissionResult, cmd).toMatchObject({ kind: 'allow_once', by: 'task' })
+        expect(await r.result).toEqual({ optionId: 'allow-once' })
+      }
+      expect(connection.setConfigOption).not.toHaveBeenCalled()
+      expect(live.record.permissionPolicy).toEqual(policy)
+      expect(live.taskPermission?.readOnly).toBe(true)
+      expect(live.routineScope).toBe(scope)
+      expect(live.record.sessionAlwaysAllow).toBeUndefined()
+      expect(live.sessionAlwaysAllow).toBe(false)
+    })
+
+    it.each([
+      'cd ~/.docker && cat config.json',
+      'cd ~/.docker/a/b && cd .. && cd .. && cat config.json',
+      'cd - && cat README.md',
+      'cd */ && cat README.md',
+      'cd $DIR && cat README.md',
+      'find . | xargs cat',
+      'find . | xargs -n 1 head',
+      'find . | xargs tail',
+      "find . | xargs sed -n '1p'",
+    ])('checks read paths after directory changes and pipes: %s', async (command) => {
+      const { send } = await setup()
+      await (await send('git status')).answer()
+      const result = await send(command)
+      expect(result.card).toBeTruthy()
+      expect(result.option).toBeUndefined()
+    })
+
+    it.each(['writes', 'sensitive commands', 'sensitive reads', 'special requests'])(
+      'still asks for %s',
+      async (group) => {
+        const { send } = await setup()
+        const first = await send('git status')
+        expect(first.option).toBeDefined()
+        await first.answer()
+        async function blocked(...args: Parameters<typeof send>) {
+          const r = await send(...args)
+          expect(r.card, args[0]).toBeTruthy()
+          expect(r.option, args[0]).toBeUndefined()
+        }
+        if (group === 'writes') {
+          for (const c of [
+            'touch a',
+            'git commit -m x',
+            'rm x',
+            'cat a > b',
+            'echo $(date)',
+            'pnpm test',
+            'cat ' + 'a'.repeat(65536) + '\n…',
+          ])
+            await blocked(c)
+          for (const kind of ['edit', 'delete', 'move'] as const)
+            for (const file of ['inside', '../outside']) await blocked(file, kind)
+        } else if (group === 'sensitive commands') {
+          for (const c of [
+            'cat ~/.ssh/id_rsa',
+            'cat ~/.s*/id_*',
+            'cat .env',
+            'git show HEAD:.env',
+            'head -c 100 config/server.pem',
+            'grep -rn key ~',
+            'printenv',
+            'env',
+            'cat /proc/self/environ',
+            'rg x /',
+            'ls .*',
+            'cat id_*',
+            'grep x --include=*.env*',
+            'ls *.pem',
+          ])
+            await blocked(c)
+        } else if (group === 'sensitive reads') {
+          const secret = path.join(dir, '.ssh')
+          await mkdir(secret)
+          const link = path.join(dir, 'alias')
+          await symlink(secret, link, 'junction')
+          const broken = path.join(dir, 'broken')
+          await symlink(path.join(dir, 'missing'), broken, 'junction')
+          for (const file of [
+            path.join(homedir(), '.aws', 'credentials'),
+            '../other/.env',
+            link,
+            broken,
+            '',
+            '~/.aws/credentials',
+          ])
+            await blocked(file, 'read')
+          await blocked('~/.ssh', 'search')
+          await blocked('../other', 'search', { searchGlob: '.env*' })
+          await blocked('../other', 'search', { searchGlob: '*.pem' })
+        } else {
+          for (const special of [
+            { mustAsk: true },
+            { askedByPlugin: true },
+            { unlisted: true },
+            { risk: 'risky' },
+            { risk: 'destructive' },
+            { requireTraeApproval: true },
+            { plan: 'review' },
+            { nonBlocking: true },
+            { mcpTool: { server: 's', tool: 'run' } },
+            { questions: [] },
+            {
+              elicitation: {
+                kind: 'url',
+                server: 'x',
+                url: 'https://example.com',
+                message: 'test',
+              },
+            },
+          ] as Partial<PermissionRequest>[])
+            await blocked('git status', 'execute', special)
+          await blocked('../other/file', 'read', { mcpTool: { server: 's', tool: 'read' } })
+        }
+      },
+    )
+
+    it('requires known tools and clean paths before showing the offer', async () => {
+      const { send, live } = await setup()
+      expect((await send('git status')).option).toBeDefined()
+      expect((await send('git status', 'execute', { mcpTool: null })).option).toBeUndefined()
+      expect(
+        (await send('git status', 'execute', { toolName: 'mcp__files__bash' })).option,
+      ).toBeUndefined()
+      expect(
+        (await send('Get-ChildItem env:', 'execute', { shell: 'powershell' })).option,
+      ).toBeUndefined()
+      const old = live.record.projectPath
+      for (const projectPath of [homedir(), path.dirname(homedir()), path.join(old, '.ssh')]) {
+        live.record.projectPath = projectPath
+        expect((await send('git status')).option).toBeUndefined()
+      }
+    })
+
+    it('keeps native Grep scoped as before until the user approves this round', async () => {
+      const { send, live } = await setup()
+      const grep = { toolName: 'Grep', searchGlob: '*.ts' }
+      const first = await send(live.record.projectPath, 'search', grep)
+      expect(first.option).toBeDefined()
+      await first.answer()
+      expect(
+        (await send(live.record.projectPath, 'search', grep)).entry.permissionResult,
+      ).toMatchObject({ by: 'task' })
+      expect(
+        (await send(live.record.projectPath, 'search', { ...grep, searchGlob: '.env*' })).card,
+      ).toBeTruthy()
+    })
+    it('only offers the grant on local, scoped steps without native sandboxes', async () => {
+      const { send, live } = await setup()
+      for (const id of ['codex', 'deepseek', 'pi'] as const) {
+        live.record.agentId = id
+        const req = await send('git status')
+        expect(Boolean(req.option)).toBe(id === 'pi')
+        await req.answer('allow-once')
+      }
+      live.routineScope = null
+      expect((await send('git status')).option).toBeUndefined()
+    })
+    it('does not apply an old card to a new round', async () => {
+      const { send, sessions, id } = await setup()
+      const stale = await send('ls')
+      expect(stale.option).toBeDefined()
+      sessions.updateTaskMeta(id, { round: 2 })
+      expect(await stale.answer()).toEqual({ optionId: 'allow-once' })
+      expect((await send('ls')).option).toBeDefined()
+    })
+    it('keeps the same round on reconnect and asks on the next step', async () => {
+      const h = await setup()
+      const first = await h.send('git status')
+      expect(first.option).toBeDefined()
+      await first.answer()
+      await h.sessions['reconnect'](h.live)
+      expect((await h.send('ls')).entry.permissionResult).toMatchObject({ by: 'task' })
+      const next = await h.sessions.createStep({
+        ...h.step,
+        task: { ...h.step.task, stepId: 'other' },
+      })
+      await h.sessions.open(next.id)
+      const req = toolRequest('fresh', { toolKind: 'execute', rawInput: 'git status' })
+      req.output.patches[0]!.entry.title = 'Git'
+      const result = h.target.requestPermission(req, new AbortController().signal)
+      const entry = (await h.sessions.snapshot(next.id))?.entries.find((e) => e.id === 'fresh')
+      if (entry?.kind !== 'tool' || !entry.permission) throw new Error('Missing step card')
+      expect(entry.permission.options.some((o) => o.id === grant)).toBe(true)
+      await h.sessions.respond(next.id, entry.permission.requestId, { optionId: 'allow-once' })
+      await result
+    })
+    it('settles matching open cards only and leaves native rules available', async () => {
+      const { send, live } = await setup()
+      const one = await send('git status', 'execute', {
+        options: [
+          { id: 'allow-once', name: 'once', kind: 'allow_once' },
+          { id: 'rule', name: 'rule', kind: 'allow_always' },
+        ],
+      })
+      expect(one.card?.options.map((o) => o.id)).toEqual(['allow-once', grant, 'rule'])
+      const two = await send('ls src')
+      const three = await send('touch a')
+      await one.answer()
+      expect(live.permissions.has(two.card!.requestId)).toBe(false)
+      expect(await two.result).toEqual({ optionId: 'allow-once' })
+      expect(live.permissions.has(three.card!.requestId)).toBe(true)
+    })
+
+    it('revokes the old offer when the pending command changes', async () => {
+      const h = await setup()
+      const r = await h.send('git status')
+      expect(r.option).toBeDefined()
+      h.target.apply({
+        patches: [{ op: 'entry.update', id: r.key, changes: { rawInput: 'touch a' } }],
+        effects: [],
+      })
+      const pending = [...h.live.permissions.values()][0]!
+      expect(pending.options.some((o) => o.id === grant)).toBe(false)
+      expect(pending.readOnlyGrant).toBeUndefined()
+    })
+
+    it('limits a grant to one agent and round and forgets it on restart', async () => {
+      const { send, live, sessions, id, restart } = await setup()
+      const first = await send('git status')
+      expect(first.option).toBeDefined()
+      await first.answer()
+      live.record.agentId = 'claude-code~2'
+      const other = await send('git status')
+      expect(other.card).toBeTruthy()
+      await other.answer('allow-once')
+      live.record.agentId = 'claude-code'
+      expect((await send('git status')).card).toBeNull()
+      sessions.updateTaskMeta(id, { round: 2 })
+      const second = await send('git status')
+      expect(second.option).toBeDefined()
+      await second.answer()
+      const restored = await restart()
+      expect(restored.record.permissionPolicy?.readOnly).toBe(true)
+      expect((await send('git status')).card).toBeTruthy()
+    })
+
+    it('keeps remote sessions unscoped before and after restart', async () => {
+      const { send, live, restart } = await setup(true)
+      for (const current of [live, null]) {
+        const step = current ?? (await restart())
+        expect(step.routineScope).toBeNull()
+        const r = await send(path.join(step.record.projectPath, 'a'), 'read')
+        expect(r.card).toBeTruthy()
+        expect(r.option).toBeUndefined()
+        await r.answer('allow-once')
+      }
+    })
+  })
+
   it('captures workflowPermission from live and stored sessions and applies task policies across steps without polluting remembered modes', async () => {
     const repo = path.join(dir, 'repo-wf-perm')
     await mkdir(repo, { recursive: true })
@@ -25813,6 +26405,248 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     })
     expect(sessions.accessTier(fullOpenCode.id)).toBe('ask')
     expect(sessions.accessTier('no-such-session')).toBe('ask')
+
+    // sessionPermissionRank exposes the caller rank for Routine direct-apply caps.
+    await sessions.setConfigOption(claude.id, 'mode', 'default')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(1)
+    await sessions.setConfigOption(claude.id, 'mode', 'plan')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(1)
+    await sessions.setConfigOption(claude.id, 'mode', 'acceptEdits')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(2)
+    await sessions.setConfigOption(claude.id, 'mode', 'auto')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(3)
+    await sessions.setConfigOption(claude.id, 'mode', 'bypassPermissions')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(4)
+
+    const codexReadOnly = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      options: { mode: 'read-only' },
+    })
+    await sessions.open(codexReadOnly.id)
+    expect(sessions.sessionPermissionRank(codexReadOnly.id)).toBe(1)
+    expect(sessions.directConfigAccess(codexReadOnly.id)).toBe(false)
+
+    const openCodeInteractive = await sessions.create({
+      agentId: 'opencode',
+      projectPath: repo,
+      options: {},
+    })
+    await sessions.open(openCodeInteractive.id)
+    expect(sessions.sessionPermissionRank(openCodeInteractive.id)).toBeNull()
+    expect(sessions.sessionPermissionRank('no-such-session')).toBeNull()
+    expect(sessions.sessionPermissionRank(pluginCallerId('demo', 1))).toBeNull()
+  })
+
+  it('applies step ceiling strictly as a narrowing cap without widening agent defaults or erasing unranked modes', async () => {
+    const repo = path.join(dir, 'repo-step-ceiling-12171')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const targets = new Map<string, SessionTarget>()
+
+    const makeOpenCodeMode = (value: string): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'plan', name: 'Plan' },
+        { value: 'build', name: 'Build' },
+      ],
+    })
+
+    const connectionFor = (agentId: 'claude-code' | 'codex' | 'opencode') => ({
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => {
+        const sessionId = `${agentId}-${++seq}`
+        const config: ConfigOption[] =
+          agentId === 'opencode'
+            ? [makeOpenCodeMode('build')]
+            : [
+                agentId === 'claude-code'
+                  ? makeClaudeMode(opts?.fullAccess ? 'bypassPermissions' : 'default')
+                  : makeCodexMode(
+                      opts?.initialMode ?? (opts?.fullAccess ? 'agent-full-access' : 'agent'),
+                    ),
+              ]
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      resumeSession: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        config: configs.get(sessionId) ?? [],
+      })),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((o) =>
+          o.id === optionId ? { ...o, value } : o,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    })
+
+    const connections = {
+      'claude-code': connectionFor('claude-code'),
+      codex: connectionFor('codex'),
+      opencode: connectionFor('opencode'),
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === 'codex' || id === 'opencode',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) =>
+        id === 'codex' ? 'Codex' : id === 'opencode' ? 'OpenCode' : 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+      ensureReady: async (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const { sessions: withDefaults } = manager(
+      {},
+      {
+        settings: {
+          startModes: {
+            'claude-code': 'default',
+            codex: 'agent-full-access',
+          },
+        },
+        agents,
+        options: optionsStore,
+      },
+    )
+    await withDefaults.load()
+
+    // 1. Ask default on Claude Code + ceiling: 'auto' MUST stay Ask ('default'), never widen.
+    const claudeAskCappedAuto = await withDefaults.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: null, ceiling: 'auto' },
+      prompt: 'Stay in Ask',
+      title: 'Step - Ask',
+      task: { taskId: 't-12171-1', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await withDefaults.toolMode(claudeAskCappedAuto.id))?.id).toBe('default')
+
+    // 2. Full-access default on Codex + ceiling: 'auto' narrows down to 'agent' (Auto).
+    const codexFullCappedAuto = await withDefaults.createStep({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: null, ceiling: 'auto' },
+      prompt: 'Narrow to Auto',
+      title: 'Step - Auto',
+      task: { taskId: 't-12171-2', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await withDefaults.toolMode(codexFullCappedAuto.id))?.id).toBe('agent')
+
+    // 3. Unranked OpenCode plan base + ceiling: 'ask' preserves 'plan' mode without widening.
+    const opencodePlanStep = await withDefaults.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: {
+        source: 'explicit',
+        level: null,
+        agentId: 'opencode',
+        mode: 'plan',
+        ceiling: 'ask',
+      },
+      prompt: 'Keep plan mode',
+      title: 'Step - Plan',
+      task: { taskId: 't-12171-3', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await withDefaults.toolMode(opencodePlanStep.id))?.id).toBe('plan')
+
+    // 4. Unranked OpenCode build base + ceiling: 'ask' clamps down to safe 'plan' mode.
+    const opencodeBuildCappedAsk = await withDefaults.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: {
+        source: 'explicit',
+        level: null,
+        agentId: 'opencode',
+        mode: 'build',
+        ceiling: 'ask',
+      },
+      prompt: 'Clamp build to plan',
+      title: 'Step - Clamp',
+      task: { taskId: 't-12171-4', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await withDefaults.toolMode(opencodeBuildCappedAsk.id))?.id).toBe('plan')
+
+    // 5. No configured/remembered startModes: built-in Claude Code Ask default stays 'default'
+    //    under ceiling: 'auto', while built-in Codex Auto default narrows to 'workspace-write'
+    //    under ceiling: 'accept-edits'.
+    const { sessions: noDefaults } = manager(
+      {},
+      { settings: { startModes: {} }, agents, options: optionsStore },
+    )
+    await noDefaults.load()
+    const claudeBuiltin = await noDefaults.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: null, ceiling: 'auto' },
+      prompt: 'Built-in default Ask',
+      title: 'Step - Builtin Claude',
+      task: { taskId: 't-12171-5', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await noDefaults.toolMode(claudeBuiltin.id))?.id).toBe('default')
+
+    const codexBuiltin = await noDefaults.createStep({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: null, ceiling: 'accept-edits' },
+      prompt: 'Built-in default narrowed',
+      title: 'Step - Builtin Codex',
+      task: { taskId: 't-12171-6', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await noDefaults.toolMode(codexBuiltin.id))?.id).toBe('workspace-write')
+    await optionsStore.flush()
   })
 
   it('ranks a stored plan mode as planning before the live config loads (#8843)', async () => {
@@ -28445,6 +29279,227 @@ describe('sendNow fallback on promptRequired and released cache TTL persistence'
       expect(steerCalls).toBe(1)
       expect(cancelCalls).toBe(1)
       await vi.waitFor(() => expect(prompts).toEqual(['first turn', 'urgent follow-up']))
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('falls back to cancelling and sending once when sessions.steer gets promptRequired mid-turn (#11276)', async () => {
+    const repo = path.join(dir, 'repo-steer-prompt-required')
+    await mkdir(repo, { recursive: true })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const finishPrompt = (stopReason: 'cancelled' | 'end_turn'): void => {
+      resolvePrompt?.({ stopReason, tokens: null, models: [] })
+    }
+    const prompts: string[] = []
+    let steerCalls = 0
+    let cancelCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-steer-pr-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        if (prompts.length === 1) {
+          return new Promise((resolve) => {
+            resolvePrompt = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => {
+        steerCalls++
+        return 'promptRequired' as const
+      },
+      cancel: async () => {
+        cancelCalls++
+        finishPrompt('cancelled')
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Grok',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      const created = await sessions.create({ agentId: 'grok', projectPath: repo })
+      await sessions.open(created.id)
+      void sessions.prompt(created.id, [{ type: 'text', text: 'first turn' }])
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn']))
+
+      const queued = await sessions.queue(created.id, [{ type: 'text', text: 'send immediately' }])
+      expect(queued.itemId).not.toBeNull()
+      await sessions.steer(created.id, queued.itemId!)
+
+      expect(steerCalls).toBe(1)
+      expect(cancelCalls).toBe(1)
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn', 'send immediately']))
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      expect((await sessions.open(created.id)).session.queue).toEqual([])
+      expect(prompts).toHaveLength(2)
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('defers sessions.steer while the active turn has not dispatched its prompt yet (#11276)', async () => {
+    const repo = path.join(dir, 'repo-steer-before-dispatch')
+    await mkdir(repo, { recursive: true })
+    let releasePrep!: () => void
+    const prepReady = new Promise<Buffer>((resolve) => {
+      releasePrep = () => resolve(Buffer.from('hello'))
+    })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const finishPrompt = (stopReason: 'cancelled' | 'end_turn'): void => {
+      resolvePrompt?.({ stopReason, tokens: null, models: [] })
+    }
+    const prompts: string[] = []
+    const steers: string[] = []
+    let cancelCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-steer-defer-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        return new Promise((resolve) => {
+          resolvePrompt = resolve
+        })
+      },
+      collect: async () => [],
+      steer: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        steers.push(blocks.map((b) => b.text ?? '').join(''))
+        return 'injected' as const
+      },
+      cancel: async () => {
+        cancelCalls++
+        finishPrompt('cancelled')
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Grok',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const att = {
+      id: 'att-defer-1',
+      name: 'note.txt',
+      mimeType: 'text/plain',
+      size: 5,
+      type: 'text' as const,
+      hash: 'hash-att-defer-1',
+      uri: null,
+      sent: null,
+      thumb: null,
+      blob: null,
+    }
+    const attachments = {
+      sent: { use: () => {}, sessionsRemoved: async () => {} },
+      get: () => att,
+      view: () => att,
+      bytes: async () => prepReady,
+      release: async () => {},
+      flush: async () => {},
+    }
+
+    const { sessions } = manager({}, { agents, attachments: attachments as never })
+    try {
+      const created = await sessions.create({ agentId: 'grok', projectPath: repo })
+      // Start Turn 1 while runTurn awaits attachment resolution (promptDispatched === false).
+      await sessions.queue(created.id, [
+        { type: 'text', text: 'first turn' },
+        { type: 'ref', ref: { kind: 'attachment', attachment: att } },
+      ])
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('running'))
+      expect(prompts).toEqual([])
+
+      const queued = await sessions.queue(created.id, [{ type: 'text', text: 'early follow-up' }])
+      expect(queued.itemId).not.toBeNull()
+      await sessions.steer(created.id, queued.itemId!)
+      // Must defer instead of aborting Turn 1 before prompt dispatch.
+      expect(cancelCalls).toBe(0)
+      expect(steers).toEqual([])
+
+      releasePrep()
+      await vi.waitFor(() => expect(prompts.length).toBe(1))
+      await vi.waitFor(() => expect(steers).toEqual(['early follow-up']))
+      expect(cancelCalls).toBe(0)
+      finishPrompt('end_turn')
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      expect((await sessions.open(created.id)).session.queue).toEqual([])
     } finally {
       sessions.shutdown()
     }
@@ -32700,6 +33755,38 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     expect(prompts).toEqual([])
   })
 
+  it('keeps a stopped first prompt paused on reopen after idle release', async () => {
+    const { sessions, create, fail, closedSessions, prompt, prompts } = await worktreeSession({
+      critical: true,
+    })
+    const { id } = await create()
+    const { live } = sessions as unknown as { live: Map<string, unknown> }
+    fail()
+    await vi.waitFor(() => expect(live.has(id)).toBe(false))
+    expect(sessions.summary(id).status).toBe('closed')
+    expect(closedSessions).toEqual(['acp-wt-fail'])
+
+    expect((await sessions.stopFromTool(id, false, { keepOwnQueued: true })).clearedQueue).toBe(0)
+    sessions.skipWorktreeSetup(id)
+    const reopened = await sessions.open(id)
+    await vi.waitFor(() => expect(live.has(id)).toBe(false))
+    expect(prompts).toEqual([])
+    const users = reopened.entries.filter((entry) => entry.kind === 'user')
+    expect(users).toHaveLength(1)
+    expect(reopened.session.queuePaused).toBe(true)
+    expect(reopened.session.queue).toMatchObject([{ content: prompt, unsentEntry: users[0].id }])
+
+    await sessions.resumeQueue(id, { byUser: true })
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(live.has(id)).toBe(false))
+    expect(closedSessions).toHaveLength(2)
+    const after = await sessions.open(id)
+    expect(after.session.queue).toEqual([])
+    const sent = after.entries.filter((entry) => entry.kind === 'user')
+    expect(sent.map((entry) => entry.id)).toEqual([users[0].id])
+    expect(prompts).toEqual([first])
+  })
+
   it('clears a stored first prompt on stop before setup is skipped', async () => {
     const { sessions, create, fail, createManager, prompts } = await worktreeSession()
     const { id } = await create()
@@ -34206,7 +35293,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
     }
   })
 
-  it('allows reads but asks for unscoped tools in a Pi full-access routine', async () => {
+  it('allows reads and plain tools in a Pi full-access routine', async () => {
     const f = await createRoutinePermFixture()
     try {
       const fullPi = await f.sessions.createRun({
@@ -34227,20 +35314,13 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
         ),
       ).toEqual({ optionId: 'allow-once' })
       expect(f.waitingEvents).toEqual([])
-      const pending = piTarget.requestPermission(
-        f.makeToolReq('t-pi-full-other', 'other', []),
-        new AbortController().signal,
-      )
-      await vi.waitFor(() =>
-        expect(f.waitingEvents).toContainEqual({ sessionId: fullPi.id, waiting: true }),
-      )
-      const snap = await f.sessions.snapshot(fullPi.id)
-      const entry = snap?.entries.find((e) => e.id === 't-pi-full-other')
-      if (entry?.kind !== 'tool' || !entry.permission) {
-        throw new Error('Expected an unscoped Pi routine tool approval')
-      }
-      await f.sessions.respond(fullPi.id, entry.permission.requestId, { optionId: 'reject' })
-      expect(await pending).toEqual({ optionId: 'reject' })
+      expect(
+        await piTarget.requestPermission(
+          f.makeToolReq('t-pi-full-other', 'other', []),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(f.waitingEvents).toEqual([])
     } finally {
       await f.cleanup()
     }
@@ -36902,7 +37982,7 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
                 : limit,
             )
           },
-          noteCodexLimitRejected: (_agentId: string, now?: number) => {
+          noteLimitRejected: (_agentId: string, now?: number) => {
             const at = now ?? clock
             limitRejectedCalls.push(at)
             agentLimits = agentLimits.map((limit) => {
@@ -37408,6 +38488,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     }
 
     const storedThreads = new Map<string, StoredThread>()
+    const storedOrigins = new Map<string, Parameters<ThreadStore['putOrigin']>[1][]>()
     const threads: Partial<ThreadStore> = {
       load: async (sessionId: string) => storedThreads.get(sessionId) ?? null,
       page: async (sessionId: string) => {
@@ -37447,7 +38528,12 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       remove: async (sessionIds: readonly string[]) => {
         for (const sessionId of sessionIds) storedThreads.delete(sessionId)
       },
-      putOrigin: async () => {},
+      origins: async (sessionId: string) => [...(storedOrigins.get(sessionId) ?? [])],
+      putOrigin: async (sessionId: string, origin: Parameters<ThreadStore['putOrigin']>[1]) => {
+        const list = storedOrigins.get(sessionId) ?? []
+        list.push(origin)
+        storedOrigins.set(sessionId, list)
+      },
     }
 
     const runtimeFor = (agentId: AgentId) => {
@@ -37544,6 +38630,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
             ? { timings: { concurrencyRetryBackoffMs: opts.concurrencyRetryBackoffMs } }
             : {}),
           settings: {
+            startedSessions: { reports: null },
             continueAfterLimit: opts.continueAfterLimit ?? true,
           },
           agents: {
@@ -37584,6 +38671,11 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     return {
       makeManager,
       getRuntime,
+      targets,
+      threads,
+      storedThreads,
+      storedOrigins,
+      capabilities,
       emitReply,
       promptCalls,
       setConfigCalls,
@@ -37608,6 +38700,537 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       },
     }
   }
+
+  describe('failed notice retry', () => {
+    const reportFrom = (sessionId: string) => ({
+      sessionId,
+      title: sessionId,
+      ended: { agent: 'Worker', stopReason: 'end_turn' as const },
+    })
+    const plan = [{ content: 'Review', priority: 'medium', status: 'completed' }] as const
+    const backup = { agentId: 'antigravity~2' as const }
+
+    async function setup() {
+      const repo = path.join(dir, 'repo-failure')
+      await mkdir(repo, { recursive: true })
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      const { sessions, agents } = h.makeManager()
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'First question' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      h.setPromptHandler(async () => {
+        throw new AgentRequestError('agent_error', 'Temporary failure')
+      })
+      const failure = async () => {
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+        const notice = (await sessions.snapshot(id)).entries.findLast((e) => e.kind === 'notice')!
+        expect(notice.cause).toBe('turn_failed')
+        return { noticeId: notice.id, turnId: notice.retryTurnId! }
+      }
+      const target = h.targets.get((await sessions.snapshot(id)).session.acpSessionId!)!
+      const append = (entry: ThreadEntry) =>
+        target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+      return { sessions, id, h, failure, agents, append, target }
+    }
+
+    it('allows another click on the same card after a quota change skips the first', async () => {
+      const { sessions, id, h } = await setup()
+      const now = 1_800_000_000_000
+      h.agentLimits.antigravity = [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt: now + 3_600_000,
+          state: 'reached',
+          observedAt: now,
+        },
+      ]
+      h.setPromptHandler(async () => {
+        throw new AgentRequestError('agent_error', LIMIT_ERR)
+      })
+      await sessions.prompt(id, [{ type: 'text', text: 'Retry me' }])
+      await vi.waitFor(() =>
+        expect(sessions.summary(id).lastTurn?.continuesAt).toBe(now + 3_600_000),
+      )
+      const notice = (await sessions.snapshot(id)).entries.findLast((e) => e.kind === 'notice')!
+      const target = { noticeId: notice.id, turnId: notice.retryTurnId! }
+      const attempt = new FailedTurnRetry()
+      const busy = vi.fn()
+      const send = vi.fn(() => sessions.retry(id, 'client', undefined, target))
+      const first = attempt.run(send, busy)
+      void attempt.run(send, busy)
+      await sessions.cancelContinue(id)
+      await first
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(sessions.summary(id).lastTurn?.endedAt).toBe(now)
+      expect(h.promptCalls).toHaveLength(2)
+      expect(busy).toHaveBeenLastCalledWith(false)
+      await attempt.run(send, busy)
+      expect(send).toHaveBeenCalledTimes(2)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(busy).toHaveBeenLastCalledWith(true)
+    })
+
+    it.each([false, true])(
+      'rejects a stale client after another question fails (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        sessions.watch(id, 'slow-client')
+        sessions.watch(id, 'current-client')
+        await sessions.prompt(id, [{ type: 'text', text: 'Question A' }])
+        const stale = await failure()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question B' }])
+        const current = await failure()
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        expect(current.noticeId).not.toBe(stale.noticeId)
+        const target = switching ? backup : undefined
+        expect(await sessions.retry(id, 'slow-client', target, stale)).toBe('skipped')
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls).toHaveLength(3)
+        expect(await sessions.retry(id, 'current-client', target, current)).toBe('resent')
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(4))
+        expect(JSON.stringify(h.promptCalls[3]?.blocks).match(/Question B/g)).toHaveLength(1)
+      },
+    )
+
+    const git: ThreadEntry = { kind: 'git', id: 'branch', event: 'branch', branch: 'topic' }
+    const updates: ThreadEntry[] = [
+      git,
+      {
+        kind: 'notice',
+        id: 'dismissed',
+        severity: 'error',
+        title: 'Dismissed',
+        cause: 'turn_failed',
+        dismissed: true,
+      },
+      { kind: 'notice', id: 'info', severity: 'info', title: 'Kept worktree' },
+    ]
+
+    for (const update of updates) {
+      it.each([false, true])(
+        `keeps legacy retries after ${update.id} (switch %s)`,
+        async (switching) => {
+          const { sessions, id, h, failure, append } = await setup()
+          await sessions.prompt(id, [{ type: 'text', text: 'Try again' }])
+          await failure()
+          append(update)
+          expect((await sessions.snapshot(id)).entries.at(-1)?.id).toBe(update.id)
+          expect(await sessions.retry(id, 'legacy', switching ? backup : undefined)).toBe('resent')
+          await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+          expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('Try again')
+          expect(h.promptCalls[2]?.agentId).toBe(switching ? backup.agentId : 'antigravity')
+        },
+      )
+    }
+
+    it.each([false, true])(
+      'rechecks legacy retries when a plan arrives before sending (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await sessions.prompt(id, [{ type: 'text', text: 'Try again' }])
+        await failure()
+        const retry = sessions.retry(id, 'legacy', switching ? backup : undefined)
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        expect(await retry).toBe('skipped')
+        expect(h.promptCalls).toHaveLength(2)
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+      },
+    )
+
+    it('keeps legacy retries when git arrives as handoff completes', async () => {
+      const { sessions, id, h, failure, agents, append } = await setup()
+      await sessions.prompt(id, [{ type: 'text', text: 'Try again' }])
+      await failure()
+      agents.sessionsChanged = (agentId) => {
+        if (agentId === backup.agentId) queueMicrotask(() => append(git))
+      }
+      expect(await sessions.retry(id, 'legacy', backup)).toBe('resent')
+      expect((await sessions.snapshot(id)).entries).toContainEqual(expect.objectContaining(git))
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.agentId).toBe(backup.agentId)
+      expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('Try again')
+    })
+
+    it('continues a background wakeup after a limit without a retryable notice', async () => {
+      const { sessions, id, h, target } = await setup()
+      const now = 1_800_000_000_000
+      h.agentLimits.antigravity = [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt: now + 7_200_000,
+          state: 'reached',
+          observedAt: now,
+        },
+      ]
+      target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+      target.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'agentTurn',
+            phase: 'failed',
+            error: new AgentRequestError('agent_error', LIMIT_ERR),
+          },
+        ],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('limit'))
+      const notice = (await sessions.snapshot(id)).entries.findLast((e) => e.kind === 'notice')
+      expect(notice).toBeDefined()
+      expect(notice?.cause).toBeUndefined()
+      h.setPromptHandler(async () => ({ stopReason: 'end_turn', tokens: null }))
+      expect(await sessions.retry(id, 'legacy', backup)).toBe('started')
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(h.promptCalls).toHaveLength(2)
+      expect(h.promptCalls[1]?.agentId).toBe(backup.agentId)
+    })
+
+    it.each([false, true])(
+      'retries a terminal failure for legacy clients (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question A' }])
+        await failure()
+        const target = switching ? backup : undefined
+        expect(await sessions.retry(id, 'legacy', target)).toBe('resent')
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+        expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('Question A')
+        await failure()
+      },
+    )
+
+    it.each([false, true])(
+      'does not retry past a late plan for legacy clients (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question A' }])
+        await failure()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question B' }])
+        await failure()
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        expect(await sessions.retry(id, 'legacy', switching ? backup : undefined)).toBe('skipped')
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls).toHaveLength(3)
+      },
+    )
+
+    it.each([false, true])(
+      'drops a retry when a later failure arrives for the same prompt (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        let target: SessionTarget | undefined
+        h.setPromptHandler(async (_, _acp, _blocks, current) => {
+          target = current
+          throw new AgentRequestError('agent_error', 'Temporary failure')
+        })
+        await sessions.prompt(id, [{ type: 'text', text: 'Check once' }])
+        const clicked = await failure()
+        const retry = sessions.retry(id, 'client', switching ? backup : undefined, clicked)
+        target!.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'notice',
+                id: 'later-failure',
+                severity: 'error',
+                cause: 'turn_failed',
+                title: 'Later failure',
+              },
+            },
+          ],
+          effects: [],
+        })
+        expect(await retry).toBe('skipped')
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls).toHaveLength(2)
+      },
+    )
+
+    it('rejects a delayed second click when a new failure reuses the same card and clock tick', async () => {
+      const { sessions, id, h, failure } = await setup()
+      await sessions.prompt(id, [{ type: 'text', text: 'Try once' }])
+      const first = await failure()
+      expect(await sessions.retry(id, 'current-client', undefined, first)).toBe('resent')
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      const next = await failure()
+      expect(next.noticeId).toBe(first.noticeId)
+      expect(await sessions.retry(id, 'slow-client', undefined, first)).toBe('skipped')
+      expect(next.turnId).not.toBe(first.turnId)
+      expect(h.promptCalls).toHaveLength(3)
+    })
+
+    it('resends the original image once on handoff after a late plan', async () => {
+      const { sessions, id, h, failure } = await setup()
+      h.getRuntime('antigravity').init.capabilities.prompt.image = true
+      const image = { kind: 'image' as const, mimeType: 'image/png', data: 'AAAA' }
+      await sessions.prompt(id, [
+        { type: 'text', text: 'Check this picture' },
+        { type: 'ref', ref: image },
+      ])
+      const failed = await failure()
+      expect(sessions.planSet(id, [...plan])).toBe(true)
+      const result = await sessions.retry(id, 'client', backup, failed)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      const call = h.promptCalls[2]!
+      expect(call.agentId).toBe(backup.agentId)
+      expect(call.blocks).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('First question') }),
+        { type: 'text', text: 'Check this picture' },
+        { type: 'image', mimeType: image.mimeType, data: image.data },
+      ])
+      expect(JSON.stringify(call.blocks).match(/Check this picture/g)).toHaveLength(1)
+      expect(result).toBe('resent')
+    })
+
+    it('never resends a display-only report in place of the original question', async () => {
+      const { sessions, id, h, failure } = await setup()
+      h.setPromptHandler(async () => {
+        if (h.promptCalls.length === 2)
+          await sessions.showBotReport(id, 'Only for display', reportFrom('child'))
+        throw new AgentRequestError('agent_error', 'Temporary failure')
+      })
+      const prompt = [{ type: 'text' as const, text: 'Actual question' }]
+      await sessions.prompt(id, prompt)
+      const failed = await failure()
+      expect((await sessions.snapshot(id)).entries.at(-2)).toMatchObject({ shown: true })
+      expect(sessions.planSet(id, [...plan])).toBe(true)
+      await sessions.retry(id, 'client', undefined, failed)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.blocks).toEqual(prompt)
+    })
+
+    it('keeps display-only reports out of handoff history after real progress', async () => {
+      const { sessions, id, h, failure } = await setup()
+      h.setPromptHandler(async (_, _acp, _blocks, target) => {
+        if (h.promptCalls.length === 2) {
+          h.emitReply(target, 'Partial answer')
+          await sessions.showBotReport(id, 'Display only', reportFrom('child'))
+        }
+        throw new AgentRequestError('agent_error', 'Temporary failure')
+      })
+      await sessions.prompt(id, [{ type: 'text', text: 'Original question' }])
+      const failed = await failure()
+      expect(sessions.planSet(id, [...plan])).toBe(true)
+      expect(await sessions.retry(id, 'client', backup, failed)).toBe('started')
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      const sent = JSON.stringify(h.promptCalls[2]!.blocks)
+      expect(sent).toContain('Partial answer')
+      expect(sent).not.toContain('Display only')
+    })
+
+    async function reopenLegacyReports(senders: string[]) {
+      const { sessions, id, h, failure } = await setup()
+      await Promise.all(
+        senders.map((sender) =>
+          sessions.deliverWorkflowReport(id, `${sender} finished`, reportFrom(sender)),
+        ),
+      )
+      const { noticeId } = await failure()
+      const turnId = `legacy-${sessions.summary(id).lastTurn!.endedAt}`
+      await sessions.flush()
+      sessions.shutdown()
+
+      // Old records have neither a batch id nor a retry id. Start the window at the
+      // last report so the previous page decides whether it was sent on its own.
+      const stored = (await h.threads.load!(id))!
+      for (const { entry } of stored.entries) {
+        if (entry.kind === 'user') delete entry.reportBatch
+        if (entry.kind === 'notice') delete entry.retryTurnId
+      }
+      const at = stored.entries.findLastIndex(({ entry }) => entry.kind === 'user')
+      const previous = stored.entries.slice(0, at)
+      h.threads.window = async () => ({
+        ...stored,
+        entries: stored.entries.slice(at),
+        from: stored.entries[at]!.pos,
+        left: previous.map<[string, number]>(({ entry, pos }) => [entry.id, pos]),
+      })
+      const reopened = h.makeManager().sessions
+      await reopened.load()
+      return { reopened, id, h, target: { noticeId, turnId } }
+    }
+
+    it.each([false, true])(
+      'retries a single legacy report across a page boundary once (switch %s)',
+      async (switching) => {
+        const { reopened, id, h, target } = await reopenLegacyReports(['Alpha'])
+        const agent = switching ? backup : undefined
+        expect(await reopened.retry(id, 'client', agent, target)).toBe('resent')
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+        expect(h.promptCalls[2]?.agentId).toBe(switching ? backup.agentId : 'antigravity')
+        expect(JSON.stringify(h.promptCalls[2]?.blocks).match(/Alpha finished/g)).toHaveLength(1)
+        expect(await reopened.retry(id, 'client', agent, target)).toBe('skipped')
+        expect(h.promptCalls).toHaveLength(3)
+      },
+    )
+
+    it('does not replay the tail of a legacy report batch on the previous page', async () => {
+      const { reopened, id, h, target } = await reopenLegacyReports(['Alpha', 'Beta'])
+      expect(await reopened.retry(id, 'client', undefined, target)).toBe('skipped')
+      expect(await reopened.retry(id, 'client', backup, target)).toBe('skipped')
+      expect(h.promptCalls).toHaveLength(2)
+      expect(reopened.summary(id).agentId).toBe('antigravity')
+    })
+
+    it('retries a single legacy report from an older client without a target', async () => {
+      const { reopened, id, h } = await reopenLegacyReports(['Alpha'])
+      expect(await reopened.retry(id, 'legacy')).toBe('resent')
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.blocks).toEqual(h.promptCalls[1]?.blocks)
+    })
+
+    it.each(['incomplete', 'legacy'])(
+      'skips an ambiguous %s report batch before handoff',
+      async (kind) => {
+        const { sessions, id, h, failure } = await setup()
+        h.setPromptHandler(async (_, _acp, _blocks, target) => {
+          target!.apply({
+            effects: [],
+            patches: ['alpha', 'beta'].map((sender, index) => ({
+              op: 'entry.add' as const,
+              entry: {
+                kind: 'user' as const,
+                id: sender,
+                from: reportFrom(sender),
+                ...(kind === 'incomplete' ? { reportBatch: { id: sender, index, size: 2 } } : {}),
+                content: [{ type: 'text' as const, text: sender }],
+              },
+            })),
+          })
+          throw new AgentRequestError('agent_error', 'Temporary failure')
+        })
+        await sessions.prompt(id, [{ type: 'text', text: 'Start work' }])
+        const failed = await failure()
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        for (const target of [undefined, backup]) {
+          expect(await sessions.retry(id, 'client', target, failed)).toBe('skipped')
+        }
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls).toHaveLength(2)
+      },
+    )
+
+    it.each([false, true])(
+      'replays the complete report batch once after reopen (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await Promise.all([
+          sessions.deliverWorkflowReport(id, 'Alpha finished', reportFrom('alpha')),
+          sessions.deliverWorkflowReport(id, 'Beta finished', reportFrom('beta')),
+        ])
+        const failed = await failure()
+        const original = h.promptCalls[1]!.blocks as PromptBlock[]
+        expect(original).toHaveLength(1)
+        expect(JSON.stringify(original)).toMatch(/Alpha finished.*Beta finished/)
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        await sessions.flush()
+        sessions.shutdown()
+        const reopened = h.makeManager().sessions
+        await reopened.load()
+        const result = await reopened.retry(id, 'client', switching ? backup : undefined, failed)
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+        const blocks = h.promptCalls[2]!.blocks as PromptBlock[]
+        expect(blocks.at(-1)).toEqual(original[0])
+        expect(JSON.stringify(blocks).match(/Alpha finished/g)).toHaveLength(1)
+        expect(JSON.stringify(blocks).match(/Beta finished/g)).toHaveLength(1)
+        expect(result).toBe('resent')
+      },
+    )
+  })
+
+  it.each(['sign-in', 'retry', 'switch'])(
+    'recovers after %s without replaying a dispatched card answer',
+    async (recovery) => {
+      const repo = path.join(dir, 'repo-card-auth')
+      await mkdir(repo, { recursive: true })
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      const { sessions, agents } = h.makeManager()
+      await sessions.load()
+      const agentId = 'antigravity'
+      const { id } = await sessions.create({
+        agentId,
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Start' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      h.setPromptHandler(async () => {
+        if (h.promptCalls.length === 2) {
+          throw new AgentRequestError('auth_required', 'Sign in required')
+        }
+        return { stopReason: 'end_turn', tokens: null }
+      })
+      await sessions.sendCardAnswer(id, 'Card answer')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('auth_required'))
+      expect(h.promptCalls[1]?.blocks).toEqual([{ type: 'text', text: 'Card answer' }])
+
+      if (recovery === 'sign-in') agents.hooks.signedIn(agentId)
+      else if (recovery === 'switch')
+        await sessions.retry(id, undefined, { agentId: 'antigravity~2' })
+      else await sessions.retry(id)
+
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      expect(h.promptCalls).toHaveLength(2)
+      await sessions.prompt(id, [{ type: 'text', text: 'New request' }])
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.agentId).toBe(recovery === 'switch' ? 'antigravity~2' : agentId)
+      expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('New request')
+    },
+  )
+
+  it.each(['role resolution', 'handoff', 'handoff completion'])(
+    'drops a staged retry superseded by output during %s',
+    async (phase) => {
+      const repo = path.join(dir, 'repo-stale-switch')
+      await mkdir(repo, { recursive: true })
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      const { sessions, agents } = h.makeManager()
+      let target: SessionTarget | undefined
+      h.setPromptHandler(async (_agentId, _acpId, _blocks, current) => {
+        target = current
+        if (phase === 'handoff') h.emitReply(current, 'Partial progress')
+        throw new AgentRequestError('agent_error', 'Temporary failure')
+      })
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Failed request' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+      const connection = h.getRuntime('antigravity').connection
+      const unregister = connection.unregister
+      if (phase === 'handoff') {
+        connection.unregister = (key) => {
+          h.emitReply(target, 'Late result')
+          unregister(key)
+        }
+      } else if (phase === 'handoff completion') {
+        agents.sessionsChanged = (agentId) => {
+          if (agentId === 'antigravity~2') queueMicrotask(() => h.emitReply(target, 'Late result'))
+        }
+      }
+      const retry = sessions.retry(id, undefined, { agentId: 'antigravity~2' })
+      if (phase === 'role resolution') h.emitReply(target, 'Late result')
+      const result = await retry
+      const snapshot = await sessions.snapshot(id)
+      expect(snapshot.entries).toContainEqual(expect.objectContaining({ markdown: 'Late result' }))
+      if (phase !== 'handoff completion') {
+        expect(snapshot.session.agentId).toBe('antigravity')
+        expect(snapshot.entries.some((entry) => entry.kind === 'takeover')).toBe(false)
+      }
+      expect(h.promptCalls).toHaveLength(1)
+      expect(snapshot.session.status).not.toBe('running')
+      expect(result).toBe('skipped')
+    },
+  )
 
   it('sessions.retry 携带 switchAgent 时先交接上下文到新账号并重跑失败回合，且不把失败消息重复塞进 earlier_conversation', async () => {
     const repo = path.join(dir, 'repo-retry-switch-account')
@@ -38054,6 +39677,308 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       }
     } finally {
       gate.resolve()
+      sessions.shutdown()
+    }
+  })
+
+  it('recomputes reply timing note when retrying a failed inbox answer', async () => {
+    const repo = path.join(dir, 'repo-inbox-answer-retry')
+    await mkdir(repo, { recursive: true })
+    const answeredAt = 1_800_000_000_000
+    const h = createMultiAccountHarness(answeredAt)
+    let now = answeredAt
+    const at = (next: number) => {
+      now = next
+      h.setClock(next)
+    }
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log), now: () => now })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const agentInbox: SessionManagerDeps['agentInbox'] = {
+      hasTurnItem: () => false,
+      add: () => {},
+      blobHashesForSession: () => new Set(),
+      postedAfter: (sessionId, since) => inbox.postedAfter(sessionId, since),
+      removeForSessions: () => {},
+    }
+    let failNextPrompt = false
+    h.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+      if (failNextPrompt) {
+        failNextPrompt = false
+        throw new AgentRequestError('agent_error', 'Transient delivery failure')
+      }
+      h.emitReply(target, 'Done.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const answer = (inboxId: string, time: number): FromYuyuEvent => ({
+      kind: 'inbox_answer',
+      inboxId,
+      inboxKind: 'hand_off',
+      answeredAt: time,
+    })
+    const sentText = (index: number): string =>
+      (h.promptCalls[index]!.blocks as { text: string }[]).map((block) => block.text).join('')
+    const entryText = async (sessions: SessionManager, id: string, prefix: string) => {
+      const snap = await sessions.snapshot(id)
+      const entry = snap.entries.find(
+        (e) =>
+          e.kind === 'user' &&
+          e.content
+            .map((p) => (p.type === 'text' ? p.text : ''))
+            .join('')
+            .startsWith(prefix),
+      )
+      return entry?.kind === 'user'
+        ? entry.content.map((p) => (p.type === 'text' ? p.text : '')).join('')
+        : ''
+    }
+    const { sessions } = h.makeManager({ agentInbox })
+    try {
+      await sessions.load()
+      const id = await startQueueSession(sessions, 'user', repo, answeredAt)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const card = (title: string) =>
+        inbox.add({ sessionId: id, kind: 'hand_off', title, taskTitle: 'Release' })
+      const first = card('Tag the release')
+
+      // 1. Prompt delivery fails (retryInternal path), then retries 30m later with a newer card.
+      failNextPrompt = true
+      const firstTime = formatRetryAtIso(answeredAt)
+      expect(await sessions.deliverInboxAnswer(id, 'Ship it', answer(first.id, answeredAt))).toBe(
+        true,
+      )
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+      expect(sentText(1)).toBe(`Ship it\n\nReply timing: the user answered at ${firstTime}.`)
+
+      at(answeredAt + 30 * 60_000)
+      const second = card('Publish the notes')
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(sentText(2)).toContain(`the user answered at ${firstTime}.`)
+      expect(sentText(2).match(/Reply timing:/g)).toHaveLength(1)
+      expect(sentText(2)).toContain('waited 30 min before it reached you')
+      expect(sentText(2)).toContain(`"Publish the notes" (${second.id})`)
+      expect(await entryText(sessions, id, 'Ship it')).toBe(sentText(2))
+
+      // 2. Connect fails (retryUnsentPrompt path), then retries 45m later with another newer card.
+      await sessions.close(id)
+      const origResume = h.getRuntime('antigravity').connection.resumeSession!
+      let failResume = true
+      h.getRuntime('antigravity').connection.resumeSession = async (...args) => {
+        if (failResume) {
+          failResume = false
+          throw new AgentRequestError('agent_error', 'Process crashed')
+        }
+        return origResume(...args)
+      }
+      const secondAnsweredAt = now
+      const secondTime = formatRetryAtIso(secondAnsweredAt)
+      expect(
+        await sessions.deliverInboxAnswer(
+          id,
+          'Retry after crash',
+          answer(second.id, secondAnsweredAt),
+        ),
+      ).toBe(true)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('failed'))
+
+      at(secondAnsweredAt + 45 * 60_000)
+      const third = card('Archive release')
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(sentText(3)).toContain(`the user answered at ${secondTime}.`)
+      expect(sentText(3).match(/Reply timing:/g)).toHaveLength(1)
+      expect(sentText(3)).toContain('waited 45 min before it reached you')
+      expect(sentText(3)).toContain(`"Archive release" (${third.id})`)
+      expect(await entryText(sessions, id, 'Retry after crash')).toBe(sentText(3))
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('retries legacy inbox answers missing both at and answeredAt unchanged', async () => {
+    const repo = path.join(dir, 'repo-inbox-answer-legacy-retry')
+    await mkdir(repo, { recursive: true })
+    const answeredAt = 1_800_000_000_000
+    const h = createMultiAccountHarness(answeredAt)
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log), now: () => answeredAt })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const agentInbox: SessionManagerDeps['agentInbox'] = {
+      hasTurnItem: () => false,
+      add: () => {},
+      blobHashesForSession: () => new Set(),
+      postedAfter: (sessionId, since) => inbox.postedAfter(sessionId, since),
+      removeForSessions: () => {},
+    }
+    let failNextPrompt = false
+    h.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+      if (failNextPrompt) {
+        failNextPrompt = false
+        throw new AgentRequestError('agent_error', 'Transient delivery failure')
+      }
+      h.emitReply(target, 'Done.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const sentText = (index: number): string =>
+      (h.promptCalls[index]!.blocks as { text: string }[]).map((block) => block.text).join('')
+
+    let { sessions } = h.makeManager({ agentInbox })
+    try {
+      await sessions.load()
+      const id = await startQueueSession(sessions, 'user', repo, answeredAt)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const first = inbox.add({
+        sessionId: id,
+        kind: 'hand_off',
+        title: 'Tag the release',
+        taskTitle: 'Release',
+      })
+      failNextPrompt = true
+      expect(
+        await sessions.deliverInboxAnswer(id, 'Legacy reply', {
+          kind: 'inbox_answer',
+          inboxId: first.id,
+          inboxKind: 'hand_off',
+        }),
+      ).toBe(true)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+      const originalSent = sentText(1)
+      await sessions.flush()
+      sessions.shutdown()
+
+      // Simulate a legacy replayed entry whose original timestamps are absent.
+      const stored = h.storedThreads.get(id)!
+      for (const item of stored.entries) {
+        if (item.entry.kind === 'user' && item.entry.from?.event?.kind === 'inbox_answer') {
+          delete item.entry.at
+          delete item.entry.from.event.answeredAt
+        }
+      }
+
+      ;({ sessions } = h.makeManager({ agentInbox }))
+      await sessions.load()
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(sentText(2)).toBe(originalSent)
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('preserves inbox answer origin across thread rebuild after retry', async () => {
+    const repo = path.join(dir, 'repo-inbox-answer-retry-rebuild')
+    await mkdir(repo, { recursive: true })
+    const answeredAt = 1_800_000_000_000
+    const h = createMultiAccountHarness(answeredAt)
+    let now = answeredAt
+    const at = (next: number) => {
+      now = next
+      h.setClock(next)
+    }
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log), now: () => now })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const agentInbox: SessionManagerDeps['agentInbox'] = {
+      hasTurnItem: () => false,
+      add: () => {},
+      blobHashesForSession: () => new Set(),
+      postedAfter: (sessionId, since) => inbox.postedAfter(sessionId, since),
+      removeForSessions: () => {},
+    }
+    let failNextPrompt = false
+    h.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+      if (failNextPrompt) {
+        failNextPrompt = false
+        throw new AgentRequestError('agent_error', 'Transient delivery failure')
+      }
+      h.emitReply(target, 'Done.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const sentText = (index: number): string =>
+      (h.promptCalls[index]!.blocks as { text: string }[]).map((block) => block.text).join('')
+
+    const { sessions } = h.makeManager({ agentInbox })
+    try {
+      await sessions.load()
+      const id = await startQueueSession(sessions, 'user', repo, answeredAt)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const first = inbox.add({
+        sessionId: id,
+        kind: 'hand_off',
+        title: 'Tag the release',
+        taskTitle: 'Release',
+      })
+      failNextPrompt = true
+      expect(
+        await sessions.deliverInboxAnswer(id, 'Ship it', {
+          kind: 'inbox_answer',
+          inboxId: first.id,
+          inboxKind: 'hand_off',
+          answeredAt,
+        }),
+      ).toBe(true)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+
+      at(answeredAt + 30 * 60_000)
+      inbox.add({
+        sessionId: id,
+        kind: 'hand_off',
+        title: 'Publish the notes',
+        taskTitle: 'Release',
+      })
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      const retriedText = sentText(2)
+      expect(retriedText).toContain('waited 30 min before it reached you')
+
+      // Rebuild the thread from agent history via loadSession after local thread storage is gone.
+      h.capabilities.loadSession = true
+      ;(
+        h.getRuntime('antigravity').connection as unknown as {
+          loadSession: (acpId: string) => Promise<{ config: ConfigOption[] }>
+        }
+      ).loadSession = async (acpId: string) => {
+        h.targets.get(acpId)?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: { kind: 'user', id: 'r:1', content: [{ type: 'text', text: retriedText }] },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: 'r:2',
+                markdown: 'Done.',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { config: structuredClone(h.agentOptionsMap.antigravity) }
+      }
+      await sessions.close(id)
+      h.storedThreads.delete(id)
+      const reopened = await sessions.open(id)
+      const rebuilt = reopened.entries.find(
+        (entry) =>
+          entry.kind === 'user' &&
+          entry.content.map((part) => (part.type === 'text' ? part.text : '')).join('') ===
+            retriedText,
+      )
+      expect(rebuilt?.kind).toBe('user')
+      if (rebuilt?.kind === 'user') {
+        expect(rebuilt.kettu).toBe(true)
+        expect(rebuilt.from?.event).toMatchObject({
+          kind: 'inbox_answer',
+          inboxId: first.id,
+          answeredAt,
+        })
+      }
+    } finally {
       sessions.shutdown()
     }
   })
@@ -41699,6 +43624,8 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     let nextError = 'temporary upstream 503'
     let emitBeforeFail = false
     const batches: PatchBatch[] = []
+    const attempts: unknown[] = []
+    const returnedCleared = vi.fn()
 
     const connection = {
       isClosed: false,
@@ -41709,7 +43636,8 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       reopen: () => {},
       newSession: async () => ({ sessionId: 'acp-5152', config: [] }),
       resumeSession: async () => ({ config: [] }),
-      prompt: async () => {
+      prompt: async (_id: string, blocks: unknown) => {
+        attempts.push(blocks)
         if (emitBeforeFail && registeredTarget) {
           const id = registeredTarget.context().nextId()
           registeredTarget.apply({
@@ -41738,7 +43666,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
         capabilities: {
           resumeSession: true,
           loadSession: false,
-          prompt: { image: false, audio: false, embeddedContext: false },
+          prompt: { image: true, audio: false, embeddedContext: false },
         },
       },
       connection,
@@ -41747,7 +43675,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     const { sessions } = manager(
       {},
       {
-        events: { patches: (batch) => batches.push(batch) },
+        events: { returnedCleared, patches: (batch) => batches.push(batch) },
         agents: {
           name: () => 'Claude Code',
           has: () => true,
@@ -41768,7 +43696,10 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     const created = await sessions.create({
       agentId: 'claude-code',
       projectPath: repo,
-      prompt: [{ type: 'text', text: 'do the task' }],
+      prompt: [
+        { type: 'text', text: 'do the task' },
+        { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'AAAA' } },
+      ],
     })
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
@@ -41786,11 +43717,31 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       description: 'temporary upstream 503',
     })
 
-    // 1. Manual retry failing with the same error and no output reuses the exact notice without stacking.
-    await sessions.retry(created.id)
+    // A late plan can arrive while idle. Two clicks must start only one new attempt.
+    returnedCleared.mockClear()
+    expect(
+      sessions.planSet(created.id, [
+        { content: 'Check result', priority: 'medium', status: 'completed' },
+      ]),
+    ).toBe(true)
+    expect((await sessions.snapshot(created.id)).entries.at(-1)?.kind).toBe('plan')
+    const retryCard = (notice: (typeof initialNotices)[number]) =>
+      sessions.retry(created.id, 'paired-phone', undefined, {
+        noticeId: notice.id,
+        turnId: notice.retryTurnId!,
+      })
+    const first = initialNotices[0]!
+    const retries = await Promise.all([retryCard(first), retryCard(first)])
+    expect(retries.sort()).toEqual(['resent', 'skipped'])
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).status).toBe('ready')
     })
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual([
+      { type: 'text', text: 'do the task' },
+      { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+    ])
+    expect.soft(returnedCleared).toHaveBeenCalledTimes(1)
     const afterSameRetry = (await sessions.snapshot(created.id)).entries.filter(
       (e) => e.kind === 'notice',
     )
@@ -41813,7 +43764,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     sessions.watch(created.id, 'paired-phone')
     batches.length = 0
     nextError = 'gateway timeout 504'
-    await sessions.retry(created.id)
+    await retryCard(afterSameRetry[0]!)
     await vi.waitFor(() => {
       const notices = sessions.summary(created.id).lastTurn?.error
       expect(notices).toBe('gateway timeout 504')
@@ -41852,7 +43803,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     // 3. Manual retry that emits new assistant output before failing appends a fresh turn_failed notice.
     emitBeforeFail = true
     nextError = 'stream interrupted mid-reply'
-    await sessions.retry(created.id)
+    await retryCard(afterChangedRetry[0]!)
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.error).toBe('stream interrupted mid-reply')
     })
@@ -41867,6 +43818,41 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       cause: 'turn_failed',
       description: 'stream interrupted mid-reply',
     })
+
+    // The host may receive output while Retry is recovering launch options.
+    returnedCleared.mockClear()
+    const retry = sessions.retry(created.id)
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            id: registeredTarget!.context().nextId(),
+            kind: 'agent',
+            markdown: 'Late reply',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(await retry).toBe('skipped')
+    expect(returnedCleared).not.toHaveBeenCalled()
+    expect(sessions.summary(created.id).status).toBe('ready')
+
+    // A card answer goes to the agent once, even if that turn also fails.
+    emitBeforeFail = false
+    await sessions.sendCardAnswer(created.id, 'Approved on the card')
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(attempts.at(-1)).toEqual([{ type: 'text', text: 'Approved on the card' }])
+    expect((await sessions.snapshot(created.id)).entries.at(-2)).toMatchObject({
+      kind: 'user',
+      approval: true,
+    })
+    await sessions.retry(created.id)
+    expect(sessions.summary(created.id).status).toBe('ready')
+    expect(attempts).toHaveLength(5)
   })
 })
 
@@ -50487,6 +52473,97 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
     return { targets, prompts, closedSessions, deletedSessions, connection, runtime, agents }
   }
 
+  async function stoppingPi() {
+    const harness = makeFakeLifecycleHarness()
+    const started = deferred()
+    const cancelled = deferred()
+    harness.connection.prompt = async () => {
+      started.resolve()
+      await cancelled.promise
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await started.promise
+    return { sessions, id, cancelled, closed: harness.closedSessions }
+  }
+
+  it('shows Pi as ready at 10 s without closing it when the queued cancel reply arrives next turn', async () => {
+    const { sessions, id, cancelled, closed } = await stoppingPi()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      await sessions.cancel(id)
+      vi.advanceTimersByTime(9_999)
+      expect(sessions.summary(id).status).toBe('running')
+      // The 10 s fallback fires before the host can read Pi's pending prompt result.
+      const read = nextTurn().then(() => cancelled.resolve())
+      vi.advanceTimersByTime(1)
+      expect(sessions.summary(id).status).toBe('ready')
+      await read
+      await nextTurn()
+      await nextTurn()
+      expect(closed).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      await sessions.shutdown()
+    }
+  })
+
+  it('shows Pi as ready at 10 s but detaches a silent session only after a fresh wait', async () => {
+    const { sessions, id, cancelled, closed } = await stoppingPi()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const now = performance.now.bind(performance)
+    try {
+      await sessions.cancel(id)
+      vi.spyOn(performance, 'now').mockImplementation(() => now() + 5_000)
+      vi.advanceTimersByTime(10_000)
+      expect(sessions.summary(id).status).toBe('ready')
+      await nextTurn()
+      await nextTurn()
+      vi.advanceTimersByTime(9_999)
+      expect(closed).toEqual([])
+      vi.advanceTimersByTime(1)
+      await nextTurn()
+      await nextTurn()
+      expect(closed).toHaveLength(1)
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+      cancelled.resolve()
+      await sessions.shutdown()
+    }
+  })
+
+  it('shows Pi as ready at 10 s without reopening a silent turn Pi started itself', async () => {
+    const harness = makeFakeLifecycleHarness()
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+    const { session } = await sessions.open(id)
+    const target = harness.targets.get(session.acpSessionId!)!
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    expect(sessions.summary(id).status).toBe('running')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      await sessions.cancel(id)
+      vi.advanceTimersByTime(10_000)
+      expect(sessions.summary(id).status).toBe('ready')
+      expect(harness.closedSessions).toEqual([])
+      await nextTurn()
+      await nextTurn()
+      expect(harness.closedSessions).toEqual([session.acpSessionId])
+      expect(sessions.summary(id).status).toBe('ready')
+    } finally {
+      vi.useRealTimers()
+      await sessions.shutdown()
+    }
+  })
+
   it("holds a queued prompt of Kettu's until what must come before it finished (#9114)", async () => {
     const turn = deferred()
     const harness = makeFakeLifecycleHarness()
@@ -54256,8 +56333,7 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
       agentId: 'claude-code',
       acpSessionId: 'acp-b-archived',
       projectPath: projectBPath,
-      projectOwner: projectAPath,
-      title: 'B archived with stale owner',
+      title: 'B archived',
       createdAt: 13,
       updatedAt: 950,
       archivedAt: 960,
@@ -54268,8 +56344,27 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
       branch: null,
     }
 
+    // The old index inferred A for an archived session in B's own primary folder.
+    const stale: SessionRecord = {
+      ...sessionBArchived,
+      id: 'sess-b-legacy',
+      acpSessionId: 'acp-b-legacy',
+      projectOwner: projectAPath,
+    }
+    // A newer session deliberately started from A can use the exact same folder.
+    const shared: SessionRecord = {
+      ...sessionB,
+      id: 'sess-a-shared',
+      acpSessionId: 'acp-a-shared',
+      updatedAt: 150,
+      projectOwner: projectAPath,
+      projectOwnerChosen: true,
+    }
     const store = sessionsFile(dir, log)
-    store.save({ version: 1, sessions: [sessionA, sessionAExtra, sessionB, sessionBArchived] })
+    store.save({
+      version: 1,
+      sessions: [sessionA, sessionAExtra, sessionB, sessionBArchived, stale, shared],
+    })
     await store.flush()
 
     const endedBatches: string[][] = []
@@ -54292,12 +56387,12 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
     expect(snapshot.byProject.get(projectAPath)).toBe(200)
     expect(snapshot.byProject.get(projectBPath)).toBe(950)
     const stats = sessions.archivedStats()
-    expect(stats.byProject[projectBPath]).toBe(1)
+    expect(stats.byProject[projectBPath]).toBe(2)
     expect(stats.byProject[projectAPath]).toBeUndefined()
 
     // Archiving Project A only ends Project A's sessions and never touches Project B's.
     await sessions.archiveProject(projectAPath, recordA.folders)
-    expect(endedBatches.flat().sort()).toEqual(['sess-a-extra', 'sess-a-primary'])
+    expect(endedBatches.flat().sort()).toEqual(['sess-a-extra', 'sess-a-primary', 'sess-a-shared'])
 
     // Removing Project A removes ONLY Project A's sessions and preserves Project B's sessions.
     await sessions.removeProject(projectAPath, recordA.folders)
@@ -54305,7 +56400,9 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
     expect(sessions.has('sess-a-extra')).toBe(false)
     expect(sessions.has('sess-b-primary')).toBe(true)
     expect(sessions.has('sess-b-archived')).toBe(true)
-    expect(removedThreadIds.sort()).toEqual(['sess-a-extra', 'sess-a-primary'])
+    expect(sessions.has('sess-b-legacy')).toBe(true)
+    expect(sessions.has('sess-a-shared')).toBe(false)
+    expect(removedThreadIds.sort()).toEqual(['sess-a-extra', 'sess-a-primary', 'sess-a-shared'])
   })
 })
 
@@ -57316,4 +59413,325 @@ describe('creating new top-level sessions on an existing worktree (#5763)', () =
     ).rejects.toMatchObject({ code: 'restricted' })
     await sessions.flush()
   })
+})
+
+describe('role start options', () => {
+  function providerManager() {
+    const providers = new AgentProviderManager({
+      platform: 'darwin',
+      home: dir,
+      agents: {
+        harnessOf,
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: () => ({ bindings: [] }),
+        readAll: () => ({}),
+        write: async () => {},
+      },
+      port: {
+        listProviders: async () => [],
+        getProvider: async () => null,
+        listPresets: async () => [],
+        readProviderKey: async () => null,
+        importProvider: async () => {
+          throw new Error('Unexpected provider import')
+        },
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(dir, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), log),
+        log,
+        key: () => Buffer.alloc(32),
+      }),
+    })
+    vi.spyOn(providers, 'prepareSessionLaunch').mockImplementation(
+      async ({ providerId, model }) => ({
+        providerId,
+        model,
+        protocol: 'responses',
+        converted: false,
+        launch: { env: {}, codexThreadConfig: { modelProvider: providerId, model, config: {} } },
+      }),
+    )
+    return providers
+  }
+
+  const both = { model: 'B', effort: 'HIGH' }
+  const values = (engine: string, depth: string) => ({ engine, depth })
+  const defaults = values('a', 'low')
+  const suggested = values('b', 'high')
+
+  it.each([
+    ['fresh', both, suggested, defaults],
+    ['prepared', both, suggested, defaults],
+    ['model override', both, values('c', 'high'), values('c', 'low')],
+    ['effort override', both, values('b', 'medium'), values('a', 'medium')],
+    ['already active', both, suggested, defaults],
+    ['effort only', { effort: 'high' }, values('c', 'high'), values('c', 'low')],
+    ['manual', null, suggested, suggested],
+    ['names', { model: 'model B', effort: 'DEEP' }, suggested, defaults],
+    ['new levels', both, suggested, defaults],
+    ['missing', { model: 'other', effort: 'extreme' }, suggested, suggested],
+    ['another agent', { ...both, agent: 'pi' }, suggested, suggested],
+    ['disabled default', { ...both, agent: 'codex' }, suggested, defaults],
+    ['hidden default', { ...both, agent: 'codex' }, suggested, defaults],
+    ['preferred instance', { ...both, agent: 'codex' }, suggested, defaults],
+    ['second instance', { ...both, agent: 'codex' }, suggested, suggested],
+    ['prepared only value', both, suggested, defaults],
+    ['model only', { model: 'b' }, suggested, defaults],
+    ['switch role', { model: 'c' }, values('c', 'low'), defaults],
+    ['reload role', { model: 'a', effort: 'low' }, defaults, defaults],
+    ['removed role with request id', null, values('a', 'medium'), values('a', 'medium')],
+    ['target only effort', both, values('b', 'medium'), values('a', 'medium')],
+    ['empty cache', both, suggested, {}],
+    ['provider', { effort: 'high' }, suggested, defaults],
+  ] as const)('%s', async (scenario, suggests, picks, expected) => {
+    type State = typeof defaults & { extra?: boolean }
+    const config = ({ engine, depth, extra }: State): ConfigOption[] => [
+      {
+        id: 'engine',
+        category: 'model',
+        name: 'Model',
+        type: 'select',
+        value: engine,
+        choices: ['a', 'b', 'c'].map((value) => ({ value, name: `Model ${value}` })),
+      },
+      {
+        id: 'depth',
+        category: 'thought_level',
+        name: 'Reasoning',
+        type: 'select',
+        value: depth,
+        choices: [
+          ...(scenario === 'model only' && engine === 'b' ? [] : [{ value: 'low', name: 'Low' }]),
+          ...(scenario === 'target only effort' && engine === 'a'
+            ? []
+            : [{ value: 'medium', name: 'Medium' }]),
+          ...(scenario === 'new levels' && engine === 'a' ? [] : [{ value: 'high', name: 'Deep' }]),
+        ],
+      },
+      { id: 'extra', category: 'other', name: 'Extra', type: 'boolean', value: extra ?? false },
+    ]
+    const instance = scenario === 'preferred instance' || scenario === 'second instance'
+    const fallbackAgent = scenario === 'disabled default' || scenario === 'hidden default'
+    const agentId = instance || fallbackAgent ? 'codex~work' : 'codex'
+    const provider = scenario === 'provider' ? { providerId: 'custom', model: 'b' } : undefined
+    const base = { agentId, projectPath: dir } as const
+    const options = new AgentOptionsStore({ file: agentOptionsFile(dir, log), changed: () => {} })
+    const initial = scenario === 'already active' ? suggested : defaults
+    const own = config(initial)
+    if (scenario !== 'empty cache') {
+      options.started(agentId, own, dir)
+      options.chose(agentId, own[0]!, 'a', own)
+      options.chose(agentId, own[1]!, 'low', own)
+    }
+    const states = new Map<string, State>()
+    const runtime = {
+      agentId,
+      init: { capabilities: { prompt: {}, closeSession: true } },
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        closeSession: async () => {},
+        newSession: async (_cwd: string, opts?: SessionOptions) => {
+          const sessionId = `role-${states.size}`
+          const engine = opts?.providerLaunch?.codexThreadConfig?.model ?? initial.engine
+          const state = { ...initial, engine }
+          states.set(sessionId, state)
+          return { sessionId, config: config(state) }
+        },
+        setConfigOption: async (id: string, key: string, value: string | boolean) => {
+          const next = { ...states.get(id)!, [key]: value }
+          if (scenario === 'model only' && key === 'engine' && value === 'b') next.depth = 'high'
+          states.set(id, next)
+          return config(next)
+        },
+      },
+    }
+    const { sessions } = manager(
+      {},
+      {
+        options,
+        settings: { agentOrder: scenario === 'preferred instance' ? [agentId] : [] },
+        ...(provider && { agentProviders: providerManager() }),
+        agents: {
+          ids: () => {
+            if (instance) return ['codex~alpha', agentId]
+            return fallbackAgent ? ['codex', agentId] : [agentId]
+          },
+          name: () => 'Codex',
+          signedIn: () => {},
+          status: (id: AgentId) => ({
+            id,
+            disabled: scenario === 'disabled default' && id === 'codex',
+            hidden: scenario === 'hidden default' && id === 'codex',
+            state: 'ready',
+            capabilities: runtime.init.capabilities,
+            limits: [],
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+        roles: {
+          resolve: async (ref) => ({
+            ref,
+            title: 'Writer',
+            instructions: 'Write.',
+            needs: { skills: [], mcp: [] },
+            suggests: suggests ?? {},
+          }),
+          find: async () => null,
+        },
+      },
+    )
+    await sessions.load()
+    const borrow = scenario === 'prepared only value'
+    const identified = scenario === 'removed role with request id'
+    const prepared =
+      scenario === 'prepared' ||
+      identified ||
+      borrow ||
+      scenario === 'target only effort' ||
+      provider ||
+      scenario === 'model only' ||
+      scenario === 'switch role' ||
+      scenario === 'reload role'
+        ? await sessions.prepare({ ...base, ...(borrow && { options: { extra: true } }) }, 'win')
+        : null
+    if (prepared && scenario === 'target only effort') {
+      await expect(sessions.setConfigOption(prepared.id, 'depth', 'medium')).rejects.toThrow()
+    }
+    // An unpicked level on a role model is left to the live agent.
+    const submitted = scenario === 'model only' ? { engine: 'b' } : picks
+    const first = await sessions.create(
+      {
+        ...base,
+        ...(prepared && { preparedId: prepared.id }),
+        ...(identified && { requestId: 'manual-after-role' }),
+        ...(suggests && { role: 'writer' }),
+        ...(provider && { provider }),
+        options: provider ? { ...picks, engine: 'c' } : submitted,
+      },
+      'win',
+    )
+    const actual = async (id: string) =>
+      Object.fromEntries((await sessions.snapshot(id)).session.config.map((o) => [o.id, o.value]))
+    expect(await actual(first.id)).toMatchObject(picks)
+    if (identified) {
+      expect(first.id).not.toBe(prepared?.id)
+      expect(await actual(prepared!.id)).toMatchObject(defaults)
+    }
+    if (borrow) expect(await actual(first.id)).toMatchObject({ extra: true })
+    if (provider) expect(first.provider).toMatchObject(provider)
+    expect(options.rememberedOf(agentId)).toEqual(expected)
+    if (prepared) await sessions.discard(prepared.id)
+    const next = await sessions.create(base, 'win')
+    const fallback = scenario === 'empty cache' || scenario === 'target only effort'
+    expect(await actual(next.id)).toMatchObject(fallback ? defaults : expected)
+    if (scenario === 'fresh') {
+      await sessions.setConfigOption(first.id, 'depth', 'medium')
+      expect(options.rememberedOf(agentId)).toEqual(values('a', 'medium'))
+    }
+    if (scenario === 'prepared') {
+      // Removing the role restores explicit adoption. Only the manual effort goes to the host.
+      const warm = await sessions.prepare(base, 'win')
+      const manual = values('a', 'medium')
+      expect(await actual(warm.id)).toMatchObject(defaults)
+      await sessions.setConfigOption(warm.id, 'depth', 'medium')
+      const adopted = await sessions.create(
+        { ...base, preparedId: warm.id, options: manual },
+        'win',
+      )
+      expect(adopted.id).toBe(warm.id)
+      expect(await actual(adopted.id)).toMatchObject(manual)
+      expect(options.rememberedOf(agentId)).toEqual(manual)
+      expect(await actual((await sessions.create(base, 'win')).id)).toMatchObject(manual)
+    }
+    await options.flush()
+  })
+})
+
+describe('Qoder ACP start modes', () => {
+  it.each(['accepted', 'refused', 'downgraded', 'refused on a workflow step'])(
+    'uses the reported mode when auto is %s',
+    async (result) => {
+      let target: SessionTarget
+      const config = mapConfig(null, {
+        currentModeId: 'default',
+        availableModes: ['default', 'acceptEdits', 'auto', 'yolo', 'dontAsk'].map((id) => ({
+          id,
+          name: id,
+        })),
+      })
+      const setMode = vi.fn(async () => {
+        if (result.startsWith('refused')) throw new Error('No classifier')
+        if (result === 'downgraded')
+          target.apply(
+            mapSessionUpdate(
+              { sessionUpdate: 'current_mode_update', currentModeId: 'default' },
+              target.context(),
+            ),
+          )
+      })
+      const connection = {
+        newSession: async () => ({ sessionId: 'qoder-session', config }),
+        register: (_id: string, value: SessionTarget) => {
+          target = value
+        },
+        unregister: () => {},
+        closeSession: async () => {},
+        isClosed: false,
+        prompt: () => new Promise(() => {}),
+        setMode,
+      }
+      const agents = {
+        name: () => 'Qoder',
+        status: () => ({ capabilities: null, limits: [] }),
+        runtime: () => ({ init: { capabilities: {} }, connection }),
+        signedIn: () => {},
+        ensureReady: async () => ({ init: { capabilities: {} }, connection }),
+      }
+      const { sessions } = manager({}, { agents, settings: { startModes: { qoder: 'auto' } } })
+      await sessions.load()
+      if (result === 'refused on a workflow step') {
+        const { id } = await sessions.createStep({
+          agentId: 'qoder-cn',
+          projectPath: '/repo',
+          worktree: null,
+          prepare: false,
+          options: {},
+          prompt: 'Read files',
+          title: 'Review',
+          task: { taskId: 'task', stepId: 'review', roundId: 'r1' },
+          permission: { source: 'explicit', level: 'auto' },
+        })
+        expect(setMode).toHaveBeenCalledWith('qoder-session', 'auto')
+        const snapshot = await sessions.open(id)
+        expect(snapshot.session.config[0]?.value).toBe('default')
+        expect(snapshot.session.queuePaused).toBe(false)
+        expect(
+          snapshot.entries.some(
+            (entry) => entry.kind === 'notice' && entry.description?.includes('default'),
+          ),
+        ).toBe(true)
+        return
+      }
+      const { id } = await sessions.prepare({ agentId: 'qoder', projectPath: '/repo' }, 'win')
+      const summary = sessions.summary(id)
+      expect(setMode).toHaveBeenCalledWith('qoder-session', 'auto')
+      expect(summary.status).toBe('ready')
+      expect(summary.prepared?.config[0]?.value).toBe(result === 'accepted' ? 'auto' : 'default')
+      if (result !== 'accepted')
+        expect(summary.prepared?.notices).toMatchObject([
+          { reason: 'refused', wanted: 'auto', actual: 'default' },
+        ])
+      await sessions.discard(id)
+    },
+  )
 })

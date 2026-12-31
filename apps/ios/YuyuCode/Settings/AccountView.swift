@@ -2,7 +2,7 @@ import AuthenticationServices
 import YuyuKit
 import SwiftUI
 
-/// The Kettu account: who it is, the plan with its two limits, every app signed in to it, and signing
+/// The account, its plan and limits, every app signed in to it, and signing
 /// out, switching or deleting it. The app sells nothing and links to no purchase.
 struct AccountView: View {
   @Environment(AppModel.self) private var app
@@ -11,6 +11,7 @@ struct AccountView: View {
   @State private var clients: [AccountClient]?
   @State private var failed = false
   @State private var problem: String?
+  @State private var signInFailure: SignInFailure?
   @State private var signingOutClient: AccountClient?
   @State private var confirmingSwitch = false
   @State private var switching = false
@@ -83,7 +84,7 @@ struct AccountView: View {
   @ViewBuilder private func pills(_ account: SignedInAccount) -> some View {
     Pill(Text("Internet off", tableName: "Yuyu"), tone: .neutral, icon: .lock)
     if account.isInstanceAdmin {
-      Pill(Text("Server admin", tableName: "Yuyu"), tone: .blue)
+      Pill(Text("Server admin", tableName: "Yuyu"))
     }
   }
 
@@ -158,7 +159,9 @@ struct AccountView: View {
       await app.account.refresh()
       await load()
     }
-    .onChange(of: app.account.isSignedIn) { if !app.account.isSignedIn && !switching { dismiss() } }
+    .onChange(of: app.account.isSignedIn) {
+      if !app.account.isSignedIn && !switching && signInFailure == nil { dismiss() }
+    }
     .alert(
       signingOutClient.map { String(localized: "Sign out \($0.name)?") } ?? "",
       isPresented: Binding(get: { signingOutClient != nil }, set: { if !$0 { signingOutClient = nil } }),
@@ -190,6 +193,11 @@ struct AccountView: View {
       Button("OK", role: .cancel) {}
     } message: {
       Text(problem ?? "")
+    }
+    .signInFailureAlert(
+      $signInFailure, devicesURL: app.instancePolicy.allowsPublicLinks ? app.account.devicesURL : nil
+    ) {
+      if !app.account.isSignedIn { dismiss() }
     }
   }
 
@@ -258,8 +266,7 @@ struct AccountView: View {
       await app.account.signOut()
       let result = await app.account.signIn(using: webAuthenticationSession)
       if case .signedOut(_, let failed?) = result {
-        problem = failed.notice
-        dismiss()
+        signInFailure = failed
       } else if app.account.isSignedIn {
         await load()
       } else {

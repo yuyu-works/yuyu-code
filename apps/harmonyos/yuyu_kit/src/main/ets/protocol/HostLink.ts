@@ -47,6 +47,8 @@ export interface HostLinkCallbacks {
   onState(signal: HostSignal, reason?: string): void;
   onConnected(host: PairedHost, resumed: boolean, deviceId: string): void;
   onReceive(raw: string): void;
+  /** An answer that comes in parts starts here, in line with the events around it; `onReceive` has it once it is whole. */
+  onAnswering?: (requestId: number) => void;
   onComputerLiveReady?(): void;
 }
 
@@ -135,7 +137,7 @@ const NON_REPLAYABLE_METHODS = new Set<string>([
   'sessions.importBatch', 'storage.clean', 'usage.clearRecord', 'diagnostics.clearVerbose', 'sshVault.importServers',
   'sshVault.upsertServer', 'sshVault.upsertCredential',
   'agents.draftReport', 'host.report', 'host.submitReport',
-  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
+  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload', 'genui.saveState',
 ]);
 
 // A guarded request follows the normal resume cursor unless its method also forbids replay.
@@ -155,6 +157,7 @@ interface LinkRequest {
   writeArchive?: ArchiveWriter;
   canSend?: HostSendCheck;
   awaitingWrite?: boolean;
+  staging?: boolean;
   mode?: HostSendMode;
   uploadGate?: UploadGate;
   wire: number;
@@ -185,6 +188,7 @@ export class HostLink {
   private key: X25519KeyPair | null = null;
   private connection: HostConnection | null = null;
   private sending: HostConnection | null = null;
+  private uploadReady = false;
   private resume: ResumeRequest | undefined;
   private requests: Map<number, LinkRequest> = new Map();
   private inFlight: Map<number, number> = new Map();
@@ -767,11 +771,12 @@ export class HostLink {
     const noReplay = isNonReplayable(message, mode);
     if ((!this.welcomed || this.connection === null || this.moving) && noReplay) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
-    return new Promise<void>((resolve, reject): void => {
+    const sent = new Promise<void>((resolve, reject): void => {
       this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, mode, uploadGate, writeArchive,
         wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
+    return noReplay && upload !== undefined ? sent.finally((): void => this.useEnded()) : sent;
   }
 
   cancelRequest(id: number): void {
@@ -784,7 +789,7 @@ export class HostLink {
     this.requests.delete(id);
     this.inFlight.delete(request.wire);
     request.reject(new Error(reason));
-    if (request.uploadGate) request.sentOn?.cancelUpload(request.wire);
+    if (request.upload !== undefined) request.sentOn?.cancelUpload(request.wire);
     request.sentOn?.cancelDownload(request.wire);
     this.connection?.setWaiting(this.requests.size > 0);
   }
@@ -1247,7 +1252,7 @@ export class HostLink {
       : baseRelayCount;
     const attemptTimeoutMs = 10000 + Math.max(0, relayCount - 1) * 2000;
     const arm = (): void => {
-      this.attemptTimer = setTimeout((): void => link.disconnect(new Error('Connection attempt timed out')),
+      this.attemptTimer = setTimeout((): void => link.timeoutAttempt(new Error('Connection attempt timed out')),
         attemptTimeoutMs);
     };
     arm();
@@ -1327,7 +1332,16 @@ export class HostLink {
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
       },
+      onUploadReady: (): void => {
+        if (this.connection !== link) return;
+        if (this.sending === link) this.uploadReady = true;
+        else void this.flush();
+      },
       onPong: (): void => this.confirmRelayStability(link),
+      onAnswering: (wire: number): void => {
+        const id = this.connection === link ? this.inFlight.get(wire) : undefined;
+        if (id !== undefined) this.callbacks.onAnswering?.(id);
+      },
       onDisconnect: (error: Error): void => {
         if (this.connection === link) this.confirmRelayStability(link, true);
         if (this.standby === link) {
@@ -1407,7 +1421,7 @@ export class HostLink {
         for (const [id, request] of this.requests.entries()) {
           if (request.sentOn === null) continue;
           const previous = request.sentOn;
-          if (request.wire <= read) {
+          if (!request.staging && request.wire <= read) {
             if (previous !== link) previous.clearRawResponse(request.wire);
             request.sentOn = link;
             this.bindRawResponse(link, id, request);
@@ -1470,9 +1484,13 @@ export class HostLink {
     this.compareSoon(0);
   }
 
-  /** Whether a move would cut off something in use: a remote desktop, or the view of an agent's window. */
+  /** A voluntary move would also lose the receipt of a non-replayable upload. */
   private get inUse(): boolean {
-    return this.desktop !== undefined || this.computerLive !== undefined;
+    if (this.desktop !== undefined || this.computerLive !== undefined) return true;
+    for (const request of this.requests.values()) {
+      if (request.upload !== undefined && isNonReplayable(request.message, request.mode)) return true;
+    }
+    return false;
   }
 
   /**
@@ -2300,10 +2318,10 @@ export class HostLink {
     });
   }
 
-  private maySend(request: LinkRequest, writing?: boolean): boolean {
+  private maySend(request: LinkRequest, writing?: boolean, unread: boolean = request.unread === true): boolean {
     if (request.canSend === undefined) return true;
     try {
-      return request.canSend(request.unread === true, writing);
+      return request.canSend(unread, writing);
     } catch {
       return false;
     }
@@ -2313,11 +2331,12 @@ export class HostLink {
     const link = this.connection;
     if (!this.welcomed || link === null || this.sending === link || this.moving) return;
     this.sending = link;
+    this.uploadReady = false;
     try {
       link.setWaiting(this.requests.size > 0);
       for (const [id, request] of this.requests.entries()) {
         if (this.connection !== link || this.moving) break;
-        if (request.sentOn === link) continue;
+        if (request.sentOn === link || (request.upload !== undefined && !link.canStartUpload())) continue;
         // An upload ahead of this request can outlive the failure the user acted on.
         const guarded = request.mode !== undefined && request.canSend !== undefined &&
           (request.upload === undefined || request.uploadGate === undefined);
@@ -2326,7 +2345,11 @@ export class HostLink {
           continue;
         }
         this.inFlight.delete(request.wire);
+        // The final frame gate must check the same resume as the queue gate.
+        const unread = request.unread === true;
         request.unread = false;
+        const paced = request.upload !== undefined && link.pacedUploads;
+        request.staging = paced;
         request.wire = this.nextWire++;
         request.sentOn = link;
         this.inFlight.set(request.wire, id);
@@ -2337,7 +2360,7 @@ export class HostLink {
           // Once the request starts, finish its remaining frames even if the app locks.
           if (!request.awaitingWrite) return true;
           if (this.connection !== link || this.requests.get(id) !== request) return false;
-          if (!this.maySend(request, writing)) {
+          if (!this.maySend(request, writing, unread)) {
             this.cancelPending(id, 'offline');
             return false;
           }
@@ -2345,23 +2368,46 @@ export class HostLink {
           return true;
         } : undefined;
         if (guarded) request.awaitingWrite = true;
-        try {
-          await link.send(JSON.stringify(message), request.upload, canSend, request.uploadGate);
-        } catch (error) {
-          if (this.connection !== link) break;
-          if (guarded && this.requests.get(id) !== request) continue;
-          if (!(error instanceof ChannelMessageTooLarge) && !(error instanceof HostUploadError)) throw error;
-          link.clearRawResponse(request.wire);
-          this.requests.delete(id);
-          this.inFlight.delete(request.wire);
-          request.reject(error);
-          link.setWaiting(this.requests.size > 0);
-        }
+        // The resume cursor covers request IDs, not streams. A short request can pass
+        // a staged upload, so give the latter a newer ID when it actually goes out.
+        let wire = request.wire;
+        const submitId = paced ? (): number => {
+          if (this.connection !== link || request.wire !== wire || this.requests.get(id) !== request) {
+            throw new HostUploadError('Upload cancelled');
+          }
+          request.staging = false;
+          if (wire !== this.nextWire - 1) {
+            this.inFlight.delete(wire);
+            link.clearRawResponse(wire);
+            wire = this.nextWire++;
+            request.wire = wire;
+            this.inFlight.set(wire, id);
+            this.bindRawResponse(link, id, request);
+          }
+          return wire;
+        } : undefined;
+        const sent = link.send(JSON.stringify(message), request.upload, canSend, request.uploadGate, submitId)
+          .catch((error: Error): void => {
+            if (this.connection !== link || request.wire !== wire || this.requests.get(id) !== request) return;
+            if (!(error instanceof ChannelMessageTooLarge) && !(error instanceof HostUploadError)) {
+              link.disconnect(error);
+              return;
+            }
+            link.clearRawResponse(wire);
+            this.requests.delete(id);
+            this.inFlight.delete(wire);
+            request.reject(error);
+            link.setWaiting(this.requests.size > 0);
+          });
+        if (!paced) await sent;
       }
     } catch (error) {
       link.disconnect(error as Error);
     } finally {
-      if (this.sending === link) this.sending = null;
+      if (this.sending === link) {
+        this.sending = null;
+        if (this.uploadReady) void this.flush();
+      }
       if (this.comparePending) this.compareSoon();
     }
   }

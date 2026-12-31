@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AccountApi } from '@shared/account-api'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
@@ -57,6 +58,23 @@ describe('the tokens the remote host holds', () => {
     expect(t.sent).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1)
     expect(t.sent.at(-1)).toEqual(['access-2', 'relay-2'])
+    t.token.stop()
+  })
+
+  it('renews an hour-long relay token after 50 minutes on a clock two hours fast', async () => {
+    const serverNow = Date.UTC(2026, 11, 28, 12)
+    vi.setSystemTime(serverNow + 2 * HOUR)
+    const api = new AccountApi('https://accounts.example.test', async () =>
+      Response.json({ token: 'relay', expiresAt: serverNow + HOUR, expiresIn: 3600 }),
+    )
+    const t = tokens({ relayTokens: true, exchange: () => api.relayToken('access') })
+    await t.token.ready()
+    t.exchange.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(HOUR - RELAY_TOKEN_RENEW_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)).toEqual(['access-2', 'relay'])
     t.token.stop()
   })
 
@@ -398,6 +416,514 @@ describe('the tokens the remote host holds', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(sent).toHaveLength(2)
     expect(sent.at(-1)).toEqual(['access-2', 'relay-2'])
+    token.stop()
+  })
+
+  it('honors 429 retryAfter and skips exchange during the rate-limit window even on unauthorized()', async () => {
+    let rateLimited = true
+    let calls = 0
+    const sent: [string | null, string | null][] = []
+    const exchange = vi.fn(async (): Promise<Expiring> => {
+      calls++
+      if (rateLimited) {
+        const err = Object.assign(new Error('Too many requests'), {
+          status: 429,
+          code: 'rate_limited',
+          retryAfter: 300,
+        })
+        throw err
+      }
+      return { token: `relay-${calls}`, expiresAt: Date.now() + HOUR }
+    })
+    const token = new RelayToken({
+      current: async () => ({ token: 'access-1', expiresAt: Date.now() + HOUR }),
+      exchange,
+      signedIn: () => true,
+      needed: () => true,
+      send: (access, relay) => sent.push([access, relay]),
+    })
+    await token.ready()
+    expect(exchange).toHaveBeenCalledTimes(1)
+    expect(sent.at(-1)).toEqual(['access-1', null])
+
+    // Calling unauthorized() or advancing less than 300s must NOT hit /api/v1/relay/token again.
+    token.unauthorized('access-1')
+    await vi.advanceTimersByTimeAsync(299_000)
+    expect(exchange).toHaveBeenCalledTimes(1)
+
+    rateLimited = false
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(exchange).toHaveBeenCalledTimes(2)
+    expect(sent.at(-1)).toEqual(['access-1', 'relay-2'])
+    token.stop()
+  })
+
+  it.each([-1, 1])('waits all 60 seconds across a clock correction (%i day)', async (sign) => {
+    const now = Date.UTC(2026, 11, 28)
+    vi.setSystemTime(now + sign * 24 * HOUR)
+    const t = tokens({ relayTokens: true })
+    t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 60 })
+    await t.token.ready()
+    await vi.advanceTimersByTimeAsync(10_000)
+    vi.setSystemTime(now + 10_000)
+    t.token.resume()
+    t.token.unauthorized('access-1')
+    await vi.advanceTimersByTimeAsync(49_999)
+    expect(t.exchange).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    t.token.stop()
+  })
+
+  it('does not renew late or reuse an expired relay token after a clock rollback', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    vi.setSystemTime(Date.now() - 24 * HOUR)
+    t.token.resume()
+    t.exchange.mockRejectedValue(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(30 * 60_000 - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-1')
+    await vi.advanceTimersByTimeAsync(RELAY_TOKEN_RENEW_MS)
+    expect(t.sent.at(-1)?.[1]).toBeNull()
+    t.token.stop()
+  })
+
+  it('renews immediately after twelve hours of sleep with suspended timers', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    vi.setSystemTime(Date.now() + 12 * HOUR)
+    t.token.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-2')
+    t.token.stop()
+  })
+
+  it('notices sleep after the clock has already been corrected backwards', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    vi.setSystemTime(Date.now() - 24 * HOUR)
+    t.token.resume()
+    vi.setSystemTime(Date.now() + 12 * HOUR)
+    t.token.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    t.token.stop()
+  })
+
+  it('retries a refused relay credential once on an OS wake', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.unauthorized('relay-1')
+    await t.token.ready()
+    t.token.unauthorized('relay-2')
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    vi.setSystemTime(Date.now() + 2 * HOUR)
+    t.token.resume(true)
+    t.token.resume(true)
+    await t.token.ready()
+    expect(t.sent.at(-1)).toEqual(['access-3', 'relay-3'])
+    t.token.unauthorized('relay-3')
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    t.token.stop()
+  })
+
+  it('retries a pending refusal on reconnect and coalesces repeated network changes', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.unauthorized('relay-1')
+    await t.token.ready()
+    t.token.unauthorized('relay-2')
+    t.token.reconnect()
+    await t.token.ready()
+    expect(t.sent.at(-1)?.[1]).toBe('relay-3')
+    t.token.unauthorized('relay-3')
+    for (let i = 0; i < 29; i++) {
+      await vi.advanceTimersByTimeAsync(1_000)
+      t.token.reconnect()
+    }
+    expect(t.current).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await t.token.ready()
+    expect(t.sent.at(-1)?.[1]).toBe('relay-4')
+    t.token.reconnect()
+    expect(t.current).toHaveBeenCalledTimes(4)
+    t.token.stop()
+  })
+
+  it('coalesces a wake and its network change even if the next relay refuses immediately', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.unauthorized('relay-1')
+    await t.token.ready()
+    t.token.unauthorized('relay-2')
+    t.token.resume(true)
+    await t.token.ready()
+    t.token.unauthorized('relay-3')
+    t.token.reconnect()
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(4)
+    t.token.stop()
+  })
+
+  it('retries once if the old connection fails after a network change', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    const old = Promise.withResolvers<Expiring>()
+    t.current.mockReturnValueOnce(old.promise)
+    t.token.unauthorized('relay-1')
+    t.token.reconnect()
+    t.token.reconnect()
+    expect(t.current).toHaveBeenCalledTimes(2)
+    old.reject(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.current).toHaveBeenCalledTimes(3)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-2')
+    t.token.stop()
+  })
+
+  it.each([
+    ['offline', new Error('offline'), 0],
+    ['429', { status: 429 }, 60_000],
+    ['Retry-After', { retryAfter: 300 }, 300_000],
+  ] as const)(
+    'coalesces network changes during a failed exchange (%s)',
+    async (_, error, delay) => {
+      const t = tokens({ relayTokens: true })
+      await t.token.ready()
+      const old = Promise.withResolvers<Expiring>()
+      t.exchange.mockReturnValueOnce(old.promise)
+      t.token.unauthorized('relay-1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.exchange).toHaveBeenCalledTimes(2)
+      t.token.reconnect()
+      t.token.reconnect()
+      old.reject(error)
+      if (delay) {
+        await vi.advanceTimersByTimeAsync(delay - 1)
+        expect(t.exchange).toHaveBeenCalledTimes(2)
+      }
+      await vi.advanceTimersByTimeAsync(delay ? 1 : 0)
+      expect(t.sent).toEqual([
+        ['access-1', 'relay-1'],
+        ['access-2', null],
+        ['access-3', 'relay-2'],
+      ])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(t.exchange).toHaveBeenCalledTimes(3)
+      t.token.stop()
+    },
+  )
+
+  it('does not shorten Retry-After on reconnect', async () => {
+    const t = tokens({ relayTokens: true })
+    t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 300 })
+    await t.token.ready()
+    t.token.unauthorized('access-1')
+    t.token.reconnect()
+    await vi.advanceTimersByTimeAsync(299_999)
+    expect(t.current).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    t.token.stop()
+  })
+
+  it.each(['wake', 'timer'])('keeps a refusal across early access renewal on %s', async (when) => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.unauthorized('relay-1')
+    await t.token.ready()
+    t.current.mockResolvedValueOnce({ token: 'short', expiresAt: Date.now() + 105_000 })
+    t.token.unauthorized('relay-2')
+    await vi.advanceTimersByTimeAsync(60_000)
+    // Access is due in 45 seconds, before the 60-second refusal cooldown.
+    t.token.unauthorized('relay-3')
+    if (when === 'wake') t.token.resume(true)
+    else await vi.advanceTimersByTimeAsync(45_000)
+    await t.token.ready()
+    expect(t.sent.at(-1)?.[1]).toBe('relay-4')
+    t.token.stop()
+  })
+
+  it('keeps consecutive 4401 waits at one minute while 429 waits increase', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.unauthorized('relay-1')
+    await t.token.ready()
+    for (let i = 0; i < 3; i++) {
+      t.token.unauthorized(`relay-${i + 2}`)
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(t.exchange).toHaveBeenCalledTimes(i + 2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(t.exchange).toHaveBeenCalledTimes(i + 3)
+    }
+    t.token.stop()
+
+    const limited = tokens({ relayTokens: true })
+    limited.exchange.mockRejectedValue({ status: 429 })
+    await limited.token.ready()
+    await vi.advanceTimersByTimeAsync(60_000 + 120_000 + 240_000 - 1)
+    expect(limited.exchange).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(limited.exchange).toHaveBeenCalledTimes(4)
+    limited.token.stop()
+  })
+
+  it('keeps a server retry delay on an OS wake after a relay refusal', async () => {
+    const t = tokens({ relayTokens: true })
+    t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 300 })
+    await t.token.ready()
+    t.token.unauthorized('access-1')
+    vi.setSystemTime(Date.now() + 2 * HOUR)
+    t.token.resume(true)
+    await vi.advanceTimersByTimeAsync(299_999)
+    expect(t.current).toHaveBeenCalledTimes(1)
+    expect(t.exchange).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    t.token.stop()
+  })
+
+  it('keeps the 4401 cooldown when the wall clock jumps forward', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.unauthorized('relay-1')
+    await vi.advanceTimersByTimeAsync(0)
+    t.token.unauthorized('relay-2')
+    vi.setSystemTime(Date.now() + 24 * HOUR)
+    t.token.resume()
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    t.token.stop()
+  })
+
+  it('does not send a token with no lifetime left at receipt', async () => {
+    const t = tokens({ relayTokens: true })
+    t.exchange.mockResolvedValueOnce({ token: 'expired', expiresAt: Date.now() })
+    await t.token.ready()
+    expect(t.sent).toEqual([['access-1', null]])
+    t.token.stop()
+  })
+
+  it('still renews access during a longer relay rate limit', async () => {
+    const t = tokens({ relayTokens: true })
+    t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 4000 })
+    await t.token.ready()
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(t.sent.at(-1)).toEqual(['access-2', null])
+    expect(t.exchange).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(400_000)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-1')
+    t.token.stop()
+  })
+
+  it('does not restart the node retry cooldown when the wall clock rolls back', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.nodeTokensMissing()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    vi.setSystemTime(Date.now() - 24 * HOUR)
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS - 1)
+    t.token.nodeTokensMissing()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    t.token.nodeTokensMissing()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    t.token.stop()
+  })
+
+  it('keeps the same cooldown after a third consecutive 4401 refusal', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+
+    // 1st refusal: immediate.
+    t.token.unauthorized('relay-1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+
+    // The second refusal waits a minute.
+    t.token.unauthorized('relay-2')
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+
+    // The third waits exactly as long as the second.
+    t.token.unauthorized('relay-3')
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(4)
+    t.token.stop()
+  })
+
+  it('keeps a scheduled refusal when a node refresh gets the first timer slot', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.unauthorized('relay-1')
+    await t.token.ready()
+    t.token.unauthorized('relay-2')
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    // The node's timer was registered first, so it runs before the pending refusal is retried.
+    setTimeout(() => t.token.nodeTokensMissing(), 60_000)
+    t.token.unauthorized('relay-3')
+    t.exchange.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(t.exchange).toHaveBeenCalledTimes(4)
+    expect(t.sent).toEqual([
+      ['access-1', 'relay-1'],
+      ['access-2', 'relay-2'],
+      ['access-3', 'relay-3'],
+      ['access-4', null],
+    ])
+    t.token.reconnect()
+    await t.token.ready()
+    expect(t.sent.slice(4)).toEqual([['access-5', 'relay-4']])
+    t.token.stop()
+  })
+
+  it('skips a cached relay refused during ordinary access renewal', async () => {
+    const t = tokens({ relayTokens: true })
+    t.current.mockResolvedValueOnce({ token: 'first', expiresAt: Date.now() + 30_000 })
+    await t.token.ready()
+    const access = Promise.withResolvers<Expiring>()
+    t.current.mockReturnValueOnce(access.promise)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(t.current).toHaveBeenCalledTimes(2)
+    t.token.unauthorized('relay-1')
+    access.resolve({ token: 'next', expiresAt: Date.now() + HOUR })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.sent).toEqual([
+      ['first', 'relay-1'],
+      ['next', 'relay-2'],
+    ])
+    await vi.advanceTimersByTimeAsync(100)
+    t.token.unauthorized('relay-2')
+    await vi.advanceTimersByTimeAsync(59_999 - 100)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    expect(t.sent.slice(2)).toEqual([['access-1', 'relay-3']])
+    t.token.stop()
+  })
+
+  it.each(['same token', 'offline', '429'])(
+    'never sends a relay refused during a node exchange (%s)',
+    async (outcome) => {
+      const t = tokens({ relayTokens: true })
+      await t.token.ready()
+      const node = Promise.withResolvers<Expiring>()
+      t.exchange.mockReturnValueOnce(node.promise)
+      t.token.nodeTokensMissing()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.exchange).toHaveBeenCalledTimes(2)
+      t.token.unauthorized('relay-1')
+      if (outcome === 'same token') node.resolve({ token: 'relay-1', expiresAt: Date.now() + HOUR })
+      else if (outcome === '429') node.reject({ status: 429, retryAfter: 300 })
+      else node.reject(new Error('offline'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent).toEqual([
+        ['access-1', 'relay-1'],
+        ['access-2', null],
+      ])
+      const delay = outcome === '429' ? 300_000 : 60_000
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      expect(t.exchange).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(t.sent.slice(2)).toEqual([['access-3', 'relay-2']])
+      t.token.stop()
+    },
+  )
+
+  it('skips a refused access credential when there is no relay replacement', async () => {
+    const t = tokens({ relayTokens: false })
+    await t.token.ready()
+    t.current.mockResolvedValueOnce({ token: 'access-1', expiresAt: Date.now() + HOUR })
+    t.token.unauthorized('access-1')
+    await t.token.ready()
+    expect(t.sent).toEqual([['access-1', null]])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(t.current.mock.calls.at(-1)).toEqual(['access-1'])
+    expect(t.sent.slice(1)).toEqual([['access-2', null]])
+    t.token.stop()
+  })
+
+  // yuyu: a missing node token forces renewal even when the main relay token is fresh.
+  it('retries a forced node token exchange after the rate limit without dropping the relay', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 300 })
+    t.token.nodeTokensMissing()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-1')
+
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS)
+    t.token.nodeTokensMissing()
+    await vi.advanceTimersByTimeAsync(300_000 - UNAUTHORIZED_COOLDOWN_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-1')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-2')
+    t.token.stop()
+  })
+
+  it('remembers a relay refusal during a rate-limited node renewal', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 300 })
+    t.token.nodeTokensMissing()
+    await vi.advanceTimersByTimeAsync(0)
+    t.token.unauthorized('relay-1')
+    t.exchange.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    expect(t.sent.at(-1)?.[1]).toBeNull()
+    t.token.stop()
+  })
+
+  it('ignores a late 429 from a previous sign-in', async () => {
+    let signedIn = true
+    const first = Promise.withResolvers<Expiring>()
+    const exchange = vi
+      .fn(async () => ({ token: 'relay-b', expiresAt: Date.now() + HOUR }))
+      .mockReturnValueOnce(first.promise)
+    const send = vi.fn()
+    const token = new RelayToken({
+      current: async () => ({ token: 'access', expiresAt: Date.now() + HOUR }),
+      exchange,
+      signedIn: () => signedIn,
+      needed: () => true,
+      send,
+    })
+    const previous = token.ready()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(exchange).toHaveBeenCalledTimes(1)
+    signedIn = false
+    token.update()
+    first.reject({ status: 429, retryAfter: 300 })
+    await previous
+
+    signedIn = true
+    await token.ready()
+    expect(send).toHaveBeenLastCalledWith('access', 'relay-b', undefined)
     token.stop()
   })
 })

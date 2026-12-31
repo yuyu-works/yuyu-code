@@ -25,6 +25,8 @@ import type {
   PluginSettingOption,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -35,7 +37,7 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle, rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle } from '../yuyu/YuyuServerCopy';
 import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import {
   yuyuPluginAllowsFrom,
@@ -115,14 +117,27 @@ export struct HostPluginsSettingsPage {
     return next;
   }
 
+  private clearLoadFailure(): void {
+    this.loadSeq++;
+    this.loading = false;
+    this.loadFailure = null;
+  }
+
   private async runCheckUpdates(): Promise<void> {
     if (this.checking) return;
     this.checking = true;
     try {
       await this.store.checkHostPluginUpdates(this.hostId);
+      this.clearLoadFailure();
       showAppToast(hostAdminStrings(this.strings.language).done, '', undefined, 'check-circle');
-    } catch (err) {
-      showAppToast(rpcFailureWords(err, this.strings.language));
+    } catch (error) {
+      showAppToast(
+        formatAppActionFailure('host_check_plugin_updates', error as BotActionError, this.strings.language),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     } finally {
       this.checking = false;
     }
@@ -184,7 +199,7 @@ export struct HostPluginsSettingsPage {
                   .height(28).padding({ left: 10, right: 10 }).borderRadius(14)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor((plugin.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
-                    ? '#FFFFFF' : this.palette.ink2)
+                    ? this.palette.onFill : this.palette.ink2)
                   .backgroundColor((plugin.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
                     ? this.palette.control : this.palette.subtle)
                   .onClick((): void => toastFailure(
@@ -223,7 +238,7 @@ export struct HostPluginsSettingsPage {
             Button(hostAdminStrings(this.strings.language).save)
               .height(36).padding({ left: 10, right: 10 }).borderRadius(10)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => {
                 const v = (this.secretDrafts[this.draftKey(plugin.id, setting.key)] ?? '').trim();
                 if (v.length === 0) return;
@@ -255,7 +270,7 @@ export struct HostPluginsSettingsPage {
             Button(hostAdminStrings(this.strings.language).save)
               .height(36).padding({ left: 10, right: 10 }).borderRadius(10)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => {
                 const v = this.textDrafts[this.draftKey(plugin.id, setting.key)] ??
                   plugin.values[setting.key]?.textValue ?? '';
@@ -490,7 +505,7 @@ export struct HostPluginsSettingsPage {
                         Button(hostAdminStrings(this.strings.language).pluginsApplyUpdate)
                           .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                           .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                          .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                          .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                           .onClick((): void => toastFailure(
                             this.store.applyHostPluginUpdate(this.hostId, plugin), this.strings.language));
                       }
@@ -511,7 +526,7 @@ export struct HostPluginsSettingsPage {
 
                   if (plugin.contents.memoryBackend !== undefined && plugin.contents.memoryBackend !== null) {
                     Row({ space: 8 }) {
-                      YuyuIcon({ icon: 'database', iconSize: 14, tint: this.palette.control });
+                      YuyuIcon({ icon: 'database', iconSize: 14, tint: this.palette.iconInk });
                       Column({ space: 2 }) {
                         Text(hostAdminStrings(this.strings.language).memoryProviderRowTitle)
                           .fontSize(scaledFont(13, this.store.textSizeIndex))

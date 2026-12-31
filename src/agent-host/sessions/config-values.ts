@@ -1,10 +1,11 @@
 // A session's option values: what was chosen, what the agent reports and what it could not keep.
 
 import type { StartNotice } from '@shared/agent-host'
-import { canonicalClaudeModel, type HarnessId } from '@shared/agents'
+import { isFullAccessMode, isQoder, canonicalClaudeModel, type HarnessId } from '@shared/agents'
 import { workflowPermissionOfGrantLevel } from '@shared/bot-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import {
+  modeOptionIdFor,
   workflowPermissionForRank,
   workflowPermissionRank,
   type WorkflowPermissionMode,
@@ -29,10 +30,16 @@ import {
 } from '../claude/config'
 import { MODE_ID as CODEX_MODE_ID } from '../codex/config'
 import { CONFIG as DSH_CONFIG } from '../dsh/options'
-import { isInactiveWhenMissing, lostValues, lostValuesMessage } from '../config-notice'
+import {
+  isInactiveWhenMissing,
+  lostValues,
+  lostValuesMessage,
+  lostValuesNotice,
+} from '../config-notice'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
+import type { AgentConnection } from '../connection'
 import type { LastRequest } from '../outside-sessions'
 import {
   FULL_ACCESS_RANK,
@@ -221,8 +228,27 @@ export function replacedNotice(
   }
 }
 
-/** The id of the permission mode option of a Claude Code or Codex agent; null for any other. */
-export function modeOptionId(agentId: AgentId): string | null {
+// A current_mode_update during set_mode is authoritative even when the agent
+// reports the same value it started with (e.g. an untrusted project).
+export async function setSyntheticMode(
+  live: Live,
+  connection: AgentConnection,
+  value: string,
+  config?: ConfigOption[],
+): Promise<ConfigOption[]> {
+  const before = live.thread.session.config.find((o) => o.id === SYNTHETIC_MODE_ID)
+  await connection.setMode(live.record.acpSessionId, value)
+  const current = live.thread.session.config.find((o) => o.id === SYNTHETIC_MODE_ID)
+  const harness = harnessOf(live.record.agentId)
+  const reported =
+    (isQoder(harness) || harness === 'kimi') && current !== before ? current : undefined
+  return (config ?? live.thread.session.config).map((o) =>
+    o.id === SYNTHETIC_MODE_ID ? (reported ?? { ...o, value }) : o,
+  )
+}
+
+/** The permission mode option id, when known. */
+export function modeOptionId(agentId: AgentId, config?: readonly ConfigOption[]): string | null {
   switch (harnessOf(agentId)) {
     case 'claude-code':
       return CLAUDE_OPTION_IDS.mode
@@ -230,6 +256,11 @@ export function modeOptionId(agentId: AgentId): string | null {
       return CODEX_MODE_ID
     case 'deepseek':
       return DSH_CONFIG.mode
+    case 'qoder':
+    case 'qoder-cn':
+      return modeOptionIdFor(agentId, config)
+    case 'codebuddy':
+      return 'mode'
     case 'antigravity':
       return AGY_MODE_OPTION
     case 'grok':
@@ -320,7 +351,7 @@ export function resetFirstStart(
       { ...carry, values },
       new Set([key ?? 'mode']),
     )
-  } else if (mode && limit && !unrankedModeAllowed(mode, limit)) {
+  } else if (mode && limit && !unrankedModeAllowed(mode, limit, agentId)) {
     mode = askingModeForScope(agentId, 'read')
   }
 
@@ -328,6 +359,7 @@ export function resetFirstStart(
   delete live.rememberedModeKeys
   delete live.inheritedModeKeys
   delete live.skipRememberKeys
+  delete live.startRoleSuggestions
   delete live.externalConfigChanged
   delete live.explicitStartCategories
   live.sessionAlwaysAllow = false
@@ -375,6 +407,13 @@ export function savedConfigMode(
   if (record.pendingFirstStart && typeof saved.mode === 'string') return saved.mode
   const cached = options?.get(record.agentId)?.config ?? []
   const cachedMode = cached.find((option) => option.category === 'mode')
+  if (
+    harnessOf(record.agentId) === 'kimi' &&
+    !cachedMode &&
+    typeof saved.mode === 'string' &&
+    !cached.some((option) => option.id === 'mode')
+  )
+    return saved.mode
   const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
   return typeof cachedValue === 'string' ? cachedValue : undefined
 }
@@ -409,6 +448,62 @@ export function restoredOptions(
     }
   }
   return wanted
+}
+
+export function nativeModeOption(config: readonly ConfigOption[]): ConfigOption | undefined {
+  const options = config.filter((option) => option.category === 'mode' && option.type === 'select')
+  return options.length === 1 ? options[0] : undefined
+}
+
+// A Kimi step or Bot grant may require a confirmed limit before the first prompt.
+// Other native Bot picks are preferences, including picks from another agent.
+export function verifyNativeStartMode(
+  live: Live,
+  initial: readonly ConfigOption[],
+  workMode: string | null,
+  disconnected = false,
+): ReturnType<typeof lostValuesNotice> {
+  const { agentId, origin } = live.record
+  const kimi = harnessOf(agentId) === 'kimi'
+  const step = kimi && origin === 'task' && live.taskPermission != null
+  const cap = step || (kimi && origin === 'bot_work') ? live.startedMode?.ceiling : null
+  const capped = cap != null && cap < FULL_ACCESS_RANK
+  if (!workMode && !capped && !step) return null
+  const before = nativeModeOption(initial)
+  // A step can inherit a Full access preference that the agent declines in this folder.
+  const pick = step && before && !capped ? live.startValues[before.id] : null
+  const wanted =
+    workMode ?? (typeof pick === 'string' && isFullAccessMode(pick, agentId) ? pick : null)
+  const current = live.thread.session.config
+  const option = nativeModeOption(current)
+  if (
+    capped &&
+    (disconnected ||
+      !option ||
+      option.pending ||
+      typeof option.value !== 'string' ||
+      !unrankedModeAllowed(option.value, cap, agentId) ||
+      (workMode && before && isValueOf(before, workMode) && option.value !== workMode))
+  ) {
+    throw new HostError('restricted', t('session.startedModeFailed', { agent: agentId }))
+  }
+  if (wanted && option?.value !== wanted) {
+    // The generic missing-option check would otherwise hold the first message.
+    if (before && live.startValues[before.id] === wanted) delete live.startValues[before.id]
+    return lostValuesNotice(
+      before
+        ? lostValues([{ ...before, value: wanted }], current)
+        : [{ type: 'select', option: 'Mode', wanted, actual: null }],
+      { subject: 'start' },
+    )
+  }
+  if (
+    !capped ||
+    typeof before?.value !== 'string' ||
+    unrankedModeAllowed(before.value, cap, agentId)
+  )
+    return null
+  return lostValuesNotice(lostValues([before], current), { subject: 'start' })
 }
 
 /** Only release the saved start after the agent confirms its permission controls. */

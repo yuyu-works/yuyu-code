@@ -16,11 +16,13 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import { GIT_MENU_CLASS } from './parts/menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Separator } from '@renderer/components/ui/separator'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fullTime, longAgo } from '@renderer/lib/format'
@@ -31,7 +33,8 @@ import { cn } from '@renderer/lib/utils'
 import { ghStateOf, useGitStore } from '@renderer/stores/git'
 import { CopyButton } from './copy-button'
 import { disclosureKeys } from './popover-keys'
-import { ChangeRow, Count, ErrorRow, LineCounts, LoadingRows, PartHead, ROW } from './rows'
+import { LineCounts } from './parts/counts'
+import { ChangeRow, Count, ErrorRow, GIT_FOCUS_ROW, LoadingRows, PartHead, ROW } from './rows'
 import { pushFromPopover } from './steps'
 import { useCommitCards, type Cards } from './commit-cards'
 import { planSync, pushTargetOf, PUSH_LABEL, PUSHING, type OperationKind } from './sync'
@@ -249,6 +252,7 @@ export function PushLine({
   action,
   busy,
   label,
+  counted = true,
   onPush,
 }: {
   status: GitStatus
@@ -260,6 +264,8 @@ export function PushLine({
   action: OperationKind | null
   busy: boolean
   label: string
+  /** Off where another part of the view has the number already. */
+  counted?: boolean
   onPush: () => void
 }) {
   const { t } = useTranslation('git')
@@ -291,13 +297,15 @@ export function PushLine({
             <>
               <Glyph icon={CloudUploadIcon} size={12} className="shrink-0" />
               <span className="font-mono">{remote}</span>
-              <span className="truncate">· {t('tree.onlyHere', { count: localCount })}</span>
+              {counted && (
+                <span className="truncate">· {t('tree.onlyHere', { count: localCount })}</span>
+              )}
             </>
           ) : behind > 0 ? (
             <>
               <Glyph icon={CloudUploadIcon} size={12} className="shrink-0" />
               <span className="font-mono">{remote}</span>
-              <span className="truncate">· {t('tree.behind', { count: behind })}</span>
+              {counted && <span className="truncate">· {t('tree.behind', { count: behind })}</span>}
             </>
           ) : (
             <>
@@ -366,7 +374,7 @@ export function CommitRow({
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
   const now = useNow()
-  const [copied, setCopied] = useState(false)
+  const [copied, copyText] = useCopied()
   const open = cards.open.has(commit.oid)
   const retry = (): void => retryCommit(status.projectPath, commit.oid)
   const toggle = (): void => {
@@ -376,13 +384,8 @@ export function CommitRow({
   const details = useCommit(status.projectPath, commit.oid, open || pane)
   const remoteHost = remoteHostOf(status.remote)
   const commitUrl = remoteCommitUrl(status.remote, commit.oid)
-  const copy = (text: string, done?: () => void) => void copyOrTell(text, done)
-  const copyId = (): void => {
-    copy(commit.oid, () => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    })
-  }
+  const copy = (text: string) => void copyOrTell(text)
+  const copyId = (): void => copyText(commit.oid)
   return (
     <>
       <ContextMenu>
@@ -400,7 +403,7 @@ export function CommitRow({
                   className={cn(
                     ROW,
                     TREE_GRID,
-                    pane ? 'items-start py-1.25 focus:bg-hover' : 'min-h-7',
+                    pane ? cn('items-start py-1.25', GIT_FOCUS_ROW) : 'min-h-(--git-row-height)',
                   )}
                   aria-expanded={open}
                   onClick={toggle}
@@ -475,7 +478,7 @@ export function CommitRow({
             </HoverCardContent>
           </HoverCard>
         </ContextMenuTrigger>
-        <ContextMenuContent>
+        <ContextMenuContent className={GIT_MENU_CLASS}>
           <ContextMenuItem onClick={copyId}>
             <Glyph icon={Copy01Icon} />
             {t('timeline.copyId')}

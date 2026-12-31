@@ -11,11 +11,10 @@
 import type { PortError, PortErrorCode } from '../port-rpc'
 import { BEFORE_FIRST_CONNECTION, HeldInput, terminalInput } from '../terminal-input'
 import { Acknowledger } from './acks'
-import { BYTES_PER_FRAME, readJson, type ChannelMessage } from './channel'
+import { readJson, type ChannelMessage } from './channel'
 import { HandshakeDropped, startDeviceChannel, type DeviceChannel } from './device-channel'
 import { isHostAdminEvent, type HostAdminEvent } from './host-admin'
 import {
-  behindOf,
   DEVICE_KEEPALIVE,
   DEVICE_RELAY_KEEPALIVE,
   Keepalive,
@@ -49,11 +48,12 @@ import {
   shouldMove,
   type PathRef,
 } from './paths'
-import { bytesOf, isBinary } from './places'
+import { bytesOf, findPlaces, isBinary } from './places'
 import {
   COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
+  PATCH_IMAGE_REFS_FEATURE,
   PLUGIN_AGENTS_FEATURE,
   PLUGIN_PAGES_FEATURE,
   MIN_PROTOCOL_VERSION,
@@ -75,9 +75,9 @@ import { AsideConnection } from './standby'
 import type { Transport } from './transport'
 import { PATH_TRIAL_FEATURE, PathTrial, timePaths, tryPaths } from './trial'
 import { webSocketTransport } from './websocket-transport'
-
-/** What a transport may hold before an upload waits for it to drain, as the host's downloads do. */
-const HIGH_WATER = 256 * 1024
+import { pinged, takePong } from './connection-pings'
+import type { DataLaneRouteKind } from './relay-pace'
+import { UploadQueue } from './upload-queue'
 
 /** How long a known host has from the handshake to its welcome. */
 const WELCOME_TIMEOUT_MS = 15_000
@@ -158,6 +158,7 @@ export type Dial = () => Promise<Transport>
 export interface LinkRoute {
   key: string
   relay: boolean
+  routeKind?: DataLaneRouteKind
   /** Optional server-reported load penalty in ms for relay routes. */
   penaltyMs?: number
   dial: Dial
@@ -197,6 +198,9 @@ interface Outgoing {
   /** When it was made. */
   at: number
   id: number | null
+  progress?: () => void
+  /** Session currently posting or uploading this request, preventing duplicate sends. */
+  posting: Session | null
   /** Its caller gave it up: what its answer brings is cancelled, not read. */
   aborted: boolean
   /** The byte streams its answer brings, while they come. */
@@ -212,6 +216,7 @@ interface Download {
 
 /** One welcomed connection. */
 interface Session {
+  uploads: UploadQueue
   channel: DeviceChannel
   transport: Transport
   route: LinkRoute
@@ -308,6 +313,7 @@ export function awaitWelcome(
     opened.channel.onMessage((value) => {
       // What follows the welcome before its taker listens, for the taker.
       if (done) return void later.push({ kind: 'json', value })
+      takePong(opened.channel, value)
       const welcome = parseWelcome(value)
       if (welcome) return settle({ welcome, later })
       closing = parseClosing(value)?.reason ?? closing
@@ -346,6 +352,7 @@ export function hello(
     features: [
       IMAGE_REFS_FEATURE,
       COMMAND_REFS_FEATURE,
+      PATCH_IMAGE_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
       TOOL_OUTPUT_APPEND_FEATURE,
       STRUCTURED_DIFF_FEATURE,
@@ -363,6 +370,8 @@ export interface HostLinkOptions {
   dial: Dial
   /** The routes to race and move between, read at each try; `dial` alone, without a relay, when absent. */
   routes?: () => LinkRoute[]
+  /** Where pairing actually connected, independent of the current route rankings. */
+  pairedRoute?(transport: Transport): LinkRoute | undefined
   /**
    * Key of the user-selected relay route when manual relay preference is active, or null in
    * automatic mode. When set, background comparisons stay on the preferred relay (while direct
@@ -400,6 +409,8 @@ export class HostLink {
   private generation = 0
   private readonly stopController = new AbortController()
   private readonly pendingClose = new Set<() => void>()
+  private readonly abortCleanups = new Set<() => void>()
+  private replaying = false
   private failures = 0
   private drops = 0
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -626,7 +637,8 @@ export class HostLink {
     }
     const adopted = this.options.adopt
     if (adopted) {
-      const route = adopted.route ?? this.routes()[0]!
+      const route =
+        adopted.route ?? this.options.pairedRoute?.(adopted.opened.transport) ?? this.routes()[0]!
       this.times.sample(route.key, adopted.opened.channel.handshakeMs)
       this.welcomed(adopted.opened, adopted.welcome, adopted.later, false, route)
     } else void this.connect()
@@ -654,12 +666,12 @@ export class HostLink {
   }
 
   stop(): void {
+    if (this.stopped) return
     this.stopped = true
     this.generation++
     if (!this.stopController.signal.aborted) {
       this.stopController.abort()
     }
-    this.closeP2pOffers()
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = null
@@ -672,15 +684,37 @@ export class HostLink {
       this.keptTimer = null
     }
     this.closePendingAttempts()
+    this.session?.uploads.close()
     this.session?.keepalive?.stop()
     this.session?.pings?.stop()
     this.session?.channel.close()
-    if (this.session) {
-      this.session = null
-      this.options.onRoute?.(null)
-    }
+    const hadSession = this.session !== null
+    this.session = null
     this.aside?.close()
     this.aside = null
+    this.resumeToken = null
+    const closed = linkError('host_restarted', 'The connection to the host was closed')
+    this.lose(closed)
+    this.held.clear()
+    for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(closed)
+    this.clearAbortCleanups()
+    this.clearListeners()
+    if (hadSession) this.options.onRoute?.(null)
+  }
+
+  private clearAbortCleanups(): void {
+    for (const cleanup of [...this.abortCleanups]) cleanup()
+    this.abortCleanups.clear()
+  }
+
+  private clearListeners(): void {
+    this.hostListeners.clear()
+    this.terminalListeners.clear()
+    this.deviceListeners.clear()
+    this.remoteDesktopListeners.clear()
+    this.adminListeners.clear()
+    this.stateListeners.clear()
+    this.messageListeners.clear()
   }
 
   /** How often the host may send patches, in milliseconds; 0 as they come. */
@@ -692,7 +726,7 @@ export class HostLink {
   }
 
   onState(listener: (state: LinkState) => void): () => void {
-    this.stateListeners.add(listener)
+    if (!this.stopped) this.stateListeners.add(listener)
     listener(this.current)
     return () => {
       this.stateListeners.delete(listener)
@@ -701,6 +735,7 @@ export class HostLink {
 
   /** The agent host's events. */
   onHostEvent(listener: (event: unknown) => void): () => void {
+    if (this.stopped) return () => {}
     this.hostListeners.add(listener)
     return () => {
       this.hostListeners.delete(listener)
@@ -709,6 +744,7 @@ export class HostLink {
 
   /** The host's own events for its owner, such as its settings changing; kept from the others. */
   onAdminEvent(listener: (event: HostAdminEvent) => void): () => void {
+    if (this.stopped) return () => {}
     this.adminListeners.add(listener)
     return () => {
       this.adminListeners.delete(listener)
@@ -718,6 +754,7 @@ export class HostLink {
   /** The terminal host's events, which share the channel. */
   /** The device host's events, frames with their data in base64 as the host sends them. */
   onDeviceEvent(listener: (event: unknown) => void): () => void {
+    if (this.stopped) return () => {}
     this.deviceListeners.add(listener)
     return () => {
       this.deviceListeners.delete(listener)
@@ -726,6 +763,7 @@ export class HostLink {
 
   /** Remote desktop events pushed from the host, with frame bytes base64-encoded on JSON links. */
   onRemoteDesktopEvent(listener: (event: unknown) => void): () => void {
+    if (this.stopped) return () => {}
     this.remoteDesktopListeners.add(listener)
     return () => {
       this.remoteDesktopListeners.delete(listener)
@@ -733,6 +771,7 @@ export class HostLink {
   }
 
   onTerminalEvent(listener: (event: unknown) => void): () => void {
+    if (this.stopped) return () => {}
     this.terminalListeners.add(listener)
     return () => {
       this.terminalListeners.delete(listener)
@@ -741,6 +780,7 @@ export class HostLink {
 
   /** The channel's own messages around the host protocol, such as `renamed` and `terminal`. */
   onMessage(listener: (message: Record<string, unknown>) => void): () => void {
+    if (this.stopped) return () => {}
     this.messageListeners.add(listener)
     return () => {
       this.messageListeners.delete(listener)
@@ -756,7 +796,12 @@ export class HostLink {
    * A request to the host. Once `signal` aborts, it fails at once: a request not sent yet is not
    * sent, and the byte streams of its answer, whether coming or still to come, are cancelled.
    */
-  request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+  request(
+    method: string,
+    params: unknown,
+    signal?: AbortSignal,
+    progress?: () => void,
+  ): Promise<unknown> {
     if (this.stopped) {
       return Promise.reject(
         linkError('host_restarted', 'This browser no longer connects to the host'),
@@ -764,20 +809,47 @@ export class HostLink {
     }
     if (signal?.aborted) return Promise.reject(aborted())
     return new Promise((resolve, reject) => {
+      let cleanup: (() => void) | null = null
+      const detach = (): void => {
+        if (!cleanup) return
+        const fn = cleanup
+        cleanup = null
+        fn()
+      }
       const outgoing: Outgoing = {
         method,
         params,
-        pending: { resolve, reject },
+        pending: {
+          resolve: (value) => {
+            detach()
+            resolve(value)
+          },
+          reject: (error) => {
+            detach()
+            reject(error)
+          },
+        },
         at: this.current.kind === 'connecting' ? BEFORE_FIRST_CONNECTION : Date.now(),
         id: null,
+        posting: null,
+        progress,
         aborted: false,
         streams: [],
       }
+      if (signal) {
+        const onAbort = (): void => this.abort(outgoing)
+        const fn = (): void => {
+          signal.removeEventListener('abort', onAbort)
+          this.abortCleanups.delete(fn)
+        }
+        cleanup = fn
+        this.abortCleanups.add(fn)
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
       this.outgoing.add(outgoing)
       this.syncKeepaliveWaiting()
-      if (this.session) void this.post(this.session, outgoing)
+      if (this.session && !this.replaying) this.post(this.session, outgoing)
       else this.hold(outgoing)
-      signal?.addEventListener('abort', () => this.abort(outgoing), { once: true })
     })
   }
 
@@ -792,14 +864,21 @@ export class HostLink {
   }
 
   private abort(outgoing: Outgoing): void {
-    if (outgoing.aborted) return
+    if (outgoing.aborted || this.stopped) return
     outgoing.aborted = true
+    if (outgoing.id === null) {
+      if (this.session) this.cancelUpload(this.session, outgoing)
+    }
     const { reject } = outgoing.pending
     outgoing.pending = { resolve: () => {}, reject: () => {} }
     reject(aborted())
     // Not sent, or sent and not answered yet: nothing more goes, and the answer finds it aborted.
     if (outgoing.id === null) this.settle(outgoing)
     for (const stream of outgoing.streams) this.cancelDownload(stream)
+  }
+
+  private cancelUpload(session: Session, outgoing: Outgoing): void {
+    session.uploads.cancel(outgoing, (stream) => this.send({ type: 'stream.cancel', stream }))
   }
 
   /** Gives up a download the page no longer wants, so the host stops sending it. */
@@ -942,8 +1021,11 @@ export class HostLink {
     this.resumeToken = null
     const ended = linkError('host_restarted', 'This browser no longer connects to the host')
     this.lose(ended)
+    this.held.clear()
     for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(ended)
+    this.clearAbortCleanups()
     this.setState({ kind: 'stopped', reason })
+    this.clearListeners()
   }
 
   /** `askedResume`: the hello named the last session, which the host may have kept. */
@@ -966,11 +1048,17 @@ export class HostLink {
       closing: null,
       keepalive: null,
       pings: null,
+      uploads: new UploadQueue({
+        routeKind: route.relay ? route.routeKind : 'direct',
+        protocol: welcome.protocol,
+        ping: () => session.pings!.untimed(),
+      }),
     }
     if (welcome.protocol >= KEEPALIVE_VERSION) {
       const timings =
         this.options.keepalive ?? (route.relay ? DEVICE_RELAY_KEEPALIVE : DEVICE_KEEPALIVE)
       const ping = (): void => {
+        pinged(session.channel, session.pings, session.uploads)
         void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
       }
       // Another route may do better now.
@@ -1021,17 +1109,32 @@ export class HostLink {
       this.nextId = 1
       if (this.current.kind === 'reconnecting' && this.current.kept) {
         this.setState({ ...this.current, kept: false })
+      } else if (this.current.kind === 'connected') {
+        // A route move or standby promotion received a fresh session instead of resuming:
+        // notify upper layers that the prior session was not kept so lists and watches re-sync.
+        this.setState({ kind: 'reconnecting', reason: null, kept: false })
+      }
+      if (this.stopped) {
+        opened.channel.close()
+        opened.transport.close()
+        return
       }
     }
     this.resumeToken = welcome.resume ?? null
     this.session = session
     this.failures = 0
     this.syncKeepaliveWaiting(session)
-    this.options.onRoute?.(route)
-    for (const message of later.splice(0)) {
-      if (message.kind === 'json') this.receive(session, message.value)
-      else this.receiveBytes(session, message.stream, message.data)
+    this.replaying = true
+    try {
+      for (const message of later.splice(0)) {
+        if (this.session !== session || this.stopped) return
+        if (message.kind === 'json') this.receive(session, message.value)
+        else this.receiveBytes(session, message.stream, message.data)
+      }
+    } finally {
+      this.replaying = false
     }
+    if (this.session !== session || this.stopped) return
     opened.channel.onMessage((value) => this.receive(session, value))
     opened.channel.onBytes((stream, data) => this.receiveBytes(session, stream, data))
     opened.channel.onPart((long) => {
@@ -1042,29 +1145,53 @@ export class HostLink {
     if (resumable(session) && this.paceMs !== 0) {
       this.send({ type: 'pace', ms: this.paceMs } satisfies Pace)
     }
+    // Replay backlogged requests in FIFO order before broadcasting connected so listener
+    // requests go after the backlog and are never sent twice.
+    this.replayOutgoing(session, resumed ? welcome.resumed!.request : 0)
+    if (this.session !== session || this.stopped) return
+    this.options.onRoute?.(route)
+    if (this.session !== session || this.stopped) return
     this.setState({ kind: 'connected', welcome })
     if (this.asked) this.compareSoon(0)
-    // The host read the requests up to the one it names; the rest go again, as new ones.
-    const read = resumed ? welcome.resumed!.request : 0
+  }
+
+  private replayOutgoing(session: Session, read: number): void {
     // What went and was not read is as old as what never went.
     for (const outgoing of [...this.outgoing]) {
       if (outgoing.id !== null && outgoing.id > read) this.hold(outgoing)
     }
     this.held.release()
-    for (const outgoing of [...this.outgoing]) {
+    const pending = [...this.outgoing]
+    for (let i = 0; i < pending.length; i++) {
+      const outgoing = pending[i]!
+      if (!this.outgoing.has(outgoing)) continue
       // Given up while the host was away: its answer is not wanted.
       if (outgoing.aborted) {
         this.settle(outgoing)
         continue
       }
       if (outgoing.id !== null && outgoing.id <= read) continue
+      if (this.session !== session || this.stopped) {
+        for (let j = i; j < pending.length; j++) {
+          const left = pending[j]!
+          if (!this.outgoing.has(left) || left.aborted) continue
+          if (left.id !== null && left.id <= read) continue
+          if (left.id !== null) {
+            this.inFlight.delete(left.id)
+            left.id = null
+          }
+          if (!this.stopped) this.hold(left)
+        }
+        break
+      }
       if (outgoing.id !== null) this.inFlight.delete(outgoing.id)
       outgoing.id = null
-      void this.post(session, outgoing)
+      this.post(session, outgoing)
     }
   }
 
   private ended(session: Session): void {
+    session.uploads.close()
     session.keepalive?.stop()
     session.pings?.stop()
     if (this.session !== session) return
@@ -1395,6 +1522,7 @@ export class HostLink {
       return
     }
     this.taking = true
+    from.uploads.close()
     from.keepalive?.stop()
     from.pings?.stop()
     this.session = null
@@ -1508,52 +1636,87 @@ export class HostLink {
     return outgoing.pending
   }
 
-  private async post(session: Session, outgoing: Outgoing): Promise<void> {
+  private post(session: Session, outgoing: Outgoing): void {
+    if (this.session !== session || !this.outgoing.has(outgoing)) return
+    if (outgoing.posting === session) return
+    outgoing.posting = session
+    const count = findPlaces({ params: outgoing.params }, 'params', isBinary).length
+    if (count)
+      return session.uploads.run(outgoing, {
+        count,
+        send: () => this.sendRequest(session, outgoing, true),
+        progress: outgoing.progress,
+        refused: (error) => {
+          const reason = error as Partial<PortError> | undefined
+          this.cancelUpload(session, outgoing)
+          this.settle(outgoing).reject(
+            linkError(
+              typeof reason?.code === 'string' ? reason.code : 'internal',
+              typeof reason?.message === 'string' ? reason.message : 'The host gave up an upload',
+              reason?.data,
+            ),
+          )
+        },
+      })
+    void this.sendRequest(session, outgoing, false)
+  }
+
+  private async sendRequest(session: Session, outgoing: Outgoing, binary: boolean): Promise<void> {
     try {
-      const params = await this.withUploads(session, outgoing.params, 0)
+      const params = binary
+        ? await this.withUploads(session, outgoing, outgoing.params, 0)
+        : outgoing.params
       // The connection went while uploading: the request goes again on the next one.
       if (this.session !== session || !this.outgoing.has(outgoing)) return
       const id = this.nextId++
       outgoing.id = id
       this.inFlight.set(id, outgoing)
+      if (binary) session.uploads.posted(outgoing)
       await session.channel.send({ type: 'request', id, method: outgoing.method, params })
     } catch (error) {
       if (this.session !== session || !this.outgoing.has(outgoing)) return
+      if (binary) this.cancelUpload(session, outgoing)
       this.settle(outgoing).reject(
         typeof error === 'object' && error !== null && 'code' in error
           ? (error as LinkError)
           : linkError('internal', (error as Error).message),
       )
+    } finally {
+      if (outgoing.posting === session) outgoing.posting = null
     }
   }
 
   /** A copy of `value` with each binary value sent ahead as an upload and named in its place. */
-  private async withUploads(session: Session, value: unknown, depth: number): Promise<unknown> {
-    if (isBinary(value)) return { $stream: await this.upload(session, bytesOf(value)) }
+  private async withUploads(
+    session: Session,
+    outgoing: Outgoing,
+    value: unknown,
+    depth: number,
+  ): Promise<unknown> {
+    if (isBinary(value)) return { $stream: await this.upload(session, outgoing, bytesOf(value)) }
     if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return value
     if (Array.isArray(value)) {
       const copy: unknown[] = []
-      for (const item of value) copy.push(await this.withUploads(session, item, depth + 1))
+      for (const item of value) {
+        copy.push(await this.withUploads(session, outgoing, item, depth + 1))
+      }
       return copy
     }
     const copy: Record<string, unknown> = {}
     for (const [key, item] of Object.entries(value)) {
-      copy[key] = await this.withUploads(session, item, depth + 1)
+      copy[key] = await this.withUploads(session, outgoing, item, depth + 1)
     }
     return copy
   }
 
-  private async upload(session: Session, bytes: Uint8Array): Promise<number> {
+  private async upload(session: Session, outgoing: Outgoing, bytes: Uint8Array): Promise<number> {
+    const stillActive = (): boolean =>
+      !this.stopped && this.session === session && this.outgoing.has(outgoing) && !outgoing.aborted
+    if (!stillActive()) throw linkError('host_restarted', 'The connection ended')
     const stream = this.nextUpload
     this.nextUpload += 2
-    const { channel, transport } = session
-    await channel.send({ type: 'stream.open', stream, size: bytes.length })
-    for (let offset = 0; offset < bytes.length; offset += BYTES_PER_FRAME) {
-      await channel.sendBytes(stream, bytes.subarray(offset, offset + BYTES_PER_FRAME))
-      if (transport.buffered() > HIGH_WATER) await transport.drained()
-      if (this.session !== session) throw linkError('host_restarted', 'The connection ended')
-    }
-    await channel.send({ type: 'stream.end', stream })
+    const { channel } = session
+    await session.uploads.upload(outgoing, stream, bytes, channel, (value) => channel.send(value))
     return stream
   }
 
@@ -1566,7 +1729,7 @@ export class HostLink {
         void session.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
         session.pings?.hold()
       }
-      if (own === 'pong') session.pings?.pong(behindOf(value))
+      if (own === 'pong') takePong(session.channel, value, session.pings)
       if (own) return
     }
     const message = value as Record<string, unknown>
@@ -1632,6 +1795,7 @@ export class HostLink {
       }
       case 'stream.cancel': {
         const stream = message.stream as number
+        if (session.uploads.refused(stream, message.error)) return
         const download = this.downloads.get(stream)
         if (!download) return
         this.downloads.delete(stream)
@@ -1674,6 +1838,7 @@ export class HostLink {
     if (typeof id !== 'number') return null
     const outgoing = this.inFlight.get(id)
     if (!outgoing) return null
+    this.session?.uploads.answered(outgoing)
     this.settle(outgoing)
     return outgoing
   }

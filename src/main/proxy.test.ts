@@ -24,9 +24,10 @@ import {
   sessionProxy,
   testProxyConnection,
 } from './proxy'
+import { parseSettingsFile, validateSettingsPatch } from './settings-schema'
 
 describe('testProxyConnection', () => {
-  const draft = 'http://alice:p%40ss@proxy.example:8080/private?token=secret'
+  const draft = 'http://alice:p%40ss@proxy.example:8080'
   const challenge = { isProxy: true, host: 'proxy.example', port: 8080 }
   const response = (statusCode: number) => Object.assign(new EventEmitter(), { statusCode })
 
@@ -41,6 +42,16 @@ describe('testProxyConnection', () => {
     const start = vi.fn(() => request as unknown as ClientRequest)
     return { session, request, start }
   }
+
+  it('refuses a draft with a path and query before using credentials', async () => {
+    const { session, start } = fixture()
+    const url = draft + '/private?token=secret'
+    expect(checkCustomProxyUrl(url)).toBe('path-query-fragment')
+    expect(canTestProxyUrl(url)).toBe(false)
+    expect(await testProxyConnection(url, session, start)).toBe('invalid')
+    expect(session.setProxy).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+  })
 
   it.each(['\u00a0', '\u3000', '\ufeff'])(
     'trims Unicode space %# before testing',
@@ -275,6 +286,29 @@ describe('testProxyConnection', () => {
 })
 
 describe('sessionProxy', () => {
+  it('keeps custom proxy endpoints with extra trailing slashes from disk', () => {
+    const endpoint = 'http://proxy.example:3128'
+    const proxy = { mode: 'custom', url: endpoint + '//', noProxy: '' }
+    const { settings } = parseSettingsFile({
+      version: 1,
+      proxy: { ...proxy, applyToBrowser: true },
+      browser: { proxy: { ...proxy, url: 'https://browser.example:3129///' } },
+      agentProxies: { codex: proxy },
+    })
+    expect(sessionProxy(settings.proxy)).toMatchObject({ proxyRules: endpoint })
+    expect(browserSessionProxy(settings.proxy)).toMatchObject({ proxyRules: endpoint })
+    expect(browserSessionProxy(settings.proxy, settings.browser.proxy)).toMatchObject({
+      proxyRules: 'https://browser.example:3129',
+    })
+    expect(settings.agentProxies.codex).toEqual({ ...proxy, url: endpoint })
+    expect(() => validateSettingsPatch({ proxy })).toThrow()
+    for (const suffix of ['/path//', '/.//', '?q=1//', '#fragment//', ':0//']) {
+      const url = 'http://proxy.example' + suffix
+      const loaded = parseSettingsFile({ version: 1, proxy: { ...proxy, url } })
+      expect(sessionProxy(loaded.settings.proxy), url).toEqual({ mode: 'system' })
+    }
+  })
+
   it('falls back to system mode when proxy mode is environment and no proxy env vars are set', () => {
     expect(sessionProxy({ mode: 'environment' }, {})).toEqual({ mode: 'system' })
     expect(sessionProxy({ mode: 'environment' }, { NO_PROXY: 'localhost,.internal' })).toEqual({
@@ -385,17 +419,31 @@ describe('sessionProxy', () => {
     })
   })
 
-  it('strips credentials and path from custom proxy URLs', () => {
+  it('strips credentials and trailing slash from valid custom proxy URLs and ignores invalid ones', () => {
     expect(
       sessionProxy({
         mode: 'custom',
-        url: 'http://alice:secret@proxy.example.com:8080/path?ignored=1',
+        url: 'http://alice:secret@proxy.example.com:8080/',
         noProxy: 'localhost, .internal',
       }),
     ).toEqual({
       proxyRules: 'http://proxy.example.com:8080',
       proxyBypassRules: 'localhost,*.localhost,internal,*.internal',
     })
+
+    for (const badUrl of [
+      'http://alice:secret@proxy.example.com:8080/path',
+      'http://alice:secret@proxy.example.com:8080?q=1',
+      'http://alice:secret@proxy.example.com:8080#frag',
+    ]) {
+      const badProxy: ProxySettings = { mode: 'custom', url: badUrl, noProxy: 'localhost' }
+      expect(sessionProxy(badProxy), badUrl).toEqual({ mode: 'system' })
+      expect(parseCustomProxyAuth(badProxy), badUrl).toBeNull()
+      expect(browserSessionProxy({ ...badProxy, applyToBrowser: true }), badUrl).toEqual({
+        mode: 'system',
+      })
+      expect(parseBrowserProxyAuth({ ...badProxy, applyToBrowser: true }), badUrl).toBeNull()
+    }
   })
 
   it('falls back to system mode if the proxy URL cannot be parsed', () => {
@@ -468,7 +516,7 @@ describe('browserSessionProxy', () => {
     expect(
       browserSessionProxy({
         mode: 'custom',
-        url: 'http://user:pass@127.0.0.1:7890/extra',
+        url: 'http://user:pass@127.0.0.1:7890/',
         noProxy: '.internal, 10.0.0.0/8',
         applyToBrowser: true,
       }),
@@ -665,7 +713,7 @@ describe('custom proxy auth parsing and matching (#3622)', () => {
   it('parses HTTP/HTTPS credentials with URL-decoded special characters and default ports', () => {
     const httpDefault = parseCustomProxyAuth({
       mode: 'custom',
-      url: 'http://alice%40corp:p%40ss%3Aw%2Frd%25%201@Proxy.Example.COM/ignored',
+      url: 'http://alice%40corp:p%40ss%3Aw%2Frd%25%201@Proxy.Example.COM/',
       noProxy: '',
     })
     expect(httpDefault).toMatchObject({
@@ -1297,7 +1345,7 @@ describe('内置浏览器独立三态代理 (#4579)', () => {
     // 3. custom：仅按浏览器独立代理生效，覆盖全局设置，并强制保留回环/本地开发服务器绕过
     const browserCustom: BrowserProxySettings = {
       mode: 'custom',
-      url: 'http://alice:secret@127.0.0.1:8899/whistle?debug=1',
+      url: 'http://alice:secret@127.0.0.1:8899/',
       noProxy: '<-loopback>, -localhost:3000, -127.0.0.1, .corp.internal, ::1',
     }
     expect(resolveEffectiveBrowserProxy({ mode: 'environment' }, browserCustom)).toEqual({

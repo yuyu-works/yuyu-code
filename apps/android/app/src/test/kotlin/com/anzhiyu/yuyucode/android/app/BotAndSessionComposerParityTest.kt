@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkExecutionLevel
 import com.anzhiyu.yuyucode.android.ui.composer.formatPendingSwitchConfigSummary
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -27,10 +28,13 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.Attachment
+import com.anzhiyu.yuyucode.kit.model.BotChannelBinding
 import com.anzhiyu.yuyucode.kit.model.BotChat
+import com.anzhiyu.yuyucode.kit.model.BotChatChannel
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
@@ -46,6 +50,10 @@ import com.anzhiyu.yuyucode.kit.model.ProviderProtocol
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionView
+import com.anzhiyu.yuyucode.kit.model.SideChatEntry
+import com.anzhiyu.yuyucode.kit.model.SideChatRoute
+import com.anzhiyu.yuyucode.kit.model.SideChatView
+import com.anzhiyu.yuyucode.kit.model.SlashCommand
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
@@ -152,6 +160,35 @@ class BotAndSessionComposerParityTest {
         ),
     )
 
+    @Test
+    fun `Kimi preserves the reported mode and sends only an explicit pick`() {
+        val bot = BotView(id = "b", name = "Bot", agentId = "kimi~work", chatLevel = BotGrantLevel.COMMANDS)
+        val mode = ConfigOption(
+            id = "mode",
+            name = "Mode",
+            category = ConfigOption.Category.MODE,
+            type = "select",
+            value = ConfigValue.Text("yolo"),
+            choices = listOf(ConfigOption.Choice("yolo", "YOLO"), ConfigOption.Choice("auto", "Auto")),
+        )
+        val options = listOf(AgentOptions(agentId = bot.agentId, config = listOf(mode)))
+        assertEquals(mode, resolveBotModeOption(bot, null, emptyList(), options))
+        assertNull(buildBotChatStart(bot, bot.agentId, emptyMap(), options).start)
+        for (value in listOf("auto", "yolo")) {
+            val live = mode.copy(value = ConfigValue.Text(value))
+            assertEquals(BotGrantLevel.FULL, resolveBotWorkExecutionLevel(bot.agentId, null, listOf(live)))
+            val request = BotRequest(id = "r", botId = bot.id, agentId = bot.agentId, level = BotGrantLevel.FULL)
+            assertEquals(BotGrantLevel.FULL, resolveBotWorkExecutionLevel(bot.agentId, request, listOf(live)))
+            assertEquals(
+                BotGrantLevel.WRITE,
+                resolveBotWorkExecutionLevel(bot.agentId, request.copy(level = BotGrantLevel.WRITE), listOf(live)),
+            )
+            assertEquals(live, resolveBotModeOption(bot, null, listOf(live), options))
+            val picks = mapOf(mode.id to live.value)
+            assertEquals(value, buildBotChatStart(bot, bot.agentId, picks, options).start?.mode)
+        }
+    }
+
     private fun sampleHost(
         channel: FixtureChannel,
         drafts: DraftStore? = null,
@@ -173,17 +210,22 @@ class BotAndSessionComposerParityTest {
         bot: BotSessionRef? = null,
         suggestion: String? = null,
         config: List<ConfigOption> = emptyList(),
+        sideChat: SideChatView? = null,
+        commands: List<SlashCommand> = emptyList(),
+        status: SessionStatus = SessionStatus.READY,
     ): JsonObject {
         val view = SessionView(
             id = sessionId,
             agentId = agentId,
             projectPath = "/work/demo",
-            status = SessionStatus.READY,
+            status = status,
             title = "Demo Session",
             config = config,
             origin = origin,
             bot = bot,
             suggestion = suggestion,
+            sideChat = sideChat,
+            commands = commands,
         )
         return buildJsonObject {
             put("session", YuyuJson.encodeToJsonElement(view))
@@ -375,6 +417,92 @@ class BotAndSessionComposerParityTest {
             assertNull(model.state.value.pendingSwitchAgentId)
             assertTrue(model.state.value.pendingSwitchOptions.isEmpty())
             model.close()
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `Bot drafts route btw to the active side chat without queueing or steering`() = runBlocking {
+        fun snapshot(sid: String, answer: Boolean = false): JsonObject {
+            val reply = SideChatEntry(
+                id = "answer",
+                question = "first\nsecond",
+                agentId = "codex",
+                route = SideChatRoute.CODEX,
+                status = SideChatEntry.Status.ANSWERED,
+                answer = "Side reply",
+            )
+            return sessionSnapshotJson(
+                sessionId = sid,
+                agentId = "codex",
+                origin = if (sid == "work") SessionOrigin.BOT_WORK else SessionOrigin.BOT_MAIN,
+                status = if (sid.startsWith("session-")) SessionStatus.RUNNING else SessionStatus.READY,
+                sideChat = if (sid == "legacy") null else SideChatView(
+                    SideChatRoute.CODEX,
+                    entries = if (answer) listOf(reply) else emptyList(),
+                ),
+                commands = when (sid) {
+                    "agent" -> listOf(SlashCommand("btw", "Agent command"))
+                    "prefixed" -> listOf(SlashCommand("/btw", "Agent command"))
+                    else -> emptyList()
+                },
+            )
+        }
+        val channel = FixtureChannel()
+            .respondOk("sessions.watch")
+            .respondOk("sessions.unwatch")
+            .handle("sessions.open") { snapshot(it.str("sessionId")!!) }
+            .handle("sessions.snapshot") { snapshot(it.str("sessionId")!!, answer = true) }
+            .respondOk("sessions.queue")
+            .respondOk("sessions.steer")
+            .handle("sessions.sideAsk") { params ->
+                if (params.str("question") == "refuse") throw HostRpcException("internal", "Busy")
+                JsonNull
+            }
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+        val host = sampleHost(channel)
+        try {
+            for (kind in listOf(BotChatKind.MAIN, BotChatKind.USER)) {
+                val chat = BotChat("chat", kind, sessionId = "session-${kind.name}")
+                val model = host.sessionModel(chat.sessionId!!)
+                model.open()
+                model.updateDraft(" /btw  first\nsecond ")
+                assertEquals(BotDraftRoute.SIDE, model.sendBotDraft(chat, steerNow = true))
+                val ask = channel.recorded.last { it.method == "sessions.sideAsk" }
+                assertEquals(chat.sessionId, ask.params.str("sessionId"))
+                assertEquals("first\nsecond", ask.params.str("question"))
+                assertEquals("", model.state.value.draft)
+
+                assertEquals("Side reply", model.state.value.sideChat?.entries?.single()?.answer)
+                assertTrue(model.state.value.entries.isEmpty())
+
+                model.updateDraft("/btw ")
+                assertEquals(BotDraftRoute.SIDE, model.sendBotDraft(chat, steerNow = false))
+                assertEquals("", model.state.value.draft)
+                assertEquals(1, channel.recorded.count {
+                    it.method == "sessions.sideAsk" && it.params.str("sessionId") == chat.sessionId
+                })
+                model.updateDraft("/btw refuse")
+                assertEquals(BotDraftRoute.SIDE, model.sendBotDraft(chat, steerNow = false))
+                assertEquals("/btw refuse", model.state.value.draft)
+                model.close()
+            }
+            assertTrue(channel.recorded.none { it.method == "sessions.queue" || it.method == "sessions.steer" })
+
+            for (sid in listOf("legacy", "agent", "prefixed", "channel", "work", "prefix")) {
+                val kind = if (sid == "channel") BotChatKind.CHANNEL else BotChatKind.USER
+                val model = host.sessionModel(sid)
+                model.open()
+                if (sid == "prefixed") assertEquals("btw", model.state.value.agentBtw?.name)
+                model.updateDraft(if (sid == "prefix") "/btwx question" else "/btw question")
+                val chat = BotChat("chat", kind, sessionId = sid)
+                assertEquals(BotDraftRoute.MAIN, model.sendBotDraft(chat, steerNow = false))
+                assertEquals(sid, channel.recorded.last { it.method == "sessions.queue" }.params.str("sessionId"))
+                model.close()
+            }
         } finally {
             host.stop()
         }
@@ -1609,5 +1737,78 @@ class BotAndSessionComposerParityTest {
         } finally {
             host.stop()
         }
+    }
+
+    @Test
+    fun `resolveBotModeOption follows selected agent startMode only for unpinned personal chats and never sends mode unpicked`() {
+        val claudeFull = claudeOptions().copy(startMode = "bypassPermissions")
+        val claudeAsk = claudeOptions().copy(startMode = "default")
+        val codexFull = codexOptions().copy(startMode = "agent-full-access")
+        val codexReadOnly = codexOptions().copy(startMode = "read-only")
+        val mainChat = BotChat(id = "main", kind = BotChatKind.MAIN)
+        val pinnedChat = BotChat(id = "pinned", kind = BotChatKind.USER, level = BotGrantLevel.WRITE)
+        val outsideGroup = BotChat(
+            id = "grp",
+            kind = BotChatKind.CHANNEL,
+            channel = BotChatChannel(channelKey = "plugin:tg:bot", chatId = "oc_1"),
+        )
+        val unpinnedBot = BotView(
+            id = "bot-unpinned",
+            name = "Helper",
+            handle = "helper",
+            agentId = "claude-code",
+            channels = mapOf("plugin:tg:bot" to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.READ)),
+            chatLevel = null,
+        )
+        val readBot = unpinnedBot.copy(id = "bot-read", chatLevel = BotGrantLevel.READ)
+
+        // Unpinned personal chat follows agent startMode (full access or ask) without setting start.mode.
+        assertEquals(
+            ConfigValue.Text("bypassPermissions"),
+            resolveBotModeOption(unpinnedBot, mainChat, emptyList(), listOf(claudeFull, codexReadOnly))?.value,
+        )
+        assertNull(buildBotChatStart(unpinnedBot, unpinnedBot.agentId, emptyMap(), listOf(claudeFull)).start)
+        assertEquals(
+            ConfigValue.Text("default"),
+            resolveBotModeOption(unpinnedBot, mainChat, emptyList(), listOf(claudeAsk))?.value,
+        )
+
+        // Switching the composer agent follows the switched agent's startMode.
+        assertEquals(
+            ConfigValue.Text("read-only"),
+            resolveBotModeOption(
+                unpinnedBot, mainChat, emptyList(), listOf(claudeFull, codexReadOnly), preSessionAgentId = "codex",
+            )?.value,
+        )
+        assertEquals(
+            ConfigValue.Text("agent-full-access"),
+            resolveBotModeOption(
+                unpinnedBot, mainChat, emptyList(), listOf(claudeAsk, codexFull), preSessionAgentId = "codex",
+            )?.value,
+        )
+        assertNull(
+            buildBotChatStart(unpinnedBot, "codex", emptyMap(), listOf(claudeAsk, codexFull)).start?.mode,
+        )
+
+        // Pinned Bot level, pinned chat level, and outside groups do not inherit startMode.
+        assertEquals(
+            ConfigValue.Text("default"),
+            resolveBotModeOption(readBot, mainChat, emptyList(), listOf(claudeFull))?.value,
+        )
+        assertEquals(
+            ConfigValue.Text("default"),
+            resolveBotModeOption(unpinnedBot, pinnedChat, emptyList(), listOf(claudeFull))?.value,
+        )
+        assertEquals(
+            ConfigValue.Text("default"),
+            resolveBotModeOption(unpinnedBot, outsideGroup, emptyList(), listOf(claudeFull))?.value,
+        )
+
+        // Missing or unlisted startMode keeps existing level fallback.
+        val claudeUnknownStart = claudeOptions().copy(startMode = "not-a-choice")
+        assertEquals(
+            ConfigValue.Text("default"),
+            resolveBotModeOption(unpinnedBot, mainChat, emptyList(), listOf(claudeUnknownStart))?.value,
+        )
     }
 }

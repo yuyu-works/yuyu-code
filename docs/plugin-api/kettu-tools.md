@@ -119,7 +119,7 @@ async function screenshot() {
 }
 ```
 
-A piece is at most 600,000 bytes of an image or audio, or 150,000 characters of a text. For an image, `offset` and `length` are multiples of three, so the base64 of the pieces joins as above. A part waits for 10 minutes.
+A piece is at most 600,000 bytes of an image or audio, or 150,000 characters of a text. For an image or audio, `offset` and `length` are multiples of three, so the base64 of the pieces joins as above. A part waits for 10 minutes.
 
 ## Working for a session
 
@@ -331,6 +331,7 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | `request_bot_target_access`  | it only does something for the agent of a session, in its own turn or conversation |
 | `request_file_access`        | it is the user’s own answer to whether something may happen                        |
 | `revoke_workflow_suggestion` | it only does something for the agent of a session, in its own turn or conversation |
+| `save_card`                  | it only does something for the agent of a session, in its own turn or conversation |
 | `send_bot_channel_message`   | it only does something for the agent of a session, in its own turn or conversation |
 | `set_plan`                   | it only does something for the agent of a session, in its own turn or conversation |
 | `set_session_visibility`     | it only does something for the agent of a session, in its own turn or conversation |

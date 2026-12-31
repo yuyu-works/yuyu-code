@@ -138,6 +138,8 @@ node tools/yuyu/sync-upstream.mjs merge main relay
 
 ### Reviewing upstream changes
 
+- Run `node tools/yuyu/own-tools.mjs` to include new built-in tool names on desktop and mobile
+  and retain the names used by older sessions.
 - Check new paths and symbols with `git ls-files | grep -i kettu`. Preserve plugin IDs, saved
   data, IPC fields, protocol labels, environment variables and serialization compatibility.
 - Keep Yuyu Code changes under `src/shared/yuyu/` and `tools/yuyu/`. Retain the contributor
@@ -155,8 +157,13 @@ node tools/yuyu/sync-upstream.mjs merge main relay
 - Follow [the project checks](../../CONTRIBUTING.md#project-work), run `go test ./...` in
   `services/relay` and record results in the pull request. For a full output scan, start with an
   empty `out/` and run `pnpm build`, `pnpm build:web:relay` and
-  `node tools/yuyu/check-leaks.mjs --out`. The scanner flags new upstream service references
-  against `leaks-baseline.json`. Review removals before refreshing the baseline.
+  `node tools/yuyu/check-leaks.mjs --out`. The scanner checks upstream service references against
+  `leaks-baseline.json`, our own catalogs (`yuyu.json`, `HostMessages.json`, `HostMessageTable.ts`),
+  mobile string literals, and raw tool/server/skill field reads against `raw-name-reads.json`. When
+  `raw-name-reads.json` flags a new read after a sync, record the count and reason in
+  `tools/yuyu/raw-name-reads.json` for both displayed and non-display reads: if the value can reach
+  a user, first route it through that platform's branding helper and name that helper in the reason;
+  if it is never displayed, note that it is only used for lookup, keying, or comparison. Review removals before refreshing baselines with `--update`.
 
 ## Releasing
 
@@ -602,8 +609,29 @@ Links to artifacts go by who takes them: what a tool returns to an agent stays
 `yuyu://artifact/…` (`copiedArtifactLink`). Every client reads both, also where a reply holds only
 the address, which shows as the artifact's title.
 
-Our own text goes in the `yuyu` catalog namespace, which is not changed. Text written in the code
-uses `PRODUCT_NAME`, or `appName()` in the window for the name in the current language.
+Our own text goes in the `yuyu` catalog namespace, which is not changed at load time. Text written
+in the code uses `PRODUCT_NAME`, or `appName()` in the window for the name in the current language.
+`check-leaks.mjs` also guards three additional surfaces:
+
+1. **Own catalogs**: values in `src/shared/locales/*/yuyu.json`, `HostMessages.json`, and
+   `HostMessageTable.ts` must not contain standalone `Kettu`/`kettu` (no baseline; genuine
+   exceptions require a commented rule in `tools/yuyu/leak-allowlist.mjs`). `host.json` remains
+   upstream text branded at load time.
+2. **Mobile string literals**: `.swift`, `.kt`, `.ets`, and `.ts` files under `apps/{ios,android,harmonyos}`
+   are checked for standalone `Kettu` inside string literals (outside comments, imports, logs, type
+   names, demo/gallery fixtures, and iOS/Android localization keys that already carry an English
+   override).
+3. **Raw tool/server/skill field reads**: `tools/yuyu/raw-name-reads.json` tracks per-file counts of
+   raw-name property reads (`tool.title`, `entry.title`, `.toolTitle`, `.waitingTitle`, `.serverName`,
+   `grant.server`, `elicitation.server`, `tools.mcp`, `tools.skills`, `missingTools`, built-in skill
+   `.name`, `step.title`, etc.) across the four clients' UI code. Reading a raw field to pass into a
+   branding helper still increments the count, so record both displayed and non-display reads in
+   `raw-name-reads.json`: if a sync or new view displays the value, first route it through that
+   platform's helper (`toolTitle` / `displayToolTitle` / `displayWorkflowToolName` on desktop,
+   `YuyuBrand.*` on iOS/Android, `YuyuBrand.ts` helpers on HarmonyOS) and record the count together
+   with the helper used in the reason; if the read is never displayed, record the count and note
+   that it is only used for lookup, keying, or comparison. `--update` only tightens reduced counts
+   and never loosens the baseline.
 
 Where upstream's text says more than the name, such as the fox that was Kettu's picture,
 `src/shared/yuyu/strings.ts` holds what Yuyu Code says instead, by language, namespace and key. It

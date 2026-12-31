@@ -6,10 +6,12 @@ import { Wrench01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { removeBotMcpToolGrant } from '@shared/bot-grants'
 import type { BotMcpToolGrant } from '@shared/bots'
+import { displayBotMcpGrant } from '@shared/yuyu/tool-labels'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { ensureBotHostRoute, formatBotHostError } from '@renderer/lib/bot-ui-state'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { SetButton } from './controls'
@@ -39,7 +41,7 @@ export function BotMcpToolGrants() {
     try {
       const latest = useBotsStore.getState().byId[botId]?.grants ?? []
       ensureBotHostRoute(botId)
-      await update(botId, { grants: removeBotMcpToolGrant(latest, server, tool) })
+      await update(botId, { grants: removeBotMcpToolGrant(latest, server, tool) }, latest)
     } catch (error) {
       toast(formatBotHostError(error).message, undefined, { tone: 'warning' })
     } finally {
@@ -61,7 +63,7 @@ export function BotMcpToolGrants() {
                 <Icon icon={Wrench01Icon} size={16} />
               </span>
               <span className="ui-sg-label">
-                <b>{`${grant.server} · ${grant.tool}`}</b>
+                <b>{displayBotMcpGrant(grant, currentLocale())}</b>
                 <small className="inline-flex items-center gap-1.5">
                   <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />
                   {t('botMcpTools.line', { name: bot.name })}

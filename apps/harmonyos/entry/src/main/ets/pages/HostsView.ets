@@ -2,6 +2,7 @@
 // Online and Offline grouped hairline cards, OS system tiles, live connection route & session
 // activity, optional load bars, subtle per-host actions & detail sheet, and Add a computer.
 
+import type { UIContext } from '@kit.ArkUI';
 import type {
   HostActiveRouteInfo,
   HostRelayCapabilities,
@@ -22,6 +23,7 @@ import {
   formatSponsorRouteLabel,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
+  IOS_PARITY_UI,
   isDualRelayHost,
   normalizedDeviceName,
   ownRelayDisplayName,
@@ -32,6 +34,10 @@ import {
   sanitizeOfficialRegionLabel,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { computerRemoval } from '../yuyu/parity/YuyuComputersActions';
+import type { ComputerRemoval } from '../yuyu/parity/YuyuComputersActions';
+import { formatAppActionFailure, runSheetSubmit } from '../state/ActionFeedback';
+import { SettingSwitch } from '../components/SettingSwitch';
 import {
   emptyRelaySnapshot,
   RELAY_REGION_STATE_KEY,
@@ -40,16 +46,17 @@ import {
   RelayRegionSnapshot,
 } from '../state/RelayRegionStore';
 import type { ThemePalette } from '../theme/Palette';
+import { formatCount } from '../state/CountWords';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import { connectionSponsorStrings } from '../yuyu/ConnectionStrings';
 import { showAppToast } from '../components/ToastOverlay';
+import { sessionCardText } from '../yuyu/YuyuSessionCardText';
 import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { isUnknownMethodError, rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { accountUnreachableText } from '../yuyu/YuyuRemoteText';
-import { computerWaitingCount } from '../yuyu/YuyuWaitingText';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -476,9 +483,9 @@ struct ComputerRowItem {
             Text(this.strings.hostsDualRelaySubtitle)
               .fontSize(scaledFont(11, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
+              .fontColor(this.palette.ink2)
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-              .backgroundColor(this.palette.primaryBg)
+              .backgroundColor(this.palette.subtle)
               .borderRadius(999);
           }
         }
@@ -500,7 +507,7 @@ struct ComputerRowItem {
               if (this.runningCount > 0) {
                 Span(' · ').fontColor(this.palette.ink3);
               }
-              Span(computerWaitingCount(this.strings.language, this.needsYouCount))
+              Span(`${this.needsYouCount}${this.needsYouCount === 1 ? this.strings.hostsNeedsYouSuffix : this.strings.hostsNeedYouSuffix}`)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.att);
             }
@@ -585,6 +592,7 @@ struct ComputerRowItem {
       .layoutWeight(1);
     }
     .width('100%')
+    .id('hosts-row:' + this.host.id)
     .alignItems(VerticalAlign.Top)
     .padding({ left: 14, right: 14, top: 13, bottom: 13 })
     .stateStyles({
@@ -601,6 +609,38 @@ struct ComputerRowItem {
   }
 }
 
+// Use the measured section rather than guessing a height for each translated row.
+export function revealComputerSection(ui: UIContext, scroller: Scroller, viewport: string, target: string,
+  current: () => boolean, available: () => boolean, missing: () => void): () => void {
+  const observer = ui.getUIObserver();
+  let pending = true;
+  const cancel = (): void => {
+    if (!pending) return;
+    pending = false;
+    observer.off('didLayout', reveal);
+  };
+  const reveal = (): void => {
+    if (!pending) return;
+    cancel();
+    if (!current()) return;
+    if (!available()) {
+      missing();
+      return;
+    }
+    const components = ui.getComponentUtils();
+    const row = components.getRectangleById(target);
+    const view = components.getRectangleById(viewport);
+    if (row.size.height <= 0 || view.size.height <= 0) {
+      missing();
+      return;
+    }
+    const offset = scroller.currentOffset().yOffset + ui.px2vp(row.windowOffset.y - view.windowOffset.y);
+    scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, offset - 12) });
+  };
+  observer.on('didLayout', reveal);
+  return cancel;
+}
+
 @Component
 export struct HostsView {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -612,12 +652,17 @@ export struct HostsView {
   @Link remoteAccessHostId: string;
   onBack: () => void = () => {};
   onOpenHost?: (hostId: string) => void;
+  initialPanel: '' | 'damaged' | 'otherAccounts' | 'updates' = '';
+  onInitialConsumed?: () => void;
+  private readonly scroller: Scroller = new Scroller();
+  private cancelPanel?: () => void;
 
   @State detailOpen: boolean = false;
   @State detailHostId: string = '';
   @State fleetSheetOpen: boolean = false;
   @State confirmRemoveId: string = '';
   @State confirmRemoveName: string = '';
+  private removal?: ComputerRemoval;
   private watchedLoadHosts: string[] = [];
 
   aboutToAppear(): void {
@@ -632,9 +677,60 @@ export struct HostsView {
       }
     }
     this.watchedLoadHosts = watched;
+    this.openInitialPanel();
+  }
+
+  private openInitialPanel(): void {
+    const panel = this.initialPanel;
+    if (!panel) return;
+    this.initialPanel = '';
+    const current = this.store.pageEntryGuard();
+    this.onInitialConsumed?.();
+    if (!current() || this.remoteAccessHostId) return;
+    const missing = (): void => this.store.showToast(sessionCardText(this.strings.language === 'zh-CN').unavailable);
+    if (panel === 'updates') {
+      if (!this.store.hosts.some((h: HostSummary): boolean => h.connectionReason !== 'other_account' &&
+        h.connectionReason !== 'removed' && h.connectionReason !== 'rejected' && h.connection !== 'offline' &&
+        this.store.hostOnline(h.id) && this.store.hostUpdateSupportedByHost[h.id] === true)) {
+        missing();
+        return;
+      }
+      this.fleetSheetOpen = true;
+      this.cancelPanel = (): void => { this.fleetSheetOpen = false; };
+      return;
+    }
+    const damaged = (): boolean => this.store.hostsUnread || this.store.unreadableHostIds.length > 0;
+    let target = 'hosts-damaged';
+    let available = damaged;
+    if (panel === 'otherAccounts') {
+      const host = this.store.hosts.find((h: HostSummary): boolean => h.connectionReason === 'other_account');
+      if (!host) {
+        missing();
+        return;
+      }
+      const id = host.id;
+      const pairedAt = host.pairedAt;
+      target = 'hosts-row:' + id;
+      available = (): boolean => {
+        const row = this.store.hostById(id);
+        return row !== undefined && row.pairedAt === pairedAt && row.connectionReason === 'other_account';
+      };
+    } else if (!damaged()) {
+      if (!this.store.hostStorageError) {
+        missing();
+        return;
+      }
+      target = 'hosts-storage';
+      available = (): boolean => this.store.hostStorageError;
+    }
+    this.cancelPanel = revealComputerSection(this.getUIContext(), this.scroller, 'hosts-list', target,
+      current, available, missing);
   }
 
   aboutToDisappear(): void {
+    this.removal = undefined;
+    this.cancelPanel?.();
+    this.cancelPanel = undefined;
     for (let i = 0; i < this.watchedLoadHosts.length; i++) {
       this.store.stopWatchingHostLoad(this.watchedLoadHosts[i]);
     }
@@ -679,6 +775,11 @@ export struct HostsView {
   }
 
   private askRemove(host: HostSummary): void {
+    if (IOS_PARITY_UI) {
+      const target = computerRemoval(this.store, host.id);
+      if (!target || target.name !== host.name) return;
+      this.removal = target;
+    }
     this.detailOpen = false;
     this.confirmRemoveId = host.id;
     this.confirmRemoveName = host.name;
@@ -1065,7 +1166,7 @@ export struct HostsView {
                           .fontWeight(this.hostRouteUiFor(this.inspectedHost()!).preferredSlot === item.slot
                             ? FontWeight.Medium : FontWeight.Regular)
                           .fontColor(this.hostRouteUiFor(this.inspectedHost()!).preferredSlot === item.slot
-                            ? this.palette.primaryInk : this.palette.ink2)
+                            ? this.palette.onFill : this.palette.ink2)
                           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                           .backgroundColor(this.hostRouteUiFor(this.inspectedHost()!).preferredSlot === item.slot
                             ? this.palette.control : this.palette.subtle)
@@ -1183,7 +1284,7 @@ export struct HostsView {
             if (this.inspectedHost()!.connection !== 'offline') {
               Row({ space: 12 }) {
                 Stack() {
-                  YuyuIcon({ icon: 'sliders', iconSize: 19, tint: this.palette.control });
+                  YuyuIcon({ icon: 'sliders', iconSize: 19, tint: this.palette.iconInk });
                 }
                 .width(24);
                 Column({ space: 2 }) {
@@ -1233,17 +1334,28 @@ export struct HostsView {
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1);
-                Toggle({
-                  type: ToggleType.Switch,
-                  isOn: this.store.hostPromptSuggestionsEnabled(this.inspectedHost()!.id),
-                })
-                  .selectedColor(this.palette.switchOn)
-                  .onChange((on: boolean) => {
+                SettingSwitch({
+                  on: this.store.hostPromptSuggestionsEnabled(this.inspectedHost()!.id),
+                  usable: this.store.isHostConnected(this.inspectedHost()!.id),
+                  onColor: this.palette.switchOn,
+                  language: this.strings.language,
+                  onSet: async (on: boolean): Promise<boolean> => {
                     const target = this.inspectedHost();
-                    if (target !== undefined) {
-                      void this.store.setHostPromptSuggestions(target.id, on);
+                    if (target === undefined) return false;
+                    const res = await this.store.setHostPromptSuggestionsResult(target.id, on);
+                    if (!res.ok) {
+                      this.store.showToast(
+                        formatAppActionFailure('prompt_suggestions', res.error, this.strings.language),
+                        '',
+                        undefined,
+                        'alert',
+                        4.5,
+                      );
+                      return false;
                     }
-                  });
+                    return true;
+                  },
+                });
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 12, bottom: 12 });
@@ -1416,7 +1528,11 @@ export struct HostsView {
             .onClick(() => {
               const id = this.confirmRemoveId;
               this.confirmRemoveId = '';
-              if (id.length > 0) {
+              if (IOS_PARITY_UI) {
+                const target = this.removal;
+                this.removal = undefined;
+                if (target && target.id === id && target.current()) void this.store.removeHost(id, target.samePairing);
+              } else if (id.length > 0) {
                 void this.store.removeHost(id);
               }
             });
@@ -1509,7 +1625,7 @@ export struct HostsView {
           onBack: () => this.onBack(),
         });
 
-        Scroll() {
+        Scroll(this.scroller) {
           Column({ space: 20 }) {
             ForEach(this.store.deviceJoins, (notice: DeviceJoinNotice) => {
               Column({ space: 6 }) {
@@ -1540,7 +1656,11 @@ export struct HostsView {
                 .backgroundColor(this.palette.card);
 
                 Column({ space: 2 }) {
-                  Text(this.strings.hostsPendingApprovalTitle.replace('{count}', String(Math.max(1, this.store.pendingPairingCount))))
+                  Text(formatCount(
+                    Math.max(1, this.store.pendingPairingCount),
+                    this.strings.hostsPendingApprovalTitle,
+                    this.strings.hostsPendingApprovalTitleMany,
+                  ))
                     .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette.ink)
@@ -1575,7 +1695,8 @@ export struct HostsView {
             }
 
             if (this.store.hostsUnread || this.store.unreadableHostIds.length > 0) {
-              DamagedPairingsCard({ store: this.store, palette: this.palette, strings: this.strings });
+              DamagedPairingsCard({ store: this.store, palette: this.palette, strings: this.strings })
+                .id('hosts-damaged');
             }
 
             // Host storage warning banner, if any
@@ -1590,6 +1711,7 @@ export struct HostsView {
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+              .id('hosts-storage')
               .backgroundColor(this.palette.dangerTint)
               .borderRadius(16)
               .border({ width: 0.5, color: this.palette.dangerBorder });
@@ -1757,6 +1879,7 @@ export struct HostsView {
           .width('100%')
           .padding({ left: 16, right: 16, top: 14, bottom: 36 + this.bottomInset });
         }
+        .id('hosts-list')
         .layoutWeight(1)
         .width('100%')
         .align(Alignment.Top)
@@ -1802,7 +1925,7 @@ export struct HostsView {
 }
 
 /**
- * Post-pairing "Name this computer & notifications" setup sheet (`g11-computers`).
+ * Post-pairing name and notifications setup sheet (`g11-computers`).
  * Exported for direct presentation from Pairing / Integration flows after adding a new computer.
  */
 @Component
@@ -1819,6 +1942,7 @@ export struct HostAddedSetupSheet {
   @State notifyTurnEnded: boolean = true;
   @State notifyErrors: boolean = true;
   @State saving: boolean = false;
+  @State errorText: string = '';
 
   aboutToAppear(): void {
     this.nameDraft = this.store.hostById(this.hostId)?.name ?? '';
@@ -1835,7 +1959,9 @@ export struct HostAddedSetupSheet {
   private async finish(): Promise<void> {
     if (this.saving) return;
     this.saving = true;
+    const hostId = this.hostId;
     this.nameError = '';
+    this.errorText = '';
     try {
       const clean = normalizedDeviceName(this.nameDraft);
       const current = this.store.hostById(this.hostId)?.name ?? '';
@@ -1847,19 +1973,34 @@ export struct HostAddedSetupSheet {
           this.nameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
         }
       }
-      const canFinish = await this.store.updateHostNotifications(this.hostId, {
-        permission: this.notifyPermission,
-        turnEnded: this.notifyTurnEnded,
-        errors: this.notifyErrors,
-      }, undefined, 'pairing').then((state): boolean => state !== undefined, (err: Error): boolean => isUnknownMethodError(err));
-      if (!canFinish) {
+      if (this.nameError.length > 0 || this.hostId !== hostId) return;
+      let confirmed = false;
+      const outcome = await runSheetSubmit(
+        async (): Promise<void> => {
+          try {
+            const saved = await this.store.updateHostNotifications(hostId, {
+              permission: this.notifyPermission,
+              turnEnded: this.notifyTurnEnded,
+              errors: this.notifyErrors,
+            }, undefined, 'pairing');
+            confirmed = saved !== undefined;
+          } catch (err) {
+            if (!isUnknownMethodError(err)) throw err as Error;
+            confirmed = true;
+          }
+        },
+        'host_notifications',
+        this.strings.language,
+      );
+      if (this.hostId !== hostId) return;
+      if (outcome.dismiss && confirmed) {
+        this.onDismiss();
+      } else {
         this.restoreNotifications();
-        showAppToast(this.strings.language === 'zh-CN' ?
-          '无法确认通知设置已保存，请重试。' : 'Could not confirm notification settings. Try again.',
-          '', undefined, 'alert');
-        return;
+        this.errorText = outcome.errorMessage || (this.strings.language === 'zh-CN' ?
+          '无法确认通知设置已保存，请重试。' : 'Could not confirm notification settings. Try again.');
+        this.store.showToast(this.errorText, '', undefined, 'alert', 4.5);
       }
-      if (this.nameError.length === 0) this.onDismiss();
     } finally {
       this.saving = false;
     }
@@ -1885,7 +2026,7 @@ export struct HostAddedSetupSheet {
 
       TextInput({
         text: this.nameDraft,
-        placeholder: providersThemesStrings(this.strings.language).hostAddedNamePlaceholder,
+        placeholder: this.strings.raHostNameLabel,
       })
         .placeholderColor(this.palette.faint)
         .height(44)
@@ -1960,6 +2101,13 @@ export struct HostAddedSetupSheet {
       .alignItems(HorizontalAlign.Start)
       .width('100%');
 
+      if (this.errorText.length > 0) {
+        Text(this.errorText)
+          .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .fontColor(this.palette.dangerStrong)
+          .width('100%');
+      }
+
       Button(this.saving
         ? providersThemesStrings(this.strings.language).loading
         : providersThemesStrings(this.strings.language).hostAddedDone)
@@ -1968,7 +2116,7 @@ export struct HostAddedSetupSheet {
         .borderRadius(14)
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontWeight(600)
-        .fontColor('#FFFFFF')
+        .fontColor(this.palette.onFill)
         .backgroundColor(this.palette.control)
         .enabled(!this.saving)
         .onClick((): void => { void this.finish(); });

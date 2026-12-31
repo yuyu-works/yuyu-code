@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isFullAccessMode } from '@shared/agents'
+import { askingModeForScope } from '@shared/routines'
 import {
   defaultMode,
   FULL_ACCESS_RANK,
@@ -451,6 +452,14 @@ describe('the mode of a started session', () => {
     expect(safeUnrankedModeFrom(['act', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['build', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['yolo', 'act'])).toBeNull()
+
+    // Kimi Code: both auto and yolo require Full access.
+    expect(isUnrankedFullAccessMode('auto', 'kimi')).toBe(true)
+    expect(isUnrankedFullAccessMode('yolo', 'kimi')).toBe(true)
+    expect(isUnrankedFullAccessMode('yolo', 'zcode')).toBe(true)
+    expect(unrankedModeAllowed('auto', 3, 'kimi')).toBe(false)
+    expect(unrankedModeAllowed('yolo', 3, 'kimi')).toBe(false)
+    expect(unrankedModeAllowed('default', 1, 'kimi')).toBe(true)
   })
 })
 
@@ -476,6 +485,10 @@ describe("the mode of a session that becomes the user's own", () => {
     expect(narrowedMode('opencode', 'yolo', 3, choices)).toBe('ask')
     expect(narrowedMode('opencode', 'yolo', 4, choices)).toBe('yolo')
     expect(narrowedMode('opencode', 'build', 3, choices)).toBe('build')
+    expect(ownRank('kimi', 'auto')).toBe(FULL_ACCESS_RANK)
+    expect(ownRank('kimi', 'yolo')).toBe(FULL_ACCESS_RANK)
+    expect(narrowedMode('kimi', 'auto', 3, choices)).toBe('ask')
+    expect(narrowedMode('kimi', 'yolo', 3, choices)).toBe('ask')
   })
 })
 
@@ -489,6 +502,7 @@ describe('modeWords', () => {
         'deepseek',
         'antigravity',
         'grok',
+        'codebuddy',
         'pi',
         'omp',
       ] as const) {
@@ -536,5 +550,19 @@ describe('localizeModeChoices', () => {
     } finally {
       setLocale('en')
     }
+  })
+})
+
+describe.each(['qoder', 'qoder-cn'] as const)('Qoder start modes for %s', (id) => {
+  it('offers the four selectable modes and ranks denial and unknown modes as asking', () => {
+    expect(defaultMode(id)).toBe('default')
+    expect(startableModes(id, 4)).toEqual(['default', 'acceptEdits', 'auto', 'yolo'])
+    expect(starterRank(id, 'dontAsk', false)).toBe(1)
+    expect(starterRank(id, 'unknown', false)).toBe(1)
+    expect(modeLabel(id, 'yolo').description).not.toBe('')
+  })
+  it('uses default for each restricted scope', () => {
+    for (const level of ['read', 'edit', 'commands'] as const)
+      expect(askingModeForScope(id, level)).toBe('default')
   })
 })

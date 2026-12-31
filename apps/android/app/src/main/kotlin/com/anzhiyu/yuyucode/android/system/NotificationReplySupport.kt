@@ -2,6 +2,8 @@ package com.anzhiyu.yuyucode.android.system
 
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.push.AttentionParts
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import java.util.concurrent.ConcurrentHashMap
 
@@ -56,8 +58,125 @@ object NotificationReplySupport {
     /** Android notification bar displays up to 3 action buttons comfortably. */
     const val MAX_NOTIFICATION_ACTIONS: Int = 3
 
-    private val QUESTION_PREFIXES = listOf("Asks:", "Question:", "询问：", "询问:", "提问：", "提问:")
+    private val QUESTION_PREFIXES = listOf("Asks:", "Question:", "在问：", "在问:", "询问：", "询问:", "提问：", "提问:")
     private val NUMBERED_OPTION_REGEX = Regex("""(?:^|\s{2,}|\n)\s*(\d+)\.\s+(.+?)(?=(?:\s{2,}\d+\.\s+|\n\s*\d+\.\s+|$))""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+
+    // A forwarded notice can contain just the original prompt. Only a waiting request
+    // can tell such a notice apart from an unstructured permission.
+    internal fun canMatchQuestion(attention: HostAttention): Boolean =
+        attention.kind == HostAttention.Kind.PERMISSION && attention.allowOnce == null && !attention.isDestructive &&
+            (attention.parts is AttentionParts.Ask || attention.parts == null &&
+                (attention.body.isNotBlank() || !attention.denyRequestId.isNullOrBlank() || !attention.requestId.isNullOrBlank()))
+
+    /** Returns true when [attention] represents a waiting user question rather than a tool permission. */
+    fun isQuestionAttention(attention: HostAttention): Boolean {
+        if (!canMatchQuestion(attention)) return false
+        return when (attention.parts) {
+            is AttentionParts.Ask -> true
+            null -> {
+                val trimmed = attention.body.trim()
+                trimmed.isNotEmpty() && QUESTION_PREFIXES.any { trimmed.startsWith(it, ignoreCase = true) }
+            }
+            else -> false
+        }
+    }
+
+    /** Extracts the question prompt text from an `Asks:`-prefixed attention body, stripping numbered options. */
+    internal fun extractQuestionPromptFromBody(body: String): String? {
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return null
+        val matchedPrefix = QUESTION_PREFIXES.firstOrNull { trimmed.startsWith(it, ignoreCase = true) }
+            ?: return null
+        val afterPrefix = trimmed.substring(matchedPrefix.length).trimStart()
+        return stripTrailingNumberedOptions(afterPrefix).takeIf { it.isNotEmpty() }
+    }
+
+    /** Returns the primary question text for a [ThreadRequest.Questions], falling back to its header. */
+    internal fun questionPromptSummary(request: ThreadRequest.Questions): String? {
+        val first = request.questions.firstOrNull() ?: return null
+        return first.question.trim().ifEmpty { first.header.trim() }.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Matches [attention] to the exact waiting [ThreadRequest.Questions] whose text the notification
+     * shows, so quick-action answers can never be routed to a different or stale question request.
+     */
+    fun matchAttentionQuestion(
+        attention: HostAttention,
+        waiting: List<ThreadRequest>,
+        onAmbiguous: () -> Unit = {},
+    ): ThreadRequest.Questions? {
+        if (!canMatchQuestion(attention)) return null
+        val candidates = waiting.filterIsInstance<ThreadRequest.Questions>()
+        if (candidates.isEmpty()) return null
+        fun unique(matches: List<ThreadRequest.Questions>): ThreadRequest.Questions? {
+            if (matches.size > 1) onAmbiguous()
+            return matches.singleOrNull()
+        }
+
+        val explicitId = (attention.denyRequestId ?: attention.requestId)?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicitId != null) {
+            return unique(candidates.filter { it.permission.requestId == explicitId })
+        }
+
+        val partsPrompt = (attention.parts as? AttentionParts.Ask)?.question?.trim()?.takeIf { it.isNotEmpty() }
+        val bodyPrompt = extractQuestionPromptFromBody(attention.body)
+        if (attention.parts == null) {
+            val raw = attention.body.trim()
+            val exact = candidates.filter { it.questions.firstOrNull()?.question?.trim() == raw }
+            if (exact.isNotEmpty() || bodyPrompt == null) return unique(exact)
+        }
+        val rawPrompt = partsPrompt ?: bodyPrompt ?: return null
+        val normPrompt = normalizePrompt(rawPrompt)
+        val strippedPartsPrompt = partsPrompt?.let { normalizePrompt(stripTrailingNumberedOptions(it)) }
+        val bodyOptions = parseNumberedOptions(attention.body)
+
+        val matched = candidates.filter { req ->
+            val candidateText = questionPromptSummary(req) ?: return@filter false
+            val normCandidate = normalizePrompt(candidateText)
+            val textMatches = promptMatchesCandidate(normPrompt, normCandidate) ||
+                (strippedPartsPrompt != null && strippedPartsPrompt.isNotEmpty() && promptMatchesCandidate(strippedPartsPrompt, normCandidate))
+            if (!textMatches) return@filter false
+            if (bodyOptions.isNotEmpty() && req.questions.size == 1 && req.questions[0].options.isNotEmpty()) {
+                val reqOptions = req.questions[0].options
+                if (bodyOptions.size > reqOptions.size) return@filter false
+                bodyOptions.all { parsed ->
+                    val actual = reqOptions.getOrNull(parsed.index)?.label?.trim().orEmpty()
+                    promptMatchesCandidate(normalizePrompt(parsed.label), normalizePrompt(actual))
+                }
+            } else {
+                true
+            }
+        }
+        return unique(matched)
+    }
+
+    private fun stripTrailingNumberedOptions(text: String): String {
+        val firstMatch = NUMBERED_OPTION_REGEX.find(text)
+        if (firstMatch != null && firstMatch.groupValues[1] == "1") {
+            val before = text.substring(0, firstMatch.range.first).trim()
+            if (before.isNotEmpty()) return before
+        }
+        return text.trim()
+    }
+
+    private fun normalizePrompt(text: String): String =
+        WHITESPACE_REGEX.replace(text.trim(), " ")
+
+    private fun promptMatchesCandidate(prompt: String, candidate: String): Boolean {
+        if (prompt.isEmpty() || candidate.isEmpty()) return false
+        if (candidate == prompt) return true
+        if (prompt.endsWith("…") && prompt.length > 1) {
+            val prefix = prompt.dropLast(1).trimEnd()
+            if (prefix.isNotEmpty() && candidate.startsWith(prefix)) return true
+        }
+        if (prompt.endsWith("...") && prompt.length > 3) {
+            val prefix = prompt.dropLast(3).trimEnd()
+            if (prefix.isNotEmpty() && candidate.startsWith(prefix)) return true
+        }
+        return false
+    }
 
     /**
      * Parses raw typed text from Android `RemoteInput` into a single-question custom ("Something else")
@@ -311,8 +430,14 @@ object PendingWidgetApprovalCache {
     fun get(hostId: String, sessionId: String): CachedPendingApproval? =
         entries[key(hostId, sessionId)]
 
-    fun remove(hostId: String, sessionId: String) {
-        entries.remove(key(hostId, sessionId))
+    fun remove(hostId: String, sessionId: String, requestId: String? = null) {
+        val key = key(hostId, sessionId)
+        if (requestId == null) {
+            entries.remove(key)
+        } else {
+            val cached = entries[key] ?: return
+            if (cached.requestId == requestId) entries.remove(key, cached)
+        }
     }
 
     fun clear() {

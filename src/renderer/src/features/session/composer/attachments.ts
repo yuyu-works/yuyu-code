@@ -33,6 +33,7 @@ import {
 } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
+import type { Incoming } from '@renderer/features/files/upload'
 import { hostPlatform } from '@renderer/lib/platform'
 import {
   draftAttachments,
@@ -428,6 +429,34 @@ function addAllGranted(draft: string, granted: readonly GrantedAttachment[]): nu
   setDraftAttachments(draft, [...draftAttachments(draft), ...added])
   added.forEach((item, i) => void addGranted(draft, item, taken[i]!, null))
   return granted.length - taken.length
+}
+
+/**
+ * Adds dropped items from a drag-and-drop event. Desktop keeps the main-process grant path so
+ * local folders attach as folders; web rejects dropped folders without creating empty attachments
+ * while still attaching regular files from the same drop.
+ */
+export async function attachDroppedFiles(
+  draft: string,
+  items: readonly Incoming[],
+  hostId: string | null,
+): Promise<{ left: number; rejectedFolders: number }> {
+  if (onWeb()) {
+    const files: File[] = []
+    let rejectedFolders = 0
+    for (const item of items) {
+      if (item.folder) rejectedFolders++
+      else files.push(item.file)
+    }
+    const left = files.length > 0 ? await attachFiles(draft, files, hostId) : 0
+    return { left, rejectedFolders }
+  }
+  const left = await attachFiles(
+    draft,
+    items.map((item) => item.file),
+    hostId,
+  )
+  return { left, rejectedFolders: 0 }
 }
 
 /**
@@ -1429,6 +1458,21 @@ function readyKey(items: readonly DraftAttachment[]): string {
 }
 
 let keeping = false
+const written = new Map<string, string>()
+
+/** Move already restored tiles without releasing their records or writing either draft back. */
+export function migrateDraftAttachments(from: string, to: string): void {
+  const items = draftAttachments(from)
+  if (!items.length) {
+    hydrateDraftAttachments(to)
+    return
+  }
+  if (draftAttachments(to).length) return
+  written.delete(from)
+  written.set(to, readyKey(items))
+  setDraftAttachments(from, [])
+  setDraftAttachments(to, items)
+}
 
 /**
  * Puts the attachments each draft kept back in its composer, and from then on keeps a composer's
@@ -1439,7 +1483,6 @@ export async function restoreDraftAttachments(): Promise<void> {
   if (keeping) return
   keeping = true
   followStashedAttachments((hostId, ids) => void checkHeld(hostId, ids))
-  const written = new Map<string, string>()
   // The ids of each host's records, null being this computer's.
   const byHost = new Map<string | null, string[]>()
   for (const draft of draftIds()) {

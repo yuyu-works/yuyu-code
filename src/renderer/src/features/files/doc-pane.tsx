@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { PaneBody } from '@renderer/features/shell/panel-button'
+import { useFileHostPending } from '@renderer/stores/file-panels'
 import { openDiff, showOpenFile, useFilesStore, watchFiles } from '@renderer/stores/files'
 import { shownDoc, useViewStore, type DocTab } from '@renderer/stores/view'
 import { useFileChanges } from './changes'
@@ -47,12 +48,13 @@ function FileDoc({
   const changeRoot = tab.root ?? projectPath
   const relPath = tab.filePath ?? tab.id
   const changes = useFileChanges(changeRoot)
+  const pending = useFileHostPending(projectPath, tab)
   // Read as the tab shows: again after it was left, and after a restart brought it back.
   useEffect(() => {
-    showOpenFile(projectPath, tab)
+    if (!pending) showOpenFile(projectPath, tab)
     // The tab's place in the preview slot does not change what it reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectPath, tab.id])
+  }, [projectPath, tab.id, pending])
   const change = tab.agent ? undefined : changes.list?.find((other) => other.path === relPath)
   return (
     <PaneBody>

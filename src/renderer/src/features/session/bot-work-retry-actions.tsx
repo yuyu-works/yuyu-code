@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ArrowDataTransferHorizontalIcon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -5,9 +6,21 @@ import type { AgentStatus, RetrySwitchAgentParams } from '@shared/agent-host'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isLeftBotChat } from '@shared/bots'
 import { isWorktreeUnreadable } from '@shared/git'
-import { isCandidateAccountReady, selectLimitBackupAccount } from '@shared/limit-account-fallback'
-import { evaluateSwitchAgentAvailability, offersRetryWithAgent } from '@shared/limit-reached-notice'
-import { failedTurnRetryContent, isLatestLimitContinueNotice, type AgentId } from '@shared/thread'
+import { isCandidateAccountReady } from '@shared/limit-account-fallback'
+import {
+  evaluateSwitchAgentAvailability,
+  offersRetryWithAgent,
+  resolveRetryOptions,
+  showsStoppedSubscription,
+} from '@shared/limit-reached-notice'
+import {
+  failedTurnRetryContent,
+  isLatestLimitContinueNotice,
+  trailingTurnFailedNotice,
+  turnFailedNoticeState,
+  type AgentId,
+} from '@shared/thread'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { botHost, sessionHost } from '@renderer/lib/host'
@@ -49,6 +62,8 @@ interface Props {
   tray?: boolean
   /** The retryable failure that owns this row. */
   noticeId?: string
+  /** The active subscription card also needs the availability for its explanation. */
+  renderStopped?: (canSwitch: boolean, actions: ReactNode) => ReactNode
 }
 
 const blockedHint = {
@@ -82,6 +97,11 @@ function BotChatSettings({ botId, tray }: { botId: string; tray: boolean }) {
 /** Open the Bot's settings or choose an agent and retry the failed turn. */
 export function BotWorkRetryActions(props: Props) {
   const limitNoticeId = useLimitRetryNoticeId(props.sessionId)
+  const stopped = !!props.renderStopped
+  const stoppedNoticeId = useThreadsStore((s) => {
+    const state = s.replicas[props.sessionId]?.state
+    return stopped && state ? trailingTurnFailedNotice(state)?.id : undefined
+  })
   const limit = limitNoticeId !== undefined && limitNoticeId === props.noticeId
   const botId = useSessionsStore((s) => {
     const chat = s.byId[props.sessionId]
@@ -91,10 +111,18 @@ export function BotWorkRetryActions(props: Props) {
     const summary = s.byId[props.sessionId]
     // A Bot's home may not have confirmed support yet. Explain the missing action in place.
     if (limit && summary?.origin === 'bot_work' && !summary.canRetryBotWorkWithAgent) return true
-    return offersRetryWithAgent(summary, props.noticeId, limitNoticeId)
+    return offersRetryWithAgent(
+      summary,
+      props.noticeId,
+      stopped ? stoppedNoticeId : limitNoticeId,
+      stopped,
+    )
   })
-  if (botId) return <BotChatSettings botId={botId} tray={!!props.tray} />
-  return show ? <WorkAgentMenu {...props} limit={limit} /> : null
+  if (botId || !show) {
+    const actions = botId ? <BotChatSettings botId={botId} tray={!!props.tray} /> : null
+    return props.renderStopped ? props.renderStopped(false, actions) : actions
+  }
+  return <WorkAgentMenu {...props} limit={limit} />
 }
 
 function WorkAgentMenu({
@@ -104,6 +132,7 @@ function WorkAgentMenu({
   onChoose,
   tray = false,
   limit,
+  renderStopped,
 }: Props & { limit: boolean }) {
   const { t } = useTranslation('session')
   const summary = useSessionsStore((s) => s.byId[sessionId])
@@ -133,6 +162,7 @@ function WorkAgentMenu({
   const { providers, configs } = useHostModelProviders(hostId)
   const now = useNow()
   if (!summary || !session) return null
+  const guarded = limit || !!renderStopped
   const current = session.agentId
   const eligible = (status: AgentStatus) =>
     status.id !== current &&
@@ -157,11 +187,11 @@ function WorkAgentMenu({
       kept ||
       sessionHost(sessionId) !== hostId ||
       hostOfSession(session) !== hostId ||
-      (limit && (pending || summary.agentId !== current)),
+      (guarded && (pending || summary.agentId !== current)),
     unreadableWorktree:
       summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree),
   })
-  if (!availability.available) {
+  if (!availability.available && !renderStopped) {
     if (!limit) return null
     return (
       <span role="status" className="min-w-0 text-small wrap-anywhere text-secondary">
@@ -170,9 +200,10 @@ function WorkAgentMenu({
     )
   }
 
-  const backup =
-    summary.lastTurn?.reason === 'limit' && !summary.provider
-      ? selectLimitBackupAccount({
+  const { canSwitch, backup } = resolveRetryOptions(
+    availability,
+    (summary.lastTurn?.reason === 'limit' || renderStopped) && !summary.provider
+      ? {
           currentAgentId: current,
           sourceConfig: session.config,
           summaryModel: summary.model,
@@ -187,8 +218,10 @@ function WorkAgentMenu({
               levels: hostOptions[agent.id]?.levels,
               limits: newestLimits(readings, agent),
             })),
-        })
-      : null
+        }
+      : null,
+  )
+  if (!canSwitch) return renderStopped?.(false, null)
   const retry = (target: RetrySwitchAgentParams) => {
     if (retrying || sessionHost(sessionId) !== hostId) return
     const latest = useSessionsStore.getState().byId[sessionId]
@@ -198,7 +231,7 @@ function WorkAgentMenu({
       const host = otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)
       if (!isHostOnline(host?.connection)) return
     }
-    if (limit) {
+    if (guarded) {
       const replica = useThreadsStore.getState().replicas[sessionId]
       const view = replica?.state?.session
       const source = statuses.find((agent) => agent.id === current)
@@ -211,20 +244,31 @@ function WorkAgentMenu({
         latest.agentId !== current ||
         (source && !isCurrentAgentChoice(hostId, source)) ||
         latest.bot?.requestId !== summary.bot?.requestId ||
-        latest.lastTurn?.reason !== 'limit' ||
-        latest.lastTurn.endedAt !== summary.lastTurn?.endedAt ||
+        latest.lastTurn?.endedAt !== summary.lastTurn?.endedAt ||
         !noticeId ||
-        !isLatestLimitContinueNotice(replica.state, noticeId) ||
+        (renderStopped
+          ? !showsStoppedSubscription({
+              summary: latest,
+              session: view,
+              agent: source,
+              noticeState: turnFailedNoticeState(replica.state, noticeId),
+            })
+          : latest.lastTurn?.reason !== 'limit' ||
+            !isLatestLimitContinueNotice(replica.state, noticeId)) ||
         !failedTurnRetryContent(replica, noticeId, latest.worktree) ||
         useAgentSwitchStore.getState().pending[sessionId]
       ) {
         return
       }
     }
-    const candidate = limit
+    const candidate = guarded
       ? alternatives.find((agent) => agent.id === target.agentId)
       : agentsOn(useAgentsStore.getState(), hostId).byId[target.agentId]
-    if (!candidate || !eligible(candidate) || (limit && !isCurrentAgentChoice(hostId, candidate))) {
+    if (
+      !candidate ||
+      !eligible(candidate) ||
+      (guarded && !isCurrentAgentChoice(hostId, candidate))
+    ) {
       return
     }
     onChoose(target)
@@ -257,53 +301,80 @@ function WorkAgentMenu({
     })
   }
 
-  return (
-    <>
-      <AgentMenu
-        agentId={null}
-        only={eligible}
-        onChoose={choose}
-        hostId={hostId}
-        align={tray ? 'end' : 'start'}
-        trigger={
-          tray ? (
-            <TrayButton variant="quiet" disabled={retrying}>
-              {t('limitReached.switchAgent')}
-            </TrayButton>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="compact"
-              disabled={retrying}
-              data-limit-switch-agent=""
-            >
-              <Glyph icon={ArrowDataTransferHorizontalIcon} size={14} data-icon="inline-start" />
-              {t('limitReached.switchAgent')}
-            </Button>
-          )
-        }
-      />
-      {backup && (
-        <Button
-          type="button"
-          variant="outline"
-          size="compact"
-          disabled={retrying}
-          data-limit-retry-backup=""
-          onClick={() =>
-            retry({
-              agentId: backup.agentId,
-              options: backup.options,
-              provider: null,
-              language: i18n.language,
-            })
-          }
-        >
+  const menu = (
+    <AgentMenu
+      agentId={null}
+      only={eligible}
+      onChoose={choose}
+      hostId={hostId}
+      align={tray ? 'end' : 'start'}
+      trigger={
+        tray ? (
+          <TrayButton variant="quiet" disabled={retrying}>
+            {t('limitReached.switchAgent')}
+          </TrayButton>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="compact"
+            disabled={retrying}
+            aria-label={renderStopped ? t('limitReached.switchAgent') : undefined}
+            data-limit-switch-agent=""
+          >
+            <Glyph icon={ArrowDataTransferHorizontalIcon} size={14} data-icon="inline-start" />
+            {t('limitReached.switchAgent')}
+          </Button>
+        )
+      }
+    />
+  )
+  const suggestion = backup && (
+    <Button
+      type="button"
+      variant={renderStopped ? 'ghost' : 'outline'}
+      className={
+        renderStopped ? 'max-w-full bg-(--control-on-tint) text-(--control-on)' : undefined
+      }
+      size="compact"
+      disabled={retrying}
+      data-limit-retry-backup=""
+      onClick={() =>
+        retry({
+          agentId: backup.agentId,
+          options: backup.options,
+          provider: null,
+          language: i18n.language,
+        })
+      }
+    >
+      {renderStopped ? (
+        <>
+          <AgentMark agent={backup.agentId} hostId={hostId} size={15} dot={null} />
+          <span className="truncate" title={backup.name}>
+            {t('subscriptionStopped.continue', { agent: backup.name })}
+          </span>
+        </>
+      ) : (
+        <>
           <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
           {t('limitReached.retryWithBackup', { agent: backup.name })}
-        </Button>
+        </>
       )}
+    </Button>
+  )
+  return renderStopped ? (
+    renderStopped(
+      canSwitch,
+      <>
+        {suggestion}
+        {menu}
+      </>,
+    )
+  ) : (
+    <>
+      {menu}
+      {suggestion}
     </>
   )
 }

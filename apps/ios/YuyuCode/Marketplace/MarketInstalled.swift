@@ -55,7 +55,7 @@ struct ShelfItem: Identifiable {
       if plugin.held?.requiresDesktopUpdate == true { return Text(verbatim: yuyuText("Update on your computer.")) }
       if plugin.held != nil { return Text("Its update asks for more").foregroundStyle(Palette.att) }
       switch plugin.state {
-      case .needsSetup: return Text("Needs setup").foregroundStyle(Palette.att)
+      case .needsSetup: return Text("Needs setup").foregroundStyle(Palette.warning)
       case .error: return Text("Stopped").foregroundStyle(Palette.danger)
       default: break
       }
@@ -67,8 +67,8 @@ struct ShelfItem: Identifiable {
       let check = library.state(of: server, connection: places[0].connections[server.id])
       var parts: [String] = []
       switch check {
-      case .needsSignIn?: return Text("Needs sign-in").foregroundStyle(Palette.att)
-      case .keysHeld?: return Text(verbatim: McpWords.keysHeld).foregroundStyle(Palette.att)
+      case .needsSignIn?: return Text("Needs sign-in").foregroundStyle(Palette.warning)
+      case .keysHeld?: return Text(verbatim: McpWords.keysHeld).foregroundStyle(Palette.warning)
       case .error?: return Text("Couldn't connect").foregroundStyle(Palette.danger)
       case .connected(let tools, _, _, _)? where tools > 0 && everywhere:
         parts.append(String(localized: "\(tools) tools"))
@@ -76,6 +76,9 @@ struct ShelfItem: Identifiable {
       }
       if let changes = library.toolChanges[server.id] {
         return Text("\(changes.count) tools changed").foregroundStyle(Palette.att)
+      }
+      if let newer = places.lazy.compactMap({ $0.update(forKept: server.id, version: server.version) }).first {
+        return Text("Update to \(newer)").foregroundStyle(Palette.control)
       }
       if !everywhere { parts.append(String(localized: "Only on \(names)")) }
       parts.append(Self.audience(server.agents, on: places[0], first: parts.isEmpty))

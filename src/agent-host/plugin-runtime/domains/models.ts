@@ -6,6 +6,7 @@ import type { PluginCallContext, PluginDomain } from '../call'
 import { PluginLives } from '../lives'
 import { ModelAsk } from '../model-ask'
 import { PluginProviders } from '../provider-additions'
+import { PluginRestores } from '../restore'
 import { PluginStorage } from '../storage'
 
 const PROVIDERS_FILE = 'providers.json'
@@ -22,7 +23,10 @@ export function modelsDomain(parts: () => PluginHostParts): PluginDomain {
   const models = new ModelAsk(parts, lives)
   const providers = new PluginProviders(parts, kept(PROVIDERS_FILE))
   const agents = new PluginAgents(parts, kept(AGENTS_FILE))
-  const warn = (error: unknown): void => parts().log('warn', (error as Error).message)
+  const restores = new PluginRestores((message) => parts().log('warn', message))
+  const restoreAgents = (id: string) => restores.run(`agents of ${id}`, () => agents.settle(id))
+  const restoreProviders = (id: string) =>
+    restores.run(`providers of ${id}`, () => providers.settle(id))
   /** Counts what a plugin added or changed under the name the user sees. */
   const counted = <T>(context: PluginCallContext, name: string | undefined, value: T): T => {
     if (name) context.record?.({ kind: 'setting', target: name })
@@ -75,14 +79,12 @@ export function modelsDomain(parts: () => PluginHostParts): PluginDomain {
     },
     async start() {
       for (const pluginId of concerned()) {
-        await agents.settle(pluginId)
-        void providers.settle(pluginId).catch(warn)
+        await restoreAgents(pluginId)
+        void restoreProviders(pluginId)
       }
     },
     async listed() {
-      await Promise.all(
-        concerned().flatMap((pluginId) => [providers.settle(pluginId), agents.settle(pluginId)]),
-      )
+      await Promise.all(concerned().flatMap((id) => [restoreProviders(id), restoreAgents(id)]))
     },
     async changed(pluginId, what) {
       if (what === 'lan') return
@@ -90,10 +92,11 @@ export function modelsDomain(parts: () => PluginHostParts): PluginDomain {
     },
     stopped(pluginId) {
       lives.end(pluginId)
-      void providers.settle(pluginId).catch(warn)
-      void agents.settle(pluginId).catch(warn)
+      void restoreProviders(pluginId)
+      void restoreAgents(pluginId)
     },
     dispose() {
+      restores.dispose()
       lives.dispose()
     },
   }

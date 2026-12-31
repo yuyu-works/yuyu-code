@@ -1,7 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
-import com.anzhiyu.yuyucode.android.ui.session.displayTitle
+import com.anzhiyu.yuyucode.android.ui.session.approvalTitle
+import com.anzhiyu.yuyucode.android.ui.session.approvalTitleForLayout
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
@@ -10,6 +10,8 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.ToolInputDigest
+import com.anzhiyu.yuyucode.kit.model.commandContext
+import com.anzhiyu.yuyucode.kit.model.hasClippedPermissionDetails
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -51,6 +53,12 @@ internal data class PermissionRequestPresentation(
     val contentDigested: Boolean = false,
     /** What the agent says about the request. Never what the request would do. */
     val agentWords: List<String>,
+    /** Whether expanding the request still leaves some input or details unseen. */
+    val inputCut: Boolean,
+    val hasContext: Boolean = false,
+    val incompleteContext: Boolean = false,
+    /** The original line for sizing actions when the tool's display label differs. */
+    val toolLineForLayout: String? = null,
 ) {
     /**
      * Whether the computer sent no command, file or address for a request that has one, or only a
@@ -58,12 +66,8 @@ internal data class PermissionRequestPresentation(
      * A tool called without input is not this: its name says it all.
      */
     val textMissing: Boolean
-        get() = (targetText == null && toolKind in TEXT_KINDS) ||
+        get() = (targetText == null && toolKind in TEXT_KINDS && (!hasContext || incompleteContext)) ||
             (toolKind in EDIT_MISSING_KINDS && (omittedInput != null || contentDigested))
-
-    /** Whether the computer truncated an over-64-KiB input (`…\n…`) so expanding on the phone still misses the end. */
-    val inputCut: Boolean
-        get() = isHostCutInput(targetText) || isHostCutInput(inputText)
 
     /** [targetText] as a row's detail: with hidden characters marked, or that it was not sent. */
     val detail: String
@@ -72,9 +76,12 @@ internal data class PermissionRequestPresentation(
     /** Whether [line] is the whole request, as a row of a list or a notification can show it. */
     val fitsOneLine: Boolean
         get() {
-            if (inputCut || textMissing) return false
+            if (hasContext || inputCut || textMissing) return false
             val text = targetText?.trim()
-                ?: return !textMissing && line.length <= ONE_LINE_PATH_MAX && saysRequestWhole(line)
+            if (text == null) {
+                fun fits(value: String) = value.length <= ONE_LINE_PATH_MAX && saysRequestWhole(value)
+                return fits(line) && (toolLineForLayout == null || fits(toolLineForLayout))
+            }
             if (toolName != null || !saysRequestWhole(text)) return false
             return when (toolKind) {
                 ToolEntry.Kind.EXECUTE -> !previewsCommand(text)
@@ -106,7 +113,7 @@ internal data class PermissionRequestPresentation(
             val text = targetText?.let(::visibleRequestLine)
             val name = toolName?.let(::visibleRequestLine)
             return when {
-                text == null && toolKind == ToolEntry.Kind.EXECUTE ->
+                textMissing && toolKind == ToolEntry.Kind.EXECUTE ->
                     YuyuStrings.t("The computer didn’t send the command")
                 text == null && !textMissing -> name ?: YuyuStrings.t(actionTagKey)
                 text == null -> "${name ?: YuyuStrings.t(actionTagKey)} · ${YuyuStrings.t("content not sent")}"
@@ -174,6 +181,7 @@ internal fun allowStep(
     inOwnSession: Boolean,
     folded: Boolean = false,
 ): AllowStep = when {
+    presentation.hasContext && presentation.inputCut -> AllowStep.OPEN
     presentation.textMissing || presentation.inputCut ->
         if (inOwnSession) AllowStep.CONFIRM else AllowStep.OPEN
     folded -> AllowStep.SHOW
@@ -239,6 +247,7 @@ internal fun orderPermissionOptions(
 internal fun buildPermissionRequestPresentation(
     tool: ToolEntry,
     permissionReason: String? = null,
+    clippedDetails: List<String>? = tool.permission?.clippedDetails,
 ): PermissionRequestPresentation {
     val rawInput = tool.rawInput?.takeIf { it.isNotBlank() }
     val paths = (tool.locations.map { it.path } + tool.content.filterIsInstance<ToolContent.Diff>().map { it.path })
@@ -251,7 +260,8 @@ internal fun buildPermissionRequestPresentation(
         else -> false
     }
     val targetText = if (touchesFiles) paths ?: rawInput else rawInput
-    val title = tool.displayTitle.trim().takeIf { it.isNotEmpty() }
+    val context = tool.commandContext(targetText)
+    val title = tool.approvalTitle().trim().takeIf { it.isNotEmpty() }
     val toolName = title.takeIf {
         when (tool.toolKind) {
             ToolEntry.Kind.OTHER, ToolEntry.Kind.THINK, ToolEntry.Kind.SWITCH_MODE -> true
@@ -259,7 +269,7 @@ internal fun buildPermissionRequestPresentation(
         }
     }
     val words = listOf(
-        tool.label?.let { McpCall.displayTitle(it) },
+        tool.label?.let { tool.approvalTitle(it) },
         tool.description,
         permissionReason,
         // With nothing else to go by, the title helps, but it is not what would run.
@@ -274,7 +284,14 @@ internal fun buildPermissionRequestPresentation(
         actionTagKey = permissionActionTagKey(tool.toolKind),
         targetText = targetText,
         toolName = toolName,
-        inputText = rawInput.takeIf { it != targetText },
+        toolLineForLayout = if (targetText == null && toolName != null) {
+            tool.approvalTitleForLayout(toolName)?.let(::visibleRequestLine)
+        } else null,
+        inputText = context?.detail?.takeIf { it.isNotEmpty() } ?: rawInput.takeIf { it != targetText },
+        inputCut = context?.complete == false || isHostCutInput(rawInput) ||
+            tool.hasClippedPermissionDetails(clippedDetails),
+        hasContext = context != null,
+        incompleteContext = context?.complete == false,
         omittedInput = tool.rawInputDigest.takeIf { rawInput == null },
         contentDigested = tool.isDigested,
         agentWords = words,
@@ -282,7 +299,11 @@ internal fun buildPermissionRequestPresentation(
 }
 
 internal fun buildPermissionRequestPresentation(request: ThreadRequest.Permission): PermissionRequestPresentation =
-    buildPermissionRequestPresentation(request.tool, request.permission.reason)
+    buildPermissionRequestPresentation(request.tool, request.permission.reason, request.permission.clippedDetails)
+
+/** A lasting grant requires the complete edit, even after confirming a partial preview. */
+internal fun ThreadRequest.Permission.isClippedEdit(presentation: PermissionRequestPresentation? = null): Boolean =
+    tool.toolKind == ToolEntry.Kind.EDIT && (presentation ?: buildPermissionRequestPresentation(this)).inputCut
 
 /** Maps a tool kind to an existing localization key describing the requested permission type. */
 internal fun permissionActionTagKey(kind: ToolEntry.Kind): String = when (kind) {
@@ -416,9 +437,11 @@ internal fun formatRequestHeaderHeadline(raw: String): String =
  * Computes the preferred maximum height (in dp) for the floating bottom [RequestDock] so it never
  * fills the entire viewport or clips approval actions on phones, landscape screens, or tablets.
  */
-internal fun resolveRequestDockMaxHeightDp(screenHeightDp: Int): Float {
+internal fun resolveRequestDockMaxHeightDp(screenHeightDp: Int, fontScale: Float = 1f): Float {
     if (screenHeightDp <= 0) return 520f
-    return (screenHeightDp * 0.72f).coerceIn(220f, 600f)
+    val fraction = if (fontScale > 1.3f) 0.78f else 0.72f
+    val ceiling = if (fontScale > 1.3f) 720f else 600f
+    return (screenHeightDp * fraction).coerceIn(220f, ceiling)
 }
 
 /**

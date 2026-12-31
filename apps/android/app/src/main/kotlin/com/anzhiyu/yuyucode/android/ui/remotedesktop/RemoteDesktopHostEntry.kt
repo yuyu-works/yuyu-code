@@ -128,7 +128,7 @@ internal fun RemoteDesktopHostNavEntry(
             title = YuyuStrings.t("Remote desktop"),
             subtitle = if (status.isReady) readySubtitle else null,
             icon = YuyuIcon.Computer,
-            iconTint = if (status.isReady) colors.control else colors.warning,
+            iconTint = if (status.isReady) colors.iconInk else colors.warning,
             tagText = if (status.isReady) {
                 if (status.viewerCount > 0) YuyuStrings.t("Live") else null
             } else {
@@ -192,7 +192,7 @@ internal fun RemoteDesktopSettingsSection(
                 YuyuIconView(
                     icon = YuyuIcon.Computer,
                     size = 20.dp,
-                    tint = if (status.isReady) colors.control else colors.warning,
+                    tint = if (status.isReady) colors.iconInk else colors.warning,
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

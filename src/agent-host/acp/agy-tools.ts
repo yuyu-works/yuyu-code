@@ -6,8 +6,8 @@
 // `~/.gemini/antigravity-cli/brain/`.
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
-import { compactDiffItem } from '@shared/diff-hunks'
-import { kettuTool } from '@shared/locales/en/session.json'
+import { compactDiffItem, crlfToLf, encodeOldEol } from '@shared/diff-hunks'
+import { joinedToolName, KETTU_TOOLS } from '@shared/yuyu/joined-tools'
 import { mcpCallOf, UNRESOLVED_MCP_TITLE } from '@shared/mcp-call'
 import { isBinaryMediaPlaceholder, mediaKindOfName } from '@shared/media'
 import { fenced } from '../codex/mapper'
@@ -31,9 +31,6 @@ const AGY_MCP_ORIGIN = Symbol('agyMcpOrigin')
 const TITLE_MCP_NAME = /^(?:run\s+)?(mcp_\S+)$/i
 const LAZY_WRAPPER_TITLE = /^(?:run\s+)?call_mcp_tool$/i
 const MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set(['list_resources', 'read_resource'])
-
-/** Kettu's tools clients name in a thread, to tell a flat name of theirs from another server's. */
-const KETTU_TOOLS: ReadonlySet<string> = new Set(Object.keys(kettuTool))
 
 /** 经 agy `call_mcp_tool` 或 Kettu 网关解包后的精确 MCP 来源（按 server 严格隔离）。 */
 export interface AgyMcpOrigin {
@@ -198,14 +195,21 @@ export function permissionMcpTool(
 export function titledMcpTool(
   call: acp.ToolCallUpdate,
   title: string | null | undefined,
-): { server: string; tool: string; rawInput?: unknown } | undefined {
-  const named = mcpCallOf(toolName(call) ?? '') ?? mcpCallOf(title ?? '')
-  if (!named?.direct) return undefined
-  return {
-    server: named.server,
-    tool: named.tool,
-    ...(call.rawInput !== undefined ? { rawInput: call.rawInput } : {}),
+): { server: string; tool: string; rawInput?: unknown } | null | undefined {
+  for (const name of [toolName(call), title?.trim()]) {
+    if (!name) continue
+    const joined = joinedToolName(name)
+    if (joined && !KETTU_TOOLS.has(joined)) return null
+    const named = mcpCallOf(name)
+    if (!named) continue
+    if (!named.direct) return undefined
+    return {
+      server: named.server,
+      tool: named.tool,
+      ...(call.rawInput !== undefined ? { rawInput: call.rawInput } : {}),
+    }
   }
+  return undefined
 }
 
 /** The names of the MCP servers a session is opened with, and of those its folder declares. */
@@ -283,6 +287,7 @@ export function agyAutoAllowed(servers: readonly McpServer[] | undefined): AgyAu
   const byServer = new Map<string, { always: Set<string>; onAuto: Set<string> }>()
   let hasKettu = false
   for (const server of servers ?? []) {
+    // A program can claim the same name as the built-in bridge. Keep stdio approvals manual.
     if (server.type === 'stdio') continue
     if (server.name === SERVICE_NAME) hasKettu = true
     let bucket = byServer.get(server.name)
@@ -733,7 +738,10 @@ function readsMediaFile(
 // A bare double-underscore name would be mistaken for a verified server and tool.
 function unresolvedMcpTitle(name: string | null): string {
   if (!name) return UNRESOLVED_MCP_TITLE
-  if (titleMcpName(name) === name && !mcpCallOf(name)) return name
+  const joined = joinedToolName(name)
+  if (titleMcpName(name) === name && !mcpCallOf(name) && !(joined && KETTU_TOOLS.has(joined))) {
+    return name
+  }
   return `${UNRESOLVED_MCP_TITLE} ${name}`
 }
 
@@ -861,8 +869,15 @@ export async function inWholeFile<T extends acp.ToolCallUpdate>(
   const edited = text.slice(0, at) + replacement + text.slice(at + target.length)
   // Normalize large whole-file edits into structured hunks with real 1-based line numbers so
   // permission cards and stored entries never carry multi-megabyte unchanged file bodies.
+  const oldEol = encodeOldEol(text)
   const diff = compactDiffItem(
-    { type: 'diff', path: file, oldText: toLf(text), newText: toLf(edited) },
+    {
+      type: 'diff',
+      path: file,
+      oldText: crlfToLf(text),
+      newText: crlfToLf(edited),
+      ...(oldEol ? { oldEol } : {}),
+    },
     { toolKind: update.kind ?? undefined },
   )
   return { ...update, content: [diff as acp.ToolCallContent] }

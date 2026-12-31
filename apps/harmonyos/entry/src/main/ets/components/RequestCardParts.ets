@@ -1,7 +1,9 @@
 // Shared visual building blocks for in-session request cards and settled lines,
 // ported from Kettu for iOS CardParts.swift.
 
-import { formatCountdown, hostMessageText, permissionRuleText } from '@yuyu/kit';
+import {
+  formatCountdown, hostMessageText, KETTU_ALLOW_READ_ONLY_OPTION_ID, permissionRuleText, visibleText, wordedText,
+} from '@yuyu/kit';
 import type { PermissionOption } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -13,12 +15,48 @@ import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
 export function permissionOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
+  if (opt.kind === 'reject_always') return requestStrings(lang).alwaysDeny;
   return permissionRuleText(opt.ruleMeta, lang) ?? hostMessageText(opt.labelMessage, lang) ??
     resolvePermissionOptionLabel(opt.optionId, opt.kind, opt.label, lang);
 }
 
 export function planOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
   return hostMessageText(opt.labelMessage, lang) ?? resolvePlanOptionLabel(opt.optionId, opt.label, lang);
+}
+
+// Keep the whole scope next to the answers even when the button fits only one line.
+@Component
+export struct ReadOnlyStepScope {
+  @Prop options: PermissionOption[];
+  @Prop lang: AppLanguage;
+  @Prop palette: ThemePalette;
+  @Prop textSizeIndex: number;
+
+  private option(): PermissionOption | undefined {
+    return this.options.find((opt: PermissionOption): boolean =>
+      opt.kind === 'allow_always' && opt.optionId === KETTU_ALLOW_READ_ONLY_OPTION_ID);
+  }
+
+  private description(): string {
+    const opt = this.option();
+    return opt ? visibleText(wordedText(opt.descriptionMessage, opt.description ?? '', this.lang)) : '';
+  }
+
+  build() {
+    if (this.description().length > 0) {
+      Column({ space: 2 }) {
+        Text(permissionOptionLabel(this.option()!, this.lang))
+          .fontSize(scaledFont(13.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        Text(this.description())
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink2);
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+    }
+  }
 }
 
 @Component
@@ -135,6 +173,8 @@ export struct RequestReasonBar {
 @Component
 export struct RequestCountdown {
   @Prop expiresAt: number = 0;
+  /** What to add to the computer's times to get this phone's. */
+  @Prop clockOffset: number = 0;
   @Prop closes: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -157,7 +197,7 @@ export struct RequestCountdown {
 
   private labelText(): string {
     const s = requestStrings(this.lang);
-    const time = formatCountdown(this.expiresAt, this.now);
+    const time = formatCountdown(this.expiresAt + this.clockOffset, this.now);
     return (this.closes ? s.closesIn : s.autoDenyIn).replace('{time}', time);
   }
 
@@ -184,7 +224,7 @@ export struct RequestChoiceMark {
     if (this.multi) {
       Stack({ alignContent: Alignment.Center }) {
         if (this.checked) {
-          YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+          YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
         }
       }
       .width(18)
@@ -297,6 +337,7 @@ export struct RequestDoneLine {
 export struct RequestWaitingFooter {
   @Prop text: string = '';
   @Prop expiresAt: number = 0;
+  @Prop clockOffset: number = 0;
   @Prop closes: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -313,6 +354,7 @@ export struct RequestWaitingFooter {
       if (this.expiresAt > 0) {
         RequestCountdown({
           expiresAt: this.expiresAt,
+          clockOffset: this.clockOffset,
           closes: this.closes,
           palette: this.palette,
           lang: this.lang,

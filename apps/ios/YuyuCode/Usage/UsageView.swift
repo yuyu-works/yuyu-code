@@ -6,6 +6,7 @@ import YuyuKit
 /// opens it on its computer and account.
 struct UsageView: View {
   @Environment(AppModel.self) private var app
+  @Environment(\.scenePhase) private var phase
   @Environment(\.inSplitLayout) private var inSplitLayout
   @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
   @AppStorage("usageHideAccountNames") private var hidden = false
@@ -108,17 +109,35 @@ struct UsageView: View {
     }
     .onChange(of: hidden) { toast = nil }
     .overlay(alignment: .bottom) { toastView }
-    .task(id: hosts.map { "\($0.id)/\($0.state.isConnected)" }) { await model.open(hosts) }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .task(id: visits) {
+      guard !Task.isCancelled else { return }
+      if phase == .active { await model.open(hosts) } else { model.pause() }
+    }
     .task(id: hosts.filter { $0.state.isConnected && $0.known.contains(.agents) }.map(\.id)) {
       await model.openLimits(hosts)
     }
     .task { await tick() }
+    .task(id: ExpiredRead(foreground: app.foreground, cards: expired(quota))) {
+      guard app.foreground else { return }
+      let (cards, board) = (expired(quota), quota.cards)
+      // Its own task: the answer changes the id, which would cancel the read that brought it.
+      Task { await model.readExpired(cards, of: board) }
+    }
+    .onDisappear { model.leftPage() }
     #if DEBUG
       .frame(maxWidth: UsageGallery.width ?? .infinity)
       .task { await stage() }
     #endif
+    .onChange(of: app.foreground) { _, front in
+      if front { now = .now }
+    }
     .onChange(of: quota.cards.map(\.id), initial: true) { find(quota) }
-    .onChange(of: hostId) { opened = nil }
+    .onChange(of: hostId) { old, _ in
+      opened = nil
+      if old != nil { wanted = nil }
+      model.resetFiltersForHostChange()
+    }
     .onChange(of: sort) { old, new in
       // The own order starts as the one that showed.
       guard new == .custom, order.isEmpty else { return }
@@ -138,10 +157,27 @@ struct UsageView: View {
     .drawer(item: $spending) { card in UsageResetDrawer(card: card) { say($0) } }
   }
 
+  private struct Visit: Equatable {
+    let host: ObjectIdentifier
+    let connected: Bool
+    let account: ObjectIdentifier
+    let active: Bool
+    let revision: Int
+  }
+
+  private var visits: [Visit] {
+    let account = ObjectIdentifier(app.account.pairingAccount)
+    return hosts.map {
+      Visit(
+        host: ObjectIdentifier($0), connected: $0.state.isConnected, account: account,
+        active: phase == .active, revision: $0.usageRevision)
+    }
+  }
+
   // MARK: Statistics
 
   @ViewBuilder private func stats(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> some View {
-    if model.board != nil, !model.neverCounted {
+    if !model.neverCounted, model.board != nil || model.error != nil || !hosts.contains(where: \.state.isConnected) {
       Section {
         UsageTools(
           model: model, hosts: hosts, names: names, accountName: account(quota)?.name,
@@ -161,10 +197,15 @@ struct UsageView: View {
 
   private var dates: some View {
     let calendar = UsageCalendar()
-    return UsageDatesDrawer(
-      calendar: calendar, today: calendar.day(of: Date.now.timeIntervalSince1970 * 1000), first: model.board?.first,
-      range: model.board?.range
-    ) { model.choose(range: .custom(from: $0.from, to: $0.to)) }
+    let today = calendar.day(of: Date.now.timeIntervalSince1970 * 1000)
+    let first = model.board?.first
+    let selection =
+      model.behind
+      ? model.window?.span ?? calendar.range(model.range, today: today, first: first)
+      : model.board?.range
+    return UsageDatesDrawer(calendar: calendar, today: today, first: first, range: selection) {
+      model.choose(range: .custom(from: $0.from, to: $0.to))
+    }
   }
 
   /// The windows under way of the account the statistics keep to.
@@ -201,7 +242,7 @@ struct UsageView: View {
   }
 
   private func export(_ format: UsageExport.Format, _ names: UsageNames) {
-    guard let page = model.page, let board = model.board else { return }
+    guard model.canExport, let page = model.page, let board = model.board else { return }
     let place = hosts.count == 1 ? hosts[0].displayName : String(localized: "All computers")
     let file = UsageExport(
       page: page, board: board, window: model.window, focus: model.focus, metric: model.metric, place: place,
@@ -216,6 +257,7 @@ struct UsageView: View {
     opened = nil
     part = next
     position.scrollTo(edge: .top)
+    if next == .quota { Task { await model.readAgain() } }
   }
 
   /// An account's card opens its statistics.
@@ -242,6 +284,21 @@ struct UsageView: View {
       a.reached == b.reached ? a.percent < b.percent : !a.reached
     }
     if let first { opened = "\(card.id)/\(first.id)" }
+  }
+
+  private struct ExpiredRead: Hashable {
+    var foreground: Bool
+    var cards: [ExpiredPlanReads.Card]
+  }
+
+  private func expired(_ quota: QuotaBoard) -> [ExpiredPlanReads.Card] {
+    quota.cards.compactMap { card in
+      ExpiredPlanReads.Card(
+        key: card.id, limits: card.card.limits,
+        reachable: card.card.places.contains { place in
+          app.host(place.hostId).map { $0.state.isConnected && $0.known.contains(.agents) } == true
+        }, now: quota.now)
+    }
   }
 
   /// The times left move on while the page shows.
@@ -373,10 +430,12 @@ private struct UsageBar: ViewModifier {
       if chevron {
         Image(icon: .chevronDown).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.faint)
       }
-      if model.busy {
+      if let at = model.readAt, model.showingSaved || (!model.busy && !model.loading) {
+        let offline = !hosts.isEmpty && !hosts.contains(where: \.mayAnswer)
+        Text(verbatim: "· " + UsageFormat.lastRead(at, now: now, offline: offline))
+          .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
+      } else if model.busy || model.loading {
         Text("· \(String(localized: "Reading…"))").fixedSize()
-      } else if let at = model.readAt {
-        Text(verbatim: "· \(UsageFormat.agoShort(at.timeIntervalSince1970 * 1000, now: max(now, at)))").fixedSize()
       }
     }
     .font(Typography.scaled(12.5, relativeTo: .caption, largest: 1.15)).foregroundStyle(Palette.ink3).monospacedDigit()

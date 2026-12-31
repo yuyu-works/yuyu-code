@@ -9,11 +9,17 @@ import { MessageChannelMain, type MessagePortMain, type WebContents } from 'elec
 import { harnessOf, type AgentId } from '@shared/agents'
 import type { BotWorkspaceFileContent, DeviceBotWorkspaceFileContent } from '@shared/bots'
 import type { DeviceFileContent, FileContent } from '@shared/files'
-import { isOtherHostMethod, type FromHosts, type HostSessionMessage } from '@shared/host-sessions'
+import {
+  isOtherHostMethod,
+  REMOTE_HOST_CALL_TIMEOUT_MS,
+  type FromHosts,
+  type HostSessionMessage,
+} from '@shared/host-sessions'
 import type { MediaFile, MediaGrant, MediaOpenResult } from '@shared/media'
 import type { PortError } from '@shared/port-rpc'
+import { findPlaces, isBinary } from '@shared/remote/places'
 import { DEVICE_ID } from '@shared/remote/device'
-import type { HostStatus } from '@shared/remote/hosts'
+import { canWaitForHostPort, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
 import { MAX_MEDIA_STREAMS, type MediaReadParams } from '@shared/remote/streams'
 import { t } from './i18n'
 import { createLogger } from './log'
@@ -24,8 +30,110 @@ const log = createLogger('host-sessions')
 /** How long a request waits for a host whose first connection is under way. */
 export const HOLD_MS = 20_000
 
+/** Fallback ceiling for in-flight RPCs to a connected host (shared with daemon host pool). */
+export const CALL_TIMEOUT_MS = REMOTE_HOST_CALL_TIMEOUT_MS
+
 /** Requests held for one host while it connects; more fail at once. */
 const MAX_HELD = 500
+
+/**
+ * Explicit user-intent and targeted cross-host RPC methods that transparently wake a standby
+ * `on_demand` host. Passive reads and mount-time polls (such as `sessions.list`, `sessions.open`,
+ * `files.list`, `git.status`, `host.load.watch`, `usage.*`) stay excluded so app startup, layout
+ * restoration, and background refreshes never wake a sleeping host unexpectedly.
+ */
+const ON_DEMAND_WAKE_METHODS: ReadonlySet<string> = new Set([
+  'sessions.create',
+  'sessions.send',
+  'sessions.queue',
+  'sessions.steer',
+  'sessions.fork',
+  'sessions.cancel',
+  'sessions.cancelContinue',
+  'sessions.rename',
+  'sessions.archive',
+  'sessions.unarchive',
+  'sessions.delete',
+  'sessions.toolSend',
+  'sessions.toolStop',
+  'sessions.toolArchive',
+  'sessions.toolRename',
+  'sessions.toolInspect',
+  'sessions.toolHistory',
+  'sessions.toolCatalog',
+  'sessions.toolSwitchAgent',
+  'sessions.toolMarkRead',
+  'sessions.toolRespondPermission',
+  'sessions.botSend',
+  'permissions.respond',
+  'terminals.create',
+  'terminals.attach',
+  'terminals.input',
+  'terminals.restart',
+  'terminals.signIn',
+  'terminals.rename',
+  'terminals.takeOver',
+  'terminals.handBack',
+  'files.read',
+  'files.write',
+  'files.search',
+  'files.mkdir',
+  'files.rename',
+  'files.delete',
+  'media.open',
+  'paths.complete',
+  'projects.add',
+  'bots.create',
+  'bots.checkFolder',
+  'bots.moveIn',
+  'artifacts.create',
+  'artifacts.update',
+  'computer.remoteCall',
+  'computer.remoteControl',
+])
+
+/** Whether an explicit interactive RPC method should wake a standby `on_demand` host. */
+export function shouldWakeOnDemandMethod(method: string): boolean {
+  return ON_DEMAND_WAKE_METHODS.has(method)
+}
+
+/** Coordinates on-demand waking of standby SSH/WSL hosts for both RPC holds and bridge calls. */
+export function createOnDemandHostWaker(deps: {
+  hosts(): readonly HostStatus[] | null
+  sessions: Pick<HostSessions, 'openHosts' | 'waitUntilOpen' | 'beginWake'>
+  wakeSsh(hostId: string): Promise<{ ok: boolean }>
+  wakeWsl(hostId: string): Promise<{ ok: boolean }>
+  timeoutMs?: number
+}): {
+  trigger(hostId: string): boolean
+  ensureOnline(hostId: string): Promise<boolean>
+} {
+  const start = async (host: HostStatus): Promise<void> => {
+    const failed = deps.sessions.beginWake(host.id)
+    if (!failed) return
+    try {
+      const result = await (host.wsl ? deps.wakeWsl(host.id) : deps.wakeSsh(host.id))
+      if (!result.ok) failed()
+    } catch {
+      failed()
+    }
+  }
+  const trigger = (hostId: string): boolean => {
+    const host = deps.hosts()?.find((entry) => entry.id === hostId)
+    if (!host || !isHostOnDemandStandby(host)) return false
+    void start(host)
+    return true
+  }
+  const ensureOnline = async (hostId: string): Promise<boolean> => {
+    if (deps.sessions.openHosts().includes(hostId)) return true
+    const host = deps.hosts()?.find((entry) => entry.id === hostId)
+    if (!host || !canWaitForHostPort(host)) return false
+    const wait = deps.sessions.waitUntilOpen(hostId, deps.timeoutMs)
+    if (isHostOnDemandStandby(host)) void start(host)
+    return wait
+  }
+  return { trigger, ensureOnline }
+}
 
 /**
  * Per-host concurrency cap on outgoing `media.read` RPCs, kept below `MAX_MEDIA_STREAMS` so
@@ -59,6 +167,7 @@ type Answer = { type: 'response'; result: unknown } | { type: 'error'; error: Po
 
 /** Who hears an answer: a window under the id it gave, or main itself. */
 interface Asker {
+  clientId?: number
   window: Window | null
   answer(answer: Answer): void
   /** The answer keeps coming, in parts. */
@@ -66,10 +175,12 @@ interface Asker {
 }
 
 interface InFlight {
+  uploading: boolean
   hostId: string
   method: string
   asker: Asker
   signIn?: { agentId: AgentId; signInId?: string }
+  timer: ReturnType<typeof setTimeout>
 }
 
 interface Held {
@@ -111,6 +222,8 @@ export interface HostSessionsOptions {
   /** A port pair, which tests replace. */
   channel?: () => { port1: RelayPort; port2: RelayPort }
   holdMs?: number
+  /** Custom fallback timeout (ms) for in-flight RPCs; defaults to CALL_TIMEOUT_MS. */
+  callTimeoutMs?: number
   /** A host's `browser.call` event, for this computer's page of its session; windows never see it. */
   browserCall?(hostId: string, call: unknown): void
   selectBrowserTab?(hostId: string, event: unknown): void
@@ -136,6 +249,11 @@ export interface HostSessionsOptions {
   media?: HostMediaGrants
   /** 启用 remote-host -> 窗口事件直连后，主进程不再将远端事件逐窗口二次转发。 */
   directWindowEvents?: boolean
+  /**
+   * Triggers a wake for an `on_demand` standby host when an interactive RPC targets it.
+   * Returns `true` when wake started (the RPC is held until the host opens or fails).
+   */
+  wakeOnDemand?(hostId: string): boolean
 }
 
 /** Built when needed, so its words follow the interface language. */
@@ -162,8 +280,12 @@ export class HostSessions {
   private readonly mediaReadsInFlight = new Map<string, Set<number>>()
   /** Queued `media.read` requests waiting for a concurrency slot on a connected host. */
   private readonly mediaReadQueue = new Map<string, QueuedMediaRead[]>()
-  /** The hosts whose first try is under way, where requests wait rather than fail. */
+  /** The remote host may announce an online connection before it hands us the port. */
   private connecting = new Set<string>()
+  /** Hosts waking on demand, from the initial request until the port opens or the attempt ends. */
+  private readonly waking = new Map<string, () => void>()
+  /** One-shot waiters notified when a host's session port opens or waking fails. */
+  private readonly openWaiters = new Map<string, Set<(opened: boolean) => void>>()
   private nextId = 1
 
   constructor(private readonly options: HostSessionsOptions = {}) {}
@@ -196,7 +318,10 @@ export class HostSessions {
     const previous = this.hosts.get(hostId)
     if (previous) this.ended(hostId, previous)
     this.unsupportedMethods.delete(hostId)
+    this.connecting.delete(hostId)
+    this.waking.delete(hostId)
     this.hosts.set(hostId, port)
+    this.resolveOpenWaiters(hostId, true)
     port.on('message', ({ data }) => this.fromHost(hostId, port, data))
     port.start()
     for (const window of this.windows) this.post(window, { kind: 'open', hostId })
@@ -225,12 +350,79 @@ export class HostSessions {
 
   /** The hosts as the remote host reports them; held requests fail once their host is not trying. */
   connections(hosts: readonly HostStatus[] | null): void {
+    const list = hosts ?? []
+    const byId = new Map(list.map((h) => [h.id, h]))
+    const previous = this.connecting
     this.connecting = new Set(
-      (hosts ?? []).filter((h) => h.connection.state === 'connecting').map((h) => h.id),
+      list
+        .filter(
+          (h) =>
+            h.connection.state === 'connecting' ||
+            (h.connection.state === 'online' && !this.hosts.has(h.id)),
+        )
+        .map((h) => h.id),
     )
-    for (const hostId of [...this.held.keys()]) {
-      if (!this.connecting.has(hostId)) this.failHeld(hostId)
+    for (const hostId of new Set([...this.waking.keys(), ...this.openWaiters.keys()])) {
+      if (this.connecting.has(hostId)) continue
+      const current = byId.get(hostId)
+      // An idle snapshot can repeat before dialing starts. Returning to idle ends the try.
+      if (!this.waking.has(hostId) || previous.has(hostId) || !isHostOnDemandStandby(current)) {
+        this.waking.delete(hostId)
+        this.resolveOpenWaiters(hostId, false)
+      }
     }
+    for (const hostId of [...this.held.keys()]) {
+      if (!this.connecting.has(hostId) && !this.waking.has(hostId)) this.failHeld(hostId)
+    }
+  }
+
+  private releaseUnusedWake(hostId: string): void {
+    if (!this.held.has(hostId) && !this.openWaiters.has(hostId)) this.waking.delete(hostId)
+  }
+
+  /** Resolves once `hostId`'s session port is open, or `false` on wake failure / timeout. */
+  waitUntilOpen(hostId: string, timeoutMs = this.options.holdMs ?? HOLD_MS): Promise<boolean> {
+    if (this.hosts.has(hostId)) return Promise.resolve(true)
+    return new Promise((resolve) => {
+      let waiters = this.openWaiters.get(hostId)
+      if (!waiters) {
+        waiters = new Set()
+        this.openWaiters.set(hostId, waiters)
+      }
+      const finish = (opened: boolean): void => {
+        clearTimeout(timer)
+        waiters!.delete(finish)
+        if (waiters!.size === 0) {
+          this.openWaiters.delete(hostId)
+          this.releaseUnusedWake(hostId)
+        }
+        resolve(opened)
+      }
+      const timer = setTimeout(() => finish(false), timeoutMs)
+      timer.unref?.()
+      waiters.add(finish)
+    })
+  }
+
+  /** Only the first caller starts a wake. Its failure must never settle a later attempt. */
+  beginWake(hostId: string): (() => void) | undefined {
+    if (this.waking.has(hostId)) return
+    const failed = (): void => {
+      if (this.waking.get(hostId) !== failed) return
+      this.waking.delete(hostId)
+      if (this.connecting.has(hostId)) return
+      this.resolveOpenWaiters(hostId, false)
+      this.failHeld(hostId)
+    }
+    this.waking.set(hostId, failed)
+    return failed
+  }
+
+  private resolveOpenWaiters(hostId: string, opened: boolean): void {
+    const waiters = this.openWaiters.get(hostId)
+    if (!waiters) return
+    this.openWaiters.delete(hostId)
+    for (const finish of [...waiters]) finish(opened)
   }
 
   /**
@@ -271,6 +463,12 @@ export class HostSessions {
   /** Kettu quits: every port closes. */
   close(): void {
     for (const [hostId, port] of [...this.hosts]) this.ended(hostId, port)
+    for (const [mainId, request] of [...this.inFlight]) {
+      clearTimeout(request.timer)
+      this.inFlight.delete(mainId)
+    }
+    this.waking.clear()
+    for (const hostId of [...this.openWaiters.keys()]) this.resolveOpenWaiters(hostId, false)
     for (const hostId of [...this.held.keys()]) this.failHeld(hostId)
     for (const window of [...this.windows]) {
       this.detach(window)
@@ -303,6 +501,7 @@ export class HostSessions {
     }
     for (const [mainId, request] of [...this.inFlight]) {
       if (request.hostId !== hostId) continue
+      clearTimeout(request.timer)
       this.inFlight.delete(mainId)
       request.asker.answer({ type: 'error', error: endedError })
     }
@@ -325,22 +524,46 @@ export class HostSessions {
         for (const other of this.windows) this.offerSignIn(other, claim)
       }, 500).unref()
     }
+    this.forgetRequests((_host, asker) => asker.window === window, false)
+  }
+
+  private cancelRequest(hostId: string, id: number): void {
+    try {
+      this.hosts.get(hostId)?.postMessage({ type: 'cancel', id })
+    } catch (error) {
+      log.warn(`Could not cancel a remote request: ${(error as Error).message}`)
+    }
+  }
+
+  private forgetRequests(
+    matches: (hostId: string, asker: Asker) => boolean,
+    cancel: boolean,
+  ): void {
     for (const [mainId, request] of [...this.inFlight]) {
-      if (request.asker.window === window) this.inFlight.delete(mainId)
+      if (matches(request.hostId, request.asker)) {
+        clearTimeout(request.timer)
+        this.inFlight.delete(mainId)
+        if (cancel && request.uploading) this.cancelRequest(request.hostId, mainId)
+        if (request.method === 'media.read') this.releaseMediaRead(request.hostId, mainId)
+      }
     }
     for (const [hostId, list] of this.held) {
       const kept = list.filter((held) => {
-        if (held.asker.window !== window) return true
+        if (!matches(hostId, held.asker)) return true
         clearTimeout(held.timer)
         return false
       })
       if (kept.length > 0) this.held.set(hostId, kept)
-      else this.held.delete(hostId)
+      else {
+        this.held.delete(hostId)
+        this.releaseUnusedWake(hostId)
+      }
     }
     for (const [hostId, list] of this.mediaReadQueue) {
-      const kept = list.filter((entry) => entry.asker.window !== window)
+      const kept = list.filter((entry) => !matches(hostId, entry.asker))
       if (kept.length > 0) this.mediaReadQueue.set(hostId, kept)
       else this.mediaReadQueue.delete(hostId)
+      this.drainMediaReads(hostId)
     }
   }
 
@@ -362,6 +585,12 @@ export class HostSessions {
     if (typeof data !== 'object' || data === null) return
     const { hostId, message } = data as { hostId?: unknown; message?: unknown }
     const { type, id, method, params } = (message ?? {}) as Record<string, unknown>
+    if (type === 'cancel' && typeof id === 'number' && Number.isSafeInteger(id)) {
+      return this.forgetRequests(
+        (host, asker) => host === hostId && asker.window === window && asker.clientId === id,
+        true,
+      )
+    }
     if (type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id)) {
       log.warn('Ignored a message for another host that is no request')
       return
@@ -439,6 +668,7 @@ export class HostSessions {
   private windowAsker(window: Window, hostId: string, id: number): Asker {
     return {
       window,
+      clientId: id,
       answer: (answer) => {
         if (!this.windows.has(window)) return
         const message = { ...answer, id } as HostSessionMessage
@@ -466,6 +696,7 @@ export class HostSessions {
     this.ask(
       {
         window: asker.window,
+        clientId: asker.clientId,
         answer: (answer) => {
           if (answer.type === 'error') return asker.answer(answer)
           const result = answer.result as { kind?: unknown; media?: Omit<MediaFile, 'path'> }
@@ -493,11 +724,13 @@ export class HostSessions {
     )
   }
 
-  /** Sends now, holds while the host connects, or fails at once. */
+  /** Sends now, wakes and holds for standby on-demand hosts, holds while connecting, or fails. */
   private ask(asker: Asker, hostId: string, method: string, params: unknown): void {
     if (this.hosts.has(hostId)) return this.send(asker, hostId, method, params)
+    const waiting = this.connecting.has(hostId) || this.waking.has(hostId)
+    const wake = !waiting && shouldWakeOnDemandMethod(method) && this.options.wakeOnDemand
     const list = this.held.get(hostId) ?? []
-    if (!this.connecting.has(hostId) || list.length >= MAX_HELD) {
+    if ((!waiting && !wake) || list.length >= MAX_HELD) {
       return asker.answer({ type: 'error', error: offline() })
     }
     const timer = setTimeout(() => {
@@ -505,11 +738,21 @@ export class HostSessions {
       const at = waiting?.indexOf(held) ?? -1
       if (at < 0) return
       waiting!.splice(at, 1)
+      if (waiting!.length === 0) {
+        this.held.delete(hostId)
+        this.releaseUnusedWake(hostId)
+      }
       asker.answer({ type: 'error', error: offline() })
     }, this.options.holdMs ?? HOLD_MS)
     const held: Held = { asker, method, params, timer }
     list.push(held)
     this.held.set(hostId, list)
+    if (wake) {
+      const started = wake(hostId)
+      if (this.held.get(hostId) !== list) return
+      if (started) this.beginWake(hostId)
+      else this.failHeld(hostId)
+    }
   }
 
   private failHeld(hostId: string): void {
@@ -581,7 +824,30 @@ export class HostSessions {
     const port = this.hosts.get(hostId)
     if (!port) return asker.answer({ type: 'error', error: offline() })
     const mainId = this.nextId++
-    const request: InFlight = { hostId, method, asker }
+    const timeoutMs = this.options.callTimeoutMs ?? CALL_TIMEOUT_MS
+    const timer = setTimeout(() => {
+      const pending = this.inFlight.get(mainId)
+      if (!pending) return
+      this.inFlight.delete(mainId)
+      const released = pending.method === 'media.read' && this.releaseMediaRead(hostId, mainId)
+      pending.asker.answer({
+        type: 'error',
+        error: {
+          code: 'timeout',
+          message: 'The remote host request timed out.',
+          log: `Remote host request "${method}" timed out after ${timeoutMs} ms`,
+        },
+      })
+      if (released) this.drainMediaReads(hostId)
+    }, timeoutMs)
+    timer.unref?.()
+    const request: InFlight = {
+      hostId,
+      method,
+      asker,
+      timer,
+      uploading: findPlaces({ params }, 'params', isBinary).length > 0,
+    }
     if (method === 'agents.authenticate') {
       const signIn = params as InFlight['signIn']
       if (typeof signIn?.agentId === 'string') {
@@ -600,12 +866,15 @@ export class HostSessions {
     try {
       port.postMessage({ type: 'request', id: mainId, method, params })
     } catch (error) {
-      this.inFlight.delete(mainId)
+      clearTimeout(timer)
+      const removed = this.inFlight.delete(mainId)
       const released = method === 'media.read' && this.releaseMediaRead(hostId, mainId)
-      asker.answer({
-        type: 'error',
-        error: { code: 'invalid_params', message: (error as Error).message },
-      })
+      if (removed) {
+        asker.answer({
+          type: 'error',
+          error: { code: 'invalid_params', message: (error as Error).message },
+        })
+      }
       if (released) this.drainMediaReads(hostId)
     }
   }
@@ -627,7 +896,10 @@ export class HostSessions {
     }
     if (message.type === 'progress') {
       const request = typeof message.id === 'number' ? this.inFlight.get(message.id) : undefined
-      if (request?.hostId === hostId) request.asker.progress?.()
+      if (request?.hostId === hostId) {
+        if (request.uploading) request.timer.refresh?.()
+        request.asker.progress?.()
+      }
       return
     }
     if (message.type === 'response' || message.type === 'error') {
@@ -656,6 +928,7 @@ export class HostSessions {
         if (releasedMediaRead) this.drainMediaReads(hostId)
         return
       }
+      clearTimeout(request.timer)
       this.inFlight.delete(message.id as number)
       if (message.type === 'response') {
         this.learnSessionsFromResponse(hostId, request.method, message.result)
@@ -813,6 +1086,14 @@ export class HostSessions {
       }
       return
     }
+    if (method === 'sessions.sides') {
+      const sides = (result as { sides?: unknown } | null)?.sides
+      for (const side of Array.isArray(sides) ? sides : []) {
+        const id = (side as { id?: unknown } | null)?.id
+        if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
+      }
+      return
+    }
     if (method === 'sessions.listArchived') {
       const items = (result as { items?: unknown } | null)?.items
       if (Array.isArray(items)) {
@@ -848,6 +1129,8 @@ export class HostSessions {
     if (
       method === 'sessions.create' ||
       method === 'sessions.fork' ||
+      method === 'sessions.sideOpen' ||
+      method === 'sessions.sideApart' ||
       method === 'sessions.import' ||
       method === 'sessions.prepare'
     ) {
@@ -872,7 +1155,7 @@ export class HostSessions {
   }
 
   private learnSessionsFromEvent(hostId: string, event: Record<string, unknown>): void {
-    if (event.type === 'session.summary') {
+    if (event.type === 'session.summary' || event.type === 'session.side') {
       const id = (event.summary as { id?: unknown } | undefined)?.id
       if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
     } else if (event.type === 'session.patches') {

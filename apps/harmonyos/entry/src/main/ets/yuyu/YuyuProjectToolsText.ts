@@ -133,3 +133,23 @@ const ZH: TerminalPageText = {
 export function terminalPageText(language: string): TerminalPageText {
   return language === 'zh-CN' ? ZH : EN;
 }
+
+export function projectRemovalSummary(lang: string, count: number, archived: number): string {
+  if (lang === 'zh-CN') return '将移除 ' + count + ' 个会话，其中 ' + archived + ' 个已归档。';
+  return 'This removes ' + count + (count === 1 ? ' session' : ' sessions') + ', including ' + archived + ' archived.';
+}
+
+export function removeProjectReading(lang: string): string {
+  return lang === 'zh-CN' ? '项目和会话还没读全，正在重新读取。' :
+    'The project and session lists are incomplete. Reading them again.';
+}
+
+export function removeProjectIncomplete(lang: string): string {
+  return lang === 'zh-CN' ? '会话还没读全，请稍后重试。' :
+    'The session list is incomplete. Try again shortly.';
+}
+
+export function removeProjectChanged(lang: string): string {
+  return lang === 'zh-CN' ? '要移除或停止的会话有变化，请重新确认。' :
+    'The sessions or running work changed. Review the counts and confirm again.';
+}

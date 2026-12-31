@@ -4,7 +4,9 @@
 import { AnswerNotShown, SecondTap } from '@yuyu/kit';
 import type {
   AnswerCheck,
+  RanModel,
   SwarmBoardMessage,
+  SwarmLaneAgent,
   SwarmLaneTask,
   SwarmLanesResult,
   SwarmPendingApproval,
@@ -79,11 +81,12 @@ export struct SwarmPanelPage {
           registerSwarmFullSnapshot(coordFull, extracted);
           this.store.swarmRevision++;
         }
-        this.clockMs = Date.now();
+        this.clockMs = this.hostClock();
         this.syncLiveTicker();
       }
     });
     this.consumePendingApprovalOpen();
+    this.clockMs = this.hostClock();
     void this.reloadSwarm();
     this.syncLiveTicker();
   }
@@ -102,9 +105,14 @@ export struct SwarmPanelPage {
   onSessionChanged(): void {
     this.openedTaskId = null;
     this.decidingTaskId = '';
-    this.clockMs = Date.now();
+    this.clockMs = this.hostClock();
     void this.reloadSwarm();
     this.syncLiveTicker();
+  }
+
+  /** The computer's own clock: every time in a swarm is written with it. */
+  private hostClock(): number {
+    return this.store.hostClockNow(splitFullSession(this.sessionId)[0]);
   }
 
   private copy(): WorkbenchSwarmCopy {
@@ -125,7 +133,7 @@ export struct SwarmPanelPage {
       await this.store.followSwarm(token, this.sessionId);
       if (token !== this.followToken) return;
       this.store.refreshSwarmMemberAsks(this.sessionId);
-      this.clockMs = Date.now();
+      this.clockMs = this.hostClock();
       this.consumePendingApprovalOpen();
       this.syncLiveTicker();
     } finally {
@@ -188,7 +196,7 @@ export struct SwarmPanelPage {
     if (hasOpenBlock) {
       if (this.tickTimer === -1) {
         this.tickTimer = setInterval((): void => {
-          this.clockMs = Date.now();
+          this.clockMs = this.hostClock();
         }, LIVE_TICK_MS);
       }
     } else if (this.tickTimer !== -1) {
@@ -206,16 +214,9 @@ export struct SwarmPanelPage {
       const t = lanes.tasks[i];
       if (t.status === 'waiting' && t.approval !== undefined &&
         t.approval.sessionId === req.sessionId &&
-        (req.entryId.length === 0 || t.approval.entryId === req.entryId)) {
+        (req.entryId.length === 0 || req.entryId === 'pending' || t.approval.entryId === req.entryId)) {
         return t.id;
       }
-    }
-    for (let i = 0; i < lanes.tasks.length; i++) {
-      const t = lanes.tasks[i];
-      if (t.status === 'waiting' && t.approval?.sessionId === req.sessionId) return t.id;
-    }
-    for (let i = 0; i < lanes.tasks.length; i++) {
-      if (lanes.tasks[i].status === 'waiting') return lanes.tasks[i].id;
     }
     return null;
   }
@@ -323,7 +324,7 @@ export struct SwarmPanelPage {
         this.store.clearOpenSwarmApproval();
         await this.store.ensureSwarmSnapshot(this.sessionId, true);
         this.store.refreshSwarmMemberAsks(this.sessionId);
-        this.clockMs = Date.now();
+        this.clockMs = this.hostClock();
         this.syncLiveTicker();
       }
     } catch (err) {
@@ -424,6 +425,18 @@ export struct SwarmPanelPage {
     return this.derivedMessages(snap, this.approvals());
   }
 
+  /** The members' models by their IDs, as the coordinator's menus name them. */
+  private memberModels(): Record<string, RanModel> {
+    const coordinatorId = this.store.swarmCoordinatorIdFor(this.sessionId) ?? this.sessionId;
+    const named: Record<string, RanModel> = {};
+    this.liveLanes().agents.forEach((agent: SwarmLaneAgent): void => {
+      if (agent.model !== undefined && agent.model.length > 0) {
+        named[agent.model] = this.store.ranModelOf(coordinatorId, agent.model);
+      }
+    });
+    return named;
+  }
+
   @Builder
   private UnifiedLanesAndBoard() {
     Column({ space: 12 }) {
@@ -431,6 +444,7 @@ export struct SwarmPanelPage {
       SwarmLanesView({
         title: this.liveTitle(),
         lanes: this.liveLanes(),
+        models: this.memberModels(),
         spanMs: computeSwarmTimelineSpan(
           this.liveLanes(),
           this.panelWidthVp >= 700,
@@ -475,6 +489,7 @@ export struct SwarmPanelPage {
       Column() {
         SwarmBoardView({
           agents: this.liveLanes().agents,
+          models: this.memberModels(),
           messages: this.liveMessages(),
           focusAgent: this.focusAgent(this.snapshot()),
           live: this.liveLanes().workingCount > 0 || this.liveLanes().needsYouCount > 0,

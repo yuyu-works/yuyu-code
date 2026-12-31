@@ -11,7 +11,10 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { WorktreeRecord } from '../storage'
 import type { AgentDirCopy } from './agent-copies'
+import type { DeliveryRefs } from './delivery-refs'
 import { worktreeUnsettled, type WorktreeUnsettled } from './held-work'
+
+export type { DeliveryRefs }
 
 /** What a new worktree is made from; every path canonical, every name unchecked. */
 /** Where one repository of a task folder starts, read from what a worktree had checked out. */
@@ -234,6 +237,8 @@ export interface RecreateWorktreeOptions {
 }
 
 export interface WorktreeGit {
+  /** A shared look at the refs used to decide whether delivered work has merged. */
+  deliveryRefs?(repo: string): Promise<DeliveryRefs | null>
   /** Where worktrees go for a project: `root`, or beside it, or `~/.kettu/worktrees`. */
   rootFor(projectPath: string, root: string | null): Promise<string>
   /**

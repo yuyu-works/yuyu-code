@@ -11,6 +11,7 @@ import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { approvalInputOf } from '@shared/command-input'
 import { hidesText } from '@shared/hidden-text'
 import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
+import { isEntryWaiting } from '@shared/thread-waiting'
 import { textWidth } from '@shared/text-width'
 import {
   askedAccessOf,
@@ -18,6 +19,7 @@ import {
   previewsCommand,
   type AgentId,
   type PendingPermission,
+  type SshExecEntry,
   type ThreadEntry,
   type ThreadState,
   type ToolContent,
@@ -27,10 +29,13 @@ import {
 import { modelWaitKind } from '@shared/turn-phase'
 import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
 import { relativePath } from '@renderer/lib/format'
+import { hostOfSessionKey } from '@shared/session-keys'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
+import { displayServerName } from '@shared/yuyu/tool-labels'
 import { toolTitle } from '@renderer/lib/host-words'
+import { currentLocale } from '@renderer/lib/i18n'
 import { replyLine, type OverviewRow, type OverviewRowsOptions } from './model'
 
 export type InboxRequestKind =
@@ -122,47 +127,181 @@ export function permissionRiskOf(
   return legacyRisky ? 'risky' : 'safe'
 }
 
-/** Whether a thread entry is still waiting for a user response. */
-export function isEntryWaiting(entry: ThreadEntry): boolean {
-  switch (entry.kind) {
-    case 'tool':
-    case 'bot_work_request':
-      return entry.permission !== null
-    case 'browser_origin':
-    case 'device_access':
-    case 'surface_access':
-    case 'computer_app':
-    case 'project_hooks':
-      return entry.decision === null
-    case 'project_mcp':
-      return !entry.notice && entry.decision === null
-    case 'computer_setup':
-    case 'control_ask':
-    case 'problem_report':
-    case 'market_publish':
-    case 'settings_change':
-    case 'routine_change':
-    case 'mcp_change':
-    case 'extension_change':
-    case 'bot_change':
-    case 'bot_target_access':
-    case 'bot_ssh_access':
-    case 'ssh_access':
-    case 'ssh_exec':
-      return entry.outcome === null
-    case 'memory':
-      return entry.status === 'proposed'
-    case 'bot_channel_reply':
-      return entry.state === 'waiting'
-    case 'genui':
-      return entry.status === 'waiting'
-    case 'decision':
-      return entry.status === 'waiting'
-    case 'file_access':
-      return entry.source === 'tool' && entry.outcome === null
+export { isEntryWaiting }
+
+function sshExecPhaseRank(entry: Pick<SshExecEntry, 'phase' | 'outcome'>): number {
+  if (entry.outcome !== null) return 4
+  switch (entry.phase) {
+    case 'pending_exec':
+      return 0
+    case 'canary_running':
+      return 1
+    case 'pending_rollout':
+      return 2
+    case 'rolling':
+      return 3
+    case 'settled':
+      return 4
     default:
-      return false
+      return -1
   }
+}
+
+/**
+ * Picks the more progressed copy of the same thread entry between a host `sessions.requests`
+ * response and a local thread replica. Normally the live replica leads because answers arrive over
+ * patches before `sessions.requests` refreshes; after a reconnect or failed snapshot refresh,
+ * however, the host's waiting list may already have advanced an `ssh_exec` card (for example
+ * `canary_running` -> `pending_rollout`) or attached a pending permission while the local replica
+ * is still behind.
+ */
+export function pickFresherRequestEntry(
+  hostEntry: ThreadEntry,
+  replicaEntry: ThreadEntry | undefined,
+): ThreadEntry {
+  if (!replicaEntry || replicaEntry.kind !== hostEntry.kind) return hostEntry
+  if (hostEntry.kind === 'ssh_exec' && replicaEntry.kind === 'ssh_exec') {
+    return sshExecPhaseRank(hostEntry) > sshExecPhaseRank(replicaEntry) ? hostEntry : replicaEntry
+  }
+  if (
+    (hostEntry.kind === 'tool' && replicaEntry.kind === 'tool') ||
+    (hostEntry.kind === 'bot_work_request' && replicaEntry.kind === 'bot_work_request')
+  ) {
+    if (
+      hostEntry.permission !== null &&
+      replicaEntry.permission === null &&
+      replicaEntry.permissionResult === null &&
+      (replicaEntry.kind !== 'tool' ||
+        (replicaEntry.status !== 'completed' &&
+          replicaEntry.status !== 'failed' &&
+          replicaEntry.status !== 'cancelled'))
+    ) {
+      return hostEntry
+    }
+    return replicaEntry
+  }
+  return replicaEntry
+}
+
+export interface WaitingRequestsBucketLike {
+  entries: readonly ThreadEntry[]
+  loaded: boolean
+  error: string | null
+  version?: number
+}
+
+export interface WaitingReplicaLike {
+  state: ThreadState | null
+  status: 'loading' | 'ready' | 'error'
+  kept?: true
+  stale?: true
+}
+
+/**
+ * Whether a thread replica holds a live snapshot from the current connection and may supplement
+ * waiting entries absent from the host's `sessions.requests` list.
+ */
+export function isReplicaFresh(
+  replica: Pick<WaitingReplicaLike, 'status' | 'kept' | 'stale'> | null | undefined,
+): boolean {
+  return Boolean(replica && replica.status === 'ready' && !replica.kept && !replica.stale)
+}
+
+/**
+ * Whether the host's `sessions.requests` bucket loaded cleanly for `currentVersion` and can
+ * authoritatively suppress waiting cards that exist only in a non-fresh local replica.
+ */
+export function isHostRequestsBucketFresh(
+  bucket: Pick<WaitingRequestsBucketLike, 'loaded' | 'error' | 'version'> | null | undefined,
+  currentVersion = 0,
+): boolean {
+  return Boolean(
+    bucket && bucket.loaded && bucket.error === null && (bucket.version ?? 0) === currentVersion,
+  )
+}
+
+/**
+ * Whether waiting entries present only in the local replica (absent from the host's
+ * `sessions.requests` list) should be supplemented. Fresh live replicas always supplement so
+ * real-time cards show immediately; non-fresh replicas are suppressed only once the host's
+ * `sessions.requests` loaded cleanly for `currentVersion` so RPC errors, timeouts, legacy hosts,
+ * and pending reads still fall back to the replica.
+ */
+export function shouldIncludeReplicaOnlyWaiting(
+  bucket: Pick<WaitingRequestsBucketLike, 'loaded' | 'error' | 'version'> | null | undefined,
+  replicaFresh: boolean,
+  currentVersion = 0,
+): boolean {
+  return replicaFresh || !isHostRequestsBucketFresh(bucket, currentVersion)
+}
+
+/**
+ * Whether a specific replica-only waiting entry (absent from the host's `sessions.requests` list)
+ * should be accepted. Once the host bucket loaded cleanly for `currentVersion`, entries inherited
+ * from a pre-reconnect page and still awaiting `sessions.entry` confirmation are excluded while
+ * newly arriving live cards still pass immediately.
+ */
+export function shouldIncludeReplicaOnlyEntry(
+  bucket: Pick<WaitingRequestsBucketLike, 'loaded' | 'error' | 'version'> | null | undefined,
+  replicaFresh: boolean,
+  entryId: string,
+  unverifiedWaiting?: ReadonlySet<string> | null,
+  currentVersion = 0,
+): boolean {
+  if (!isHostRequestsBucketFresh(bucket, currentVersion)) return true
+  return replicaFresh && !unverifiedWaiting?.has(entryId)
+}
+
+const waitingEntriesCache = new WeakMap<ThreadState, readonly ThreadEntry[]>()
+
+/** Cached waiting entries of a `ThreadState`, shared across Overview and Swarm reconciliation. */
+export function waitingEntriesOfState(state: ThreadState): readonly ThreadEntry[] {
+  const cached = waitingEntriesCache.get(state)
+  if (cached) return cached
+  const out: ThreadEntry[] = []
+  for (const entryId of state.order) {
+    const entry = state.byId[entryId]
+    if (entry && isEntryWaiting(entry)) out.push(entry)
+  }
+  waitingEntriesCache.set(state, out)
+  return out
+}
+
+/**
+ * Reconciles host `sessions.requests` entries with a local thread replica so neither a stale
+ * local copy after reconnect nor a stale cached RPC bucket hides or duplicates waiting cards.
+ * Replica-only waiting entries are skipped when the host bucket loaded cleanly for `currentVersion`
+ * and either the replica is not fresh or the entry is still awaiting pre-reconnect verification.
+ */
+export function reconcileWaitingEntries(
+  bucket: WaitingRequestsBucketLike | null | undefined,
+  replicaState: ThreadState | null | undefined,
+  replicaFresh: boolean,
+  currentVersion = 0,
+  unverifiedWaiting?: ReadonlySet<string> | null,
+): ThreadEntry[] {
+  const bucketEntries = bucket?.entries
+  const out: ThreadEntry[] = []
+  const seen = new Set<string>()
+  if (bucketEntries) {
+    for (const rawEntry of bucketEntries) {
+      if (seen.has(rawEntry.id)) continue
+      seen.add(rawEntry.id)
+      const entry = pickFresherRequestEntry(rawEntry, replicaState?.byId[rawEntry.id])
+      if (!isEntryWaiting(entry)) continue
+      out.push(entry)
+    }
+  }
+  if (replicaState && shouldIncludeReplicaOnlyWaiting(bucket, replicaFresh, currentVersion)) {
+    const hostFresh = isHostRequestsBucketFresh(bucket, currentVersion)
+    for (const entry of waitingEntriesOfState(replicaState)) {
+      if (seen.has(entry.id)) continue
+      if (hostFresh && unverifiedWaiting?.has(entry.id)) continue
+      seen.add(entry.id)
+      out.push(entry)
+    }
+  }
+  return out
 }
 
 export interface BatchEntryDetails {
@@ -295,7 +434,8 @@ function jsonToolDisplayTitle(
   const strip = (text: string) =>
     entry.toolKind === 'execute' ? text.replace(/^run\s+/i, '').trim() : text.trim()
   const stripped = strip(base)
-  const titled = strip(toolTitle({ ...entry, title: stripped || base })) || base
+  const titled =
+    strip(toolTitle({ ...entry, title: stripped || base })) || toolTitle({ ...entry, title: base })
   const summary = mcpToolSummaryOf(entry.rawInput, [base, stripped, titled].filter(Boolean))
   return { title: summary ?? titled, mono: false }
 }
@@ -307,7 +447,7 @@ function toolDisplayTitle(
   if (entry.toolKind === 'execute') {
     if (parseJsonToolInput(entry.rawInput) !== null) return jsonToolDisplayTitle(entry)
     const raw = entry.rawInput ?? toolTitle(entry).replace(/^run\s+/i, '')
-    return { title: firstLine(raw) || entry.title, mono: true }
+    return { title: firstLine(raw) || toolTitle(entry), mono: true }
   }
   const location = entry.locations[0]?.path
   if (
@@ -317,11 +457,11 @@ function toolDisplayTitle(
       entry.toolKind === 'delete' ||
       entry.toolKind === 'move')
   ) {
-    return { title: relativePath(location, projectPath) || entry.title, mono: false }
+    return { title: relativePath(location, projectPath) || toolTitle(entry), mono: false }
   }
   if (entry.toolKind === 'delete' && entry.rawInput) {
     if (parseJsonToolInput(entry.rawInput) !== null) return jsonToolDisplayTitle(entry)
-    return { title: firstLine(entry.rawInput) || entry.title, mono: true }
+    return { title: firstLine(entry.rawInput) || toolTitle(entry), mono: true }
   }
   return {
     title: toolTitle({ ...entry, title: firstLine(entry.title) || entry.title }),
@@ -337,7 +477,7 @@ export function entryToInboxItem(
   workSummary?: SessionSummary,
 ): InboxEntryItem | null {
   if (!isEntryWaiting(entry)) return null
-  const hostId = hostOfPath(summary.projectPath)
+  const hostId = hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath)
   const waitAt = askedAt ?? summary.updatedAt
   const sessionName = plainSessionName(summary)
 
@@ -368,7 +508,9 @@ export function entryToInboxItem(
       }
     }
     if (permission.elicitation) {
-      const title = firstLine(permission.elicitation.message) || permission.elicitation.server
+      const title =
+        firstLine(permission.elicitation.message) ||
+        displayServerName(permission.elicitation.server, currentLocale())
       return {
         source: 'entry',
         key: `${summary.id}:${entry.id}`,
@@ -393,7 +535,8 @@ export function entryToInboxItem(
       }
     }
     if (permission.questions || entry.question !== undefined) {
-      const q = permission.questions?.[0]?.question ?? entry.question ?? entry.title
+      const fallback = toolTitle(entry)
+      const q = permission.questions?.[0]?.question ?? entry.question ?? fallback
       return {
         source: 'entry',
         key: `${summary.id}:${entry.id}`,
@@ -411,7 +554,7 @@ export function entryToInboxItem(
         batchEligible: false,
         batchOptions: null,
         monoTitle: false,
-        title: firstLine(q) || entry.title,
+        title: firstLine(q) || fallback,
         subtitleSession: sessionName,
         askedAt: waitAt,
         showLastMessage: false,
@@ -499,14 +642,22 @@ export function entryToInboxItem(
         batchEligible: false,
         batchOptions: null,
         monoTitle: false,
-        title: firstLine(permission.elicitation.message) || permission.elicitation.server,
+        title:
+          firstLine(permission.elicitation.message) ||
+          displayServerName(permission.elicitation.server, currentLocale()),
         subtitleSession: sub,
         askedAt: waitAt,
         showLastMessage: false,
       }
     }
     if (permission.questions) {
-      const q = permission.questions[0]?.question ?? entry.toolTitle
+      const fallback = toolTitle({
+        title: entry.toolTitle,
+        titleTemplate: entry.toolTitleTemplate,
+        toolKind: entry.toolKind,
+        rawInput: entry.rawInput,
+      })
+      const q = permission.questions[0]?.question ?? fallback
       return {
         source: 'entry',
         key: `${summary.id}:${entry.id}`,
@@ -524,7 +675,7 @@ export function entryToInboxItem(
         batchEligible: false,
         batchOptions: null,
         monoTitle: false,
-        title: firstLine(q) || entry.toolTitle,
+        title: firstLine(q) || fallback,
         subtitleSession: sub,
         askedAt: waitAt,
         showLastMessage: false,
@@ -760,7 +911,7 @@ export function suggestionToInboxItem(
   language?: string,
 ): InboxSuggestionItem | null {
   if (suggestion.answer.kind !== 'waiting') return null
-  const hostId = hostOfPath(summary.projectPath)
+  const hostId = hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath)
   const title =
     (language ? suggestion.workflow.locales[language]?.name : undefined) ?? suggestion.workflow.name
   return {

@@ -3,6 +3,7 @@ import type { MarketplaceInstalledItem, TaskNeedSummary } from '@yuyu/kit';
 import { accountScopeKey, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import { batchPlugin, marketBatchUpdates, skillUpdateParams } from '../../state/MarketplaceProtocol';
+import { securityLock } from '../../state/SecurityLockStore';
 import { canRetryNeed, stoppedNeed } from './YuyuLibraryModel';
 import type { LibraryItem, LibraryRead } from './YuyuLibraryModel';
 
@@ -21,7 +22,7 @@ export interface LibraryRetry {
 
 export function libraryRetry(store: AppStore, read: LibraryRead | undefined, taskId: string,
   stepId: string): LibraryRetry | undefined {
-  if (!read?.retryStep || read.tasks !== 'ready' || !store.hostOnline(read.hostId)) return undefined;
+  if (securityLock.isLocked || !read?.retryStep || read.tasks !== 'ready' || !store.hostOnline(read.hostId)) return undefined;
   const id = read.hostId;
   const host = store.hosts.find(h => h.id === id);
   const task = store.tasks.find(t => t.hostId === id && t.id === taskId);
@@ -31,7 +32,7 @@ export function libraryRetry(store: AppStore, read: LibraryRead | undefined, tas
   const need = stoppedNeed(view);
   if (!need || need.stepId !== stepId || !canRetryNeed(need, Date.now())) return undefined;
   return { hostId: id, taskId, stepId, need, title: host.name + ' · ' + task.title,
-    key: JSON.stringify([id, read.revision, taskId, task.updatedAt, need]) };
+    key: JSON.stringify([securityLock.lockCount, id, read.revision, taskId, task.updatedAt, need]) };
 }
 
 interface UpdateOffer {

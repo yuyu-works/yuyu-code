@@ -31,6 +31,19 @@ import Testing
     return try ThreadState(snapshot: SessionSnapshot(session: view, entries: entries, seq: 3, older: 10))
   }
 
+  @Test func retryCapabilitiesAndActivitySurviveTheSummaryCache() throws {
+    var work = try summary()
+    work.supportsTargetedRetry = true
+    work.workPending = true
+    work.botDeliveryAt = 30
+    work.botResumedAt = 35
+    let saved = try JSONEncoder().encode(work)
+    let restored = try JSONDecoder().decode(SessionSummary.self, from: saved)
+    #expect(restored == work)
+    #expect(restored.canRetryBotWorkWithAgent == true)
+    #expect(try thread([notice]).botWorkFailure(restored) == nil)
+  }
+
   @Test func retrySurvivesAPagedOutFailureButNeverInfersOneFromProgress() throws {
     var work = try summary()
     #expect(try thread([notice, kept]).botWorkFailure(work) == .notice("failure"))
@@ -140,6 +153,102 @@ extension BotWorkRetryTests {
         ],
         "sessions.summary": ["summary": try JSONValue(encoding: work)],
       ], errors: error.map { ["sessions.retry": $0] } ?? [:])
+  }
+
+  @Test(arguments: ["empty", "wakeup", "dismissed"])
+  func limitBackupRetriesOnceWithoutAnActionableNotice(_ kind: String) async throws {
+    var work = try summary()
+    work.origin = .user
+    work.supportsTargetedRetry = true
+    var entry = notice
+    if kind == "dismissed" { entry["dismissed"] = true }
+    if kind == "wakeup" { entry["cause"] = nil }
+    let page = try thread(kind == "empty" ? [] : [entry])
+    let card = page.retryableNotice(allowLatePlan: true)
+    #expect(card == nil)
+    let failure = RetryTarget(notice: card, summary: work, status: .closed)
+    let host = CallRecorder(["sessions.retry": "started"])
+    let accepted = try await HostClient(channel: host).retry("work", switchingTo: "backup", failure: failure)
+    #expect(accepted)
+    #expect(host.requests.count == 1)
+    #expect(host.last?.params == ["sessionId": "work", "switchAgent": ["agentId": "backup", "provider": nil]])
+    work.lastTurn?.reason = .failed
+    #expect(RetryTarget(notice: card, summary: work, status: .closed) == .stale)
+  }
+
+  @Test @MainActor func limitBackupRejectsAReplacedNotice() async throws {
+    var work = try summary()
+    work.supportsTargetedRetry = true
+    var card = notice
+    card["retryTurnId"] = "first"
+    let original = try #require(
+      BotWorkRetry(thread: thread([card]), summary: work, seq: 3, connection: 1, generation: 2))
+    card["retryTurnId"] = "second"
+    let host = try executionHost(work, entries: [card])
+    let chosen = try #require(target(try other.decode()))
+    do {
+      try await original.submit(using: HostClient(channel: host), target: chosen) { true }
+      Issue.record("Expected a stale retry")
+    } catch {
+      #expect(error as? BotWorkRetry.Failure == .changed)
+    }
+    #expect(!host.requests.contains { $0.method == "sessions.retry" })
+  }
+
+  @Test func userRetryKeepsItsTargetAcrossLatePlansAndRepeatedTaps() async throws {
+    var work = try summary("failed")
+    work.origin = .user
+    work.supportsTargetedRetry = true
+    let plan: JSONObject = ["kind": "plan", "id": "p", "items": []]
+    var card = notice
+    card["retryTurnId"] = "turn-a"
+    let page = try thread([card, plan])
+    #expect(page.retryableNotice() == nil)
+    let clicked = RetryTarget(notice: page.retryableNotice(allowLatePlan: true), summary: work, status: .closed)
+    card["retryTurnId"] = "turn-b"
+    let next = try thread([card, plan]).retryableNotice(allowLatePlan: true)
+    #expect(clicked != RetryTarget(notice: next, summary: work, status: .closed))
+    var state = SessionRetryState()
+    let began = state.begin()
+    let repeated = state.begin()
+    #expect(began && !repeated)
+    let host = CallRecorder(["sessions.retry": "skipped"])
+    let client = HostClient(channel: host)
+    let accepted = try await client.retry(work.id, failure: clicked)
+    #expect(!accepted)
+    state.finish()
+    #expect(!state.retrying)
+    #expect(host.requests.count == 1)
+    #expect(host.last?.params["failure"] == ["noticeId": "failure", "turnId": "turn-a"])
+    let saved = try thread([notice]).retryableNotice()
+    #expect(
+      RetryTarget(notice: saved, summary: work, status: .ready) == .failure(noticeId: "failure", turnId: "legacy-40"))
+    work.supportsTargetedRetry = nil
+    try await client.retry(work.id, failure: RetryTarget(notice: next, summary: work, status: .ready))
+    #expect(host.last?.params == ["sessionId": "work"])
+  }
+
+  @Test @MainActor func delayedRetryPinsTheFailedTurnEvenWhenSwitchingAccounts() async throws {
+    var card = notice
+    card["retryTurnId"] = "turn-a"
+    let entries = [card, kept]
+    var json = try #require(try JSONValue(encoding: summary("failed")).objectValue)
+    json["supportsTargetedRetry"] = true
+    let work: SessionSummary = try JSONValue.object(json).decode()
+    let retry = try #require(
+      BotWorkRetry(thread: thread(entries), summary: work, seq: 3, connection: 1, generation: 2))
+    for choice in [nil, target(try other.decode())] {
+      let host = try executionHost(work, entries: entries)
+      do {
+        try await retry.submit(using: HostClient(channel: host), target: choice) { true }
+        Issue.record("Expected an unconfirmed retry")
+      } catch {
+        #expect(error as? BotWorkRetry.Failure == .unconfirmed)
+      }
+      let request = try #require(host.requests.first { $0.method == "sessions.retry" })
+      #expect(request.params["failure"] == ["noticeId": "failure", "turnId": "turn-a"])
+      #expect((request.params["switchAgent"] != nil) == (choice != nil))
+    }
   }
 
   @Test @MainActor func sameTurnNoticeRefinesTheSummaryWithoutSendingANewPrompt() async throws {
@@ -335,5 +444,55 @@ extension BotWorkRetryTests {
     work.worktree?.state = "gone"
     work.worktree?.branch = ""
     #expect(retry() == nil)
+  }
+
+  @Test(arguments: ["failed", "limit"])
+  @MainActor func agentStoppedNoticeDisallowsSameAccountRetry(_ reason: String) async throws {
+    let stopped: JSONObject = [
+      "kind": "notice", "id": "stopped", "title": "Agent stopped", "severity": "error", "cause": "agent_stopped",
+    ]
+    let work = try summary(reason)
+    let retry = try #require(
+      BotWorkRetry(thread: thread([stopped, kept]), summary: work, seq: 3, connection: 1, generation: 2))
+    #expect(retry.failure == .notice("stopped"))
+    #expect(!retry.allowsSameAccountRetry)
+
+    let failedRetry = try #require(
+      BotWorkRetry(thread: thread([notice, kept]), summary: work, seq: 3, connection: 1, generation: 2))
+    #expect(failedRetry.allowsSameAccountRetry)
+
+    let summaryOnly = try #require(
+      BotWorkRetry(thread: thread([kept]), summary: work, seq: 3, connection: 1, generation: 2))
+    #expect(!summaryOnly.allowsSameAccountRetry)
+    #expect(summaryOnly.matches(retry))
+
+    var startupWork = work
+    startupWork.status = .failed
+    startupWork.lastTurn = nil
+    var startupThread = try thread()
+    try startupThread.apply([.sessionUpdate(["status": "failed"])])
+    let startupRetry = try #require(
+      BotWorkRetry(thread: startupThread, summary: startupWork, seq: 3, connection: 1, generation: 2))
+    #expect(startupRetry.allowsSameAccountRetry)
+
+    let host = try executionHost(work, entries: [stopped, kept])
+    do {
+      try await retry.submit(using: HostClient(channel: host), target: nil) { true }
+      Issue.record("Expected same-account retry to be refused after agent_stopped")
+    } catch {
+      #expect(error as? BotWorkRetry.Failure == .changed)
+    }
+    #expect(!host.requests.contains { $0.method == "sessions.retry" })
+
+    let chosen = try #require(target(try other.decode()))
+    do {
+      try await retry.submit(using: HostClient(channel: host), target: chosen) { true }
+      Issue.record("Expected an unconfirmed retry")
+    } catch {
+      #expect(error as? BotWorkRetry.Failure == .unconfirmed)
+    }
+    let writes = host.requests.filter { $0.method == "sessions.retry" }
+    #expect(writes.count == 1)
+    #expect(writes.first?.params["switchAgent"] != nil)
   }
 }

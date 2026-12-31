@@ -66,7 +66,8 @@ private struct WaitingLine: View {
 
 /// An agent's workflow card: the host's card, kept beside the thread, which a dock at the bottom
 /// answers; a call that names no card came from a host before those cards and is read as it was,
-/// answered on the card itself.
+/// answered on the card itself. A card the host named but its list lacks, as one that doesn't read,
+/// leaves the call's own row.
 struct WorkflowSuggestionCard: View {
   let tool: ToolEntry
   let model: SessionModel
@@ -284,7 +285,7 @@ private struct SuggestionPending: View {
             : "\(chosen?.shownName ?? "") can't start a task now. Choose another workflow or do it without one."
         )
         .font(.footnote)
-        .foregroundStyle(WorkflowInk.amber)
+        .foregroundStyle(Palette.warning)
       } else {
         HStack(spacing: 4) {
           Image(icon: .branch).font(Typography.icon(13))
@@ -476,7 +477,7 @@ struct WorkflowCreatedCard: View {
               ? Text("It changed since you approved it; approve it again to use it.")
               : Text("It can't start a task until you approve it."))
           if entry.approval == .changed, entry.approvedAt != nil || entry.changedAt != nil {
-            WorkflowChangedTimes(approvedAt: entry.approvedAt, changedAt: entry.changedAt)
+            WorkflowChangedTimes(approvedAt: entry.approvedAt, changedAt: entry.changedAt, clock: host.clock)
               .threadFont(12.5, relativeTo: .caption)
               .foregroundStyle(.secondary)
               .padding(.leading, 29)
@@ -554,12 +555,16 @@ struct WorkflowCreatedCard: View {
             WrapLayout(spacing: 5, lineSpacing: 4) {
               Text(verbatim: workflow.shownName(step.id)).fontWeight(.medium).foregroundStyle(Palette.ink)
               if step.by == .you {
-                TaskChip(text: Text("You"), icon: .user, tone: .amber)
+                TaskChip(text: Text("You"), icon: .user)
               } else if step.youReview {
-                TaskChip(text: Text("You review"), tone: .amber)
+                TaskChip(text: Text("You review"))
               }
-              ForEach(step.tools.mcp, id: \.self) { TaskChip(text: Text(verbatim: $0), icon: .server) }
-              ForEach(step.tools.skills, id: \.self) { TaskChip(text: Text(verbatim: $0), icon: .book) }
+              ForEach(step.tools.mcp, id: \.self) {
+                TaskChip(text: Text(verbatim: YuyuBrand.workflowServerName($0)), icon: .server)
+              }
+              ForEach(step.tools.skills, id: \.self) {
+                TaskChip(text: Text(verbatim: YuyuBrand.workflowSkillName($0)), icon: .book)
+              }
             }
             .threadFont(15, relativeTo: .callout)
             WorkflowStepReview(workflow: workflow, step: step)
@@ -580,7 +585,8 @@ struct WorkflowCreatedCard: View {
     let mcp = Array(Set(workflow.steps.flatMap(\.tools.mcp))).sorted()
     let skills = Array(Set(workflow.steps.flatMap(\.tools.skills))).sorted()
     let needs =
-      (mcp.map { String(localized: "\($0) (MCP)") } + skills.map { String(localized: "\($0) (Skill)") })
+      (mcp.map { String(localized: "\(YuyuBrand.workflowServerName($0)) (MCP)") }
+        + skills.map { String(localized: "\(YuyuBrand.workflowSkillName($0)) (Skill)") })
       .formatted(.list(type: .and))
     return VStack(alignment: .leading, spacing: 5) {
       if !working.isEmpty { fact(.terminal, Text("Edits files and runs commands in"), names(working)) }

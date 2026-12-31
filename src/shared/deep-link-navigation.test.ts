@@ -821,4 +821,394 @@ describe('createDeepLinkNavigationCoordinator', () => {
     coordinator.submit({ kind: 'open-task', taskId: 'task-42' })
     expect(resolutions).toEqual([{ kind: 'open-task', taskId: 'task-42' }])
   })
+
+  it('starts an artifact read for an unread online host without waiting for a viewer', async () => {
+    const artifact = { id: 'new-artifact', version: 1 }
+    const command = { kind: 'open-artifact', artifactId: artifact.id, fromDeepLink: true } as const
+    const hidden = new Set<string>()
+    const resolutions: unknown[] = []
+    const watching: boolean[] = []
+    const read = deferred<void>()
+    let loaded = false
+    const hydrateArtifact = vi.fn(async () => {
+      await read.promise
+      loaded = true
+      return { status: 'found', artifact } as const
+    })
+    const coordinator = createDeepLinkNavigationCoordinator({
+      getSnapshot: () => ({
+        sessionsById: {},
+        sessionsLoaded: true,
+        sessionsError: null,
+        projects: [],
+        projectsLoaded: true,
+        projectsError: null,
+        artifactsLoaded: true,
+        hiddenArtifactIds: hidden,
+        localHostFailed: false,
+        remoteHostsDisabled: false,
+        remoteHosts: [{ id: HOST_A, connection: { state: 'online' } }],
+        remoteHostsKeyFailed: false,
+        isRemoteHostListed: () => true,
+        isRemoteHostListsFailed: () => false,
+        isRemoteHostArtifactsRead: () => loaded,
+      }),
+      projectPathHelpers: hostHelpers,
+      sessionHostOf: () => null,
+      hydrateArtifact,
+      onPendingChange: (pending, target) =>
+        watching.push(pending && target?.kind === 'open-artifact'),
+      onResolve: (result) => resolutions.push(result),
+    })
+    coordinator.submit(command)
+    coordinator.notify()
+    expect(hydrateArtifact).toHaveBeenCalledTimes(1)
+    coordinator.cancel()
+    read.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolutions).toEqual([])
+
+    loaded = false
+    coordinator.submit(command)
+    hidden.add(artifact.id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolutions).toEqual([{ kind: 'failed', reason: 'artifact_not_found', notify: true }])
+
+    loaded = false
+    hidden.clear()
+    coordinator.submit(command)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolutions.at(-1)).toEqual({ kind: 'open-artifact', artifact, place: null })
+    expect(hydrateArtifact).toHaveBeenCalledTimes(3)
+    expect(coordinator.isPending()).toBe(false)
+    expect(watching).toEqual([true, false, true, false, true, false])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('retries a failed list read and keeps watching a host that connects during refresh', async () => {
+    const artifact = { id: 'fresh', version: 1 }
+    const command = { kind: 'open-artifact', artifactId: artifact.id, fromDeepLink: true } as const
+    const resolutions: unknown[] = []
+    const artifactsById: Record<string, typeof artifact> = {}
+    let retry = false
+    let status: 'loading' | 'failed' | 'ready' = 'loading'
+    const hydrateArtifact = vi.fn(async () => {
+      status = retry ? 'ready' : 'failed'
+      return { status: 'error' } as const
+    })
+    const coordinator = createDeepLinkNavigationCoordinator({
+      getSnapshot: () => ({
+        sessionsById: {},
+        sessionsLoaded: true,
+        sessionsError: null,
+        projects: [],
+        projectsLoaded: true,
+        projectsError: null,
+        artifactsById,
+        artifactsLoaded: status === 'ready',
+        artifactsError: status === 'failed' ? 'unavailable' : null,
+        localHostFailed: false,
+        remoteHostsDisabled: false,
+        remoteHosts: retry
+          ? [
+              { id: HOST_A, connection: { state: 'connecting' } },
+              { id: HOST_B, connection: { state: 'online' } },
+            ]
+          : [],
+        remoteHostsKeyFailed: false,
+        isRemoteHostListed: () => false,
+        isRemoteHostListsFailed: () => false,
+        isRemoteHostArtifactsFailed: (id) => id === HOST_B,
+      }),
+      projectPathHelpers: hostHelpers,
+      sessionHostOf: () => null,
+      hydrateArtifact,
+      onResolve: (result) => resolutions.push(result),
+    })
+    coordinator.submit(command)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolutions).toEqual([{ kind: 'failed', reason: 'load_failed', notify: true }])
+    // The local read recovers, but a different host fails before the target connects.
+    retry = true
+    coordinator.submit(command)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hydrateArtifact).toHaveBeenCalledTimes(2)
+    expect(coordinator.isPending()).toBe(true)
+    artifactsById[artifact.id] = artifact
+    coordinator.notify()
+    expect(resolutions.at(-1)).toEqual({ kind: 'open-artifact', artifact, place: null })
+    expect(coordinator.isPending()).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('opens existing artifacts, refreshes when missing from cache, and reports missing or hidden artifacts', async () => {
+    const artifactId = 'art_01M8YG41KWYR99RSENN8EMKZHW'
+    const hiddenId = 'art_01M8YG41KWYR99RSENN8EMKZHX'
+    const missingId = 'art_01M8YG41KWYR99RSENN8EMKZHY'
+    const artifactsById: Record<
+      string,
+      { id: string; version: number; deletedAt?: number | null }
+    > = {
+      [artifactId]: { id: artifactId, version: 3, deletedAt: null },
+    }
+    const hiddenArtifactIds = new Set<string>([hiddenId])
+    let artifactsLoaded = true
+    const refreshCalls: string[] = []
+    const resolutions: unknown[] = []
+
+    const coordinator = createDeepLinkNavigationCoordinator({
+      getSnapshot: () => ({
+        sessionsById: {},
+        sessionsLoaded: true,
+        sessionsError: null,
+        projects: [],
+        projectsLoaded: true,
+        projectsError: null,
+        artifactsById,
+        hiddenArtifactIds,
+        artifactsLoaded,
+        artifactsError: null,
+        localHostFailed: false,
+        remoteHostsDisabled: true,
+        remoteHosts: [],
+        remoteHostsKeyFailed: false,
+        isRemoteHostListed: () => false,
+        isRemoteHostListsFailed: () => false,
+      }),
+      projectPathHelpers: hostHelpers,
+      sessionHostOf: () => null,
+      hydrateArtifact: async (id) => {
+        refreshCalls.push(id)
+        if (id === 'art_01M8YG41KWYR99RSENN8EMKZHZ') {
+          const fresh = { id, version: 1, deletedAt: null }
+          artifactsById[id] = fresh
+          return { status: 'found', artifact: fresh }
+        }
+        return { status: 'not_found' }
+      },
+      onResolve: (resolution) => resolutions.push(resolution),
+    })
+
+    // Existing artifact opens immediately without refresh.
+    coordinator.submit({
+      kind: 'open-artifact',
+      artifactId,
+      place: { kind: 'section', slug: 'intro' },
+      fromDeepLink: true,
+    })
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'open-artifact',
+      artifact: { id: artifactId, version: 3, deletedAt: null },
+      place: { kind: 'section', slug: 'intro' },
+    })
+    expect(refreshCalls).toEqual([])
+
+    // Hidden artifact is treated as not found.
+    coordinator.submit({ kind: 'open-artifact', artifactId: hiddenId, fromDeepLink: true })
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'failed',
+      reason: 'artifact_not_found',
+      notify: true,
+    })
+
+    // Newly created artifact missing from stale cache is found via one-shot read-only refresh.
+    coordinator.submit({
+      kind: 'open-artifact',
+      artifactId: 'art_01M8YG41KWYR99RSENN8EMKZHZ',
+      fromDeepLink: true,
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'open-artifact',
+      artifact: { id: 'art_01M8YG41KWYR99RSENN8EMKZHZ', version: 1, deletedAt: null },
+      place: null,
+    })
+
+    // Missing artifact reports artifact_not_found with notification after refresh.
+    coordinator.submit({ kind: 'open-artifact', artifactId: missingId, fromDeepLink: true })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'failed',
+      reason: 'artifact_not_found',
+      notify: true,
+    })
+
+    // Cold start waits until artifacts load before deciding.
+    artifactsLoaded = false
+    coordinator.submit({ kind: 'open-artifact', artifactId: missingId, fromDeepLink: true })
+    expect(coordinator.isPending()).toBe(true)
+    artifactsLoaded = true
+    coordinator.notify()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(coordinator.isPending()).toBe(false)
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'failed',
+      reason: 'artifact_not_found',
+      notify: true,
+    })
+  })
+
+  it('opens existing bot requests honoring host scope and waits on cold-start bot hydration', () => {
+    const reqLocal = {
+      id: 'req-0123456789ab',
+      botId: 'bot-1',
+      sessionId: 'sess-work-1',
+      targetHostId: null,
+      projectPath: '/work/app',
+      status: 'running' as const,
+    }
+    const reqRemote = {
+      id: 'req-fedcba987654',
+      botId: 'bot-remote',
+      sessionId: null,
+      targetHostId: HOST_A,
+      projectPath: '/srv/app',
+      status: 'queued' as const,
+    }
+    const sessionWork = makeSession('sess-work-1', '/work/app')
+    let botsLoaded = false
+    const loadedBotHosts = new Set<string>()
+    let requestsById: Record<string, typeof reqLocal | typeof reqRemote> = {}
+    const resolutions: unknown[] = []
+
+    const coordinator = createDeepLinkNavigationCoordinator({
+      getSnapshot: () => ({
+        sessionsById: { [sessionWork.id]: sessionWork },
+        sessionsLoaded: true,
+        sessionsError: null,
+        projects: [],
+        projectsLoaded: true,
+        projectsError: null,
+        requestsById,
+        botsLoaded,
+        botsError: null,
+        localHostFailed: false,
+        remoteHostsDisabled: false,
+        selfHostId: 'self-host-id',
+        remoteHosts: [{ id: HOST_A, connection: { state: 'online' } }],
+        remoteHostsKeyFailed: false,
+        isRemoteHostListed: (hostId) => loadedBotHosts.has(hostId),
+        isRemoteHostListsFailed: () => false,
+        isRemoteHostBotsLoaded: (hostId) => loadedBotHosts.has(hostId),
+        isRemoteHostBotsFailed: () => false,
+      }),
+      projectPathHelpers: hostHelpers,
+      sessionHostOf: (s) => hostHelpers.hostOfPath(s.projectPath),
+      requestHostsOf: (req) => [req.targetHostId],
+      onResolve: (resolution) => resolutions.push(resolution),
+    })
+
+    // Cold start waits for bots to load.
+    coordinator.submit({
+      kind: 'open-request',
+      requestId: reqLocal.id,
+      hostId: 'self-host-id',
+      fromDeepLink: true,
+    })
+    expect(coordinator.isPending()).toBe(true)
+
+    botsLoaded = true
+    requestsById = { [reqLocal.id]: reqLocal }
+    coordinator.notify()
+    expect(coordinator.isPending()).toBe(false)
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'open-request',
+      request: reqLocal,
+      session: sessionWork,
+    })
+
+    // Wrong host scope does not open a local request.
+    loadedBotHosts.add(HOST_A)
+    coordinator.submit({
+      kind: 'open-request',
+      requestId: reqLocal.id,
+      hostId: HOST_A,
+      fromDeepLink: true,
+    })
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'failed',
+      reason: 'request_not_found',
+      notify: true,
+    })
+
+    // Remote request opens when matching remote host scope.
+    requestsById = { [reqLocal.id]: reqLocal, [reqRemote.id]: reqRemote }
+    coordinator.submit({
+      kind: 'open-request',
+      requestId: reqRemote.id,
+      hostId: HOST_A,
+      fromDeepLink: true,
+    })
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'open-request',
+      request: reqRemote,
+      session: null,
+    })
+
+    // Missing request reports request_not_found with notification.
+    coordinator.submit({
+      kind: 'open-request',
+      requestId: 'req-000000000000',
+      fromDeepLink: true,
+    })
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'failed',
+      reason: 'request_not_found',
+      notify: true,
+    })
+  })
+
+  it('reports session_ambiguous when two paired hosts hold the same sessionId and hostId is omitted', () => {
+    const shared = 'shared-uuid-dup'
+    const sA = makeSession(`kettu-host:${HOST_A}:${shared}`, `kettu-host:${HOST_A}:/srv/a`)
+    const sB = makeSession(`kettu-host:${HOST_B}:${shared}`, `kettu-host:${HOST_B}:/srv/b`)
+    const resolutions: unknown[] = []
+    const hydrateSession = vi.fn()
+
+    const coordinator = createDeepLinkNavigationCoordinator({
+      getSnapshot: () => ({
+        sessionsById: { [sA.id]: sA, [sB.id]: sB },
+        sessionsLoaded: true,
+        sessionsError: null,
+        projects: [],
+        projectsLoaded: true,
+        projectsError: null,
+        localHostFailed: false,
+        remoteHostsDisabled: false,
+        remoteHosts: [
+          { id: HOST_A, connection: { state: 'online' } },
+          { id: HOST_B, connection: { state: 'online' } },
+        ],
+        remoteHostsKeyFailed: false,
+        isRemoteHostListed: () => true,
+        isRemoteHostListsFailed: () => false,
+        canHydrateSession: () => true,
+      }),
+      projectPathHelpers: hostHelpers,
+      sessionHostOf: (s) => hostHelpers.hostOfPath(s.projectPath),
+      hydrateSession,
+      onResolve: (resolution) => resolutions.push(resolution),
+    })
+
+    // Without hostId -> ambiguous, must NOT silently query local or guess a host.
+    coordinator.submit({ kind: 'open-session', sessionId: shared, fromDeepLink: true })
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'failed',
+      reason: 'session_ambiguous',
+      notify: true,
+    })
+    expect(hydrateSession).not.toHaveBeenCalled()
+
+    // With explicit hostId -> opens exact matching host's session.
+    coordinator.submit({
+      kind: 'open-session',
+      sessionId: shared,
+      hostId: HOST_B,
+      fromDeepLink: true,
+    })
+    expect(resolutions.at(-1)).toEqual({ kind: 'open-session', summary: sB, entryId: null })
+  })
 })

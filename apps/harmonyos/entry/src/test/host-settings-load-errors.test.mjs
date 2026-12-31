@@ -1,3 +1,5 @@
+import { formatAppActionFailure, runSheetSubmit } from '../main/ets/state/ActionFeedback.ts';
+import { friendlyServiceErrorWords, friendlyToastErrorWords } from '../main/ets/state/ErrorWords.ts';
 // Computer settings pages distinguish a load failure, an older computer that does not know the
 // method (by protocol error code), and a genuinely empty list, keep previously loaded data on
 // refresh failure, and offer Retry to recover.
@@ -35,6 +37,7 @@ afterEach(async () => {
 });
 
 const parts = {
+  formatAppActionFailure, runSheetSubmit, friendlyServiceErrorWords, friendlyToastErrorWords,
   tabComputers,
   SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
   HostRequestNotStarted, isUnsentHostRequest,
@@ -732,13 +735,13 @@ for (const kind of ['server', 'password', 'key', 'agent']) {
       if (kind === 'agent') page.credSecret = '';
     }
     const fields = () => server
-      ? [page.srvAlias, page.srvHost, page.srvPort, page.srvUsername, page.srvGroup, page.srvNote,
-        page.srvTier, page.srvCredentialId]
+      ? [page.srvAlias, page.srvName, page.srvHost, page.srvPort, page.srvUsername, page.srvGroup, page.srvNote,
+        page.srvTier, page.srvCredentialId, page.srvBySshConfig]
       : [page.credLabel, page.credAuthType, page.credAgentProvider, page.credSecret, page.credPassphrase];
     const original = fields();
     const inputs = () => [...all(page, 'TextInput'), ...all(page, 'TextArea')];
     const choices = server ? ['Production', 'Build', 'Delete'] : ['Password', 'Private key', 'SSH agent'];
-    if (kind === 'agent') choices.push(...page.agentProviders());
+    if (kind === 'agent') choices.push(...page.agentProviders().map(provider => page.agentLabel(provider)));
     const buttons = controls(page).filter(c => choices.includes(c.label));
     assert.equal(buttons.length, choices.length);
     const saving = server ? page.saveServer() : page.saveCredential();
@@ -1935,6 +1938,7 @@ test('post-pairing setup dismisses silently only when notification settings are 
   for (const code of ['unknown_method', 'method_not_found', 'permission_denied']) {
     notices.length = 0;
     const mac = paired({ 'notifications.set': rpcError(code, 'unknown_method') });
+    mac.store.showToast = message => notices.push(message);
     const page = await openPage(HostAddedSetupSheet, mac);
     let dismissed = false;
     page.onDismiss = () => { dismissed = true; };
@@ -1949,13 +1953,14 @@ test('post-pairing setup dismisses silently only when notification settings are 
 test('post-pairing notification failures restore the choices and allow retry', async () => {
   const notices = [];
   const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
-    ...parts, showAppToast: message => notices.push(message),
+    ...parts, runSheetSubmit,
   });
   const choices = { permission: true, turnEnded: false, errors: true };
   let dismissed = false;
   const store = {
     hostById: () => ({ name: 'Studio' }),
     hostNotificationsByHost: { h1: { choices } },
+    showToast: message => notices.push(message),
     updateHostNotifications: async () => { throw new Error('offline'); },
   };
   const page = open(HostAddedSetupSheet, {
@@ -2003,6 +2008,28 @@ test('subscription expiry is gated, follows the host and rolls back on disconnec
   assert.equal(mac.store.hostNotificationsByHost.h1.choices.subscriptionExpiry, true);
   assert.equal(mac.store.hostNotificationsByHost.h1.choices.planLimits, false);
   assert.match(textOn(await openPage(Page, mac, 'zh-CN')), /套餐限额提醒 订阅到期/);
+});
+
+test('subscription reminders need an advertised choice and a host that can send them', async () => {
+  const Page = load('pages/HostNotificationsSettingsPage.ets', { ...parts, SUBSCRIPTION_DATES: true })
+    .HostNotificationsSettingsPage;
+  for (const [version, choice, offered] of [
+    ['0.2.14', true, false], ['v0.2.17+2550', false, false], ['0.2.17', true, false],
+    ['0.2.18', undefined, false], ['0.2.18', false, true], ['0.3.0', true, true],
+    ['0.0.0', true, true], ['nightly', false, true], [undefined, true, true],
+  ]) {
+    const state = { ...NOTIF_STATE, choices: { ...NOTIF_STATE.choices, subscriptionExpiry: choice } };
+    const mac = paired({ 'notifications.get': state }, { subscriptionDates: true });
+    mac.store.hosts[0].version = version;
+    const page = await openPage(Page, mac);
+    assert.match(textOn(page), /Plan limits/);
+    assert.equal(textOn(page).includes('Subscription expiry'), offered, String(version));
+    if (!offered) {
+      await page.toggleKind('subscriptionExpiry', !choice);
+      await mac.store.updateHostNotifications('h1', { subscriptionExpiry: !choice });
+      assert.deepEqual(mac.asked, ['notifications.get']);
+    }
+  }
 });
 
 test('post-pairing retry reads back an uncertain save on the same connection before writing', async () => {
@@ -2102,4 +2129,87 @@ test('a panel link opens just its settings, survives retry and reports a removed
     assert.ok(textOn(page).includes(missing));
     assert.doesNotMatch(textOn(page), /Linear|Show summary/);
   }
+});
+
+
+test('#2334: ModelProvidersPage returns to list and closes sheets when selected provider disappears on reconnect', async () => {
+  const mac = paired({
+    'providers.list': [PROVIDER],
+    'providers.presets': [],
+    'providers.discover': [],
+    'providers.bindings': [],
+  });
+  const page = await openPage(ModelProvidersPage, mac, 'en');
+  page.openDetail(page.providers[0]);
+  page.syncSheetOpen = true;
+  page.addModelSheetOpen = true;
+  page.contextSheetOpen = true;
+  page.removeConfirmOpen = true;
+
+  mac.handlers['providers.list'] = [];
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+
+  assert.equal(page.viewMode, 'list');
+  assert.equal(page.selectedId, '');
+  assert.equal(page.syncSheetOpen, false);
+  assert.equal(page.addModelSheetOpen, false);
+  assert.equal(page.contextSheetOpen, false);
+  assert.equal(page.removeConfirmOpen, false);
+  const pt = parts.providersThemesStrings('en');
+  assert.ok(textOn(page).includes(pt.providersEmptyTitle));
+});
+
+test('#2334: HostPluginsSettingsPage clears stale loadFailure after Check for updates succeeds', async () => {
+  const mac = paired({
+    'plugins.list': rpcError('internal', REASON),
+    'plugins.checkUpdates': rpcError('internal', 'Check failed'),
+  });
+  const page = await openPage(HostPluginsSettingsPage, mac, 'en');
+  const admin = parts.hostAdminStrings('en');
+  assert.notEqual(page.loadFailure, null);
+  assert.ok(textOn(page).includes(REASON));
+
+  // A failed update check keeps the existing loadFailure intact.
+  await press(page, admin.pluginsCheckUpdates);
+  assert.notEqual(page.loadFailure, null);
+  assert.ok(textOn(page).includes(REASON));
+
+  // Once Check for updates succeeds, the stale load failure banner clears.
+  mac.handlers['plugins.checkUpdates'] = [PLUGIN];
+  await press(page, admin.pluginsCheckUpdates);
+  assert.equal(page.loadFailure, null);
+  assert.ok(textOn(page).includes('Linear'));
+  assert.ok(!textOn(page).includes(REASON));
+});
+
+test('#2334: HostSharingSettingsPage clears stale loadFailure after card Refresh succeeds', async () => {
+  const mac = paired({
+    'sharing.status': SHARING_STATE,
+    'sharing.refresh': rpcError('internal', 'Refresh failed'),
+  });
+  await mac.store.loadHostSharingStatus('h1');
+  mac.handlers['sharing.status'] = rpcError('internal', REASON);
+  const page = await openPage(HostSharingSettingsPage, mac, 'en');
+  const admin = parts.hostAdminStrings('en');
+  assert.notEqual(page.loadFailure, null);
+  assert.ok(textOn(page).includes('a@example.com'));
+  assert.ok(textOn(page).includes(REASON));
+
+  // Failed Refresh preserves the loadFailure banner.
+  await press(page, admin.refresh);
+  assert.notEqual(page.loadFailure, null);
+  assert.ok(textOn(page).includes(REASON));
+
+  // Successful Refresh updates the card and clears the stale loadFailure banner.
+  mac.handlers['sharing.refresh'] = {
+    kettu: { account: { email: 'fresh@example.com' } },
+    cloudflare: null,
+    published: [],
+  };
+  await press(page, admin.refresh);
+  assert.equal(page.loadFailure, null);
+  assert.ok(textOn(page).includes('fresh@example.com'));
+  assert.ok(!textOn(page).includes(REASON));
 });

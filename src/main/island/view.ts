@@ -13,13 +13,15 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
+import { commandFields, isCommandDirectory } from '@shared/command-input'
+import { maskCommand } from '@shared/command-preview'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import { hidesText } from '@shared/hidden-text'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import { isSessionGrantOption } from '@shared/permission-modes'
 import type { LimitView } from '@shared/plan-limits'
 import type { PlacedEntry } from '@shared/plugin-placed'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
@@ -34,14 +36,26 @@ import {
   sessionModel,
   waitsForBackground,
 } from '@shared/session-groups'
-import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from '@shared/thread'
+import {
+  askedAccessOf,
+  type AgentId,
+  type PendingPermission,
+  type PermissionKind,
+  type ToolKind,
+} from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
+import { hasUnlistedJoinedTool } from '@shared/yuyu/joined-tools'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
-import { templateText } from '@shared/template-text'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { templateText, unbrandedTemplateText } from '@shared/template-text'
+import {
+  builtinToolName,
+  displayNamedTools,
+  displayServerName,
+  displayToolTitle,
+} from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
 import { fitsCard, fitsTitle } from './card-text'
@@ -194,7 +208,7 @@ const OPTION_STYLE: Record<PermissionKind, IslandOptionStyle> = {
 function switchesToFullAccess(option: { id: string; kind: PermissionKind }): boolean {
   return (
     option.kind === 'allow_always' &&
-    (option.id === KETTU_ALLOW_SESSION_OPTION_ID || isFullAccessMode(option.id))
+    (isSessionGrantOption(option.id) || isFullAccessMode(option.id))
   )
 }
 
@@ -266,46 +280,102 @@ function wholeLines(text: string): string[] {
 
 /** A file as the project names it, or as it is when it lies outside. */
 function shownPath(path: string, projectPath: string): string {
-  if (!isAbsolute(path) || !projectPath) return path
+  if (!isAbsolute(path) || !projectPath || path.split(/[/\\]/).includes('..')) return path
   const inside = relative(projectPath, path)
   return inside && !inside.startsWith('..') && !isAbsolute(inside) ? inside : path
 }
 
-/** The island lists paths only. Any other read arguments need the window. */
-function onlyListedRead(raw: string | undefined, files: string[], shown: string[]): boolean {
-  const input = commandOf(raw)
-  if (!input) return true
+/** A file grant covers the listed targets. Keep the file bodies in the window. */
+function fileScope(tool: PendingTool, files: string[], shown: string[]): 'paths' | 'range' | null {
+  if (files.some((path) => !path.trim() || path.trim() !== path || hidesText(path))) return null
+  if (tool.toolKind === 'move' && files.length < 2) return null
+  const input = commandOf(tool.rawInput)
+  if (!input) return 'paths'
   const listed = (value: unknown) =>
     typeof value === 'string' && (files.includes(value) || shown.includes(value))
-  if (listed(input)) return true
+  if (listed(input)) return 'paths'
   try {
     const args: unknown = JSON.parse(input)
-    if (typeof args === 'string') return listed(args)
-    if (!args || typeof args !== 'object' || Array.isArray(args)) return false
-    const entries = Object.entries(args)
-    return (
-      entries.length === 1 &&
-      entries.every(([key, value]) => /^(?:path|file|file_?path)$/i.test(key) && listed(value))
-    )
+    if (typeof args === 'string') return listed(args) ? 'paths' : null
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+    let hasPath = false
+    let range = false
+    for (const [key, value] of Object.entries(args)) {
+      if (
+        /^(?:path|file|file_?path)$/i.test(key) ||
+        (tool.toolKind === 'move' && /^(?:from|to|source|destination)$/i.test(key)) ||
+        (tool.toolKind === 'edit' && key === 'notebook_path')
+      ) {
+        if (hasPath && tool.toolKind === 'read') return null
+        if (!listed(value)) return null
+        hasPath = true
+      } else if (tool.toolKind === 'read' && (key === 'offset' || key === 'limit')) {
+        if (!Number.isSafeInteger(value) || value < 0) return null
+        range = true
+      } else if (tool.toolKind !== 'edit' || !editArgument(key, value)) {
+        return null
+      }
+    }
+    if (!hasPath || (range && files.length !== 1)) return null
+    return range ? 'range' : 'paths'
   } catch {
-    return false
+    return null
   }
 }
 
+function editArgument(key: string, value: unknown): boolean {
+  if (key === 'replace_all') return typeof value === 'boolean'
+  if (key === 'edits') {
+    return (
+      Array.isArray(value) &&
+      value.every(
+        (edit) =>
+          edit &&
+          typeof edit === 'object' &&
+          !Array.isArray(edit) &&
+          Object.entries(edit).every(([k, v]) => k !== 'edits' && editArgument(k, v)),
+      )
+    )
+  }
+  return /^(?:old_string|new_string|content|file_text)$/.test(key) && typeof value === 'string'
+}
+
+/** A working directory can be shown alongside the command. Other execution options need review. */
+function commandWithDirectory(raw: string): string | null {
+  const args = commandFields(raw)
+  if (!args || typeof args.command !== 'string' || !args.command.trim()) return null
+  const { command, description, WaitMsBeforeAsync, ...extra } = args
+  if (description !== undefined && typeof description !== 'string') return null
+  if (WaitMsBeforeAsync !== undefined && typeof WaitMsBeforeAsync !== 'number') return null
+  const fields = Object.entries(extra)
+  const directory = fields[0]
+  if (fields.length !== 1 || !directory || !isCommandDirectory(directory[0], directory[1]))
+    return null
+  return JSON.stringify({ command, ...extra })
+}
+
 /** An MCP tool as the thread names it: Kettu's own by what it does, another's as `server: tool`. */
-function mcpName(title: string, mcpTool?: { server: string; tool: string } | null): string | null {
+function mcpName(
+  title: string,
+  mcpTool?: { server: string; tool: string } | null,
+  forLayout = false,
+): string | null {
   const call =
     mcpTool && mcpTool.server.trim() && mcpTool.tool.trim()
       ? { server: mcpTool.server, tool: mcpTool.tool }
       : mcpCallOf(title)
   if (!call) {
-    const display = displayToolTitle(title, locale())
-    return display === title ? null : display
+    // Recognize MCP calls with mainline's per-segment parser (excluding dotted script lists)
+    // so display branding never reclassifies commands or mixed lists or alters approval buttons.
+    const display = displayNamedTools(title, locale(), true)
+    if (display === null || display === title) return null
+    return forLayout ? display : displayToolTitle(title, locale())
   }
+  if (!forLayout && !mcpTool && hasUnlistedJoinedTool(title)) return title
   if (call.server !== KETTU_SERVER) {
     return islandT('line.mcp', { server: call.server, tool: call.tool })
   }
-  return kettuToolT(call.tool as never, { defaultValue: call.tool }) as string
+  return kettuToolT(call.tool as never, { defaultValue: builtinToolName(call.tool) }) as string
 }
 
 /**
@@ -381,10 +451,12 @@ function formatInputLines(
 
 /** A call as one line: "Run pnpm test", "Edit src/app.ts", or its title. */
 function toolLine(
-  tool: { toolKind: ToolKind; title: string; detail: string | null },
+  tool: { toolKind: ToolKind; title: string; shown?: string; detail: string | null },
   projectPath: string,
   mcpTool?: { server: string; tool: string } | null,
 ): string {
+  // Classify MCP tools from the unbranded title so branded display text never changes tool
+  // recognition; brand only the rendered fallback line according to toolKind.
   const mcp = mcpName(tool.title, mcpTool)
   if (mcp) return tool.detail ? `${mcp} · ${clip(tool.detail)}` : mcp
   const { toolKind, detail } = tool
@@ -398,7 +470,15 @@ function toolLine(
   if ((toolKind === 'search' || toolKind === 'fetch') && detail) {
     return islandT(`line.${toolKind}`, { text: clip(detail) })
   }
-  return clip(tool.title)
+  return clip(tool.shown ?? displayToolTitle(tool.title, locale(), { toolKind }))
+}
+
+function protectedCommand(tool: PendingTool, permission: PendingPermission): string | undefined {
+  if (permission.commandPreview !== undefined) return permission.commandPreview
+  if (tool.toolKind !== 'execute') return undefined
+  const raw = tool.rawInput ?? tool.title
+  const masked = maskCommand(raw)
+  return masked !== raw ? masked : undefined
 }
 
 function pendingToolLine(
@@ -420,7 +500,13 @@ function pendingToolLine(
     tool.toolKind === 'execute'
       ? (tool.rawInput?.split('\n').find((l) => l.trim()) ?? null)
       : (tool.locations[0]?.path ?? null)
-  return toolLine({ toolKind: tool.toolKind, title: titleOf(tool), detail }, projectPath, mcpTool)
+  // Pass rawTitleOf for MCP recognition so branded display names never change classification,
+  // while keeping titleOf for the rendered fallback line.
+  return toolLine(
+    { toolKind: tool.toolKind, title: rawTitleOf(tool), shown: titleOf(tool), detail },
+    projectPath,
+    mcpTool,
+  )
 }
 
 /** `text` in the language shown here where its computer sent the words of what Kettu wrote. */
@@ -429,7 +515,15 @@ function worded(text: string, template: MessageTemplate | null | undefined): str
 }
 
 function titleOf(tool: PendingTool): string {
-  return worded(tool.title, tool.titleTemplate)
+  return (
+    templateText(tool.titleTemplate, locale()) ??
+    displayToolTitle(tool.title, locale(), { toolKind: tool.toolKind, rawInput: tool.rawInput })
+  )
+}
+
+/** The request title filled in `locale` with server/tool params left unbranded, as mainline measures. */
+function rawTitleOf(tool: PendingTool): string {
+  return unbrandedTemplateText(tool.titleTemplate, locale()) ?? tool.title
 }
 
 function activityLine(activity: SessionActivity, projectPath: string): string {
@@ -528,6 +622,16 @@ function answerAllowsRequest(answer: HostAnswer, pending: PendingRequest): boole
   return false
 }
 
+/** The entry key alone does not identify which permission a button answers. */
+export function matchesPendingRequest(answer: HostAnswer, pending: PendingRequest): boolean {
+  if (answer.method === 'permissions.respond') {
+    return pending.kind === 'tool' && pending.permission.requestId === answer.params.requestId
+  }
+  return answer.method === 'browser.answerOrigin'
+    ? pending.kind === 'origin'
+    : pending.kind === 'app'
+}
+
 export function mayStillAnswer(
   sent: SentRequest,
   optionId: string,
@@ -535,7 +639,9 @@ export function mayStillAnswer(
   seen?: string,
 ): boolean {
   const answer = sent.answers.get(optionId)
-  if (!answer || pending.entryId !== sent.entryId) return false
+  if (!answer || pending.entryId !== sent.entryId || !matchesPendingRequest(answer, pending)) {
+    return false
+  }
   // Only the card that was sent can say which button granted access.
   if (!sent.granting.has(optionId)) return !answerAllowsRequest(answer, pending)
   if (!answerAllowsRequest(answer, pending)) return false
@@ -569,6 +675,16 @@ export function mayStillAnswer(
 interface BuiltRequest {
   request: IslandRequest
   answers: Map<string, HostAnswer>
+  /** Extra characters the unbranded title would have deducted from the scrollable view budget. */
+  unbrandedDelta?: number
+}
+
+function wholeLineBudget(lines: readonly string[]): number {
+  return lines.reduce((sum, line) => sum + line.length + 1, 0)
+}
+
+function wholeRequestBudget(card: BuiltRequest): number {
+  return card.request.whole ? wholeLineBudget(card.request.lines) + (card.unbrandedDelta ?? 0) : 0
 }
 
 /**
@@ -582,10 +698,17 @@ function buildRequest(
   projectPath: string,
   askedAt: number | null,
   room: number,
+  forLayout = false,
 ): BuiltRequest {
   const key = `${rowKey}#${pending.entryId}`
   const answers = new Map<string, HostAnswer>()
-  const base = { key, row: rowKey, task: null, askedAt }
+  const base = {
+    key,
+    row: rowKey,
+    task: null,
+    askedAt,
+    ...(pending.kind === 'tool' ? { requestId: pending.permission.requestId } : {}),
+  }
   const make = (
     kind: IslandRequestKind,
     title: string,
@@ -600,16 +723,24 @@ function buildRequest(
     case 'tool': {
       const { tool, permission } = pending
       const { requestId } = permission
+      if (typeof requestId !== 'string' || !requestId) {
+        return make('kettu', islandT('request.other'), [], false)
+      }
       if (permission.elicitation) {
         const { server, kind } = permission.elicitation
         const message = kind === 'form' ? permission.elicitation.message : ''
         return make(
           'kettu',
-          islandT(kind === 'form' ? 'request.form' : 'request.page', { server }),
+          islandT(kind === 'form' ? 'request.form' : 'request.page', {
+            server: displayServerName(server, locale()),
+          }),
           message ? [clip(message)] : [],
           false,
         )
       }
+      // Older helpers echo only the entry key and option ID. Scope even identical buttons to
+      // their permission, keeping IDs short and stable across redraws and fresh reads.
+      const scope = createHash('sha256').update(requestId).digest('hex').slice(0, 32)
       if (permission.questions) {
         const [first] = permission.questions
         if (!first || permission.questions.length > 1 || first.multiSelect || first.secret) {
@@ -622,11 +753,12 @@ function buildRequest(
           )
         }
         const options = first.options.map((option, i) => {
-          answers.set(`q${i}`, {
+          const id = `q${i}:${scope}`
+          answers.set(id, {
             method: 'permissions.respond',
             params: { sessionId, requestId, answers: [{ question: 0, choices: [i] }] },
           })
-          return { id: `q${i}`, label: clip(option.label), style: 'normal' as const }
+          return { id, label: clip(option.label), style: 'normal' as const }
         })
         return make('question', islandT('request.question'), [clip(first.question)], false, options)
       }
@@ -640,7 +772,7 @@ function buildRequest(
       const identity = permission.mcpTool ?? permission.displayMcpTool
       const hasBlankMcpTool =
         identity !== undefined && (!identity.server.trim() || !identity.tool.trim())
-      const mcp = hasBlankMcpTool ? null : mcpName(tool.title, identity)
+      const mcp = hasBlankMcpTool ? null : mcpName(tool.title, identity, forLayout)
       const unresolvedMcp = !identity && !mcpCallOf(tool.title) && isMcpToolDisplay(tool)
       const mcpCmd = mcp ? mcpCommand(tool.rawInput) : null
       const executeJsonArgs =
@@ -652,6 +784,12 @@ function buildRequest(
         (mcp !== null && mcpCmd === null) ||
         executeJsonArgs ||
         (mcp === null && tool.toolKind !== 'execute' && !FILE_KINDS.has(tool.toolKind))
+      const files = FILE_KINDS.has(tool.toolKind) && !mcp ? filesOf(tool) : []
+      const paths = files.map((file) => shownPath(file, projectPath))
+      const fileDisplay = files.length ? fileScope(tool, files, paths) : null
+      const listedChange = CHANGE_KINDS.has(tool.toolKind) && fileDisplay === 'paths'
+      const onceOnly =
+        isFileChange || isArgsOnly || fileDisplay === 'range' || (mcp !== null && !fitsTitle(mcp))
       const choices = forAccess
         ? []
         : permission.plan
@@ -662,13 +800,23 @@ function buildRequest(
                 (!isDestructive || (o.kind !== 'allow_once' && o.kind !== 'allow_always')),
             )
           : permissionChoices(permission.options, {
-              allowOnce: !isDestructive && !isFileChange,
-              allowAlways: !isDestructive && !isFileChange && !isArgsOnly,
+              allowOnce: !isDestructive && (!isFileChange || listedChange),
+              allowAlways: !isDestructive && !onceOnly,
             })
-      // Use short internal option keys (p0, p1, ...) so long provider-specific option IDs never
-      // cross the helper boundary and always resolve back to the exact original optionId.
+      // Two different patches can have an identical path list, even on the same entry.
+      // Bind the new one-time shortcuts to the full request without sending file bodies.
+      const bindOnce =
+        !permission.plan && (listedChange || fileDisplay === 'range' || executeJsonArgs)
       const options = choices.map((option, i) => {
-        const optionKey = `p${i}`
+        const optionScope =
+          bindOnce && option.kind === 'allow_once'
+            ? createHash('sha256')
+                .update(approvalFacts(pending))
+                .update(JSON.stringify(tool.content ?? []))
+                .digest('hex')
+                .slice(0, 32)
+            : scope
+        const optionKey = `p${i}:${optionScope}`
         answers.set(optionKey, {
           method: 'permissions.respond',
           params: { sessionId, requestId, optionId: option.id },
@@ -718,7 +866,21 @@ function buildRequest(
         lines: string[],
         code: boolean,
         titleIssue: 'hidden' | 'part' | null = null,
+        allowTitleMerge = true,
       ): BuiltRequest => {
+        // A long tool name can share the scrollable, read-verified text with its arguments.
+        if (
+          allowTitleMerge &&
+          hasAllow &&
+          titleIssue === 'part' &&
+          text &&
+          title.length + 1 + text.length <= room
+        ) {
+          text = title + '\n' + text
+          title = islandT('request.tool.other')
+          lines = shortLines(text)
+          titleIssue = null
+        }
         if (tool.rawInput?.endsWith('\n…')) titleIssue = 'part'
         if (
           hasAllow &&
@@ -745,6 +907,10 @@ function buildRequest(
           code,
           options.filter((option) => answers.has(option.id)),
         )
+      }
+      const preview = protectedCommand(tool, permission)
+      if (preview !== undefined) {
+        return permit(islandT('request.tool.execute'), null, shortLines(preview), true, 'part')
       }
       /** A request that does not say what it is about: the title is the agent's own words. */
       const unsaid = (title: string): BuiltRequest => {
@@ -776,29 +942,63 @@ function buildRequest(
         return command === null ? unsaid(title) : permit(title, command, shortLines(command), true)
       }
       if (FILE_KINDS.has(tool.toolKind)) {
-        const files = filesOf(tool)
         if (files.length === 0) return unsaid(title)
-        const paths = files.map((file) => shownPath(file, projectPath))
-        if (tool.toolKind === 'read' && !onlyListedRead(tool.rawInput, files, paths)) {
-          return inWindow(title, paths)
+        if (fileDisplay === null) return inWindow(title, paths)
+        if (fileDisplay === 'range') {
+          const range = formatInputLines(tool.rawInput)
+          return range ? permit(title, range.text, range.lines, true) : inWindow(title, paths)
         }
-        return permit(title, paths.join('\n'), paths, false)
+        const heading = listedChange ? islandT('request.pathsOnly', { title }) : title
+        return permit(heading, paths.join('\n'), paths, false)
       }
-      const rawToolTitle = titleOf(tool)
+      const shownToolTitle = titleOf(tool)
+      const asSentToolTitle = rawTitleOf(tool)
       // Even a shell test can parse as JSON. Show the actual input, including its delimiters.
       if (executeJsonArgs && tool.rawInput) {
+        const command = formatInputLines(commandWithDirectory(tool.rawInput))
+        if (command) return permit(title, command.text, command.lines, true)
         // A legacy host may supply only a friendly label for unrelated tools.
         return inWindow(toolTitle || title, shortLines(tool.rawInput))
       }
       const formatted = formatInputLines(tool.rawInput)
       if (formatted === null) {
-        const words = clip(rawToolTitle)
+        const words = clip(shownToolTitle)
         return permit(title, null, words ? [words] : [], false)
       }
-      const namedTitle = rawToolTitle.trim()
-      const cardTitle = namedTitle || title
-      const cardTitleIssue = namedTitle ? titleIssueOf(rawToolTitle) : null
-      return permit(cardTitle, formatted.text, formatted.lines, true, cardTitleIssue)
+      const asSent = asSentToolTitle.trim()
+      const shown = shownToolTitle.trim()
+      const hidden =
+        hidesText(tool.title) || hidesText(asSentToolTitle) || hidesText(shownToolTitle)
+      const asSentIssue: 'hidden' | 'part' | null = hidden
+        ? 'hidden'
+        : asSent
+          ? titleIssueOf(asSentToolTitle)
+          : null
+      if (asSentIssue === null) {
+        const cardTitle = shown && titleIssueOf(shownToolTitle) === null ? shown : asSent || title
+        return permit(cardTitle, formatted.text, formatted.lines, true, null)
+      }
+      if (asSentIssue === 'part') {
+        const cardTitle = shown || asSent || title
+        const mergeTitle = asSent || title
+        // Gate scrollable-body inclusion strictly by mainline's `asSent` length so a shorter
+        // branded title never relaxes approval, and fall back to merging `asSent` if `shown` alone
+        // would push past `room`.
+        if (hasAllow && formatted.text && mergeTitle.length + 1 + formatted.text.length <= room) {
+          const merged =
+            cardTitle.length + 1 + formatted.text.length <= room ? cardTitle : mergeTitle
+          const text = merged + '\n' + formatted.text
+          const built = permit(islandT('request.tool.other'), text, shortLines(text), true, null)
+          if (built.request.whole) {
+            const unbrandedCost = wholeLineBudget(wholeLines(mergeTitle + '\n' + formatted.text))
+            const extra = unbrandedCost - wholeLineBudget(built.request.lines)
+            if (extra > 0) built.unbrandedDelta = extra
+          }
+          return built
+        }
+        return permit(cardTitle, formatted.text, formatted.lines, true, 'part', false)
+      }
+      return permit(shown || asSent || title, formatted.text, formatted.lines, true, 'hidden')
     }
     case 'origin': {
       const text = pending.origin.trim() ? pending.origin : null
@@ -876,8 +1076,12 @@ function waitingLine(pending: PendingRequest | undefined, projectPath: string): 
       if (pending.permission.plan) return islandT('request.plan')
       if (pending.permission.elicitation) {
         const { server, kind } = pending.permission.elicitation
-        return islandT(kind === 'form' ? 'request.form' : 'request.page', { server })
+        return islandT(kind === 'form' ? 'request.form' : 'request.page', {
+          server: displayServerName(server, locale()),
+        })
       }
+      const preview = protectedCommand(pending.tool, pending.permission)
+      if (preview !== undefined) return islandT('line.run', { command: clip(preview) })
       return pendingToolLine(
         pending.tool,
         projectPath,
@@ -1207,6 +1411,7 @@ export function buildView(
   lines?: readonly PlacedEntry[],
   wholeText?: boolean,
   hostOfDevice?: (deviceId: string) => string | null,
+  allowApprovals?: boolean,
 ): BuiltView
 export function buildView(
   hosts: readonly HostState[],
@@ -1223,6 +1428,7 @@ export function buildView(
   linesOrHostOfDevice: readonly PlacedEntry[] | ((deviceId: string) => string | null) = [],
   wholeText = false,
   hostOfDevice: (deviceId: string) => string | null = () => null,
+  allowApprovals = true,
 ): BuiltView {
   const lines = typeof linesOrHostOfDevice === 'function' ? [] : linesOrHostOfDevice
   const resolveHostOfDevice =
@@ -1264,6 +1470,7 @@ export function buildView(
   const requests: IslandRequest[] = []
   const sent = new Map<string, SentRequest>()
   let room = wholeText ? MAX_WHOLE_TOTAL_CHARS : 0
+  let originalRoom = room
   const requestOwners = new Map<string, RequestOwner>()
   const listedIn = new Map<SessionSummary, IslandGroup>()
   for (const s of groups.needsYou) listedIn.set(s, 'needs_you')
@@ -1289,16 +1496,47 @@ export function buildView(
         pending.kind === 'tool' && pending.workSessionId
           ? (state.sessions.get(pending.workSessionId)?.projectPath ?? summary.projectPath)
           : summary.projectPath
-      const built = buildRequest(
+      const args = [
         pending,
         summary.id,
         row.key,
         requestProject,
         waiting.askedAt[pending.entryId] ?? null,
-        Math.min(room, MAX_WHOLE_CHARS),
-      )
-      if (built.request.whole) {
-        room -= built.request.lines.reduce((sum, line) => sum + line.length + 1, 0)
+      ] as const
+      const limit = Math.min(room, MAX_WHOLE_CHARS)
+      const originalLimit = Math.min(originalRoom, MAX_WHOLE_CHARS)
+      const built = buildRequest(...args, limit)
+      // Each layout charges only the cards it can show in full. Check later cards against both.
+      const original =
+        limit !== originalLimit ||
+        (pending.kind === 'tool' && hasUnlistedJoinedTool(pending.tool.title))
+          ? buildRequest(...args, originalLimit, true)
+          : built
+      room -= wholeRequestBudget(built)
+      originalRoom -= wholeRequestBudget(original)
+      if (original !== built) {
+        for (const [id, answer] of built.answers) {
+          if (
+            answerAllowsRequest(answer, pending) &&
+            !sameHostAnswer(answer, original.answers.get(id))
+          ) {
+            built.answers.delete(id)
+          }
+        }
+        built.request.options = built.request.options.filter((option) =>
+          built.answers.has(option.id),
+        )
+      }
+      const granting = new Set<string>()
+      for (const [id, answer] of built.answers) {
+        if (!answerAllowsRequest(answer, pending)) continue
+        if (allowApprovals) granting.add(id)
+        else built.answers.delete(id)
+      }
+      if (!allowApprovals) {
+        built.request.options = built.request.options.filter((option) =>
+          built.answers.has(option.id),
+        )
       }
       requests.push(built.request)
       sent.set(built.request.key, {
@@ -1312,11 +1550,7 @@ export function buildView(
         whole: built.request.whole ?? null,
         plan: pending.kind === 'tool' ? planSignature(pending) : null,
         original: approvalFacts(pending),
-        granting: new Set(
-          [...built.answers]
-            .filter(([, answer]) => answerAllowsRequest(answer, pending))
-            .map(([id]) => id),
-        ),
+        granting,
       })
       requestOwners.set(built.request.key, {
         hostKey: state.key,
@@ -1441,6 +1675,7 @@ function sameRequest(a: IslandRequest, b: IslandRequest): boolean {
   if (a === b) return true
   if (
     a.key !== b.key ||
+    a.requestId !== b.requestId ||
     a.row !== b.row ||
     a.kind !== b.kind ||
     a.title !== b.title ||

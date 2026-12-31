@@ -51,7 +51,7 @@ struct RoutineCardBotList: View {
       .frame(maxWidth: 760).frame(maxWidth: .infinity)
     }
     .deskGround()
-    .yuyuNavigationTitle(Text("Routines"), subtitle: Text(verbatim: bot.name))
+    .yuyuNavigationTitle(Text("Routines"), subtitle: Text(verbatim: bot.name), ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .refreshable { if online { await store.load(host) } }
     .routineFailure(store)
@@ -74,9 +74,21 @@ private struct BotRoutineRow: View {
 
   private var online: Bool { host.state.isConnected }
 
+  private var isWarned: Bool {
+    if case .owed = routine.activity { return true }
+    return routine.state == .paused
+  }
+
   var body: some View {
+    TimelineView(.everyMinute) { context in
+      let clock = RoutineScheduleClock(routine.trigger, host: store.lists[host.id]?.timeZone)
+      row(spent: clock.spent(routine.trigger, state: routine.state, now: context.date.timeIntervalSince1970 * 1000))
+    }
+  }
+
+  private func row(spent: Bool) -> some View {
     let large = type.isAccessibilitySize
-    ZStack(alignment: .trailing) {
+    return ZStack(alignment: .trailing) {
       NavigationLink(value: AppRoute.routine(hostId: host.id, routineId: routine.id)) {
         HStack(spacing: 10) {
           VStack(alignment: .leading, spacing: 3) {
@@ -85,7 +97,7 @@ private struct BotRoutineRow: View {
               .lineLimit(large ? 2 : 1)
             RoutineCardLine(
               text: schedule, fresh: RoutineCards.unseen(routine),
-              tint: routine.state == .paused ? Palette.warning : Palette.ink3)
+              tint: isWarned ? Palette.warning : Palette.ink3)
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           if let run = routine.activeRun {
@@ -93,18 +105,20 @@ private struct BotRoutineRow: View {
               .accessibilityElement().accessibilityLabel(Text(verbatim: RoutineFormat.outcome(run)))
           }
         }
-        .padding(.leading, 14).padding(.trailing, 79).padding(.vertical, large ? 14 : 8)
+        .padding(.leading, 14).padding(.trailing, spent ? 14 : 79).padding(.vertical, large ? 14 : 8)
         .frame(minHeight: 74)
         .modifier(RoutineCardSurface())
         .accessibilityElement(children: .combine)
       }
       .buttonStyle(CardPressStyle())
-      Toggle(isOn: Binding(get: { saving ?? routine.enabled }, set: turn)) {
-        Text(verbatim: routine.name)
+      if !spent {
+        Toggle(isOn: Binding(get: { saving ?? routine.enabled }, set: turn)) {
+          Text(verbatim: routine.name)
+        }
+        .labelsHidden().tint(Palette.control).fixedSize()
+        .frame(minWidth: 51, minHeight: 44).contentShape(Rectangle())
+        .padding(.trailing, 16).disabled(!online || saving != nil)
       }
-      .labelsHidden().tint(Palette.control).fixedSize()
-      .frame(minWidth: 51, minHeight: 44).contentShape(Rectangle())
-      .padding(.trailing, 16).disabled(!online || saving != nil)
     }
     .saturation(online ? 1 : 0)
   }
@@ -114,6 +128,9 @@ private struct BotRoutineRow: View {
     if routine.state == .done { return Text("Done") }
     if !routine.enabled {
       return HomeCardStatus.joined([Text(verbatim: cadence), Text("Off (routine)", tableName: "Yuyu")])
+    }
+    if case .owed(let wait, _) = routine.activity {
+      return HomeCardStatus.joined([Text(verbatim: cadence), Text(verbatim: RoutineFormat.waitingTitle(wait))])
     }
     if routine.state == .paused {
       if let reset = routine.pause?.resetsAt {

@@ -3973,3 +3973,111 @@ test('rest retry discards a late failure when a newer signed list replaces the p
   assert.equal(relayHistory(f)[node.origin].until, 0);
   assert.equal(relayHistory(f)[node.origin].rests, 1);
 });
+
+test('preferredRegions suppresses stale local lists after a newer host serial until refresh catches up', async () => {
+  const hk = region('hk-1');
+  const sh = region('sh-1');
+  const f = setup();
+  f.answer = f.signed(1, [hk, sh]);
+  const rttByOrigin = { [hk.origin]: 15, [sh.origin]: 25 };
+  f.store.ping = async origin => rttByOrigin[origin] ?? null;
+  await f.start();
+  assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+
+  // Keep the background refresh triggered by adoptHostRegions pending until we check stale state.
+  let stateChanges = 0;
+  f.store.onStateChange = () => { stateChanges += 1; };
+  const newer = f.signed(4, [hk, sh]);
+  f.answer = newer;
+  f.etag = '"v4"';
+  f.now += 1000; // within retryGap so adoptHostRegions's failed() does not finish immediately
+  await f.store.adoptHostRegions('host', f.message(newer, [{ id: 'hk-1', rtt: 10 }]));
+  assert.deepEqual(f.store.preferredRegions(), []);
+
+  // Once the refresh catches up to serial 4, onStateChange fires and preferredRegions resumes.
+  stateChanges = 0;
+  f.now += kit.REGION_TIMING.retryGap + 1;
+  await f.store.tick();
+  assert.ok(stateChanges > 0);
+  assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+});
+
+test('tick republishes preferred regions once a 15-minute repeated-failure cooldown expires', async () => {
+  const make = async () => {
+    const f = setup();
+    const hk = region('hk-1');
+    const sh = region('sh-1');
+    const sg = region('sg-1');
+    const primary = region('primary', { origin: main });
+    f.answer = f.signed(1, [hk, sh, sg, primary]);
+    const rttByOrigin = { [hk.origin]: 10, [sh.origin]: 20, [sg.origin]: 90, [main]: 120 };
+    f.store.ping = async origin => rttByOrigin[origin] ?? null;
+    await f.start();
+    assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+    return { f, hk };
+  };
+
+  // 1. Foreground tick republishes once when 15-minute repeated-failure cooldown expires.
+  {
+    const { f, hk } = await make();
+    f.store.failed(hk.origin);
+    f.now += 60000;
+    f.store.failed(hk.origin);
+    assert.equal(f.store.isRepeatedFailureCoolingDown(hk.origin), true);
+    assert.deepEqual(f.store.preferredRegions(), ['sh-1', 'sg-1']);
+
+    let stateChanges = 0;
+    f.store.onStateChange = () => { stateChanges++; };
+
+    // At 14m: still cooling down, tick does not republish.
+    f.now += 14 * 60000;
+    await f.store.tick();
+    assert.equal(f.store.isRepeatedFailureCoolingDown(hk.origin), true);
+    assert.deepEqual(f.store.preferredRegions(), ['sh-1', 'sg-1']);
+    assert.equal(stateChanges, 0);
+
+    // At 15m: cooldown expires well before the 4-hour measure interval; tick republishes once.
+    f.now += 60000;
+    await f.store.tick();
+    assert.equal(f.store.isRepeatedFailureCoolingDown(hk.origin), false);
+    assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+    assert.equal(stateChanges, 1);
+
+    // Subsequent ticks do not republish redundantly.
+    f.now += 60000;
+    await f.store.tick();
+    assert.equal(stateChanges, 1);
+  }
+
+  // 2. Returning to foreground after cooldown expired while backgrounded republishes once.
+  {
+    const { f, hk } = await make();
+    f.store.failed(hk.origin);
+    f.now += 60000;
+    f.store.failed(hk.origin);
+    assert.equal(f.store.isRepeatedFailureCoolingDown(hk.origin), true);
+    let stateChanges = 0;
+    f.store.onStateChange = () => { stateChanges++; };
+    f.store.setForeground(false);
+    f.now += 15 * 60000;
+    f.store.setForeground(true);
+    await f.store.tick();
+    assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+    assert.equal(stateChanges, 1);
+  }
+
+  // 3. A network change clears cooldown tracking so a later tick does not double-publish.
+  {
+    const { f, hk } = await make();
+    f.store.failed(hk.origin);
+    f.now += 60000;
+    f.store.failed(hk.origin);
+    let stateChanges = 0;
+    f.store.onStateChange = () => { stateChanges++; };
+    f.store.networkChanged();
+    const afterNet = stateChanges;
+    f.now += 15 * 60000;
+    await f.store.tick();
+    assert.equal(stateChanges, afterNet);
+  }
+});

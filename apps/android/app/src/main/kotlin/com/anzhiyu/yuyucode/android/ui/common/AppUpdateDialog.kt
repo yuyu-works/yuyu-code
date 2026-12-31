@@ -229,7 +229,7 @@ fun AppUpdateDialogHost(updater: AppUpdateController) {
                         ) {
                             DotMatrix(
                                 size = 18.dp,
-                                color = colors.control,
+                                color = colors.ink3,
                             )
                             Text(
                                 text = if (zh) "正在校验安装包 SHA-256 完整性…" else "Verifying package SHA-256 integrity…",

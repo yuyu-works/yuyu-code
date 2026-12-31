@@ -48,19 +48,48 @@ extension HostClient {
 
   /// The servers and skills Kettu keeps, from the host's settings.
   public func marketplace() async throws -> MarketSettings {
-    try await (channel.request("settings.get", .null)["marketplace"] ?? .null).decode()
+    try await MarketSettings(hostSettings: channel.request("settings.get", .null))
   }
 
   // MARK: Changes
 
-  /// Writes the whole list of servers Kettu keeps; answers with what the host then keeps.
-  public func setMarketServers(_ servers: [MarketServer]) async throws -> MarketSettings {
-    try await updateMarketplace(["mcp": try JSONValue(encoding: servers)])
+  /// Changes only the named skills on the computer.
+  public func editMarketSkills(
+    put: [MarketSkill] = [], remove: [String] = [], canWrite: @MainActor @Sendable () -> Bool = { true }
+  ) async throws -> MarketSettings {
+    try await editMarketplace("skills", put: put, remove: remove, canWrite: canWrite)
   }
 
-  /// Writes the whole list of skills Kettu keeps.
-  public func setMarketSkills(_ skills: [MarketSkill]) async throws -> MarketSettings {
-    try await updateMarketplace(["skills": try JSONValue(encoding: skills)])
+  func editMarketplace<Item: Identifiable & Encodable & Sendable>(
+    _ list: String, put: [Item], remove: [String], canWrite: @MainActor @Sendable () -> Bool
+  ) async throws -> MarketSettings where Item.ID == String {
+    let field = list + "Edit"
+    var edit: JSONObject = [:]
+    if !put.isEmpty { edit["put"] = try JSONValue(encoding: put) }
+    if !remove.isEmpty { edit["remove"] = .array(remove.map(JSONValue.string)) }
+    guard !Task.isCancelled, await canWrite() else { throw CancellationError() }
+    do {
+      return try await updateMarketplace([field: .object(edit)])
+    } catch let error as HostRequestError
+      where error.code == "invalid_params" && error.message == "Unknown setting \"marketplace.\(field)\""
+    {
+      // yuyu: Never use a cached list for an old host. Validate the fresh reply but keep
+      // unedited entries verbatim, including fields this phone does not understand.
+      let current = try await channel.request("settings.get", .null)["marketplace"] ?? .null
+      _ = try current.decode(as: MarketSettings.self)
+      guard case .array(var next)? = current[list] else { throw error }
+      next.removeAll { item in remove.contains { item["id"] == .string($0) } }
+      for item in put {
+        let value = try JSONValue(encoding: item)
+        if let index = next.firstIndex(where: { $0["id"] == .string(item.id) }) {
+          next[index] = value
+        } else {
+          next.append(value)
+        }
+      }
+      guard !Task.isCancelled, await canWrite() else { throw CancellationError() }
+      return try await updateMarketplace([list: .array(next)])
+    }
   }
 
   /// 更新被关闭的 Kettu 内置 Skills 列表（对应桌面端 `marketplace.disabledBuiltinSkills`）。
@@ -70,14 +99,17 @@ extension HostClient {
 
   private func updateMarketplace(_ section: JSONObject) async throws -> MarketSettings {
     let answer = try await channel.request("settings.update", ["patch": ["marketplace": .object(section)]])
-    return try (answer["marketplace"] ?? .null).decode()
+    return try MarketSettings(hostSettings: answer)
   }
 
   /// Fills a kept server's inputs, or clears them with nil; the values stay on the host.
-  public func setMarketKeys(serverId: String, values: [String: String?]) async throws -> [String: [String]] {
+  public func setMarketKeys(
+    serverId: String, values: [String: String?], expectedTargetVersion: String? = nil
+  ) async throws -> [String: [String]] {
     let values = JSONObject(uniqueKeysWithValues: values.map { ($0.key, $0.value.map(JSONValue.string) ?? .null) })
-    return try await call(
-      "marketplace.setKeys", ["patch": ["serverId": .string(serverId), "values": .object(values)]])
+    var params: JSONObject = ["patch": ["serverId": .string(serverId), "values": .object(values)]]
+    if let expectedTargetVersion { params["expectedTargetVersion"] = .string(expectedTargetVersion) }
+    return try await call("marketplace.setKeys", .object(params))
   }
 
   /// 向宿主发起 OAuth 登录；`openOnHost: true` 时宿主会尝试直接在宿主机浏览器中打开授权页。
@@ -106,7 +138,7 @@ extension HostClient {
     try await send("market.disconnect", ["serverId": .string(serverId)])
   }
 
-  /// Copies a skill's files onto the host; it is kept once `setMarketSkills` lists it.
+  /// Copies a skill's files onto the host and returns the entry for `editMarketSkills`.
   public func addSkill(_ source: SkillSource) async throws -> MarketSkill {
     try await call("market.addSkill", ["source": source.json])
   }

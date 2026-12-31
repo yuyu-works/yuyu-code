@@ -475,7 +475,11 @@ test('what cannot be read now is not taken for missing', async (t) => {
   const notesPath = join(folder, notesRel);
   chmodSync(notesPath, 0o000);
 
-  const next = new DeviceCache(folder, diskFiles(), limits);
+  // Privileged test runners can read mode 000. Model the same temporary read failure there.
+  const locked = diskFiles();
+  const read = locked.read;
+  locked.read = path => path === notesPath && !(statSync(path).mode & 0o444) ? undefined : read(path);
+  const next = new DeviceCache(folder, locked, limits);
   assert.equal(await next.notes(HOST), undefined);
   await readAhead(next, HOST, 'more');
   // Cannot read notes -> must not evict the existing read-ahead thread.
@@ -982,4 +986,106 @@ test('debounce timer does not spin at 0ms when background queue holds past longe
   await bgWrite;
   await cache.notes(HOST);
   assert.equal(threadText(cache, HOST, 's1'), 'pending-s1');
+});
+
+test('usage caches only daily numbers, restores before the new answer and retires old owners and writes', async t => {
+  const { UsageFeed } = await import('../main/ets/state/UsageFeed.ts');
+  const { setCryptoPrimitives } = await import('@yuyu/kit');
+  const { createHash } = await import('node:crypto');
+  const { setImmediate: settle } = await import('node:timers/promises');
+  const crypto = { sha256: async bytes => createHash('sha256').update(bytes).digest() };
+  const previous = setCryptoPrimitives(crypto);
+  t.after(() => setCryptoPrimitives(previous));
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const host = { id: 'private-id', name: 'private-host', online: true };
+  const now = new Date(2026, 11, 29, 11).getTime();
+  const make = (owner = 'private-owner') => {
+    const cache = new DeviceCache(folder, files);
+    cache.selectUsageOwner(owner);
+    return cache;
+  };
+  const open = (cache, amount, time = now, days = 1) => {
+    let state;
+    const feed = new UsageFeed(async (id, method, params) => {
+      if (method !== 'usage.summary') return null;
+      const agentId = 'private-agent';
+      const row = { day: params.dayStarts.length - 2, agentId, input: await amount, cost: 7,
+        currencies: [{ currency: 'EUR', cost: 7 }] };
+      return { days: [row, { ...row, agentId: 'other', input: 3 }], models: [{ ...row, model: 'private-model' }],
+        projects: [{ ...row, project: '/secret' }], sources: {}, agents: [agentId], pricesAsOf: '', first: params.from };
+    }, next => { state = next; }, undefined, () => time, cache);
+    feed.setRange({ kind: 'days', days });
+    feed.open([host]);
+    t.after(() => feed.close());
+    return { feed, state: () => state };
+  };
+  const cache = make();
+  const first = open(cache, 27, now, 30);
+  await settle();
+  const file = cache.usageFile(host.id);
+  const saved = await file.read();
+  assert.match(saved, /^[0-9.,[\]\-]+$/);
+  first.feed.setScope('kettu');
+  await settle();
+  assert.equal(await file.read(), saved);
+  first.feed.close();
+
+  setCryptoPrimitives({ sha256: async () => { throw Error('temporarily unavailable'); } });
+  const next = make();
+  await settle();
+  assert.equal(await next.usageFile(host.id).read(), undefined);
+  setCryptoPrimitives(crypto);
+  next.selectUsageOwner('private-owner');
+  assert.equal(await next.usageFile(host.id).read(), saved);
+  const gate = Promise.withResolvers();
+  const otherRange = open(next, gate.promise, now + 60000, 7);
+  await settle();
+  assert.equal(otherRange.state().page, null, 'a 30-day reading cannot stand in for seven days');
+  otherRange.feed.updateHosts([{ ...host, online: false }]);
+  otherRange.feed.setRange({ kind: 'days', days: 30 });
+  await settle();
+  assert.equal(otherRange.state().page?.summary.days[0].parts.input, 30, 'selecting the saved dates works offline');
+  otherRange.feed.setRange({ kind: 'days', days: 1 });
+  assert.equal(otherRange.state().page, null);
+  otherRange.feed.close();
+  const fresh = open(next, gate.promise, now + 60000, 30);
+  await settle();
+  assert.equal(fresh.state().hosts[0].readAt, now);
+  assert.equal(fresh.state().page.cached, true);
+  assert.equal(fresh.state().page.summary.days[0].parts.input, 30);
+  assert.equal(fresh.state().page.summary.days[0].parts.cost, null);
+  assert.deepEqual(fresh.state().page.summary.agents, []);
+  gate.resolve(50);
+  await settle();
+  assert.equal(fresh.state().page.cached, false);
+  assert.equal(fresh.state().page.summary.days[0].parts.input, 50);
+  fresh.feed.close();
+
+  const missing = Promise.withResolvers();
+  const tomorrow = open(next, missing.promise, now + 86400000);
+  await settle();
+  assert.equal(tomorrow.state().page, null);
+  tomorrow.feed.close();
+  for (const text of ['[', '[[999]]', '[[1,1],[-1]]']) {
+    await file.write(text);
+    const invalid = open(next, missing.promise);
+    await settle();
+    assert.equal(invalid.state().page, null);
+    invalid.feed.close();
+  }
+  for (const reset of [() => next.remove(host.id), () => next.removeAll(), () => next.selectUsageOwner('signed out')]) {
+    const old = next.usageFile(host.id);
+    await old.write(saved);
+    assert.equal(await old.read(), saved);
+    const pending = Promise.withResolvers();
+    const reading = open(next, pending.promise);
+    await settle();
+    reset();
+    pending.resolve(999);
+    await settle();
+    reading.feed.close();
+    assert.equal(await next.usageFile(host.id).read(), undefined);
+    assert.equal(files.size(folder), 0);
+  }
 });

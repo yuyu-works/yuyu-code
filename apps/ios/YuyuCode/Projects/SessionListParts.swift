@@ -48,8 +48,9 @@ struct SessionListFold {
   let joinedBelow: Bool
   let toggle: () -> Void
 
-  static func groups<Key: Hashable>(_ keys: [Key], expanded: Binding<Set<Key>>) -> [Key: Self] {
-    let opened = expanded.wrappedValue
+  static func groups<Key: Hashable>(
+    _ keys: [Key], opened: Set<Key>, toggle: @escaping (Key) -> Void
+  ) -> [Key: Self] {
     var result: [Key: Self] = [:]
     for (index, key) in keys.enumerated() {
       result[key] = Self(
@@ -57,7 +58,7 @@ struct SessionListFold {
         joinedAbove: index > 0 && !opened.contains(keys[index - 1]),
         joinedBelow: index + 1 < keys.count && !opened.contains(keys[index + 1])
       ) {
-        expanded.wrappedValue.formSymmetricDifference([key])
+        toggle(key)
       }
     }
     return result
@@ -124,8 +125,12 @@ struct SessionListSection<Rows: View>: View {
 }
 
 struct SessionListSearch: View {
+  /// Space below the search field when a card sits directly beneath it instead of a section header.
+  static let cardGap: CGFloat = 10
+
   @Binding var query: String
   let prompt: Text
+  var beforeCard = false
   @FocusState private var focused: Bool
 
   var body: some View {
@@ -154,6 +159,7 @@ struct SessionListSearch: View {
     .contentShape(Rectangle())
     .onTapGesture { focused = true }
     .padding(.horizontal, 12)
+    .padding(.bottom, beforeCard ? Self.cardGap : 0)
     .plainRow()
   }
 }
@@ -263,15 +269,20 @@ struct SessionListNode: View {
   }
 }
 
-struct SessionListArchive: View {
+/// What has left a list, such as its archived sessions, a tap away at its end.
+struct SessionListMore: View {
+  let icon: ImageResource
+  let title: Text
   let count: Int
+  /// Keeps its distance from the list; the second of two does not.
+  var apart = true
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
       HStack(spacing: 12) {
-        Image(icon: .archive).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 30)
-        Text("Archived sessions").font(Typography.body).foregroundStyle(Palette.ink)
+        Image(icon: icon).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 30)
+        title.font(Typography.body).foregroundStyle(Palette.ink)
         Spacer(minLength: 8)
         Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
         Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(.tertiary)
@@ -283,6 +294,6 @@ struct SessionListArchive: View {
     }
     .buttonStyle(HomeCardPressStyle())
     .homeCardInsets()
-    .padding(.top, 10)
+    .padding(.top, apart ? 10 : 0)
   }
 }

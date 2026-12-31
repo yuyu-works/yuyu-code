@@ -7,7 +7,7 @@
 
 import { wordedText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
-import { approvalToolTitle } from '../yuyu/YuyuBrand';
+import { approvalToolTitle, displayYuyuMcpToolName, displayYuyuServerName } from '../yuyu/YuyuBrand';
 import type { ConfigChoice, PermissionRequest, SessionConfig, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
@@ -254,7 +254,7 @@ function pathLastComponent(rawPath: string): string {
   return last.length > 0 ? last : rawPath;
 }
 
-export function botGrantDisplayName(grant: BotGrant): string {
+export function botGrantDisplayName(grant: BotGrant, language: string = 'en'): string {
   if (grant.kind === 'project' || grant.kind === 'folder') {
     if (grant.name !== undefined && grant.name.length > 0) return grant.name;
     return pathLastComponent(grant.path);
@@ -264,7 +264,9 @@ export function botGrantDisplayName(grant: BotGrant): string {
     return grant.hostId ?? '';
   }
   if (grant.kind === 'mcp_tool') {
-    return grant.server.length > 0 ? `${grant.server} / ${grant.tool}` : grant.tool;
+    const server = displayYuyuServerName(grant.server, language.toLowerCase().startsWith('zh'));
+    const tool = displayYuyuMcpToolName(grant.server, grant.tool);
+    return server.length > 0 ? `${server} / ${tool}` : tool;
   }
   if (grant.name !== undefined && grant.name.length > 0) return grant.name;
   return grant.serverId;
@@ -458,6 +460,48 @@ export interface BotNewChatResult {
   bot: BotView;
 }
 
+const EXACT_FULL_ACCESS_MODES: Set<string> = new Set([
+  'bypassPermissions',
+  'fullAccess',
+  'agent-full-access',
+  'danger-full-access',
+  'dangerously-skip-permissions',
+  'yolo',
+  'full-access',
+  'bypass_permissions',
+]);
+
+const UNRANKED_FULL_ACCESS_ALIASES: Set<string> = new Set([
+  'bypasspermissions',
+  'fullaccess',
+  'agent-full-access',
+  'danger-full-access',
+  'dangerously-skip-permissions',
+  'yolo',
+  'full-access',
+  'bypass_permissions',
+  'full_access',
+  'full access',
+  'always-approve',
+  'always_approve',
+  'bypass',
+]);
+
+const SAFE_UNRANKED_MODES: Set<string> = new Set([
+  'default',
+  'ask',
+  'read-only',
+  'read_only',
+  'readonly',
+  'plan',
+]);
+
+const BOT_GATED_HARNESSES: Set<string> = new Set([
+  'claude-code',
+  'codex',
+  'pi',
+]);
+
 function rankedPermissionModeLevel(harnessId: string, mode: string): number | undefined {
   switch (harnessId) {
     case 'claude-code':
@@ -482,6 +526,7 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         case 'workspace-write':
           return 2;
         case 'agent':
+        case 'danger-full-access-ask':
           return 3;
         case 'agent-full-access':
           return 4;
@@ -500,7 +545,64 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         default:
           return undefined;
       }
+    case 'qoder':
+    case 'qoder-cn':
+      switch (mode) {
+        case 'default':
+        case 'dontAsk':
+          return 1;
+        case 'acceptEdits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'yolo':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'codebuddy':
+      switch (mode) {
+        case 'plan':
+        case 'default':
+        case 'dontAsk':
+          return 1;
+        case 'acceptEdits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'bypassPermissions':
+        case 'fullAccess':
+          return 4;
+        default:
+          return undefined;
+      }
     case 'antigravity':
+      switch (mode) {
+        case 'default':
+        case 'plan':
+          return 1;
+        case 'accept-edits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'dangerously-skip-permissions':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'grok':
+      switch (mode) {
+        case 'plan':
+        case 'default':
+          return 1;
+        case 'auto':
+          return 3;
+        case 'bypassPermissions':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'pi':
       switch (mode) {
         case 'default':
         case 'plan':
@@ -514,14 +616,138 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         default:
           return undefined;
       }
+    case 'omp':
+      switch (mode) {
+        case 'default':
+        case 'plan':
+          return 1;
+        case 'auto':
+          return 3;
+        case 'full-access':
+          return 4;
+        default:
+          return undefined;
+      }
     default:
       return undefined;
   }
 }
 
-function hasRankedPermissionHarness(harnessId: string): boolean {
-  return harnessId === 'claude-code' || harnessId === 'codex' ||
-    harnessId === 'deepseek' || harnessId === 'antigravity';
+function rankedModesOfHarness(harnessId: string): string[] | undefined {
+  switch (harnessId) {
+    case 'claude-code':
+      return ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
+    case 'codex':
+      return ['read-only', 'workspace-write', 'agent', 'agent-full-access'];
+    case 'deepseek':
+      return ['plan', 'read-only', 'workspace-write', 'danger-full-access'];
+    case 'qoder':
+    case 'qoder-cn':
+      return ['default', 'acceptEdits', 'auto', 'yolo'];
+    case 'codebuddy':
+      return ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
+    case 'antigravity':
+      return ['default', 'accept-edits', 'auto', 'plan', 'dangerously-skip-permissions'];
+    case 'grok':
+      return ['default', 'auto', 'plan', 'bypassPermissions'];
+    case 'pi':
+      return ['default', 'accept-edits', 'auto', 'plan', 'full-access'];
+    case 'omp':
+      return ['default', 'auto', 'plan', 'full-access'];
+    default:
+      return undefined;
+  }
+}
+
+function fullAccessIdForRankedHarness(harnessId: string): string | undefined {
+  switch (harnessId) {
+    case 'claude-code':
+    case 'codebuddy':
+    case 'grok':
+      return 'bypassPermissions';
+    case 'codex':
+      return 'agent-full-access';
+    case 'deepseek':
+      return 'danger-full-access';
+    case 'qoder':
+    case 'qoder-cn':
+      return 'yolo';
+    case 'antigravity':
+      return 'dangerously-skip-permissions';
+    case 'pi':
+    case 'omp':
+      return 'full-access';
+    default:
+      return undefined;
+  }
+}
+
+function modeTierAliasRank(lower: string): number | undefined {
+  switch (lower) {
+    case 'ask':
+    case 'default':
+    case 'read-only':
+    case 'read_only':
+    case 'readonly':
+      return 1;
+    case 'accept-edits':
+    case 'accept_edits':
+    case 'accept edits':
+    case 'acceptedits':
+    case 'workspace-write':
+    case 'workspace_write':
+      return 2;
+    case 'auto':
+    case 'agent':
+      return 3;
+    case 'full-access':
+    case 'full_access':
+    case 'full access':
+    case 'fullaccess':
+    case 'bypasspermissions':
+    case 'bypass-permissions':
+    case 'bypass_permissions':
+    case 'always-approve':
+    case 'always_approve':
+    case 'agent-full-access':
+    case 'danger-full-access':
+      return 4;
+    default:
+      return undefined;
+  }
+}
+
+function askingModeForScope(harnessId: string, scopeLevel: 'read' | 'edit' | 'commands'): string | undefined {
+  switch (harnessId) {
+    case 'claude-code':
+    case 'qoder':
+    case 'qoder-cn':
+    case 'codebuddy':
+    case 'antigravity':
+    case 'grok':
+    case 'pi':
+      return 'default';
+    case 'codex':
+    case 'deepseek':
+      return scopeLevel === 'read' ? 'read-only' : 'workspace-write';
+    case 'omp':
+    case 'trae':
+      return scopeLevel === 'read' ? 'plan' : 'default';
+    case 'opencode':
+      return scopeLevel === 'read' ? 'plan' : 'build';
+    case 'zcode':
+      return scopeLevel === 'read' ? 'plan' : (scopeLevel === 'edit' ? 'edit' : 'build');
+    case 'cline':
+      return scopeLevel === 'read' ? 'plan' : undefined;
+    case 'fake-agent':
+      return 'ask';
+    default:
+      return undefined;
+  }
+}
+
+export function hasRankedPermissionHarness(harnessId: string): boolean {
+  return rankedModesOfHarness(harnessId) !== undefined;
 }
 
 export function botPermissionHarness(agentId: string): string {
@@ -530,16 +756,15 @@ export function botPermissionHarness(agentId: string): string {
   return base.toLowerCase();
 }
 
-export function isBotFullAccessMode(mode: string): boolean {
-  const lower = mode.toLowerCase();
-  if (
-    lower === 'bypasspermissions' ||
-    lower === 'agent-full-access' ||
-    lower === 'danger-full-access' ||
-    lower === 'full-access'
-  ) {
-    return true;
-  }
+/** Kimi's auto also runs without confirmation. Keep yolo on the shared full access path. */
+export function isKimiAuto(agentId: string, mode: string): boolean {
+  if (!agentId) return false;
+  return mode.toLowerCase() === 'auto' && botPermissionHarness(agentId) === 'kimi';
+}
+
+export function isBotFullAccessMode(mode: string, agentId: string = '', name: string = ''): boolean {
+  if (isKimiAuto(agentId, mode)) return true;
+  const lower = `${mode} ${name}`.toLowerCase();
   return (
     lower.includes('bypass') ||
     lower.includes('full') ||
@@ -548,12 +773,62 @@ export function isBotFullAccessMode(mode: string): boolean {
   );
 }
 
+/** Exact host full-access check matching `src/shared/agents.ts:isFullAccessMode` (no substring guesses). */
+export function isExactBotFullAccessMode(mode: string, agentId: string = ''): boolean {
+  if (mode === 'auto' && botPermissionHarness(agentId) === 'kimi') return true;
+  return EXACT_FULL_ACCESS_MODES.has(mode);
+}
+
+function isUnrestrictedSandboxMode(mode: string): boolean {
+  return mode === 'danger-full-access-ask';
+}
+
+function isUnrankedFullAccessMode(mode: string, agentId: string): boolean {
+  const lower = mode.trim().toLowerCase();
+  return isExactBotFullAccessMode(lower, agentId) || UNRANKED_FULL_ACCESS_ALIASES.has(lower);
+}
+
+function isSafeUnrankedMode(mode: string): boolean {
+  return SAFE_UNRANKED_MODES.has(mode.trim().toLowerCase());
+}
+
+export function widestAllowedRankedPermissionMode(
+  harnessId: string,
+  ceiling: number,
+  allowFullAccess: boolean,
+  choiceSet?: Set<string>,
+): string | undefined {
+  const ordered = rankedModesOfHarness(harnessId);
+  if (ordered === undefined) return undefined;
+  let best: string | undefined = undefined;
+  for (let i = 0; i < ordered.length; i++) {
+    const mode = ordered[i];
+    if (mode === 'plan') continue;
+    const rank = rankedPermissionModeLevel(harnessId, mode);
+    if (rank === undefined || rank > ceiling) continue;
+    if (!allowFullAccess && rank === 4) continue;
+    if (choiceSet !== undefined && !choiceSet.has(mode)) continue;
+    best = mode;
+  }
+  return best;
+}
+
+export function normalizeBotPermissionModeAlias(harnessId: string, value: string): string {
+  const trimmed = value.trim();
+  if (!hasRankedPermissionHarness(harnessId)) return trimmed;
+  if (rankedPermissionModeLevel(harnessId, trimmed) !== undefined) return trimmed;
+  const tier = modeTierAliasRank(trimmed.toLowerCase());
+  if (tier === undefined) return trimmed;
+  if (tier === 4) return fullAccessIdForRankedHarness(harnessId) ?? trimmed;
+  return widestAllowedRankedPermissionMode(harnessId, tier, false) ?? trimmed;
+}
+
 /** Only an explicit change to a Full access mode needs the mode picker check. */
 export function picksFullAccess(option: SessionConfig | undefined, value: string | boolean,
-  current: string | boolean | undefined = option?.value): boolean {
+  current: string | boolean | undefined = option?.value, agentId: string = ''): boolean {
   if (option?.category !== 'mode' || typeof value !== 'string' || value === current) return false;
   const choice = option.choices.find((item: ConfigChoice): boolean => item.value === value);
-  return isBotFullAccessMode(value) || isBotFullAccessMode(choice?.name ?? '');
+  return isBotFullAccessMode(value, agentId, choice?.name);
 }
 
 export function isBotPermissionModeAllowed(
@@ -562,8 +837,12 @@ export function isBotPermissionModeAllowed(
   ceiling: BotGrantLevel,
 ): boolean {
   if (ceiling === 'full') return true;
-  if (isBotFullAccessMode(mode)) return false;
   const harnessId = botPermissionHarness(agentId);
+  if (harnessId === 'kimi') {
+    if (isUnrankedFullAccessMode(mode, agentId)) return false;
+    return isSafeUnrankedMode(mode);
+  }
+  if (isExactBotFullAccessMode(mode, agentId) || isUnrestrictedSandboxMode(mode)) return false;
   if (hasRankedPermissionHarness(harnessId)) {
     const maxRank = ceiling === 'read' ? 1 : (ceiling === 'write' ? 2 : 3);
     const rank = rankedPermissionModeLevel(harnessId, mode);
@@ -571,9 +850,7 @@ export function isBotPermissionModeAllowed(
     return ceiling !== 'read';
   }
   if (ceiling === 'read') {
-    const lower = mode.toLowerCase();
-    return lower === 'plan' || lower === 'read' || lower === 'read-only' ||
-      lower === 'ask' || lower === 'default';
+    return mode === 'plan' || mode === 'read-only' || mode === 'ask' || mode === 'default';
   }
   return true;
 }
@@ -581,22 +858,67 @@ export function isBotPermissionModeAllowed(
 export function defaultBotPermissionMode(
   choices: ConfigChoice[],
   level: BotGrantLevel,
+  agentId: string = '',
 ): string | undefined {
+  const harnessId = botPermissionHarness(agentId);
+  if (harnessId === 'kimi') return undefined;
+  const choiceSet: Set<string> = new Set();
+  let offersFullAccess = false;
   for (let i = 0; i < choices.length; i++) {
     const val = choices[i].value;
-    if (level === 'full' && isBotFullAccessMode(val)) return val;
-    if (level === 'commands' && (val === 'auto' || val === 'agent')) return val;
-    if (level === 'write' && (val === 'accept-edits' || val === 'acceptEdits' || val === 'workspace-write')) return val;
-    if (level === 'read' && (val === 'default' || val === 'read-only' || val === 'ask')) return val;
+    choiceSet.add(val);
+    if (isExactBotFullAccessMode(val, agentId)) offersFullAccess = true;
+  }
+  const ranked = hasRankedPermissionHarness(harnessId);
+
+  if (level === 'full') {
+    for (let i = 0; i < choices.length; i++) {
+      if (isExactBotFullAccessMode(choices[i].value, agentId)) return choices[i].value;
+    }
+    if (ranked) {
+      const clamped = widestAllowedRankedPermissionMode(harnessId, 4, false, choiceSet);
+      if (clamped !== undefined && choiceSet.has(clamped)) return clamped;
+    }
+    return undefined;
+  }
+
+  const scopeKey: 'read' | 'edit' | 'commands' =
+    level === 'read' ? 'read' : (level === 'write' ? 'edit' : 'commands');
+  if (BOT_GATED_HARNESSES.has(harnessId)) {
+    const asking = askingModeForScope(harnessId, scopeKey);
+    return asking !== undefined && choiceSet.has(asking) ? asking : undefined;
+  }
+
+  if (ranked) {
+    const rank = level === 'read' ? 1 : (level === 'write' ? 2 : 3);
+    const mapped = widestAllowedRankedPermissionMode(harnessId, rank, offersFullAccess, choiceSet);
+    return mapped !== undefined && choiceSet.has(mapped) ? mapped : undefined;
+  }
+
+  const asking = askingModeForScope(harnessId, scopeKey);
+  if (asking !== undefined && choiceSet.has(asking)) return asking;
+
+  for (let i = 0; i < choices.length; i++) {
+    const val = choices[i].value;
+    if (level === 'commands' && (val === 'auto' || val === 'agent' || val === 'workspace-write' || val === 'build')) {
+      return val;
+    }
+    if (level === 'write' &&
+      (val === 'accept-edits' || val === 'acceptEdits' || val === 'workspace-write' || val === 'edit' || val === 'build')) {
+      return val;
+    }
+    if (level === 'read' && (val === 'default' || val === 'read-only' || val === 'ask' || val === 'plan')) {
+      return val;
+    }
   }
   return undefined;
 }
 
 export interface BotPermissionModeHelper {
   harness: (agentId: string) => string;
-  isFullAccess: (mode: string) => boolean;
+  isFullAccess: (mode: string, agentId?: string) => boolean;
   isAllowed: (agentId: string, mode: string, ceiling: BotGrantLevel) => boolean;
-  defaultMode: (choices: ConfigChoice[], level: BotGrantLevel) => string | undefined;
+  defaultMode: (choices: ConfigChoice[], level: BotGrantLevel, agentId?: string) => string | undefined;
 }
 
 export const BotPermissionMode: BotPermissionModeHelper = {
@@ -1132,6 +1454,11 @@ export interface BotHandoffDispatchRef {
 
 export type BotTargetAccessDecision = 'decline' | 'allow_once' | 'allow_permanent';
 
+export interface BotRegistrationStatus {
+  availableLevel: BotGrantLevel | null;
+  archived?: true;
+}
+
 export interface BotTargetAccessOutcome {
   kind: 'allowed' | 'declined' | 'expired' | 'ended';
   permanent?: boolean;
@@ -1139,6 +1466,8 @@ export interface BotTargetAccessOutcome {
   projectPaths?: string[];
   level?: BotGrantLevel;
   promotedProject?: boolean;
+  registrationIncomplete?: boolean;
+  registrationStatus?: BotRegistrationStatus;
 }
 
 export interface BotTargetAccessProjectItem {
@@ -1166,8 +1495,11 @@ export interface BotTargetAccessEntry {
   requestedProjectPath?: string;
   requestedProjectName?: string;
   requestedFolder?: boolean;
+  grantsChecked?: boolean;
   registerProjectOnly?: boolean;
   unregisterProjectOnly?: boolean;
+  existingFolderGrantLevel?: BotGrantLevel;
+  existingComputerGrantLevel?: BotGrantLevel;
   availableProjects: BotTargetAccessProjectItem[];
   existingProjects: string[];
   reason: string;
@@ -1182,6 +1514,50 @@ export interface BotTargetAccessEntry {
 
 export function botTargetAccessRequestedLevel(entry: BotTargetAccessEntry): BotGrantLevel {
   return entry.level ?? 'read';
+}
+
+export interface BotTargetAccessReceipt {
+  registered: boolean;
+  migrated: boolean;
+  level?: BotGrantLevel;
+}
+
+/** Mirrors desktop botTargetAccessReceipt so legacy unchecked receipts never show a certain level. */
+export function botTargetAccessReceipt(
+  entry: BotTargetAccessEntry,
+  outcome: BotTargetAccessOutcome,
+): BotTargetAccessReceipt {
+  const selected = outcome.level ?? entry.level;
+  if (outcome.kind === 'allowed' && outcome.registrationIncomplete === true) {
+    return { registered: false, migrated: false, level: selected };
+  }
+  const permanent = outcome.kind === 'allowed' && outcome.permanent === true;
+  const registered = permanent && (outcome.promotedProject === true || entry.registerProjectOnly === true);
+  const folder = entry.existingFolderGrantLevel;
+  const computer = entry.existingComputerGrantLevel;
+  const migrated =
+    permanent &&
+    !registered &&
+    entry.requestedFolder !== true &&
+    (folder !== undefined || computer !== undefined);
+  if (!registered && !migrated) {
+    return { registered, migrated, level: selected ?? 'read' };
+  }
+  if (entry.grantsChecked === true && outcome.level !== undefined) {
+    return { registered, migrated, level: outcome.level };
+  }
+  let known: BotGrantLevel = outcome.level ?? 'read';
+  if (folder !== undefined && botGrantLevelRank(folder) > botGrantLevelRank(known)) {
+    known = folder;
+  }
+  if (computer !== undefined && botGrantLevelRank(computer) > botGrantLevelRank(known)) {
+    known = computer;
+  }
+  const fallbackRank = botGrantLevelRank(entry.level ?? 'full');
+  const uncertain =
+    (computer === undefined && (folder === undefined || entry.grantsChecked !== true) && known !== 'full') ||
+    (outcome.level === undefined && botGrantLevelRank(known) < fallbackRank);
+  return { registered, migrated, level: uncertain ? undefined : known };
 }
 
 export type BotSshAccessDecision = 'decline' | 'allow_once' | 'allow_permanent';
@@ -1260,7 +1636,20 @@ export function botWorkRequestWaits(entry: BotWorkRequestEntry): boolean {
 }
 
 export function botWorkRequestTitle(entry: BotWorkRequestEntry, shown: string): string {
-  const title = entry.permission !== undefined ? approvalToolTitle(entry.permission, shown) : undefined;
+  let perm: PermissionRequest | undefined = entry.permission;
+  if (perm === undefined && entry.toolTitle.length > 0) {
+    perm = {
+      requestId: entry.id,
+      sessionId: entry.workSessionId,
+      actionKind: entry.toolKind === 'execute' ? 'execute' : (entry.toolKind === 'edit' ? 'edit' : 'review'),
+      title: entry.toolTitle,
+      titleMessage: entry.toolTitleMessage,
+      toolKind: entry.toolKind,
+      summary: '',
+      options: [],
+    };
+  }
+  const title = perm !== undefined ? approvalToolTitle(perm, shown) : undefined;
   if (title !== undefined) return title;
   return entry.toolTitle.length > 0 ? wordedText(entry.toolTitleMessage, entry.toolTitle, shown) : entry.workSessionTitle;
 }

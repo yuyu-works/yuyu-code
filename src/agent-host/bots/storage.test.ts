@@ -8,8 +8,10 @@ import { blockFileWrites, clearBlockedFileWrites } from '../../main/testing/bloc
 import { tempFolder } from '../testing/temp'
 import { UnreadableEntries } from '../unreadable'
 import { localBotRecords } from './bot-records'
+import { collectMoveFiles } from './move-files'
 import type { BotRecordStore } from './records/calls'
-import { BOT_RECORDS_FILE, BotRecordsError } from './records/db'
+import { BOT_RECORDS_FILE, BOT_RECORDS_VERSION, BotRecordsError } from './records/db'
+import { noteInterruptedWait, noteTurnEnd, requestTimes } from './request-times'
 import { BotStorage } from './storage'
 
 const BOT = 'bot-aabbcc112233'
@@ -111,6 +113,15 @@ function writeOlderRequests(dir: string, requests: readonly unknown[]): void {
 const fileChats = (dir: string): string[] =>
   (JSON.parse(readFileSync(botFile(dir), 'utf8')) as { chats: BotChat[] }).chats.map(({ id }) => id)
 
+it('rejects a file over the remaining move budget before opening it', async () => {
+  const dir = await tempFolder('yuyu-bot-storage-')
+  writeFileSync(path.join(dir, 'a.txt'), 'ab')
+  writeFileSync(path.join(dir, 'b.txt'), 'cd', { mode: 0 })
+  const budget = { left: 3 }
+  await expect(collectMoveFiles(dir, budget)).rejects.toThrow(/larger than/)
+  expect(budget.left).toBe(1)
+})
+
 describe('chats of a Bot saved before the database', () => {
   const many = Array.from({ length: 600 }, (_, n) => chat(n + 1))
 
@@ -178,6 +189,30 @@ describe('chats of a Bot saved before the database', () => {
   })
 })
 
+describe('an external Bot', () => {
+  const save = (dir: string, agentId: string, external?: object): void => {
+    writeOlderBot(dir, [chat(1), { ...chat(2), external: { id: 'talk-1' } } as BotChat])
+    const saved = JSON.parse(readFileSync(botFile(dir), 'utf8')) as object
+    writeFileSync(botFile(dir), JSON.stringify({ ...saved, agentId, external }))
+  }
+
+  it('leaves hosted accounts on disk without activating them as local Bots', async () => {
+    for (const account of [undefined, { provider: 'muse', receiveOff: true }]) {
+      const dir = await tempFolder('yuyu-bot-storage-')
+      save(dir, 'external~muse-0123456789ab', account)
+      const before = readFileSync(botFile(dir), 'utf8')
+      expect(await openStorage(dir).loadAllBots()).toEqual([])
+      expect(readFileSync(botFile(dir), 'utf8')).toEqual(before)
+    }
+  })
+
+  it('does not bind an external account to a local agent', async () => {
+    const dir = await tempFolder('yuyu-bot-storage-')
+    save(dir, 'claude-code', { provider: 'muse' })
+    expect(await openStorage(dir).loadAllBots()).toEqual([])
+  })
+})
+
 describe('requests saved before the database', () => {
   it('move over and their file goes', async () => {
     const dir = await tempFolder('kettu-bot-storage-')
@@ -214,6 +249,94 @@ describe('requests saved before the database', () => {
     expect(existsSync(requestsFile(dir))).toBe(false)
   })
 
+  it.each(['unavailable', 'newer schema', 'first read only'])(
+    'starts from the fallback with an unreadable deletion list (%s)',
+    async (failure) => {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const store = openStorage(dir)
+      const [removed, kept, extra] = [request(1), request(2), request(3)] as const
+      await store.saveRequests([removed, kept])
+      // Stop after the deletion commits, before the old file can be removed.
+      await store.records.saveRequests([kept], [removed.id])
+      await store.close()
+      writeOlderRequests(dir, [removed, kept, extra])
+      const original = readFileSync(requestsFile(dir), 'utf8')
+      const file = path.join(dir, 'state', BOT_RECORDS_FILE)
+      const version = (value: number) => {
+        const db = new DatabaseSync(file)
+        db.exec(`PRAGMA user_version = ${value}`)
+        db.close()
+      }
+      const records = flakyRecords(dir)
+      if (failure === 'newer schema') version(BOT_RECORDS_VERSION + 1)
+      records.down = failure === 'unavailable'
+      const offline = openStorage(dir, records)
+      if (failure === 'first read only') {
+        vi.spyOn(offline.records, 'deletedRequests').mockResolvedValueOnce(null)
+      }
+      const loaded = await offline.loadRequests()
+      expect(loaded).toMatchObject([removed, kept, extra])
+      expect(readFileSync(requestsFile(dir), 'utf8')).toBe(original)
+      await offline.saveRequests(loaded)
+      await offline.close()
+      if (failure === 'newer schema') version(BOT_RECORDS_VERSION)
+      const next = openStorage(dir)
+      expect((await next.loadRequests()).map(({ id }) => id).sort()).toEqual([kept.id, extra.id])
+      expect(existsSync(requestsFile(dir))).toBe(false)
+    },
+  )
+
+  it.each(['before', 'failed', 'after'])(
+    'never requeues completed fallback work when deletion stops %s commit',
+    async (cut) => {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const records = flakyRecords(dir)
+      const store = openStorage(dir, records)
+      const queued = request(1, { status: 'queued', startedAt: null, endedAt: null })
+      const done = request(1, { updatedAt: 20, endedAt: 20, summary: 'Done' })
+      await store.saveRequests([queued])
+      records.down = true
+      expect(await store.saveRequests([done])).toBe(false)
+      records.down = cut === 'failed'
+      if (cut === 'failed') {
+        expect(await store.saveRequests([], [done.id])).toBe(false)
+      } else {
+        const commit = store.records.saveRequests.bind(store.records)
+        vi.spyOn(store.records, 'saveRequests').mockImplementationOnce(async (...args) => {
+          if (cut === 'after') await commit(...args)
+          throw new Error('Stopped')
+        })
+        await expect(store.saveRequests([], [done.id])).rejects.toThrow('Stopped')
+      }
+      await store.close()
+      for (let i = 0; i < 2; i++) {
+        const next = openStorage(dir)
+        expect(await next.loadRequests()).toMatchObject(cut === 'after' ? [] : [done])
+        await next.close()
+      }
+    },
+  )
+
+  it('keeps unrelated writes when the fallback cannot drop deleted work', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const records = flakyRecords(dir)
+    const store = openStorage(dir, records)
+    const removed = request(1)
+    const kept = request(2)
+    await store.saveRequests([removed, kept])
+    records.down = true
+    expect(await store.saveRequests([removed, { ...kept, title: 'Pending' }])).toBe(false)
+    records.down = false
+    const file = store.requests as unknown as { dropFile(): Promise<void> }
+    vi.spyOn(file, 'dropFile').mockRejectedValueOnce(new Error('blocked removal'))
+    const updated = { ...kept, title: 'Saved', updatedAt: 50 }
+    await expect(store.saveRequests([updated], [removed.id])).rejects.toThrow('blocked removal')
+    expect(await store.records.requests([kept.id])).toMatchObject([updated])
+    expect(await store.records.requests([removed.id])).toHaveLength(0)
+    await store.close()
+    expect(await openStorage(dir).loadRequests()).toMatchObject([updated])
+  })
+
   it('repeat a move that stopped before the file went without losing a later change', async () => {
     const dir = await tempFolder('kettu-bot-storage-')
     writeOlderRequests(dir, [request(1), request(2)])
@@ -225,6 +348,110 @@ describe('requests saved before the database', () => {
     writeOlderRequests(dir, [request(1), request(2)])
     const loaded = await openStorage(dir).loadRequests()
     expect(loaded.find(({ id }) => id === 'req-1')?.title).toBe('Later')
+  })
+
+  it.each(['fallback', 'changed', 'legacy', 'reused'])(
+    'recovers an equal-time correction only against the original database row (%s)',
+    async (kind) => {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const records = flakyRecords(dir)
+      const store = openStorage(dir, records)
+      const running = request(1, { status: 'running', endedAt: null, updatedAt: 200 })
+      const restored = request(1, { summary: 'Original result', endedAt: 100, updatedAt: 200 })
+      const other = request(2, { updatedAt: 200 })
+      expect(await store.saveRequests([running, other])).toBe(true)
+      if (kind === 'legacy') {
+        writeOlderRequests(dir, [restored, other])
+      } else {
+        records.down = true
+        expect(await store.saveRequests([restored, other])).toBe(false)
+        records.down = false
+        await store.leaveForOlder([], [restored, other], new Set())
+      }
+      expect(JSON.parse(readFileSync(requestsFile(dir), 'utf8'))).toMatchObject({
+        requests: [restored, other],
+      })
+      await store.close()
+      const changed =
+        kind === 'reused'
+          ? request(1, { title: 'New work', createdAt: 50, updatedAt: 60 })
+          : { ...running, title: 'Changed after fallback' }
+      const independent = { ...other, title: 'Independent edit' }
+      const writer = openStorage(dir)
+      if (kind === 'reused') await writer.saveRequests([], [running.id])
+      await writer.saveRequests(
+        kind === 'changed' || kind === 'reused' ? [changed, independent] : [independent],
+      )
+      await writer.close()
+      const expected = kind === 'fallback' ? restored : kind === 'legacy' ? running : changed
+      for (let i = 0; i < 2; i++) {
+        const next = openStorage(dir)
+        const loaded = await next.loadRequests()
+        expect.soft(loaded.find((r) => r.id === expected.id)).toMatchObject(expected)
+        expect.soft(loaded.find((r) => r.id === independent.id)).toMatchObject(independent)
+        await next.close()
+      }
+    },
+  )
+
+  it('leaves unchanged turn times alone after another lookup', async () => {
+    const store = openStorage(await tempFolder('kettu-bot-storage-'))
+    const remote = request(1, { targetHostId: 'devbox' })
+    noteTurnEnd(remote, 100)
+    await store.saveRequests([remote])
+    const [loaded] = await store.records.requests([remote.id])
+    await store.records.requests([remote.id])
+    expect(store.records.isRequestSaved(loaded!)).toBe(true)
+    noteTurnEnd(loaded!, 101)
+    expect(store.records.isRequestSaved(loaded!)).toBe(false)
+  })
+
+  it('keeps turn times private and recovers an equal-time change through the fallback file', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const records = flakyRecords(dir)
+    const store = openStorage(dir, records)
+    const waiting = request(1, {
+      status: 'waiting_user',
+      interruptions: 4,
+      updatedAt: 200,
+      endedAt: null,
+    })
+    const remote = request(2, { targetHostId: 'devbox', endedAt: 130, updatedAt: 200 })
+    expect(await store.saveRequests([waiting, remote])).toBe(true)
+    noteInterruptedWait(waiting, 150, 180)
+    noteTurnEnd(remote, 100)
+    for (const work of [waiting, remote]) {
+      expect(store.records.isRequestSaved(work)).toBe(false)
+      expect(JSON.parse(JSON.stringify(work))).not.toHaveProperty('requestTimes')
+      expect(requestTimes(structuredClone(work))).toBeUndefined()
+    }
+    records.down = true
+    expect(await store.saveRequests([waiting, remote])).toBe(false)
+    await store.close()
+    for (let i = 0; i < 2; i++) {
+      const next = openStorage(dir)
+      const loaded = await next.loadRequests()
+      expect(requestTimes(loaded.find((r) => r.id === waiting.id)!)).toEqual({
+        wait: { since: 150, priorTurnEndedAt: 180 },
+      })
+      expect(requestTimes(loaded.find((r) => r.id === remote.id)!)).toEqual({
+        remoteTurnEndedAt: 100,
+      })
+      await next.close()
+    }
+  })
+
+  it('reads older requests without inventing turn times from the home clock', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const remote = request(1, { targetHostId: 'devbox', remoteResumedAt: 95, endedAt: 130 })
+    const waiting = request(2, { status: 'waiting_user', interruptions: 4, updatedAt: 200 })
+    writeOlderRequests(dir, [
+      remote,
+      { ...waiting, requestTimes: { wait: { since: '150' }, remoteTurnEndedAt: -1 } },
+    ])
+    const loaded = await openStorage(dir).loadRequests()
+    expect(loaded).toHaveLength(2)
+    for (const work of loaded) expect(requestTimes(work)).toBeUndefined()
   })
 
   it('leave the newest and the open ones for an older version, whose texts come back whole', async () => {
@@ -700,5 +927,72 @@ describe('Bot files that do not read whole', () => {
     expect((await clean.loadRequests()).map((r) => r.id)).toEqual(['req-1'])
     expect(clean.workUnread).toBe(false)
     expect(clean.requests.mayHold('req-bad-json')).toBe(false)
+  })
+})
+
+describe('BotStorage.saveAvatar MIME sniffing', () => {
+  const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])
+  const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46])
+  const WEBP_BYTES = Buffer.from([
+    0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+  ])
+
+  it('stores bytes under their sniffed image extension when declared MIME mismatches', async () => {
+    const dir = await tempFolder('kettu-bot-avatar-sniff-')
+    const store = openStorage(dir)
+
+    // Safari fallback: PNG bytes declared as image/webp must be stored as .png.
+    const pngFile = await store.saveAvatar(BOT, 'image/webp', PNG_BYTES.toString('base64'))
+    expect(pngFile).toMatch(/^avatar\.[0-9a-f]{12}\.png$/)
+    expect(await store.readAvatarDataUrl(BOT, pngFile)).toBe(
+      `data:image/png;base64,${PNG_BYTES.toString('base64')}`,
+    )
+
+    // JPEG bytes declared as image/webp must be stored as .jpg.
+    const jpegFile = await store.saveAvatar(BOT, 'image/webp', JPEG_BYTES.toString('base64'))
+    expect(jpegFile).toMatch(/^avatar\.[0-9a-f]{12}\.jpg$/)
+    expect(await store.readAvatarDataUrl(BOT, jpegFile)).toBe(
+      `data:image/jpeg;base64,${JPEG_BYTES.toString('base64')}`,
+    )
+
+    // Matching WebP bytes stay .webp.
+    const webpFile = await store.saveAvatar(BOT, 'image/webp', WEBP_BYTES.toString('base64'))
+    expect(webpFile).toMatch(/^avatar\.[0-9a-f]{12}\.webp$/)
+    expect(await store.readAvatarDataUrl(BOT, webpFile)).toBe(
+      `data:image/webp;base64,${WEBP_BYTES.toString('base64')}`,
+    )
+  })
+
+  it('rejects bytes whose header is not an allowed avatar image format', async () => {
+    const dir = await tempFolder('kettu-bot-avatar-reject-')
+    const store = openStorage(dir)
+    const badPayloads = [
+      Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1'),
+      Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8'),
+      Buffer.from('plain text payload', 'utf8'),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0b]),
+      Buffer.from([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]),
+    ]
+
+    for (const payload of badPayloads) {
+      await expect(store.saveAvatar(BOT, 'image/png', payload.toString('base64'))).rejects.toThrow(
+        /Unsupported avatar image format/,
+      )
+    }
+  })
+
+  it('leaves previously stored legacy misnamed files untouched on disk', async () => {
+    const dir = await tempFolder('kettu-bot-avatar-legacy-')
+    const store = openStorage(dir)
+    const botDir = store.botDir(BOT)
+    mkdirSync(botDir, { recursive: true })
+    const legacyFile = 'avatar.deadbeef1234.webp'
+    writeFileSync(path.join(botDir, legacyFile), PNG_BYTES)
+
+    // Reading an older file keeps working without mutating it on disk.
+    expect(await store.readAvatarDataUrl(BOT, legacyFile)).toBe(
+      `data:image/webp;base64,${PNG_BYTES.toString('base64')}`,
+    )
+    expect(readFileSync(path.join(botDir, legacyFile))).toEqual(PNG_BYTES)
   })
 })

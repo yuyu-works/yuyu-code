@@ -8,6 +8,7 @@ import {
   attention as attentionEn,
   bot as botEn,
   claude as claudeEn,
+  codebuddy as codebuddyEn,
   codex as codexEn,
   commands as commandsEn,
   dsh as dshEn,
@@ -43,6 +44,7 @@ import {
   attention as attentionZhCN,
   bot as botZhCN,
   claude as claudeZhCN,
+  codebuddy as codebuddyZhCN,
   codex as codexZhCN,
   commands as commandsZhCN,
   dsh as dshZhCN,
@@ -84,13 +86,28 @@ import {
 } from './message-templates'
 import { resetTimeText, windowTemplate } from './plan-limits'
 import type { PermissionOption } from './thread'
-import { brandCatalog, brandResources } from './yuyu/brand-text'
+import { KETTU_SERVER } from './mcp-call'
+import { brandCatalog, brandResources, productName } from './yuyu/brand-text'
+import { builtinToolName, displayToolTitle } from './yuyu/tool-labels'
 
 // Some params are ids, which these words name: the status of a session that is busy.
 const ID_ROOTS = ['session.status'] as const
 
 // A paired host sent what is worded here, so it may nest without end. Its own nest far less deep.
 const MAX_DEPTH = 12
+
+const MCP_SERVER_TEMPLATES = new Set([
+  'codex.approval.mcpToolTitle',
+  'codex.approval.mcp',
+  'codex.approval.elicitationTitle',
+  'permission.allowBotMcpDescription',
+  'elicitation.formTitle',
+  'elicitation.urlTitle',
+])
+
+function isMcpServerTemplate(key: string): boolean {
+  return MCP_SERVER_TEMPLATES.has(key) || key.startsWith('notice.mcp.')
+}
 
 // These leave out why, which the host's own words say, so a viewer keeps to those.
 const LOSSY = new Set(['bot_start_failed', 'git_status_failed'])
@@ -115,6 +132,7 @@ const CATALOGS: Record<Locale, Catalogs> = {
       attention: attentionEn,
       bot: botEn,
       claude: claudeEn,
+      codebuddy: codebuddyEn,
       codex: codexEn,
       commands: commandsEn,
       dsh: dshEn,
@@ -148,6 +166,7 @@ const CATALOGS: Record<Locale, Catalogs> = {
       attention: attentionZhCN,
       bot: botZhCN,
       claude: claudeZhCN,
+      codebuddy: codebuddyZhCN,
       codex: codexZhCN,
       commands: commandsZhCN,
       dsh: dshZhCN,
@@ -215,7 +234,12 @@ function tableOf(locale: Locale): ReadonlyMap<string, string> {
  * something to fill it in with: the host's own words are shown then. A paired host sent it, so
  * nothing about its shape is taken for granted.
  */
-export function templateText(template: unknown, locale: Locale, depth = 0): string | null {
+function renderTemplate(
+  template: unknown,
+  locale: Locale,
+  brand: boolean,
+  depth: number,
+): string | null {
   if (typeof template !== 'object' || template === null || depth > MAX_DEPTH) return null
   const { key, params } = template as { key?: unknown; params?: unknown }
   if (typeof key !== 'string') return null
@@ -230,11 +254,23 @@ export function templateText(template: unknown, locale: Locale, depth = 0): stri
   if (words === undefined) return null
   let whole = true
   const text = words.replace(/{{(\w+)}}/g, (_, name: string) => {
-    const value = paramText(key, name, given, locale, depth)
+    const value = paramText(key, name, given, locale, brand, depth)
     if (value === null) whole = false
     return value ?? ''
   })
   return whole ? text : null
+}
+
+export function templateText(template: unknown, locale: Locale, depth = 0): string | null {
+  return renderTemplate(template, locale, true, depth)
+}
+
+/**
+ * The words of a template in `locale` with server and tool params left verbatim (including nested
+ * templates), matching the string mainline measures for approval width checks.
+ */
+export function unbrandedTemplateText(template: unknown, locale: Locale): string | null {
+  return renderTemplate(template, locale, false, 0)
 }
 
 /**
@@ -246,16 +282,17 @@ function paramText(
   name: string,
   params: Record<string, unknown>,
   locale: Locale,
+  brand: boolean,
   depth: number,
 ): string | null {
   const value = params[name]
-  if (typeof value === 'object') return templateText(value, locale, depth + 1)
+  if (typeof value === 'object') return renderTemplate(value, locale, brand, depth + 1)
   if (typeof value !== 'string' && typeof value !== 'number') return null
   if (key === 'session.busy' && name === 'status') {
-    return templateText({ key: `session.status.${value}` }, locale)
+    return renderTemplate({ key: `session.status.${value}` }, locale, brand, 0)
   }
   if (key === 'permission.setMode' && name === 'mode') {
-    return templateText({ key: `claude.mode.${value}.name` }, locale)
+    return renderTemplate({ key: `claude.mode.${value}.name` }, locale, brand, 0)
   }
   const paused = key.startsWith('routines.paused')
   if (paused && name === 'limit') {
@@ -264,6 +301,13 @@ function paramText(
   if ((paused || key === 'planLimitNotice.resetTime') && name === 'time') {
     const at = new Date(value).getTime()
     return Number.isNaN(at) ? null : resetTimeText(at, Date.now(), locale)
+  }
+  if (brand && isMcpServerTemplate(key)) {
+    if (name === 'server' && value === KETTU_SERVER) return productName(locale)
+    if (name === 'tool' && params.server === KETTU_SERVER) return builtinToolName(`${value}`)
+  }
+  if (brand && key === 'attention.wantsToUse' && name === 'tool') {
+    return displayToolTitle(`${value}`, locale)
   }
   return `${value}`
 }

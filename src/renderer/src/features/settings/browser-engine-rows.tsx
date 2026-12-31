@@ -35,9 +35,9 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SignInBrowserId } from '@shared/signins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import {
   openBrowserExtensionUpdateDialog,
@@ -312,7 +312,7 @@ export function BrowserExternalConnectionRow() {
   const testRefresh = useRefresh()
   const registerRefresh = useRefresh()
   const recheckRefresh = useRefresh()
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied(1600)
 
   const applyLatestStatus = useCallback((seq: number, next: ExternalBrowserStatus): void => {
     if (!mountedRef.current || statusSeq.current !== seq) return
@@ -414,12 +414,7 @@ export function BrowserExternalConnectionRow() {
     applyLatestStatus(reqSeq, next)
   }
 
-  const copyUrl = (): void => {
-    void copyOrTell(REMOTE_DEBUGGING_URL, () => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1600)
-    })
-  }
+  const copyUrl = (): void => copy(REMOTE_DEBUGGING_URL)
 
   const testing = testRefresh.phase === 'turning'
   const registering = registerRefresh.phase === 'turning'
@@ -474,7 +469,7 @@ export function BrowserExternalConnectionRow() {
             <Thing
               mark={
                 registering ? (
-                  <TurnDots phase="working" />
+                  <WaitDots />
                 ) : status?.nativeHostRegistered ? (
                   <Icon icon={CheckmarkCircle02Icon} size={18} />
                 ) : (
@@ -550,7 +545,7 @@ export function BrowserExternalConnectionRow() {
               <span className="k-ext-banner__text">
                 <span className="inline-flex h-4.5 shrink-0 items-center" aria-hidden>
                   {testing ? (
-                    <TurnDots phase="working" />
+                    <WaitDots />
                   ) : connected ? (
                     <Icon icon={CheckmarkCircle02Icon} size={15} />
                   ) : (

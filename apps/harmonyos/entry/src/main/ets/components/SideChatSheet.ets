@@ -5,6 +5,13 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import type { SideChatAgent, SideChatEntry, SideChatView } from '@yuyu/kit';
 import { parseMarkdown } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import {
+  formatAppActionFailure,
+  resolveSideChatClearOutcome,
+  resolveSideChatUndoOutcome,
+} from '../state/ActionFeedback';
+import type { ActionResult } from '../state/ActionFeedback';
+import { showAppToast, ToastOverlay } from './ToastOverlay';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -13,22 +20,24 @@ import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { MarkdownText } from './MarkdownText';
-import { showAppToast } from './ToastOverlay';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
-import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 @Component
 export struct SideChatSheet {
   @ObjectLink store: AppStore;
-  @Prop sessionId: string = '';
+  @Prop @Watch('sessionChanged') sessionId: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
+  @Prop botSideChat: boolean = false;
+  @Prop pendingQuestion: boolean = false;
+  private revealedQuestion: string = '';
   @State private draft: string = '';
   @State private agents: SideChatAgent[] = [];
   @State private pickedAgentId: string = '';
   @State private choseAgent: boolean = false;
   @State private cleared: boolean = false;
+  private generation: number = 0;
   @State private copiedId: string = '';
   @State private pendingRev: number = 0;
   private scroller: Scroller = new Scroller();
@@ -38,6 +47,7 @@ export struct SideChatSheet {
     this.pendingRev++;
   });
   onClose: () => void = () => {};
+  onAgentPicked: (agentId: string) => void = () => {};
   onQuoteToComposer: (text: string) => void = () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
 
@@ -45,7 +55,22 @@ export struct SideChatSheet {
     void this.loadSideAgents();
   }
 
+  private sessionChanged(): void {
+    this.generation++;
+    clearTimeout(this.clearTimer);
+    clearTimeout(this.copyTimer);
+    this.agents = [];
+    this.pickedAgentId = '';
+    this.choseAgent = false;
+    this.revealedQuestion = '';
+    this.cleared = false;
+    this.copiedId = '';
+    this.draft = '';
+    void this.loadSideAgents();
+  }
+
   aboutToDisappear(): void {
+    this.generation++;
     clearTimeout(this.clearTimer);
     clearTimeout(this.copyTimer);
     this.pending.dispose();
@@ -54,18 +79,20 @@ export struct SideChatSheet {
   private isActionPending(key: string): boolean {
     const _rev = this.pendingRev;
     void _rev;
-    return this.pending.isPending(key);
+    return this.pending.isPending(this.sessionId + '/' + key);
   }
 
   private isActionSpinning(key: string): boolean {
     const _rev = this.pendingRev;
     void _rev;
-    return this.pending.isShowingSpinner(key);
+    return this.pending.isShowingSpinner(this.sessionId + '/' + key);
   }
 
   private async loadSideAgents(): Promise<void> {
     if (this.chat()?.route !== 'none') return;
+    const generation = this.generation;
     const list = await this.store.sideAgents(this.sessionId);
+    if (generation !== this.generation || !this.isOtherRoute()) return;
     this.agents = list;
     if (this.pickedAgentId.length === 0 && list.length > 0) {
       this.pickedAgentId = list[0].agentId;
@@ -93,11 +120,12 @@ export struct SideChatSheet {
     if (this.isOtherRoute()) {
       return this.pickedAgentId || this.chat()?.answerAgent || '';
     }
-    return this.store.activeThread.agentId || this.store.activeSummary?.agentId || '';
+    return (this.store.activeThread.sessionId === this.sessionId ? this.store.activeThread.agentId : '') ||
+      this.store.findSession(this.sessionId)?.agentId || '';
   }
 
   private agentName(id: string): string {
-    const hostId = this.store.activeSummary?.hostId ?? this.sessionId.split('/')[0];
+    const hostId = this.sessionId.split('/')[0];
     const fromSide = this.agents.find((a: SideChatAgent): boolean => a.agentId === id);
     if (fromSide !== undefined && fromSide.name.length > 0) return fromSide.name;
     return this.store.agentNameForHost(hostId, id);
@@ -105,88 +133,82 @@ export struct SideChatSheet {
 
   private needsAgentPick(): boolean {
     const c = this.chat();
-    return this.isOtherRoute() && !this.choseAgent && this.entries().length === 0 &&
+    return this.isOtherRoute() && !this.choseAgent && (this.pendingQuestion || this.entries().length === 0) &&
       (c?.answerAgent === undefined || c.answerAgent.length === 0);
   }
 
-  private sendQuestion(): void {
+  // Reveal a new question once. Streaming updates should not pull the reader back down.
+  private revealLatestQuestion(height: number): void {
+    if (!this.botSideChat || height <= 0) return;
+    const entries = this.entries();
+    const last = entries[entries.length - 1];
+    if (!last || last.id === this.revealedQuestion) return;
+    this.revealedQuestion = last.id;
+    this.scroller.scrollTo({ xOffset: 0, yOffset: height });
+  }
+
+  private async runSideAction(key: string, send: (id: string) => Promise<ActionResult>): Promise<ActionResult | undefined> {
+    const id = this.sessionId;
+    const generation = this.generation;
+    let response: ActionResult | undefined = undefined;
+    const result = await this.pending.run(id + '/' + key, async (): Promise<void> => {
+      response = await send(id);
+    }, { groupKey: id + '/side' });
+    if (generation !== this.generation || this.sessionId !== id) return undefined;
+    if (result.error !== undefined) return { ok: false, error: result.error };
+    return response;
+  }
+
+  private async sendQuestion(): Promise<void> {
     const question = this.draft.trim();
-    if (question.length === 0 || this.isAnswering() || this.isActionPending('ask')) return;
+    if (question.length === 0 || this.isAnswering() || this.pending.isGroupPending(this.sessionId + '/side')) return;
     const agentArg = this.isOtherRoute() ? (this.pickedAgentId || this.chat()?.answerAgent) : undefined;
     const prevDraft = this.draft;
+    const prevCleared = this.cleared;
+    const generation = this.generation;
     this.draft = '';
     this.cleared = false;
-    void this.pending.run(
-      'ask',
-      async (): Promise<void> => {
-        const ok = await this.store.sideAsk(this.sessionId, question, undefined, agentArg);
-        if (!ok) throw new Error('action_failed');
-        setTimeout((): void => this.scroller.scrollEdge(Edge.Bottom), 60);
-      },
-      {
-        onError: (err: Error, timedOut: boolean): void => {
-          if (this.draft.trim().length === 0) {
-            this.draft = prevDraft;
-          }
-          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
-        },
-      },
-    );
+    const res = await this.runSideAction('ask', (id: string): Promise<ActionResult> =>
+      this.store.sideAskResult(id, question, undefined, agentArg));
+    if (res === undefined || generation !== this.generation) return;
+    if (!res.ok) {
+      if (this.draft.length === 0) this.draft = prevDraft;
+      if (prevCleared && this.entries().length === 0) this.cleared = true;
+      showAppToast(formatAppActionFailure('side_chat_ask', res.error, this.strings.language), '', undefined, 'alert', 4.5);
+      return;
+    }
+    setTimeout((): void => {
+      if (generation === this.generation) this.scroller.scrollEdge(Edge.Bottom);
+    }, 60);
   }
 
-  private handleStopSide(): void {
-    if (this.isActionPending('stop')) return;
-    void this.pending.run(
-      'stop',
-      async (): Promise<void> => {
-        const ok = await this.store.sideStop(this.sessionId);
-        if (!ok) throw new Error('action_failed');
-      },
-      {
-        onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
-        },
-      },
-    );
+  private async handleStopSide(): Promise<void> {
+    const generation = this.generation;
+    const res = await this.runSideAction('stop', (id: string): Promise<ActionResult> => this.store.sideStopResult(id));
+    if (res !== undefined && generation === this.generation && !res.ok) {
+      showAppToast(formatAppActionFailure('side_chat_stop', res.error, this.strings.language), '', undefined, 'alert', 4.5);
+    }
   }
 
-  private handleClear(): void {
-    if (this.isAnswering() || this.isActionPending('clear')) return;
-    void this.pending.run(
-      'clear',
-      async (): Promise<void> => {
-        const ok = await this.store.sideClear(this.sessionId, false);
-        if (!ok) throw new Error('action_failed');
-        this.cleared = true;
-        clearTimeout(this.clearTimer);
-        this.clearTimer = setTimeout((): void => { this.cleared = false; }, 6000);
-      },
-      {
-        groupKey: 'clear',
-        onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
-        },
-      },
-    );
+  private async handleUndoClear(): Promise<void> {
+    await this.handleClear(true);
   }
 
-  private handleUndoClear(): void {
-    if (this.isActionPending('undoClear')) return;
+  private async handleClear(undo: boolean = false): Promise<void> {
+    if (this.isAnswering() || this.pending.isGroupPending(this.sessionId + '/side')) return;
+    const generation = this.generation;
     clearTimeout(this.clearTimer);
-    void this.pending.run(
-      'undoClear',
-      async (): Promise<void> => {
-        const ok = await this.store.sideClear(this.sessionId, true);
-        if (!ok) throw new Error('action_failed');
-        this.cleared = false;
-      },
-      {
-        groupKey: 'clear',
-        onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
-        },
-      },
-    );
+    const res = await this.runSideAction(undo ? 'undoClear' : 'clear', (id: string): Promise<ActionResult> =>
+      this.store.sideClearResult(id, undo));
+    if (res === undefined || generation !== this.generation) return;
+    const next = undo
+      ? resolveSideChatUndoOutcome(res, this.strings.language)
+      : resolveSideChatClearOutcome(res, this.strings.language);
+    this.cleared = next.cleared;
+    if (next.restartTimer) {
+      this.clearTimer = setTimeout((): void => { this.cleared = false; }, 6000);
+    }
+    if (next.errorMessage.length > 0) showAppToast(next.errorMessage, '', undefined, 'alert', 4.5);
   }
 
   private copyAnswer(entry: SideChatEntry): void {
@@ -200,10 +222,11 @@ export struct SideChatSheet {
   }
 
   build() {
-    Column({ space: 0 }) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column({ space: 0 }) {
       // Header
       Row({ space: 10 }) {
-        YuyuIcon({ icon: 'side-chat', iconSize: 20, tint: this.palette.control });
+        YuyuIcon({ icon: 'side-chat', iconSize: 20, tint: this.palette.iconInk });
         Column({ space: 1 }) {
           Text(sessionStrings(this.strings.language).sideChat)
             .fontSize(scaledFont(16, this.store.textSizeIndex))
@@ -235,7 +258,7 @@ export struct SideChatSheet {
           .padding({ left: 12, right: 12 })
           .enabled(!this.isActionPending('undoClear'))
           .opacity(this.isActionPending('undoClear') && !this.isActionSpinning('undoClear') ? 0.55 : 1)
-          .onClick((): void => this.handleUndoClear());
+          .onClick((): void => { void this.handleUndoClear(); });
         } else if (this.entries().length > 0) {
           Button() {
             Row({ space: 5 }) {
@@ -253,7 +276,7 @@ export struct SideChatSheet {
           .padding({ left: 12, right: 12 })
           .enabled(!this.isAnswering() && !this.isActionPending('clear'))
           .opacity(this.isAnswering() || (this.isActionPending('clear') && !this.isActionSpinning('clear')) ? 0.45 : 1)
-          .onClick((): void => this.handleClear());
+          .onClick((): void => { void this.handleClear(); });
         }
 
         Row() {
@@ -286,7 +309,8 @@ export struct SideChatSheet {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          .padding({ left: 18, right: 18, top: 4, bottom: 14 });
+          .padding({ left: 18, right: 18, top: 4, bottom: 14 })
+          .onAreaChange((_old: Area, next: Area): void => this.revealLatestQuestion(Number(next.height)));
         }
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
@@ -325,7 +349,7 @@ export struct SideChatSheet {
             .borderRadius(16)
             .backgroundColor(this.palette.inkFill)
             .opacity(this.isActionPending('stop') && !this.isActionSpinning('stop') ? 0.6 : 1)
-            .onClick((): void => this.handleStopSide());
+            .onClick((): void => { void this.handleStopSide(); });
           } else {
             Row() {
               if (this.isActionSpinning('ask')) {
@@ -339,7 +363,7 @@ export struct SideChatSheet {
             .justifyContent(FlexAlign.Center)
             .borderRadius(16)
             .backgroundColor(this.draft.trim().length > 0 || this.isActionPending('ask') ? this.palette.inkFill : this.palette.selected)
-            .onClick((): void => this.sendQuestion());
+            .onClick((): void => { void this.sendQuestion(); });
           }
         }
         .width('100%')
@@ -350,9 +374,19 @@ export struct SideChatSheet {
         .border({ width: 0.5, color: this.palette.line });
       }
     }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.card);
+
+      ToastOverlay({
+        palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+        bottomOffset: 76,
+        language: this.strings.language,
+      });
+    }
     .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.card);
+    .height('100%');
   }
 
   @Builder
@@ -389,12 +423,12 @@ export struct SideChatSheet {
   private AgentPickerBody() {
     Column({ space: 12 }) {
       Text(sessionStrings(this.strings.language).sideChatUnsupportedTitle.replace(
-        '{agent}', this.agentName(this.store.activeSummary?.agentId ?? '')))
+        '{agent}', this.agentName(this.store.findSession(this.sessionId)?.agentId ?? '')))
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.ink);
       Text(sessionStrings(this.strings.language).sideChatUnsupportedBody.replace(
-        '{host}', this.store.activeHost?.name ?? this.store.activeSummary?.hostName ?? ''))
+        '{host}', this.store.findSession(this.sessionId)?.hostName ?? ''))
         .fontSize(scaledFont(14, this.store.textSizeIndex))
         .fontColor(this.palette.ink2);
       if (this.agents.length === 0) {
@@ -448,6 +482,7 @@ export struct SideChatSheet {
               this.pickedAgentId = this.agents[0].agentId;
             }
             this.choseAgent = true;
+            this.onAgentPicked(this.pickedAgentId);
           });
       }
     }

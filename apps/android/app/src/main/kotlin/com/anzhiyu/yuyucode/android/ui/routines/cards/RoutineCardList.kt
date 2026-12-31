@@ -373,15 +373,16 @@ internal fun RoutineCardList(
     val showSkeleton = entries.isEmpty() && anyReading
     val preferred = shown.firstOrNull { it.online && !it.needsNotice }
     val empty = entries.isEmpty() && !anyReading && preferred != null
-    val summary = when {
-        entries.isNotEmpty() -> clock.summary(plan)
-        hosts.isEmpty() -> null
-        anyReading -> tr(zh, "Reading…", "正在读…")
-        empty -> tr(
-            zh, "Write a prompt and set a time for an agent to run it. Keep Yuyu Code open on the computer.",
-            "写一段话，定个时间，到点就有智能体去做。电脑上的鱼鱼 Code 需要开着。",
+    val summary = if (entries.isNotEmpty()) {
+        clock.summary(plan)
+    } else {
+        routineListEmptySummary(
+            zh = zh,
+            hasHosts = hosts.isNotEmpty(),
+            anyReading = anyReading,
+            hasReadyOnline = preferred != null,
+            anyOnline = shown.any { it.online },
         )
-        else -> tr(zh, "Couldn’t read routines", "没读到")
     }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -422,7 +423,12 @@ internal fun RoutineCardList(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                app.showToast(error.message ?: tr(zh, "Couldn’t update routine", "更新定时任务失败"))
+                val fallback = when (action) {
+                    ListAction.RUN -> YuyuStrings.t("Could not start run")
+                    ListAction.TOGGLE -> tr(zh, "Couldn’t update routine", "更新定时任务失败")
+                    ListAction.DELETE -> YuyuStrings.t("Failed to delete routine")
+                }
+                app.showToast(error.message?.takeIf { it.isNotBlank() } ?: fallback)
             } finally {
                 busy.remove(entry.key)
             }
@@ -552,6 +558,32 @@ private fun cardShape(radius: Dp = 20.dp): RoundedCornerShape {
     return RoundedCornerShape(if (radii.hasCustomRadius) radii.card.dp else radius)
 }
 
+internal fun routineListEmptySummary(
+    zh: Boolean,
+    hasHosts: Boolean,
+    anyReading: Boolean,
+    hasReadyOnline: Boolean,
+    anyOnline: Boolean,
+): String? = when {
+    !hasHosts -> null
+    anyReading -> tr(zh, "Reading…", "正在读…")
+    hasReadyOnline -> tr(
+        zh,
+        "Write a prompt and set a time for an agent to run it. Keep Yuyu Code open on the computer.",
+        "写一段话，定个时间，到点就有智能体去做。电脑上的鱼鱼 Code 需要开着。",
+    )
+    !anyOnline -> null
+    else -> tr(zh, "Couldn’t read routines", "没读到")
+}
+
+internal fun showRoutineComputerPicker(
+    showHost: Boolean,
+    fixed: Boolean,
+    computers: Int,
+    computersWithRoutines: Int,
+    hasSelection: Boolean,
+): Boolean = showHost && !fixed && (computersWithRoutines >= 2 || (hasSelection && computers >= 2))
+
 @Composable
 private fun ListHeader(
     computers: List<Computer>,
@@ -565,7 +597,13 @@ private fun ListHeader(
     val colors = Palette.colors
     // The tab already has the app bar's computer picker.
     val current = if (showHost) computers.firstOrNull { it.host.id == selected } else null
-    val picker = showHost && !fixed && computers.count { it.routines.isNotEmpty() } >= 2
+    val picker = showRoutineComputerPicker(
+        showHost = showHost,
+        fixed = fixed,
+        computers = computers.size,
+        computersWithRoutines = computers.count { it.routines.isNotEmpty() },
+        hasSelection = current != null,
+    )
     val large = LocalDensity.current.fontScale >= 1.3f
     val scope: @Composable () -> Unit = {
         if (picker) {

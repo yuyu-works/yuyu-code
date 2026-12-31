@@ -1,40 +1,79 @@
 import Foundation
 
+extension PendingShare {
+  /// Older extensions saved the registration but not the login. Compare the paired computer's
+  /// last snapshot before the share with its live list. A display name cannot identify a login.
+  public func restoredProjectLogin(
+    on hostId: String, owner: String?, previous: (savedAt: Date, agents: [AgentStatus])?, live: [AgentStatus]
+  ) -> String? {
+    guard action == .draft, agentAccountID == nil, belongs(to: owner),
+      case .newSession(hostId, _, let agent?) = destination,
+      let previous, previous.savedAt <= sharedAt
+    else { return nil }
+    let original = previous.agents.filter { $0.id == agent }
+    let current = live.filter { $0.id == agent }
+    guard original.count == 1, let before = original.first, before.registered == true,
+      current.count == 1, let now = current.first, now.registered == true, now.eligibleForDefault,
+      before.configDir == now.configDir, let login = before.account?.id, !login.isEmpty, now.account?.id == login
+    else { return nil }
+    return login
+  }
+}
+
 /// Where the share extension can put what was shared: a recent session, or a new one in a host's
 /// project, as the app last listed them.
 public struct ShareChoices: Codable, Hashable, Sendable {
   public struct Host: Codable, Hashable, Sendable, Identifiable {
     public var info: HostInfo
-    /// The latest opened first, without the folders that are gone.
+    /// Active projects in pin and recency order.
     public var projects: [Project]
     /// The agents New session offers on it, in its order; absent in a file written before them.
     public var agents: [Agent]?
     /// The relay said the computer is not signed in when the app last heard from it, so the share
     /// does not offer it; absent in a file written before.
     public var offline: Bool?
+    /// The agent last used in each project on this host, by project path; absent in a file written
+    /// before it.
+    public var projectAgents: [String: String]?
 
     public var id: String { info.id }
 
-    public init(info: HostInfo, projects: [Project], agents: [Agent]? = nil, offline: Bool = false) {
+    public init(
+      info: HostInfo, projects: [Project], agents: [Agent]? = nil, offline: Bool = false,
+      projectAgents: [String: String]? = nil, noProject: NoProject? = nil
+    ) {
       self.info = info
-      self.projects = projects.filter { !$0.missing }.sorted { $0.lastOpenedAt > $1.lastOpenedAt }
+      self.projects = HomeProjectGrouping.newSessionProjects(
+        projects.filter(\.isShareDestination), noProject: noProject)
       self.agents = agents
       self.offline = offline
+      self.projectAgents = projectAgents
     }
   }
 
   public struct Agent: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
+    public var accountID: String?
+    public var isDefault: Bool?
 
     public init(id: String, name: String) {
       self.id = id
       self.name = name
     }
 
+    public static func defaultID(in agents: [Agent]?) -> String? {
+      agents?.first { $0.isDefault == true }?.id
+    }
+
     /// The agents of a host's list that New session offers.
-    public static func offered(_ agents: [AgentStatus]) -> [Agent] {
-      agents.menuAgents.map { Agent(id: $0.id, name: $0.name) }
+    public static func offered(_ agents: [AgentStatus], defaultAgent: String? = nil) -> [Agent] {
+      agents.menuAgents.map { status in
+        var item = Agent(id: status.id, name: status.name)
+        item.accountID = status.sessionLoginID
+        item.isDefault = status.id == defaultAgent
+        return item
+      }
     }
   }
 
@@ -194,6 +233,20 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     )
   }
 
+  public init(
+    hosts: [(
+      info: HostInfo,
+      lists: (projects: [Project], sessions: [Session], agents: [Agent], projectAgents: [String: String])?,
+      offline: Bool
+    )],
+    previous: ShareChoices?
+  ) {
+    self.init(
+      hosts: hosts.map { host in
+        (host.info, host.lists.map { ($0.projects, $0.sessions, $0.agents, nil, $0.projectAgents) }, host.offline)
+      }, previous: previous, accountId: previous?.accountId)
+  }
+
   /// Extended builder including per-host Personal Agent Bots. When `lists` is nil for a host (not
   /// yet loaded since launch), or when `lists.bots` is nil (cached offline host whose live feature
   /// flags have not been observed yet), any previously synced Bots for that host are retained with
@@ -208,13 +261,56 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     previous: ShareChoices?,
     accountId: String? = nil
   ) {
+    self.init(
+      hosts: hosts.map { host in
+        (host.info, host.lists.map { ($0.projects, $0.sessions, $0.agents, $0.bots, [:]) }, host.offline)
+      }, previous: previous, accountId: accountId)
+  }
+
+  public init(
+    hosts: [(
+      info: HostInfo,
+      lists: (
+        projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?, projectAgents: [String: String]
+      )?,
+      offline: Bool
+    )],
+    previous: ShareChoices?, accountId: String?
+  ) {
+    self.init(
+      hosts: hosts.map { host in
+        (
+          host.info,
+          host.lists.map { ($0.projects, $0.sessions, $0.agents, $0.bots, $0.projectAgents, nil) },
+          host.offline
+        )
+      }, previous: previous, accountId: accountId)
+  }
+
+  public init(
+    hosts: [(
+      info: HostInfo,
+      lists: (
+        projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?,
+        projectAgents: [String: String], noProject: NoProject?
+      )?,
+      offline: Bool
+    )],
+    previous: ShareChoices?, accountId: String?
+  ) {
     let retainedPrevious = (previous?.accountId == accountId) ? previous : nil
     var listed: [Host] = []
     var sessions: [Session] = []
     var bots: [Bot] = []
     for (info, lists, offline) in hosts {
       if let lists {
-        listed.append(Host(info: info, projects: lists.projects, agents: lists.agents, offline: offline))
+        let keptPaths = Set(lists.projects.map(\.path))
+        var projectAgents = (retainedPrevious?.host(info.id)?.projectAgents ?? [:]).filter { keptPaths.contains($0.key) }
+        projectAgents.merge(lists.projectAgents) { _, latest in latest }
+        listed.append(
+          Host(
+            info: info, projects: lists.projects, agents: lists.agents, offline: offline,
+            projectAgents: projectAgents, noProject: lists.noProject))
         sessions += lists.sessions
         if let hostBots = lists.bots {
           bots += hostBots.map { bot in
@@ -233,7 +329,8 @@ public struct ShareChoices: Codable, Hashable, Sendable {
         }
       } else {
         let kept = retainedPrevious?.host(info.id)
-        var host = Host(info: info, projects: [], agents: kept?.agents, offline: offline)
+        var host = Host(
+          info: info, projects: [], agents: kept?.agents, offline: offline, projectAgents: kept?.projectAgents)
         host.projects = kept?.projects ?? []
         listed.append(host)
         sessions += retainedPrevious?.sessions.filter { $0.hostId == info.id } ?? []
@@ -248,7 +345,68 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     self.init(hosts: listed, sessions: sessions, bots: bots.isEmpty ? nil : bots, accountId: accountId)
   }
 
+  /// The agent of the latest updated user session in each project, keyed by project path.
+  public static func projectAgents(from sessions: [SessionSummary]) -> [String: String] {
+    var latest: [String: (agentId: String, updatedAt: Double, createdAt: Double, id: String)] = [:]
+    for session in sessions
+    where session.archivedAt == nil && session.parentId == nil && session.prepared == nil
+      && session.origin == .user && !session.scratch && !session.projectPath.isEmpty
+    {
+      if let current = latest[session.projectPath] {
+        let newer =
+          session.updatedAt != current.updatedAt
+          ? session.updatedAt > current.updatedAt
+          : session.createdAt != current.createdAt
+            ? session.createdAt > current.createdAt
+            : session.id > current.id
+        if !newer { continue }
+      }
+      latest[session.projectPath] = (session.agentId, session.updatedAt, session.createdAt, session.id)
+    }
+    return latest.mapValues(\.agentId)
+  }
+
+  /// The agent a shortcut starts in `projectPath` on `hostId`: the remembered agent for that
+  /// path when it is still offered, else (only for files written before `projectAgents`) the
+  /// matching recent session when still offered, else the host's first offered agent.
+  public func agentId(hostId: String, projectPath: String, projectName: String) -> String? {
+    guard let host = host(hostId) else { return nil }
+    func usable(_ id: String) -> Bool {
+      guard let offered = host.agents else { return true }
+      return offered.contains { $0.id == id }
+    }
+    if let byPath = host.projectAgents {
+      if let recorded = byPath[projectPath], usable(recorded) { return recorded }
+      return host.agents?.first?.id
+    }
+    if let fromSession = sessions.first(where: { $0.hostId == hostId && $0.projectName == projectName })?.agentId,
+      usable(fromSession)
+    {
+      return fromSession
+    }
+    return host.agents?.first?.id
+  }
+
   public func host(_ id: String) -> Host? { hosts.first { $0.id == id } }
+
+  /// Projects across all hosts with pinned projects first (keeping each host's pin order and
+  /// `hosts` order across computers), followed by unpinned projects sorted by `lastOpenedAt` descending.
+  public func orderedProjects() -> [(host: Host, project: Project)] {
+    var pinned: [(host: Host, project: Project)] = []
+    var unpinned: [(host: Host, project: Project)] = []
+    for host in hosts {
+      // Decoded snapshots from older writers bypass Host.init.
+      for project in host.projects where project.isShareDestination {
+        if project.pinnedAt != nil {
+          pinned.append((host: host, project: project))
+        } else {
+          unpinned.append((host: host, project: project))
+        }
+      }
+    }
+    unpinned.sort { $0.project.lastOpenedAt > $1.project.lastOpenedAt }
+    return pinned + unpinned
+  }
 
   /// Bots ordered with the Personal Agent first, preserving relative order of the rest.
   public var orderedBots: [Bot] {
@@ -286,4 +444,8 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     let others = bots.filter { !$0.isPersonal }
     return personal + others
   }
+}
+
+private extension Project {
+  var isShareDestination: Bool { !missing && archivedAt == nil }
 }

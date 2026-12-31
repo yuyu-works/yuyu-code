@@ -3,6 +3,10 @@ import { mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AccountApi, isDaemonRequestId } from '@shared/account-api'
+import type { DeviceKeyPrompt } from '@shared/remote/hosts'
+import { deviceId } from '@shared/remote/device'
+import { tempFolder } from '../agent-host/testing/temp'
+import { DeviceKeyDecryptionError } from './remote-identity'
 import { grantDaemon } from './account/daemon-grant'
 import { rememberRedemption, takeDaemonRetry, type DaemonRetry } from './daemon-retry'
 import { pairingLink } from '@shared/remote/pairing'
@@ -93,6 +97,7 @@ const { createDevToolsWindow, markOverlay, markPanel, reloadMainWindow } = await
 const { rendererLoadUrl } = await import('./renderer')
 const { SettingsStore } = await import('./settings')
 const { HostAdmin } = await import('./host-admin')
+const { MarketKeyVersions } = await import('./market-key-version')
 const { answerSettingsCall } = await import('./settings-call')
 
 const ARTIFACT = 'kettu-artifact://0123456789abcdef0123456789/'
@@ -161,6 +166,66 @@ function watch(contents: FakeContents, onRestored?: () => void): void {
   })
 }
 
+it('validates report offers and forwards only the choice made for each submission', async () => {
+  const contents = new FakeContents()
+  watch(contents)
+  const event = eventFrom(contents)
+  const reportAssistantOffer = vi.fn(async () => 'offer-1')
+  const submit = vi.fn(async () => ({ ok: false, reason: 'failed', notSent: true }))
+  registerIpcHandlers({
+    account: { reportAssistantOffer },
+    reports: { submit },
+  } as unknown as Parameters<typeof registerIpcHandlers>[0])
+  const offer = ipcHandlers.get('report:assistant-offer')!
+  const send = ipcHandlers.get('report:submit')!
+
+  await expect(offer(event, 42)).resolves.toBeNull()
+  expect(reportAssistantOffer).not.toHaveBeenCalled()
+  await expect(offer(event, 'account-1')).resolves.toBe('offer-1')
+  expect(reportAssistantOffer).toHaveBeenCalledWith('account-1')
+
+  await expect(send({ ...event, senderFrame: null }, 'a', 'offer-1')).rejects.toThrow('untrusted')
+  await expect(send(event, 'a')).rejects.toThrow('argument')
+  await expect(send(event, 'a', true)).rejects.toThrow('Invalid report offer')
+  expect(submit).not.toHaveBeenCalled()
+  await expect(send(event, 'a', 'offer-1')).resolves.toMatchObject({ notSent: true })
+  await send(event, 'b', null)
+  expect(submit.mock.calls).toEqual([
+    ['a', 'offer-1'],
+    ['b', null],
+  ])
+})
+
+it.each(['phone', 'desktop'])(
+  'keeps both disabled accounts when the %s saves first',
+  async (first) => {
+    const settings = await SettingsStore.load(await tempFolder('account-switch-'))
+    const contents = new FakeContents()
+    watch(contents)
+    registerIpcHandlers({ settings } as Parameters<typeof registerIpcHandlers>[0])
+    const admin = new HostAdmin({
+      settings,
+      marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
+    } as ConstructorParameters<typeof HostAdmin>[0])
+    const shown = settings.get().disabledAgents
+    const desktop = () =>
+      ipcHandlers.get('settings:update')!(eventFrom(contents), {
+        disabledAgents: [...shown, 'claude-code'],
+        disabledAgentIds: ['claude-code'],
+      })
+    const phone = async () => {
+      const answer = await admin.answer('a'.repeat(32), 'settings.update', {
+        patch: { disabledAgents: [...shown, 'codex'] },
+        disabledAgentIds: ['codex'],
+      })
+      expect(answer).not.toHaveProperty('error')
+    }
+    for (const save of first === 'phone' ? [phone, desktop] : [desktop, phone]) await save()
+    await settings.flush()
+    expect([...settings.get().disabledAgents].sort()).toEqual(['claude-code', 'codex'])
+  },
+)
+
 describe.each(['local', 'paired', 'session'])(
   'MCP project scope edits through %s settings',
   (route) => {
@@ -208,7 +273,10 @@ describe.each(['local', 'paired', 'session'])(
             }
             const admin = new HostAdmin({
               settings,
-              marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
+              marketKeys: {
+                versions: new MarketKeyVersions(),
+                editedBy: <T>(_from: string, edit: () => T) => edit(),
+              },
             } as ConstructorParameters<typeof HostAdmin>[0])
             const answer = await admin.answer('a'.repeat(32), 'settings.update', { patch })
             if ('error' in answer) throw new Error(answer.error.message)
@@ -787,7 +855,7 @@ describe('the team edition while its flag is off', () => {
       }
     }
     for (const [method, channel] of Object.entries(TEAM_TASK_CHANNELS)) {
-      const args = method === 'inbox' || method === 'runs' ? [] : [{}]
+      const args = ['inbox', 'runs', 'removalResults'].includes(method) ? [] : [{}]
       const call = ipcHandlers.get(channel)!(eventFrom(contents), ...args)
       expect(await call, channel).toEqual({ ok: false, code: 'unsupported' })
     }
@@ -1340,6 +1408,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(contents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'app:set-git-menu')).toBe(false)
   })
 
   it('window:color-mode 与 app:quit-shortcut 仅允许主窗口发送，拒绝托盘面板与覆盖层页面', () => {
@@ -1347,6 +1416,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(mainContents), 'window:color-mode')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:quit-shortcut')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:set-unsaved-guards')).toBe(true)
+    expect(mayUse(eventFrom(mainContents), 'app:set-git-menu')).toBe(true)
 
     const panelContents = new FakeContents()
     const panelWindow = {}
@@ -1355,12 +1425,14 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(panelContents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(panelContents), 'app:set-git-menu')).toBe(false)
 
     const overlayContents = new FakeContents()
     markOverlay(overlayContents as unknown as WebContents)
     expect(mayUse(eventFrom(overlayContents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(overlayContents), 'app:set-git-menu')).toBe(false)
   })
 
   it('validates unsavedGuardNames payloads and rejects malformed or oversized arrays', () => {
@@ -1850,5 +1922,282 @@ describe('chooseProgramDialogOptions (#7495)', () => {
       expect(opts.filters).toBeUndefined()
       expect(opts.properties).toEqual(['openFile', 'dontAddToRecent'])
     }
+  })
+})
+
+describe('outbound device key recovery', () => {
+  function recoveryWindow(page: FakeContents, isFocused = () => true) {
+    watch(page)
+    const window = Object.assign(new EventEmitter(), {
+      webContents: page,
+      isDestroyed: () => false,
+      isFocused,
+    })
+    windows.set(page, window)
+    return window
+  }
+
+  async function savedHost(n: number, name: string) {
+    const bytes = Buffer.alloc(32, n)
+    return {
+      id: await deviceId(bytes),
+      publicKey: bytes.toString('base64'),
+      name,
+      platform: 'linux',
+      version: '1',
+      deviceName: 'Test',
+      addresses: [],
+      addedAt: 1,
+      lastOnlineAt: null,
+    }
+  }
+
+  async function previewFor(hosts: unknown[]) {
+    const dir = await tempFolder('key-preview-')
+    await mkdir(join(dir, 'remote'))
+    await writeFile(join(dir, 'remote', 'hosts.json'), JSON.stringify({ version: 1, hosts }))
+    const page = new FakeContents()
+    recoveryWindow(page)
+    let account: string | null = null
+    registerIpcHandlers({
+      account: { signedIn: () => (account === null ? null : { id: account }) },
+      settings: { dataPath: dir },
+      remoteHost: { recoverDeviceKey: async () => new DeviceKeyDecryptionError('sealed') },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const retry = ipcHandlers.get('hosts:retry-device-key')!
+    await ipcHandlers.get('hosts:set-device-key-view')!(eventFrom(page), true)
+    return async (current: string | null) => {
+      account = current
+      return retry(eventFrom(page), true)
+    }
+  }
+
+  it('lists a previously signed-in host by its local name while signed out', async () => {
+    const preview = await previewFor([
+      { ...(await savedHost(1, 'Desktop')), displayName: 'Studio', account: 'alice' },
+    ])
+    expect(await preview(null)).toMatchObject({ names: ['Studio'], incomplete: false })
+  })
+
+  it('warns without naming folded hosts and refreshes the list after account switches', async () => {
+    const preview = await previewFor([
+      { ...(await savedHost(1, 'Office')), account: 'alice' },
+      { ...(await savedHost(2, 'Lab')), otherAccount: 'bob' },
+      { ...(await savedHost(3, 'Retired')), removed: true, account: 'bob' },
+    ])
+    expect(await preview('alice')).toMatchObject({ names: ['Office', 'Lab'], incomplete: false })
+    expect(await preview('carol')).toMatchObject({ names: ['Lab'], incomplete: true })
+    expect(await preview('bob')).toMatchObject({ names: [], incomplete: true })
+    expect(await preview(null)).toMatchObject({ names: ['Office', 'Lab'], incomplete: false })
+  })
+
+  it('keeps only visible names when saved rows are damaged or superseded', async () => {
+    const old = await savedHost(1, 'Former name')
+    const preview = await previewFor([
+      old,
+      { ...old, name: 'Private', account: 'bob' },
+      { ...(await savedHost(2, 'Gone')), removed: true },
+      { ...(await savedHost(3, 'Damaged')), id: '0'.repeat(32) },
+      { name: 'Partial' },
+      await savedHost(4, 'Shared'),
+    ])
+    expect(await preview('alice')).toMatchObject({ names: ['Shared'], incomplete: true })
+    expect(await preview(null)).toMatchObject({ names: ['Private', 'Shared'], incomplete: true })
+  })
+
+  it('rejects direct recovery calls outside the local computer settings view', async () => {
+    const page = new FakeContents()
+    recoveryWindow(page)
+    const recoverDeviceKey = vi.fn(async () => new DeviceKeyDecryptionError('sealed'))
+    const dir = await tempFolder('key-view-')
+    registerIpcHandlers({
+      account: { signedIn: () => null },
+      settings: { dataPath: dir },
+      remoteHost: { recoverDeviceKey },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const retry = ipcHandlers.get('hosts:retry-device-key')!
+    const answer = ipcHandlers.get('hosts:answer-device-key-reset')!
+    const event = eventFrom(page)
+    await expect(retry(event, true)).rejects.toThrow('Recovery unavailable')
+    const show = ipcHandlers.get('hosts:set-device-key-view')!
+    await show(event, true)
+    const { approvalId } = (await retry(event, true)) as DeviceKeyPrompt
+    await show(event, false)
+    await expect(retry(event, false)).rejects.toThrow('Recovery unavailable')
+    const confirm = () => answer(event, { approvalId, approve: true })
+    await expect(confirm()).rejects.toThrow('Recovery unavailable')
+    await show(event, true)
+    expect(await confirm()).toBe('failed')
+    expect(recoverDeviceKey).toHaveBeenCalledTimes(1)
+  })
+
+  it('revokes a reset on blur even after the same window regains focus', async () => {
+    const page = new FakeContents()
+    let focused = true
+    const window = recoveryWindow(page, () => focused)
+    const event = eventFrom(page)
+    let writes = 0
+    const recoverDeviceKey = async (active: () => boolean, approved?: DeviceKeyDecryptionError) => {
+      if (!approved) return new DeviceKeyDecryptionError('sealed')
+      if (!active()) return 'failed'
+      writes++
+      return 'reset'
+    }
+    registerIpcHandlers({
+      account: { signedIn: () => null },
+      settings: { dataPath: await tempFolder('key-focus-') },
+      remoteHost: { recoverDeviceKey },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    await ipcHandlers.get('hosts:set-device-key-view')!(event, true)
+    const prepare = async () =>
+      (await ipcHandlers.get('hosts:retry-device-key')!(event, true)) as DeviceKeyPrompt
+    const approve = ({ approvalId }: DeviceKeyPrompt) =>
+      ipcHandlers.get('hosts:answer-device-key-reset')!(event, { approvalId, approve: true })
+    const old = await prepare()
+    focused = false
+    window.emit('blur')
+    focused = true
+    window.emit('focus')
+    expect(await approve(old)).toBe('failed')
+    expect(writes).toBe(0)
+    expect(await approve(await prepare())).toBe('reset')
+    expect(writes).toBe(1)
+  })
+
+  it('requires the current local window and consumes only its own approval once', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'key-confirm-'))
+    try {
+      const contents = new FakeContents()
+      const other = new FakeContents()
+      let focused = true
+      for (const page of [contents, other]) recoveryWindow(page, () => focused)
+      let account = 'alice'
+      let writes = 0
+      const recoverDeviceKey = vi.fn(
+        async (active: () => boolean, approved?: DeviceKeyDecryptionError) => {
+          if (!active()) return 'failed'
+          if (!approved) return new DeviceKeyDecryptionError('sealed')
+          writes++
+          return 'reset'
+        },
+      )
+      const remoteHost = { recoverDeviceKey, daemonEpoch: 1 }
+      registerIpcHandlers({
+        account: { signedIn: () => ({ id: account }) },
+        settings: { dataPath: dir },
+        remoteHost,
+      } as unknown as Parameters<typeof registerIpcHandlers>[0])
+      const retry = ipcHandlers.get('hosts:retry-device-key')!
+      const answer = ipcHandlers.get('hosts:answer-device-key-reset')!
+      const event = eventFrom(contents)
+      const show = ipcHandlers.get('hosts:set-device-key-view')!
+      await show(event, true)
+      await show(eventFrom(other), true)
+      const prepare = async () => (await retry(event, true)) as DeviceKeyPrompt
+      const decide = (approvalId: string, approve: boolean, page = contents) =>
+        answer(eventFrom(page), { approvalId, approve })
+      const web = new FakeContents()
+      web.mainFrame.url = 'https://example.com/'
+      await expect(retry(eventFrom(web), true)).rejects.toThrow('untrusted')
+      await expect(decide('a'.repeat(43), true, web)).rejects.toThrow('untrusted')
+      await expect(retry(event, { hostId: 'other', prepare: true })).rejects.toThrow()
+      await expect(retry({ ...event, senderFrame: null }, true)).rejects.toThrow('untrusted')
+      focused = false
+      await expect(retry(event, true)).rejects.toThrow()
+      focused = true
+      expect(recoverDeviceKey).not.toHaveBeenCalled()
+      await mkdir(join(dir, 'remote'))
+      const path = join(dir, 'remote', 'hosts.json')
+      await writeFile(path, '{')
+      const first = await prepare()
+      expect(first.incomplete).toBe(true)
+      await decide(first.approvalId, false)
+      await decide(first.approvalId, true)
+      await writeFile(
+        path,
+        JSON.stringify({
+          version: 1,
+          hosts: [
+            { ...(await savedHost(1, 'Office')), account: 'alice' },
+            { ...(await savedHost(2, 'Private')), account: 'bob' },
+            { ...(await savedHost(3, 'Hidden')), otherAccount: 'alice' },
+            {},
+          ],
+        }),
+      )
+      const next = await prepare()
+      expect(next.names).toEqual(['Office'])
+      expect(next.incomplete).toBe(true)
+      await decide(next.approvalId, true, other)
+      account = 'bob'
+      await decide(next.approvalId, true)
+      account = 'alice'
+      const expired = await prepare()
+      const now = vi.spyOn(Date, 'now').mockReturnValue(expired.expiresAt)
+      try {
+        expect(await decide(expired.approvalId, true)).toBe('failed')
+      } finally {
+        now.mockRestore()
+      }
+      const stale = await prepare()
+      remoteHost.daemonEpoch++
+      expect(await decide(stale.approvalId, true)).toBe('failed')
+      const blurred = await prepare()
+      focused = false
+      await expect(decide(blurred.approvalId, true)).rejects.toThrow('Recovery unavailable')
+      focused = true
+      const last = await prepare()
+      const frame = contents.addFrame()
+      const heldRetry = retry(event, true)
+      const heldApproval = decide(last.approvalId, true)
+      contents.commit(frame, ARTIFACT)
+      await expect(heldRetry).rejects.toThrow('Recovery unavailable')
+      await expect(heldApproval).rejects.toThrow('Recovery unavailable')
+      expect(writes).toBe(0)
+      await Promise.all([decide(last.approvalId, true), decide(last.approvalId, true)])
+      expect(writes).toBe(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('restart IPC boundaries', () => {
+  it('allows tray:restart only from the tray panel and keeps app:restart restricted to main windows', () => {
+    const panelContents = new FakeContents()
+    panelContents.mainFrame.url = 'http://localhost:5173/tray.html'
+    const panelWindow = {}
+    windows.set(panelContents, panelWindow)
+    markPanel(panelWindow as unknown as Electron.BrowserWindow)
+
+    const otherContents = new FakeContents()
+    otherContents.id = 2
+
+    expect(mayUse(eventFrom(panelContents), 'tray:restart')).toBe(true)
+    expect(mayUse(eventFrom(panelContents), 'app:restart')).toBe(false)
+    expect(mayUse(eventFrom(otherContents), 'app:restart')).toBe(true)
+
+    const restart = vi.fn()
+    registerTrayIpc(
+      {
+        owns: (sender: unknown) => sender === panelContents,
+        open: vi.fn(),
+        restart,
+        quit: vi.fn(),
+        hide: vi.fn(),
+        resize: vi.fn(),
+        switchTile: vi.fn(),
+        saveWidgets: vi.fn(),
+        limitsDue: vi.fn(() => []),
+      } as unknown as Parameters<typeof registerTrayIpc>[0],
+      { snapshot: vi.fn(() => []) } as unknown as Parameters<typeof registerTrayIpc>[1],
+    )
+
+    const trayRestartListener = ipcListeners.get('tray:restart')
+    expect(trayRestartListener).toBeTypeOf('function')
+    trayRestartListener?.(eventFrom(otherContents))
+    expect(restart).not.toHaveBeenCalled()
+    trayRestartListener?.(eventFrom(panelContents))
+    expect(restart).toHaveBeenCalledTimes(1)
   })
 })

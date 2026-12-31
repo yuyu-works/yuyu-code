@@ -784,7 +784,7 @@ export struct PluginPanelPage {
           .height(42).layoutWeight(1).fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
           .onClick((): void => { if (this.current(version)) this.confirmOpen = false; });
         Button(this.copy().pluginConfirm)
-          .height(42).layoutWeight(1).fontWeight(600).fontColor('#FFFFFF')
+          .height(42).layoutWeight(1).fontWeight(600).fontColor(this.pendingConfirm?.action.destructive ? '#FFFFFF' : this.palette.onFill)
           .backgroundColor(this.pendingConfirm?.action.destructive ? this.palette.dangerStrong : this.palette.control)
           .borderRadius(12)
           .onClick((): void => {
@@ -889,7 +889,7 @@ export struct PluginPanelPage {
             .fontSize(16).fontWeight(600).fontColor(this.palette.ink)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
           if (this.acting) {
-            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 15 });
+            TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 15 });
           } else {
             this.MoreButton();
           }

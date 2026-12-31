@@ -55,6 +55,7 @@ const TABLES = [
   'entry/src/main/ets/theme/MarketplaceStrings.ets',
   'entry/src/main/ets/theme/McpStrings.ets',
   'entry/src/main/ets/theme/OverviewStrings.ets',
+  'entry/src/main/ets/theme/PinStrings.ets',
   'entry/src/main/ets/theme/ProjectStrings.ets',
   'entry/src/main/ets/theme/ProvidersThemesStrings.ets',
   'entry/src/main/ets/theme/RelayComboStrings.ets',
@@ -83,11 +84,9 @@ const HARMONY_ADDRESSES = [
   [/\bkettu\/\{slug\}/g, 'yuyu/{slug}'],
 ]
 
-// Whole-string overrides specific to HarmonyOS copy (our fish icon and Help FAQ answers, which
+// Whole-string overrides specific to HarmonyOS copy (Help FAQ answers, which
 // share answerEn/answerZh keys across entries).
 const HARMONY_OWN_TEXT = new Map([
-  ['Origami Fox', 'Origami Fish'],
-  ['折纸狐', '折纸白鱼'],
   [
     'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure Yuyu Code Relay or your own relay is enabled on that computer.',
     'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure the official relay or your own relay is enabled on that computer.',
@@ -158,14 +157,6 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/Strings.ets:en:raOfficialRelayTitle', 'Official relay'],
   ['entry/src/main/ets/theme/ProvidersThemesStrings.ets:en:remoteOfficialRelay', 'Official relay'],
   ['entry/src/main/ets/theme/ProvidersThemesStrings.ets:zh:remoteOfficialRelay', '官方中继'],
-  [
-    'entry/src/main/ets/theme/ProvidersThemesStrings.ets:en:remoteGuardDisableRelay',
-    'This phone is currently connected through the official relay (or has no other enabled transport). Turning it off may disconnect you.',
-  ],
-  [
-    'entry/src/main/ets/theme/ProvidersThemesStrings.ets:zh:remoteGuardDisableRelay',
-    '当前手机正通过官方中继连接（或无其他可用通道），关闭后可能会断连。',
-  ],
   ['entry/src/main/ets/theme/HostAdminStrings.ets:en:hostRelayOfficial', 'Official relay'],
   ['entry/src/main/ets/theme/HostAdminStrings.ets:zh:hostRelayOfficial', '官方中继'],
   ['entry/src/main/ets/theme/BotV2Strings.ets:en:origamiTab', 'Monsters'],
@@ -223,12 +214,11 @@ for (const [key, en, zh] of [
   ['pickerCommunitySection', 'Official relay', '官方中继'],
   ['pickerCommunitySectionSub', 'For sessions and tools', '用于会话和工具调用'],
   ['officialTitle', 'Official relay', '官方中继'],
-  ['officialBadgePro', 'Dedicated', '专属'],
   ['officialDescPro', 'Dedicated relay nodes', '专属中继节点'],
-  ['officialDescFreeLocked', 'Unavailable for this account.', '此账号暂不可用。'],
+  ['officialDescLocked', 'Unavailable for this account.', '此账号暂不可用。'],
   [
     'officialDescSignedOut',
-    'Sign in to a Yuyu Code account on this host to enable the official relay.',
+    'Sign in to a Yuyu Code account on this computer to enable the official relay.',
     '请先在此电脑登录鱼鱼 Code 账号以启用官方中继。',
   ],
   ['routeBadgeOfficial', 'Official relay', '官方中继'],
@@ -249,7 +239,6 @@ for (const [key, en, zh] of [
 }
 
 for (const [table, key, en, zh] of [
-  ['Strings', 'accountPlanHeader', 'Account limits', '账号额度'],
   ['SystemTabletStrings', 'onbDeviceLimitLead', DEVICE_LIMIT_RETRY.en, DEVICE_LIMIT_RETRY.zh],
   ['RoutineStrings', 'runNow', 'Run now', '现在跑'],
   ['RoutineStrings', 'sectionOff', 'Off', '关着'],
@@ -286,7 +275,6 @@ for (const [table, key, en, zh] of [
   ],
   ['HostAdminStrings', 'computerUseAccessibility', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['HostAdminStrings', 'computerUseScreenRecording', MAC_SCREEN.en, MAC_SCREEN.zh],
-  ['HostAdminStrings', 'generalLightModel', 'Model for lightweight tasks', '轻量任务的模型'],
   [
     'HostAdminStrings',
     'hostRemoveConfirm',
@@ -335,6 +323,145 @@ OWN_BY_KEY.set(
   'entry/src/main/ets/theme/TerminalDevicesStrings.ets:zh:computerOwnerFootnote',
   '同一时间仅允许一个会话操作电脑。电脑主人可以在这里开关此项；系统权限仍需在电脑端授予。',
 )
+
+// Consistent Chinese wording: singular Bot and localized term for coding agents.
+for (const [table, key, zh] of [
+  ['BotStrings', 'bots', 'Bot'],
+  ['BotStrings', 'meetKettuBots', '认识鱼鱼 Code Bot'],
+  ['BotStrings', 'yourBots', '你的 Bot'],
+  ['BotStrings', 'harnessAndModel', '智能体与模型'],
+  ['BotStrings', 'agentAndModel', '智能体与模型'],
+  ['BotStrings', 'agentDefault', '智能体默认'],
+  ['HomeNewSessionStrings', 'showBots', '显示 Bot'],
+  ['HostAdminStrings', 'memoryScopeBots', 'Bot'],
+  ['MarketplaceStrings', 'secBotsTitle', 'Bot 与告警'],
+  ['MarketplaceStrings', 'secBotsSub', '在你常用的聊天应用里联系你的 Bot'],
+  ['ProjectStrings', 'botsTitle', 'Bot'],
+  ['ProjectStrings', 'importIntro', '智能体在此目录中已有的会话（例如在终端中启动的会话）。'],
+  ['ProjectStrings', 'noImportableAgents', '此电脑上没有支持列出历史会话的智能体。'],
+  ['ProjectStrings', 'selectedFromAgents', '已选 {count} 个会话（来自 {agents} 个智能体）'],
+  ['ProjectStrings', 'firstMessageWaitsHint', '等文件复制和初始化命令完成后再启动智能体。'],
+  ['RequestStrings', 'useDeviceBody', '允许智能体查看屏幕并操作该设备。'],
+  ['RequestStrings', 'selfRunNote', '由智能体自行启动：{names}'],
+  ['RequestStrings', 'mcpAgentsLabel', '适用智能体'],
+  ['RequestStrings', 'mcpAllAgents', '所有智能体'],
+  ['RequestStrings', 'computerSetupBody', '请在 {host} 上完成以下步骤，以便智能体操作桌面应用。'],
+  ['RequestStrings', 'controlPaused', '你在 {app} 中点击，已暂停智能体操作'],
+  ['RequestStrings', 'surfaceReadWrite', '允许智能体读取并操作此窗口。'],
+  [
+    'RoutineStrings',
+    'emptyDetail',
+    '按计划自动运行智能体 —— 每日汇总 PR、检查依赖更新或在后台定期巡检。',
+  ],
+  ['RoutineStrings', 'fieldPromptPlaceholder', '每次触发定时任务时，智能体应该做什么？'],
+  ['Strings', 'tabBots', 'Bot'],
+  [
+    'Strings',
+    'welcomeSubtitle',
+    '随时随地连接你电脑上的 Claude Code、Codex、OpenCode、Pi 等 48 款编码智能体，全程端到端加密。',
+  ],
+  ['Strings', 'composerPlaceholder', '给智能体发消息…'],
+  ['Strings', 'botsSubtitle', '跨电脑统筹的鱼鱼 Code Bot 与外部消息渠道。'],
+  ['Strings', 'homeShowBots', '显示 Bot'],
+  ['WorkflowStrings', 'statusPicking', '正在选派智能体…'],
+  ['WorkflowStrings', 'pickStepTitle', '选择执行智能体'],
+  ['WorkflowStrings', 'pickAutoDetail', '由鱼鱼 Code 为该步骤自动选择最合适的智能体与模型。'],
+  ['WorkflowStrings', 'pickConflictReviewer', '与被评审步骤使用同一智能体'],
+  [
+    'WorkflowStrings',
+    'workflowsEmptyDetail',
+    '通过 GitHub 链接或 YAML 文件添加工作流，编排多步骤智能体任务。',
+  ],
+  ['WorkflowStrings', 'workflowPickerChatDetail', '与单个智能体进行单线对话。'],
+  ['WorkflowStrings', 'agentGuideTitle', '在这台电脑上安装智能体'],
+  ['WorkflowStrings', 'agentGuideDetail', '安装任一受支持的智能体 CLI 后，即可在此电脑发起会话。'],
+  ['WorkflowStrings', 'agentGuideNoneFound', '暂未检测到可用智能体'],
+]) {
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:zh:${key}`, zh)
+}
+
+// Plain words for host jargon and cross-platform secure storage (aligned with desktop and iOS/Android).
+for (const [table, lang, key, value] of [
+  ['BotStrings', 'zh', 'homeComputer', '主电脑'],
+  ['BotStrings', 'en', 'hostLocation', 'Computer'],
+  ['BotStrings', 'zh', 'hostLocation', '所在电脑'],
+  [
+    'BotV2Strings',
+    'en',
+    'disconnectConfirmBody',
+    'Credentials are deleted from the system’s secure storage on {host} and this Bot stops receiving messages here.',
+  ],
+  [
+    'BotV2Strings',
+    'zh',
+    'disconnectConfirmBody',
+    '凭据将从 {host} 的系统安全存储中删除，该 Bot 不再从此处接收消息。',
+  ],
+  [
+    'BotV2Strings',
+    'en',
+    'rotateSecretFooter',
+    'Secrets are stored only in the system’s secure storage on {host} and shown once on creation or rotation.',
+  ],
+  [
+    'BotV2Strings',
+    'zh',
+    'rotateSecretFooter',
+    '密钥仅保存在 {host} 的系统安全存储中，仅在创建或轮换时展示一次。',
+  ],
+  [
+    'McpStrings',
+    'en',
+    'keysSubtitle',
+    'Stored securely in the system’s secure storage on this computer. Leave blank to keep existing value.',
+  ],
+  ['McpStrings', 'zh', 'keysSubtitle', '安全保存在此电脑的系统安全存储中。留空则保持现有值不变。'],
+  [
+    'ProjectStrings',
+    'en',
+    'terminalPermissionRequired',
+    'Only the owner of this computer can change these from here, unless they let paired devices use its terminal.',
+  ],
+  [
+    'ProjectStrings',
+    'zh',
+    'terminalPermissionRequired',
+    '仅这台电脑的拥有者可在此修改这些设置，除非允许配对设备使用该电脑终端。',
+  ],
+  [
+    'WorkbenchSwarmStrings',
+    'en',
+    'pluginUnavailableHost',
+    "The plugin service isn't running on {host}.",
+  ],
+  ['WorkbenchSwarmStrings', 'zh', 'pluginUnavailableHost', '{host} 上的插件服务未运行。'],
+  [
+    'RelayComboStrings',
+    'en',
+    'officialDescLocal',
+    'Disabled while local-only mode is active on this computer.',
+  ],
+  [
+    'RelayComboStrings',
+    'en',
+    'routeOverrideFollowDesc',
+    'Follows the computer’s relay priority order and failover rules.',
+  ],
+  [
+    'BotV2Strings',
+    'en',
+    'botChatModeFooter',
+    'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.',
+  ],
+  [
+    'BotV2Strings',
+    'zh',
+    'botChatModeFooter',
+    '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。',
+  ],
+]) {
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:${lang}:${key}`, value)
+}
 
 function hash16(text) {
   return createHash('sha256').update(text).digest('hex').slice(0, 16)
@@ -567,8 +694,24 @@ function patchCode(source, path) {
     )
     return { text, changed: Number(text !== source) }
   }
+  if (path.endsWith('/WorkflowStrings.ets')) {
+    let text = source
+    for (const [from, to] of [
+      ['当前没有可用于该步骤的 Agent。', '当前没有可用于该步骤的智能体。'],
+      ['Agent 额度已达上限', '智能体额度已达上限'],
+      ['，等待重置或切换 Agent。', '，等待重置或切换智能体。'],
+      ['选定的 Agent 当前不可用。', '选定的智能体当前不可用。'],
+      ['当前没有可用于分配步骤的 Agent。', '当前没有可用于分配步骤的智能体。'],
+      ['正在为该步骤选择 Agent…', '正在为该步骤选择智能体…'],
+    ]) {
+      text = text.replaceAll(from, to)
+    }
+    return { text, changed: Number(text !== source) }
+  }
   if (!path.endsWith('/ProvidersThemesStrings.ets')) return patchBotStrings(source, path)
-  const [theirs, ours] = PROVIDERS_LABEL
+  const [theirs, ours] = source.includes("case 'modelProviders':")
+    ? PROVIDERS_LABEL.map((line) => line.replace("'providers'", "'modelProviders'"))
+    : PROVIDERS_LABEL
   if (source.includes(ours)) return { text: source, changed: 0 }
   if (!source.includes(theirs)) throw new Error('Missing the providers label in ' + path)
   return { text: source.replace(theirs, ours), changed: 1 }

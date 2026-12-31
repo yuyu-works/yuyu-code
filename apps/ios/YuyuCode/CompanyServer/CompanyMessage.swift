@@ -271,7 +271,7 @@ struct CompanyHome: View {
 
   private var words: CompanyWords {
     CompanyWords(
-      icon: .users, tone: .blue, title: yuyuText("No teams here yet"),
+      icon: .users, tone: .neutral, title: yuyuText("No teams here yet"),
       text: yuyuText("When someone sends you an invite link, open it to join."),
       note: app.canUseOwnComputers
         ? yuyuText("Your own computers keep running. Switch back to see them.") : nil)

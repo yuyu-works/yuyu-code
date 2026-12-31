@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { AgentSignInCheck } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { copyText } from '@renderer/lib/copy-text'
@@ -15,6 +16,7 @@ export interface HomeSignIn {
   terminalId: string | null
   /** After the command ended, `checking` until the account was read again. */
   phase: 'running' | 'checking' | 'checked'
+  signInCheck?: AgentSignInCheck
   /** No terminal opened: the command to run by hand, and why. */
   failed?: { command: string; message: string }
 }
@@ -25,11 +27,13 @@ export const useSignInTerminalStore = create<{ signIn: HomeSignIn | null }>()(()
 
 onAppEvent((event) => {
   if (event.kind !== 'sign-in-finished' && event.kind !== 'sign-in-checked') return
-  useSignInTerminalStore.setState(({ signIn }) =>
-    signIn && signIn.agentId === event.agentId && signIn.hostId === event.hostId
-      ? { signIn: { ...signIn, phase: event.kind === 'sign-in-finished' ? 'checking' : 'checked' } }
-      : {},
-  )
+  useSignInTerminalStore.setState(({ signIn }) => {
+    if (!signIn || signIn.agentId !== event.agentId || signIn.hostId !== event.hostId) return {}
+    if (event.kind === 'sign-in-finished') {
+      return { signIn: { ...signIn, phase: 'checking', signInCheck: undefined } }
+    }
+    return { signIn: { ...signIn, phase: 'checked', signInCheck: event.signInCheck } }
+  })
 })
 
 /**

@@ -26,6 +26,37 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var strictPermissions: Bool?
     /// Agents may type passwords and codes, each time after asking.
     public var agentPasswords: Bool?
+    public private(set) var supportsDefaultAgent: Bool
+
+    private enum CodingKeys: CodingKey {
+      case sessionTitles, promptSuggestions, lightModel, defaultAgent, routinePausePercent, continueAfterLimit,
+        strictPermissions, agentPasswords
+    }
+
+    public init(from decoder: Decoder) throws {
+      let values = try decoder.container(keyedBy: CodingKeys.self)
+      supportsDefaultAgent = values.contains(.defaultAgent)
+      sessionTitles = try values.decode(Bool.self, forKey: .sessionTitles)
+      promptSuggestions = try values.decodeIfPresent(Bool.self, forKey: .promptSuggestions)
+      lightModel = try values.decodeIfPresent(LightModel.self, forKey: .lightModel)
+      defaultAgent = try values.decodeIfPresent(String.self, forKey: .defaultAgent)
+      routinePausePercent = try values.decodeIfPresent(Double.self, forKey: .routinePausePercent)
+      continueAfterLimit = try values.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)
+      strictPermissions = try values.decodeIfPresent(Bool.self, forKey: .strictPermissions)
+      agentPasswords = try values.decodeIfPresent(Bool.self, forKey: .agentPasswords)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+      var values = encoder.container(keyedBy: CodingKeys.self)
+      try values.encode(sessionTitles, forKey: .sessionTitles)
+      try values.encodeIfPresent(promptSuggestions, forKey: .promptSuggestions)
+      try values.encodeIfPresent(lightModel, forKey: .lightModel)
+      if supportsDefaultAgent { try values.encode(defaultAgent, forKey: .defaultAgent) }
+      try values.encodeIfPresent(routinePausePercent, forKey: .routinePausePercent)
+      try values.encodeIfPresent(continueAfterLimit, forKey: .continueAfterLimit)
+      try values.encodeIfPresent(strictPermissions, forKey: .strictPermissions)
+      try values.encodeIfPresent(agentPasswords, forKey: .agentPasswords)
+    }
   }
 
   /// How many sessions agents start themselves run, report back and stay unarchived at once; nil
@@ -98,6 +129,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var uninstalled: Bool?
     /// False when Kettu's own install no longer updates by itself; nil means it does.
     public var autoUpdate: Bool?
+    /// The host can opt Pi into managed permission modes.
+    public var permissionModes: Bool?
   }
 
   /// An agent added beside a harness's default one, with a configuration folder of its own.
@@ -173,6 +206,18 @@ public struct HostSettings: Codable, Hashable, Sendable {
         self.port = port
         self.addresses = addresses
         self.web = web
+      }
+
+      private enum CodingKeys: String, CodingKey {
+        case enabled, port, addresses, web
+      }
+
+      public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        port = try c.decodeIfPresent(Int.self, forKey: .port)
+        addresses = try c.decodeIfPresent([DirectAddress].self, forKey: .addresses) ?? []
+        web = try c.decodeIfPresent(Bool.self, forKey: .web)
       }
     }
 
@@ -405,8 +450,10 @@ public struct HostSettings: Codable, Hashable, Sendable {
 
     /// Whole hours remaining while detailed records are on, rounded up; nil when off.
     public func verboseHoursLeft(at nowMs: Double) -> Int? {
-      guard let verboseUntil, verboseUntil.isFinite, verboseUntil > nowMs else { return nil }
-      return max(1, Int(ceil((verboseUntil - nowMs) / (60 * 60 * 1000))))
+      guard let verboseUntil, verboseUntil.isFinite, nowMs.isFinite, verboseUntil > nowMs else { return nil }
+      let hours = ceil((verboseUntil - nowMs) / (60 * 60 * 1000))
+      guard let whole = GeometrySafety.finiteInt(hours) else { return nil }
+      return max(1, whole)
     }
   }
 
@@ -417,6 +464,21 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var customModels: [String: [String]]?
 
     public static let workingStepLimits = Array(1...12)
+  }
+
+  /// Match startModeView and isStartMode: a session mode is not always a valid default.
+  public func startModeChoices(_ entry: AgentOptions) -> [ConfigOption.Choice] {
+    guard let choices = entry.config.first(where: { $0.category == .mode && $0.isSelect })?.choices else { return [] }
+    let harness = entry.agentId.prefix { $0 != "~" }
+    switch harness {
+    case "qoder", "qoder-cn":
+      return choices.filter { ["default", "acceptEdits", "auto", "yolo"].contains($0.value) }
+    case "pi" where agents["pi"]?.permissionModes == true,
+      "claude-code", "codex", "deepseek", "antigravity", "grok", "omp":
+      return choices.filter { (1...64).contains($0.value.utf16.count) }
+    default:
+      return []
+    }
   }
 }
 
@@ -805,7 +867,7 @@ public struct RelayRegionStatus: Hashable, Sendable, Identifiable {
           if let label = val.stringValue, !label.isEmpty { localizedNames[locale] = label }
         }
       }
-      let rtt = item["rtt"]?.numberValue.map { Int($0.rounded()) }
+      let rtt = item["rtt"]?.numberValue.flatMap { GeometrySafety.finiteInt($0, rounding: .toNearestOrAwayFromZero) }
       let group = item["group"]?.stringValue.flatMap(RelayGroup.init(rawValue:))
       return RelayRegionStatus(
         id: id,
@@ -873,7 +935,7 @@ public struct OwnRelayReport: Hashable, Sendable {
     enabled = json["enabled"]?.boolValue ?? true
     pinned = json["pinned"]?.boolValue ?? false
     version = json["version"]?.stringValue
-    rtt = json["rtt"]?.numberValue.map { Int($0.rounded()) }
+    rtt = json["rtt"]?.numberValue.flatMap { GeometrySafety.finiteInt($0, rounding: .toNearestOrAwayFromZero) }
     web = json["web"]?.boolValue ?? false
     keyEnd = json["keyEnd"]?.stringValue
     if let conn = json["connection"], let state = conn["state"]?.stringValue {
@@ -1228,6 +1290,9 @@ public struct DiscoveryConfirm: Hashable, Sendable {
   /// Unix milliseconds.
   public var startedAt: Double
   public var expiresAt: Double
+  /// How long it had left when the host sent it, for a reader whose clock is not the host's; nil
+  /// from a host that does not say.
+  public var remainingMs: Double?
   /// The asking device's user confirmed the code; Add waits for it.
   public var deviceConfirmed: Bool
   /// The exchange's hash and nonces, from which a group's code is worked out; nil from a host
@@ -1237,16 +1302,24 @@ public struct DiscoveryConfirm: Hashable, Sendable {
   public var group: PairGroup?
 
   public init(
-    device: PairingRequest, code: String, startedAt: Double, expiresAt: Double, deviceConfirmed: Bool,
-    transcript: DiscoveryTranscript? = nil, group: PairGroup? = nil
+    device: PairingRequest, code: String, startedAt: Double, expiresAt: Double, remainingMs: Double? = nil,
+    deviceConfirmed: Bool, transcript: DiscoveryTranscript? = nil, group: PairGroup? = nil
   ) {
     self.device = device
     self.code = code
     self.startedAt = startedAt
     self.expiresAt = expiresAt
+    self.remainingMs = remainingMs
     self.deviceConfirmed = deviceConfirmed
     self.transcript = transcript
     self.group = group
+  }
+
+  /// When it ends on this device's clock, in milliseconds, for a request that came at `arrived`:
+  /// from the time it had left, or by the host's own time when the host does not say.
+  public func endsAt(arrived: Date) -> Double {
+    guard let remainingMs else { return expiresAt }
+    return arrived.timeIntervalSince1970 * 1000 + min(remainingMs, max(0, expiresAt - startedAt))
   }
 
   init?(json: JSONValue) {
@@ -1256,6 +1329,7 @@ public struct DiscoveryConfirm: Hashable, Sendable {
     else { return nil }
     self.init(
       device: device, code: code, startedAt: startedAt, expiresAt: expiresAt,
+      remainingMs: json["remainingMs"]?.numberValue.flatMap { $0 >= 0 ? $0 : nil },
       deviceConfirmed: json["deviceConfirmed"]?.boolValue ?? false,
       transcript: DiscoveryTranscript(json: json["transcript"]),
       group: json["group"].flatMap { PairGroup(json: $0) })
@@ -1367,6 +1441,37 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.sshVault = sshVault
     self.storage = storage
     self.sessionImportV2 = sessionImportV2
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case name, version, system, sharing, updates, remoteUpdateFlow, remoteSwitch, remoteReset
+    case ownRelay, dualRelay, multiRelay, relayMeasure, drives, computerUse, logsPath, diagnostics
+    case remoteDataControl, configSync, sshVault, storage, sessionImportV2
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    name = try c.decode(String.self, forKey: .name)
+    version = try c.decode(String.self, forKey: .version)
+    system = try c.decode(String.self, forKey: .system)
+    sharing = try c.decodeIfPresent(Bool.self, forKey: .sharing) ?? false
+    updates = try c.decodeIfPresent(Bool.self, forKey: .updates) ?? false
+    remoteUpdateFlow = try c.decodeIfPresent(Bool.self, forKey: .remoteUpdateFlow)
+    remoteSwitch = try c.decodeIfPresent(Bool.self, forKey: .remoteSwitch) ?? false
+    remoteReset = try c.decodeIfPresent(Bool.self, forKey: .remoteReset) ?? false
+    ownRelay = try c.decodeIfPresent(Bool.self, forKey: .ownRelay)
+    dualRelay = try c.decodeIfPresent(Bool.self, forKey: .dualRelay)
+    multiRelay = try c.decodeIfPresent(Bool.self, forKey: .multiRelay)
+    relayMeasure = try c.decodeIfPresent(Bool.self, forKey: .relayMeasure)
+    drives = try c.decodeIfPresent(Bool.self, forKey: .drives)
+    computerUse = try c.decodeIfPresent(Bool.self, forKey: .computerUse)
+    logsPath = try c.decodeIfPresent(String.self, forKey: .logsPath)
+    diagnostics = try c.decodeIfPresent(Bool.self, forKey: .diagnostics)
+    remoteDataControl = try c.decodeIfPresent(Bool.self, forKey: .remoteDataControl)
+    configSync = try c.decodeIfPresent(Bool.self, forKey: .configSync)
+    sshVault = try c.decodeIfPresent(Bool.self, forKey: .sshVault)
+    storage = try c.decodeIfPresent(Bool.self, forKey: .storage)
+    sessionImportV2 = try c.decodeIfPresent(Bool.self, forKey: .sessionImportV2)
   }
 }
 

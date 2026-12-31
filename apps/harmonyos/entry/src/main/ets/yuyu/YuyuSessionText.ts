@@ -17,6 +17,10 @@ export function hostAppIssueText(language: string, issue: string): string {
   return isZh(language) ? '鱼鱼 Code 的窗口没有响应，会话还在跑' : 'The Yuyu Code window is not responding. Your session is still running.';
 }
 
+export function sideAnswerReadyText(language: string): string {
+  return isZh(language) ? '侧聊有新回复' : 'New reply in side chat';
+}
+
 export function closeTerminalHint(language: string): string {
   return isZh(language)
     ? '关闭终端会停止其中正在运行的命令。'
@@ -131,4 +135,32 @@ export function workflowAttachmentHint(language: string): string {
 
 export function noStartableWorkflows(language: string): string {
   return isZh(language) ? '这台电脑上没有可用的工作流。' : 'No workflows are available on this computer.';
+}
+
+export function workStallText(language: string, title: string, minutes: number, hostName?: string): string {
+  const zh = isZh(language);
+  const sentence = zh ? `{title} 还在运行，但已 ${minutes} 分钟没有动静`
+    : `{title} is still running, with no activity for ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  const name = title || (zh ? '工作会话' : 'Work session');
+  const host = hostName?.trim();
+  return sentence.replace('{title}', () => host ? `${host} · ${name}` : name);
+}
+
+export function unnamedWorkAskText(language: string, ask: string, label: string): string {
+  const zh = isZh(language);
+  if (ask === 'plan') return zh ? '计划已就绪。' : 'A plan is ready.';
+  if (ask === 'permission') {
+    if (!label) return zh ? '需要你的批准。' : 'Approval needed.';
+    return zh ? `需要你的批准：${label}` : `Approval needed: ${label}`;
+  }
+  if (ask === 'question') {
+    if (!label) return zh ? '有问题要问你。' : 'A question awaits you.';
+    return zh ? `向你提问：${label}` : `Question: ${label}`;
+  }
+  if (!label) return zh ? '需要你填写信息。' : 'Input needed.';
+  return zh ? `需要你填写：${label}` : `Input needed: ${label}`;
+}
+
+export function unknownEventText(language: string): string {
+  return isZh(language) ? '鱼鱼 Code 给这个会话发了一条消息' : 'Yuyu Code sent this session a message';
 }

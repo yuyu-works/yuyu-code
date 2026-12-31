@@ -5,11 +5,19 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { expiryKey } from '@shared/subscription-expiry'
+import { expiryMessage } from '../agent-host/subscription-notices'
+import { Channel } from '@shared/remote/channel'
 import {
+  DISCOVER_PROLOGUE,
   accountComputers,
   attachClientKinds,
   DISCOVERY_COOLDOWN_MS,
+  discoveryNonce,
+  parsePairCommit,
+  parsePairReveal,
   parseReverseHost,
+  revealMatches,
   type DiscoveryRequestEvent,
   type ReverseGrant,
   type ReverseHost,
@@ -17,9 +25,16 @@ import {
 import type { PortDevice } from '@shared/remote/device'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { hostDisplayName, type HostPairingState } from '@shared/remote/hosts'
-import { generateKeyPair } from '@shared/remote/noise'
-import { BROWSER_FEATURE, COMMAND_REFS_FEATURE } from '@shared/remote/protocol'
+import { Handshake, generateKeyPair } from '@shared/remote/noise'
 import {
+  BROWSER_FEATURE,
+  COMMAND_REFS_FEATURE,
+  PROTOCOL_VERSION,
+  parseHello,
+  type Welcome,
+} from '@shared/remote/protocol'
+import {
+  decodeRelayBytes,
   encodeRelayBytes,
   hostProfile,
   importRelayKey,
@@ -27,6 +42,7 @@ import {
   relayHostId,
 } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
+import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import type { TwoWayPrompt } from '@shared/remote/two-way'
 import { TwoWayPairing } from './two-way'
@@ -906,7 +922,23 @@ async function pairedDesktops(options: { legacy?: boolean; timeoutMs?: number } 
     expect(laptop.options.devices.list()).toEqual([])
   }
   oneWay()
-  return { ...t, a, b, laptop, dir, host, device, prompts, oneWay, reverseRelay: relay }
+  const reconnected = async () => {
+    await expect.poll(() => t.agents.length, POLL).toBeGreaterThan(1)
+    await expect.poll(() => t.client.statusOf(host.id)?.connection.state, POLL).toBe('online')
+  }
+  return {
+    ...t,
+    a,
+    b,
+    laptop,
+    dir,
+    host,
+    device,
+    prompts,
+    oneWay,
+    reconnected,
+    reverseRelay: relay,
+  }
 }
 
 // Copy only the two completed snapshots, not temporary files or subsequent rollback writes.
@@ -943,6 +975,28 @@ async function restartStudio(t: Awaited<ReturnType<typeof pairedDesktops>>, dir:
 }
 
 describe('two-way desktop authorization', { timeout: 60_000 }, () => {
+  it('reopens the original agent port with the confirmed host ID', async () => {
+    const t = await pairedDesktops()
+    const open = vi.spyOn(t.server.options, 'openAgentPort')
+    const closed = vi.fn()
+    t.agents[0]!.onClose(closed)
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    expect(open).not.toHaveBeenCalled()
+    expect(closed).not.toHaveBeenCalled()
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    const hostId = t.studioClient.list()[0]!.id
+    await expect.poll(() => closed.mock.calls.length, POLL).toBe(1)
+    await expect
+      .poll(() => open.mock.calls.at(-1)?.[0], POLL)
+      .toMatchObject({
+        id: t.device.id,
+        hostId,
+      })
+    await expect.poll(() => t.client.statusOf(t.host.id)?.connection.state, POLL).toBe('online')
+  })
+
   it.each(['host', 'device'] as const)(
     'requires both local approvals from %s and revokes both grants',
     async (kind) => {
@@ -964,6 +1018,7 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
       expect(t.server.options.devices.get(t.device.id)?.twoWayHostId).toBe(
         t.studioClient.list()[0]?.id,
       )
+      await t.reconnected()
       const revoking = kind === 'host' ? t.laptop : t.server
       expect(await revoking.removeDevice(revoking.online()[0]!)).toBe(true)
       await expect
@@ -1025,7 +1080,7 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
       )
       expect(t.laptop.options.devices.removedWithKey(t.studioKey.publicKey)).toBeNull()
       expect(t.laptop.options.devices.list()[0]?.twoWayHostId).toBe(t.host.id)
-      expect(t.client.statusOf(t.host.id)?.connection.state).toBe('online')
+      await t.reconnected()
     },
   )
 
@@ -1204,6 +1259,18 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
   it('withholds owner events until the return session commits', async () => {
     const t = await pairedDesktops()
     const sent = vi.spyOn(Outbox.prototype, 'push')
+    const expiry = expiryMessage(
+      [{ group: expiryKey('group'), key: expiryKey('stop'), agentId: 'codex' }],
+      'en',
+    )
+    t.laptop.adminEvent({ type: 'attention', attention: expiry }, null)
+    const replays = () =>
+      sent.mock.calls.filter(
+        ([m]) =>
+          m.kind === 'json' &&
+          (m.value as { event?: { attention?: { key?: string } } })?.event?.attention?.key ===
+            expiry.key,
+      ).length
     const event = {
       type: 'remote.deviceJoined',
       device: { id: t.device.id, name: 'Marker' },
@@ -1216,6 +1283,7 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     const add = t.studioHosts.add.bind(t.studioHosts)
     vi.spyOn(t.studioHosts, 'add').mockImplementation(async (...args) => {
       t.laptop.adminEvent(event, null)
+      expect(replays()).toBe(0)
       return add(...args)
     })
     const result = t.b.request(t.device)
@@ -1223,6 +1291,9 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     t.a.answer(t.prompts[0]!.requestId, true)
     expect(await result).toBe('added')
     expect(seen()).toBe(0)
+    expect(replays()).toBe(0)
+    t.laptop.adminEvent({ type: 'attention', attention: expiry }, null)
+    expect(replays()).toBe(1)
     t.laptop.adminEvent(event, null)
     expect(seen()).toBe(1)
   })
@@ -1294,12 +1365,17 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     t.b.answer(t.prompts[0]!.requestId, true)
     expect(await result).toBe('added')
     await expect.poll(() => t.studioClient.list()[0]?.connection.state, POLL).toBe('online')
+    await t.reconnected()
+    const open = vi.spyOn(t.server.options, 'openAgentPort')
     if (by === 'reset') await t.laptop.reset()
     else await t.laptop.removeDevice(t.laptop.online()[0]!, by)
     await expect.poll(() => t.studioClient.list(), POLL).toEqual([])
     await expect
       .poll(() => t.server.options.devices.get(t.device.id)?.twoWayHostId, POLL)
       .toBeUndefined()
+    await expect.poll(() => open.mock.calls.at(-1)?.[0].id, POLL).toBe(t.device.id)
+    expect(open.mock.calls.at(-1)?.[0].hostId).toBeUndefined()
+    await t.reconnected()
     t.oneWay()
   })
 
@@ -1518,4 +1594,151 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     expect(t.studioHosts.list()).toEqual([])
     expect(t.laptop.options.devices.list()).toEqual([])
   })
+
+  it.each(['after-hello', 'after-reveal'] as const)(
+    'rejects a premature welcome (%s) before 6-digit code confirmation without saving the host',
+    async (when) => {
+      const relays = new FakeRelays()
+      relays.accounts.set('host-token', 'account')
+      relays.accounts.set('laptop-token', 'account')
+
+      const hostKey = await generateKeyPair()
+      const relayKey = await importRelayKey(await newRelaySeed())
+      const relayId = await relayHostId(relayKey.publicKey)
+      let peerClosed = false
+
+      const acceptPremature = (transport: Transport): void => {
+        let channel: Channel | null = null
+        let stage: 'handshake' | 'commit' | 'reveal' | 'hello' | 'done' = 'handshake'
+        let commit = ''
+        let steps = Promise.resolve()
+
+        const sendPrematureWelcome = async (): Promise<void> => {
+          stage = 'done'
+          const welcome: Welcome = {
+            type: 'welcome',
+            protocol: PROTOCOL_VERSION,
+            host: { name: 'Untrusted', platform: 'darwin', version: '1.0.0' },
+            features: [],
+            role: 'owner',
+            device: { id: '0123456789abcdef0123456789abcdef', name: 'Laptop' },
+            terminal: false,
+            addresses: [],
+            relay: { id: relayId, urls: [MAIN] },
+            account: 'account',
+          }
+          await channel?.send({ kind: 'json', value: welcome }).catch(() => {})
+        }
+
+        transport.onClose(() => {
+          peerClosed = true
+          stage = 'done'
+        })
+
+        transport.onMessage((frame) => {
+          steps = steps.then(async () => {
+            if (stage === 'done') return
+            if (stage === 'handshake') {
+              const responder = await Handshake.create({
+                pattern: 'IK',
+                role: 'responder',
+                staticKey: hostKey,
+                prologue: DISCOVER_PROLOGUE,
+                accept: () => true,
+              })
+              await responder.readMessage(frame)
+              const reply = await responder.writeMessage()
+              const ciphers = await responder.split()
+              channel = new Channel(ciphers, {
+                write: (out) => transport.send(out),
+                message: (msg) => {
+                  if (msg.kind !== 'json') return
+                  steps = steps.then(async () => {
+                    if (stage === 'commit') {
+                      const parsed = parsePairCommit(msg.value)
+                      if (!parsed) return transport.close()
+                      commit = parsed.commit
+                      stage = 'reveal'
+                      await channel?.send({
+                        kind: 'json',
+                        value: { type: 'pair-nonce', nonce: encodeRelayBytes(discoveryNonce()) },
+                      })
+                      return
+                    }
+                    if (stage === 'reveal') {
+                      const parsed = parsePairReveal(msg.value)
+                      const deviceNonce = parsed && decodeRelayBytes(parsed.nonce)
+                      if (!deviceNonce || !(await revealMatches(commit, deviceNonce))) {
+                        return transport.close()
+                      }
+                      if (when === 'after-reveal') {
+                        await sendPrematureWelcome()
+                        return
+                      }
+                      stage = 'hello'
+                      return
+                    }
+                    if (stage === 'hello') {
+                      if (!parseHello(msg.value)) return transport.close()
+                      await sendPrematureWelcome()
+                    }
+                  })
+                },
+                end: () => transport.close(),
+              })
+              stage = 'commit'
+              transport.send(reply)
+              return
+            }
+            if (channel) await channel.receive(frame)
+          })
+        })
+      }
+
+      const relay = new RelayHost({
+        main: MAIN,
+        id: relayId,
+        key: relayKey,
+        openSocket: relays.openSocket,
+        fetchInfo: relays.fetchInfo,
+        accepted: (socket) => void webSocketTransport(socket, true).then(acceptPremature),
+        profile: () => hostProfile(hostKey.publicKey, 'Untrusted', 'darwin'),
+        changed: () => {},
+        log,
+      })
+      relay.start()
+      relay.setToken('host-token')
+      relay.profileChanged()
+      cleanups.push(() => relay.stop())
+      await expect.poll(() => relays.relay(MAIN).hosts.get(relayId)?.profile, POLL).toBeTruthy()
+
+      const states: HostPairingState[] = []
+      const clientHosts = await HostStore.load(tempDir(), log)
+      const client = new HostClient({
+        key: await generateKeyPair(),
+        hosts: clientHosts,
+        client: { kind: 'desktop', version: '1.0.0', platform: 'macOS 26.1' },
+        name: () => 'Laptop',
+        changed: () => {},
+        pairing: (_, state) => states.push(state),
+        log,
+        relay: {
+          main: MAIN,
+          token: () => 'laptop-token',
+          openSocket: relays.openSocket,
+          fetchJson: relays.fetchJson,
+        },
+        timeoutMs: 15_000,
+      })
+      cleanups.push(() => client.stop())
+
+      // Never call matchPairing(1, true): premature welcome must fail pairing and save nothing.
+      client.pairDiscovered(1, relayId, null, 'MacBook Air')
+      await expect.poll(() => states.at(-1), POLL).toEqual({ state: 'failed', reason: 'void' })
+      await expect.poll(() => peerClosed, POLL).toBe(true)
+      expect(states.some((state) => state.state === 'added')).toBe(false)
+      expect(clientHosts.list()).toEqual([])
+      expect(client.list()).toEqual([])
+    },
+  )
 })

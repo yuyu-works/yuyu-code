@@ -673,7 +673,26 @@ export class WorkflowLibrary {
     if (origin?.kind === 'plugin') {
       throw new HostError('restricted', t('plugins.fromPlugin', { plugin: origin.plugin }))
     }
-    await this.removeWorkflowFiles(workflowId)
+    const files = await this.matchingFilesStrict(workflowId)
+    const displayed = files.length > 0 ? await this.readOne(workflowId, files) : null
+    if (displayed !== null && displayed.workflow === null && displayed.problems.length > 0) {
+      await rm(displayed.file, { force: true })
+      let remaining: string[]
+      try {
+        remaining = await this.matchingFilesStrict(workflowId)
+      } catch (error) {
+        this.deps.changed?.()
+        throw error
+      }
+      if (remaining.length > 0) {
+        this.deps.changed?.()
+        return
+      }
+    } else {
+      for (const file of files) {
+        await rm(file, { force: true })
+      }
+    }
     await rm(this.approvedFileOf(workflowId), { force: true })
     await rm(this.pendingFileOf(workflowId), { force: true })
     await this.replaced.dropAll(workflowId)
@@ -735,24 +754,26 @@ export class WorkflowLibrary {
   }
 
   /** 切换单条工作流的启用/隐藏状态（#2853）；停用后新建会话与 Agent 建议自动过滤。 */
-  async setEnabled(workflowId: string, enabled: boolean): Promise<WorkflowEntry> {
-    const read = await this.readOne(workflowId)
-    if (read.text === null && !this.data.entries[workflowId]) {
-      throw notFound(t('workflow.notFound'))
-    }
-    const now = this.now()
-    const record: LibraryRecord = this.data.entries[workflowId] ?? {
-      source: 'user',
-      origin: null,
-      addedAt: now,
-      approved: null,
-    }
-    if (enabled) delete record.disabled
-    else record.disabled = true
-    this.data.entries[workflowId] = record
-    this.save()
-    this.deps.changed?.()
-    return this.entryOf(read, record.source)
+  setEnabled(workflowId: string, enabled: boolean): Promise<WorkflowEntry> {
+    return this.queued(async () => {
+      const read = await this.readOne(workflowId)
+      if (read.text === null && !this.data.entries[workflowId]) {
+        throw notFound(t('workflow.notFound'))
+      }
+      const now = this.now()
+      const record: LibraryRecord = this.data.entries[workflowId] ?? {
+        source: 'user',
+        origin: null,
+        addedAt: now,
+        approved: null,
+      }
+      if (enabled) delete record.disabled
+      else record.disabled = true
+      this.data.entries[workflowId] = record
+      this.save()
+      this.deps.changed?.()
+      return this.entryOf(read, record.source)
+    })
   }
 
   /** Adds a file from GitHub or the user's computer, unapproved. */
@@ -768,7 +789,8 @@ export class WorkflowLibrary {
 
   /**
    * Creates or overwrites a user-authored workflow YAML from the editor and optionally approves
-   * the saved revision when it parses cleanly. Plugin-owned workflows remain read-only.
+   * the saved revision. Invalid YAML is refused before modifying or creating any file on disk.
+   * Plugin-owned workflows remain read-only.
    */
   saveUserWorkflow(params: WorkflowSaveParams): Promise<WorkflowSaveResult> {
     return this.queued(() => this.saveUserFile(params))
@@ -778,6 +800,19 @@ export class WorkflowLibrary {
     const { text, approve } = params
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES) {
       throw invalidParams(t('workflow.tooLarge'))
+    }
+    const parsed = parseWorkflow(text, this.deps.log)
+    // Only a new, unapproved draft may have field errors. File-level problems (malformed
+    // YAML, aliases or a non-mapping root) still prevent writing anything.
+    const draft =
+      params.workflowId === undefined && approve === false && parsed.problems.every((p) => p.at)
+    if (!parsed.workflow && !draft) {
+      const problem = parsed.problems[0]
+      throw invalidParams(
+        problem
+          ? `${problem.at ? `${problem.at}: ` : ''}${problemText(problem)}`
+          : t('workflow.invalid'),
+      )
     }
     let id = params.workflowId
     const now = this.now()
@@ -800,7 +835,7 @@ export class WorkflowLibrary {
       this.markReplaced(nextRecord, text)
       this.data.entries[id] = nextRecord
     } else {
-      id = await this.publishNew(parseWorkflow(text).workflow?.name ?? 'workflow', text)
+      id = await this.publishNew(parsed.workflow?.name ?? 'workflow', text)
       this.data.entries[id] = { source: 'user', origin: null, addedAt: now, approved: null }
     }
 
@@ -839,7 +874,7 @@ export class WorkflowLibrary {
   ): Promise<{ entry: WorkflowEntry; updated: boolean }> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     if (!read.workflow) {
       const problem = read.problems[0]
       throw invalidParams(
@@ -890,21 +925,26 @@ export class WorkflowLibrary {
   }
 
   private async removePluginNow(pluginId: string, keep: readonly string[]): Promise<void> {
-    let removed = false
+    const targets: string[] = []
     for (const [id, record] of Object.entries(this.data.entries)) {
       const { origin } = record
       if (origin?.kind !== 'plugin' || origin.pluginId !== pluginId) continue
       if (keep.includes(origin.name)) continue
-      await this.removeWorkflowFiles(id)
+      targets.push(id)
+    }
+    if (targets.length === 0) return
+    const exactNames = new Set(await this.listWorkflowFileNames())
+    for (const id of targets) {
+      if (exactNames.has(`${id}.yaml`)) {
+        await rm(this.fileOf(id), { force: true })
+      }
       await rm(this.approvedFileOf(id), { force: true })
       await rm(this.pendingFileOf(id), { force: true })
       await this.replaced.dropAll(id)
       this.approvedSynced.delete(id)
       delete this.data.entries[id]
       delete this.data.pins[id]
-      removed = true
     }
-    if (!removed) return
     this.save()
     this.deps.changed?.()
   }
@@ -926,31 +966,30 @@ export class WorkflowLibrary {
    * cleaning up stale metadata/approved snapshots for deleted non-plugin workflows and notifying UI.
    */
   syncRefresh(deletedIds: readonly string[] = []): Promise<void> {
-    return this.queued(() => this.syncRefreshNow(deletedIds))
-  }
-
-  private async syncRefreshNow(deletedIds: readonly string[]): Promise<void> {
-    let dirty = false
-    for (const rawId of deletedIds) {
-      const id = rawId.toLowerCase()
-      if (!ID.test(id)) continue
-      const record = this.data.entries[id]
-      if (record?.origin?.kind === 'plugin' || record?.source === 'plugin') continue
-      await rm(this.approvedFileOf(id), { force: true }).catch(() => {})
-      await rm(this.pendingFileOf(id), { force: true }).catch(() => {})
-      await this.replaced.dropAll(id).catch(() => {})
-      this.approvedSynced.delete(id)
-      if (id in this.data.entries) {
-        delete this.data.entries[id]
-        dirty = true
+    const ids = [...deletedIds]
+    return this.queued(async () => {
+      let dirty = false
+      for (const rawId of ids) {
+        const id = rawId.toLowerCase()
+        if (!ID.test(id)) continue
+        const record = this.data.entries[id]
+        if (record?.origin?.kind === 'plugin' || record?.source === 'plugin') continue
+        await rm(this.approvedFileOf(id), { force: true }).catch(() => {})
+        await rm(this.pendingFileOf(id), { force: true }).catch(() => {})
+        await this.replaced.dropAll(id).catch(() => {})
+        this.approvedSynced.delete(id)
+        if (id in this.data.entries) {
+          delete this.data.entries[id]
+          dirty = true
+        }
+        if (id in this.data.pins) {
+          delete this.data.pins[id]
+          dirty = true
+        }
       }
-      if (id in this.data.pins) {
-        delete this.data.pins[id]
-        dirty = true
-      }
-    }
-    if (dirty) this.save()
-    this.deps.changed?.()
+      if (dirty) this.save()
+      this.deps.changed?.()
+    })
   }
 
   /**
@@ -1004,7 +1043,7 @@ export class WorkflowLibrary {
     text: string,
     by: { sessionId: string; agentId: AgentId },
   ): Promise<WorkflowEntry | { problems: WorkflowProblem[] }> {
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     if (!read.workflow) return { problems: read.problems }
     const tools = toolProblems(read.workflow, this.deps.knownTools())
     if (tools.length > 0) return { problems: tools }
@@ -1055,7 +1094,7 @@ export class WorkflowLibrary {
   ): Promise<WorkflowEntry> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     const id = await this.publishNew(
       read.workflow?.name ?? path.parse(origin.kind === 'file' ? origin.name : '').name,
       text,
@@ -1192,7 +1231,7 @@ export class WorkflowLibrary {
   private checkPending(text: string): Pick<PendingWorkflowRead, 'workflow'> & {
     problems: WorkflowProblem[]
   } {
-    const { workflow, problems } = parseWorkflow(text)
+    const { workflow, problems } = parseWorkflow(text, this.deps.log)
     return {
       workflow,
       problems: workflow ? toolProblems(workflow, this.deps.knownTools()) : problems,
@@ -1348,7 +1387,7 @@ export class WorkflowLibrary {
   ): Promise<ApprovedWorkflow> {
     const hash = record.approved!
     const text = await this.readApprovedText(id, hash)
-    const workflow = text === null ? null : parseWorkflow(text).workflow
+    const workflow = text === null ? null : parseWorkflow(text, this.deps.log).workflow
     return {
       hash,
       text,
@@ -1420,6 +1459,13 @@ export class WorkflowLibrary {
     }
   }
 
+  private async matchingFilesStrict(id: string): Promise<string[]> {
+    if (!ID.test(id)) return []
+    const names = await this.listWorkflowFileNames()
+    const matched = names.filter((name) => fileStemId(name) === id)
+    return sortCandidates(id, matched).map((name) => path.join(this.deps.dir, name))
+  }
+
   private async matchingFilesOf(id: string): Promise<string[]> {
     if (!ID.test(id)) return []
     let names: string[]
@@ -1435,13 +1481,6 @@ export class WorkflowLibrary {
   private async targetFileOf(id: string): Promise<string> {
     const files = await this.matchingFilesOf(id)
     return files[0] ?? this.fileOf(id)
-  }
-
-  private async removeWorkflowFiles(id: string): Promise<void> {
-    const files = await this.matchingFilesOf(id)
-    for (const file of files) {
-      await rm(file, { force: true })
-    }
   }
 
   private async readLibrary(): Promise<Read[]> {
@@ -1512,7 +1551,7 @@ export class WorkflowLibrary {
           ],
         }
       }
-      const read = parseWorkflow(text)
+      const read = parseWorkflow(text, this.deps.log)
       return {
         id,
         file,
@@ -1540,7 +1579,9 @@ export class WorkflowLibrary {
     if (read.text === null && problems.length === 0) {
       problems.push(fileProblem('', 'workflowFile.fileGone'))
     }
-    if (read.workflow) problems.push(...toolProblems(read.workflow, this.deps.knownTools()))
+    if (read.workflow) {
+      problems.push(...toolProblems(read.workflow, this.deps.knownTools(), this.pins(read.id)))
+    }
     const from = record?.origin
     if (from?.kind === 'plugin' && this.pluginOff(read.id)) {
       problems.push(fileProblem('', 'workflowFile.pluginOff', { plugin: from.plugin }))

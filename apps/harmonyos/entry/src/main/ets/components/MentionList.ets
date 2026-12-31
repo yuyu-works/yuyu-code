@@ -264,7 +264,7 @@ export struct MentionList {
                 this.SectionTitle(`${group.pluginTitle} · ${group.sourceTitle}`);
                 ForEach(group.items, (item: PluginMentionItem) => {
                   Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'plug', iconSize: 15, tint: this.palette.control });
+                    YuyuIcon({ icon: 'plug', iconSize: 15, tint: this.palette.iconInk });
                     Column({ space: 1 }) {
                       Text(item.title)
                         .fontSize(scaledFont(13.5, this.textSizeIndex))

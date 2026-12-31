@@ -70,13 +70,15 @@ class FilePendingBotShareStorage(private val file: File) : PendingBotShareStorag
         closed = true
     }
 
-    override fun read(): List<PendingBotShare> {
-        if (!file.isFile) return emptyList()
+    override fun read(): List<PendingBotShare> = readOrNull().orEmpty()
+
+    internal fun readOrNull(): List<PendingBotShare>? {
+        if (!file.isFile) return if (Files.notExists(file.toPath())) emptyList() else null
         return runCatching {
             val raw = file.readText(Charsets.UTF_8)
             val decoded = YuyuJson.decodeFromString(Snapshot.serializer(), raw)
-            if (decoded.version == 1) decoded.items else emptyList()
-        }.getOrDefault(emptyList())
+            decoded.items.takeIf { decoded.version == 1 }
+        }.getOrNull()
     }
 
     override fun write(items: List<PendingBotShare>) {
@@ -133,6 +135,13 @@ class PendingBotShareStore(
     }
 
     fun snapshot(): List<PendingBotShare> = _items.value
+
+    // A failed move to persistent storage can leave a draft pointing at the incoming copy.
+    // The empty fallback used when loading the outbox cannot authorize deleting that copy.
+    internal fun savedCopyPaths(): Set<String>? {
+        val saved = if (storage is FilePendingBotShareStorage) storage.readOrNull() else storage.read()
+        return saved?.flatMapTo(HashSet()) { share -> share.sharedFiles.map { it.path } }
+    }
 
     /**
      * Ends the outbox with its server, whose folder is deleted next: a send still under way then no

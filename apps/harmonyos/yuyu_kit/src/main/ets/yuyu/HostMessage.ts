@@ -2,6 +2,7 @@
 // it in. It is worded when it is shown, so it is in the app's language and follows a switch of it.
 
 import { HOST_MESSAGES } from './HostMessageTable';
+import { builtinYuyuToolName, builtinYuyuToolTitle, displayYuyuToolTitle, yuyuShownName } from './YuyuBrand';
 
 /** What fills a message in: the user's or an agent's own words, a number, or another message. */
 export type HostMessageParam = string | number | HostMessage;
@@ -125,9 +126,50 @@ function valueOf(message: HostMessage, name: string, shown: string): string | un
   if (message.key === 'permission.setMode' && name === 'mode') {
     return hostMessageText({ key: `claude.mode.${value}.name`, params: {} }, shown);
   }
+  if (typeof value === 'string') {
+    if (isMcpServerMessageKey(message.key)) {
+      if (name === 'server' && value === 'kettu') {
+        return yuyuShownName(isChinese(shown));
+      }
+      if (name === 'tool' && message.params.server === 'kettu') {
+        return builtinYuyuToolName(value);
+      }
+    }
+    if (message.key === 'attention.wantsToUse' && name === 'tool') {
+      return displayYuyuToolTitle(value, isChinese(shown));
+    }
+    return value;
+  }
   if (typeof value !== 'number') return value;
   // Only a count is grouped, "1,234 files"; an exit code or a status is not.
   return name === 'count' ? value.toLocaleString(isChinese(shown) ? 'zh-CN' : 'en-US') : `${value}`;
+}
+
+const MCP_SERVER_MESSAGE_KEYS: string[] = [
+  'codex.approval.mcpToolTitle',
+  'codex.approval.mcp',
+  'codex.approval.elicitationTitle',
+  'permission.allowBotMcpDescription',
+  'elicitation.formTitle',
+  'elicitation.urlTitle',
+];
+
+function isMcpServerMessageKey(key: string): boolean {
+  return MCP_SERVER_MESSAGE_KEYS.includes(key) || key.startsWith('notice.mcp.');
+}
+
+const RULE_KETTU_TOOL_RE: RegExp = /^mcp__kettu__([a-z0-9_]+)$/;
+
+function displayRuleItem(item: string, shown: string): string {
+  if (item.length < 3 || !item.startsWith('`') || !item.endsWith('`')) return item;
+  const inner = item.substring(1, item.length - 1);
+  const paren = inner.indexOf('(');
+  const hasArgs = paren > 0 && inner.endsWith(')');
+  const head = hasArgs ? inner.substring(0, paren) : inner;
+  const rest = hasArgs ? inner.substring(paren) : '';
+  const match = RULE_KETTU_TOOL_RE.exec(head);
+  if (match === null) return item;
+  return `\`${builtinYuyuToolTitle(match[1], isChinese(shown))}${rest}\``;
 }
 
 /** The messages of a notice from a computer that sends them. */
@@ -192,7 +234,10 @@ export function permissionRuleText(meta: PermissionRuleMeta | undefined, shown: 
   for (const change of meta.changes) {
     const params: Record<string, HostMessageParam> = { ...change.label.params };
     if (change.items !== undefined) {
-      params.rules = change.items.join(comma);
+      const items = change.label.key === 'permission.addRules'
+        ? change.items.map((item: string): string => displayRuleItem(item, shown))
+        : change.items;
+      params.rules = items.join(comma);
       params.directories = params.rules;
     }
     const place = hostMessageText(change.place, shown);

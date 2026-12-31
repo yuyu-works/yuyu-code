@@ -2,24 +2,27 @@ import SwiftUI
 import YuyuKit
 
 enum RoutineCards {
-  #if DEBUG
-    static let isOn: Bool = {
-      let args = ProcessInfo.processInfo.arguments
-      guard let index = args.firstIndex(of: "-routineCards") else { return false }
-      return args.dropFirst(index + 1).first == "YES"
-    }()
-  #else
-    static let isOn = false
-  #endif
+  static let isOn: Bool = {
+    #if DEBUG
+      let isDebug = true
+    #else
+      let isDebug = false
+    #endif
+    return RoutineListPlan.cardsEnabled(isDebug: isDebug, arguments: ProcessInfo.processInfo.arguments)
+  }()
 }
 
 /// Keep the subject and the two actions together. A main answer by itself can be a lasting grant.
 struct RoutineQuickAnswer {
+  let answersId: String
   let subject: AskedSubject
   let deny: RequestAnswer
   let allow: RequestAnswer
 
-  init?(_ requests: [OpenRequest], suggestions: Int, folder: String?, answerer: RequestAnswerer) {
+  init?(
+    _ requests: [OpenRequest], suggestions: Int, folder: String?, answerer: RequestAnswerer, hostId: String,
+    runId: String
+  ) {
     guard suggestions == 0, requests.count == 1, let ask = requests.first,
       case .permission(let tool) = ask, tool.toolKind == .execute || tool.toolKind == .fetch,
       ask.isWholeInHeadline(folder: folder), let permission = tool.permission, !permission.requestId.isEmpty,
@@ -51,6 +54,8 @@ struct RoutineQuickAnswer {
     guard let deny = answers.first(where: { $0.role == .decline && $0.id == reject.id }),
       let allow = answers.first(where: { $0.role == .main && $0.id == once.id && $0.missing == nil })
     else { return nil }
+    // Keep the entry ID for PendingAsks and distinguish updates to the same entry.
+    answersId = "\(hostId)/run/\(runId)/\(ask.id)\t\(ask.scrollKey)"
     self.subject = subject
     self.deny = deny
     self.allow = allow

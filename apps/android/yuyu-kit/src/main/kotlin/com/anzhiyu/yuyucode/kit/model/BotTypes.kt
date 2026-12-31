@@ -1440,10 +1440,13 @@ data class BotChanges(
     val roleMarkdown: String? = null,
     val paused: Boolean? = null,
     val chatLevel: BotGrantLevel? = null,
+    val clearChatLevel: Boolean = false,
     val notify: BotNotify? = null,
     val collab: BotCollab? = null,
     val routing: BotRoutingProfile? = null,
     val clearRouting: Boolean = false,
+    // Sent beside changes because older hosts reject unknown fields in the patch.
+    val baseGrants: List<BotGrant>? = null,
 ) {
     /** Encodes only populated keys accepted by the host `bots.update` validator. */
     fun toJsonObject(): JsonObject = buildJsonObject {
@@ -1482,7 +1485,11 @@ data class BotChanges(
         }
         if (roleMarkdown != null) put("roleMarkdown", roleMarkdown)
         if (paused != null) put("paused", paused)
-        if (chatLevel != null) put("chatLevel", chatLevel.rawValue)
+        if (clearChatLevel) {
+            put("chatLevel", JsonNull)
+        } else if (chatLevel != null) {
+            put("chatLevel", chatLevel.rawValue)
+        }
         if (notify != null) put("notify", ModelJson.encodeToJsonElement(BotNotify.serializer(), notify))
         if (collab != null) put("collab", ModelJson.encodeToJsonElement(BotCollab.serializer(), collab))
         if (clearRouting) {

@@ -107,7 +107,7 @@ struct CommunityItemPage: View {
     }
     .deskForm()
     .contentMargins(.top, -6, for: .scrollContent)
-    .navigationTitle(Text(verbatim: ""))
+    .yuyuNavigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if let link = shareLink {
@@ -358,7 +358,7 @@ struct CommunityItemPage: View {
       case "skill":
         if let kept = model.keptCommunitySkill(listing.id) { await model.updateCommunitySkill(kept) }
       case "workflow":
-        _ = await model.addCommunityWorkflow(listing.id, name: listing.name, update: true, approve: true)
+        _ = await model.addCommunityWorkflow(listing.id, name: listing.name, update: true)
       case "agent-plugin":
         if let plugin = model.kettuPlugins.plugin(ofListing: listing.id) { await model.checkPluginUpdate(plugin) }
       default:
@@ -686,14 +686,16 @@ struct CommunityWorkflowBar: View {
     MarketBar {
       if let entry = model.listingWorkflow(listing.id) {
         let installed: String? = if case .community(_, let version, _, _)? = entry.origin { version } else { nil }
-        if let version = model.communityInstalled?.standings[listing.id]?.update(from: installed) {
+        if let version = model.communityUpdate(listing.id, kind: "workflow") {
           MarketBarAction(title: Text("Update to \(version)"), busy: busy) {
             Task { await model.addCommunityWorkflow(listing.id, name: listing.name, update: true) }
           }
         } else {
           MarketInstalledState(
             title: Text("Added"),
-            note: entry.usable ? Text("Version \(installed ?? listing.version)") : Text("Waits for your approval"))
+            note: entry.pending != nil
+              ? Text("Waits for your approval")
+              : (entry.usable ? Text("Version \(installed ?? listing.version)") : Text("Waits for your approval")))
           NavigationLink(value: AppRoute.workflow(hostId: model.host.id, workflowId: entry.id)) {
             Text("Open")
           }
@@ -846,23 +848,8 @@ struct BundleSheet: View {
           }
         }
       }
-      .formPage(kept == nil ? Text("Install \(plan.name)") : Text("Update \(plan.name)"))
+      .formPage(kept == nil ? Text("Install \(plan.name)") : Text("Update \(plan.name)"), computer: host)
       .toolbar {
-        ToolbarItem(placement: .principal) {
-          VStack(spacing: 1) {
-            Group {
-              if kept == nil { Text("Install \(plan.name)") } else { Text("Update \(plan.name)") }
-            }
-            .font(Typography.navTitle).foregroundStyle(Palette.ink).lineLimit(1)
-            HStack(spacing: 4) {
-              HostIcon(host.info, size: 11, relativeTo: .caption)
-              Text(verbatim: host.displayName).lineLimit(1)
-            }
-            .font(Typography.scaled(12.5, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-          }
-          .accessibilityElement(children: .combine)
-        }
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
         }

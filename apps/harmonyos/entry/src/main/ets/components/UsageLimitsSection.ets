@@ -1,9 +1,10 @@
+import { i18n } from '@kit.LocalizationKit';
 import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsScope,
   usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
 import type { UsageExternalCard, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup } from '../state/UsageLimitsModel';
 import { externalQuotaNote, externalWindowValue, usageLimitsWindowName } from '../state/UsageLimitsFormat';
-import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsBalanceSummary, usageLimitsBalanceTotals, usageLimitsClock,
+import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsBalanceSummary, usageLimitsBalanceTotals,
   usageLimitsDuration, usageLimitsHasBalanceExpiry, usageLimitsMoney, usageLimitsResetError,
   usageLimitsResetShort, usageLimitsShortName, usageLimitsText } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
@@ -15,7 +16,7 @@ import { UsageLimitsRings } from './UsageLimitsRings';
 import { UsageSubscriptionRow } from './UsageSubscriptionRow';
 import type { UsageLimitsPhase } from '../state/UsageLimitsFeed';
 import { subscriptionRisk } from '../state/UsageSubscriptions';
-import { subscriptionSummary } from '../state/UsageSubscriptionText';
+import { usagePlanRead } from '../yuyu/parity/YuyuUsageText';
 
 @Component
 export struct UsageLimitsSection {
@@ -57,14 +58,10 @@ export struct UsageLimitsSection {
       .sort((a, b) => this.priority(a) - this.priority(b));
   }
 
-  private summary(): string {
-    return subscriptionSummary(this.cards, this.now, this.language);
-  }
-
   @Builder
   private Group(attention: boolean) {
     if (this.rows(attention).length > 0) {
-      if (this.summary()) {
+      if (attention || this.rows(true).length > 0) {
         Text((attention ? usageLimitsText(this.language, 'Needs your attention', '要你处理') :
           usageLimitsText(this.language, 'Other accounts', '其余')) + '  ' + this.rows(attention).length)
           .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2).margin({ top: 6, left: 4 });
@@ -72,7 +69,7 @@ export struct UsageLimitsSection {
       Column() {
         ForEach(this.rows(attention), (card: UsageLimitsCard, index: number) => {
           if (index > 0) {
-            Divider().color(this.palette.lineSubtle);
+            Divider().width('calc(100% - 28vp)').strokeWidth(0.5).color(this.palette.lineSubtle);
           }
           UsageSubscriptionRow({ card: card, heading: usageLimitsHeading(card, this.cards), now: this.now,
             palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark,
@@ -107,7 +104,7 @@ export struct UsageLimitsSection {
       Text(usageLimitsText(this.language,
         'Approximate dates are based on the start date. Check the provider’s website. Tap an account to edit.',
         '写「约」的日期是按开通日推算的，实际以官网为准。点开账号可以改。'))
-        .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
+        .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).margin({ left: 4 });
     }
   }
 
@@ -122,8 +119,8 @@ export struct UsageLimitsSection {
   private readLine(): string {
     const latest = Math.max(...this.cards.map(card => card.readAt ?? -Infinity));
     if (!Number.isFinite(latest)) return '';
-    const date = usageLimitsClock(latest, this.language);
-    return usageLimitsText(this.language, `Read ${date}`, `读取于 ${date}`);
+    const card = this.cards.find(item => item.readAt === latest);
+    return card ? usagePlanRead(card, this.now, this.language, i18n.System.is24HourClock(), false) : '';
   }
 
   private unreportedLine(): string {
@@ -138,14 +135,6 @@ export struct UsageLimitsSection {
 
   build() {
     Column({ space: 9 }) {
-      if (this.subscriptionDates && this.summary()) {
-        Column({ space: 4 }) {
-          Text(this.summary().split('\n')[0]).fontSize(scaledFont(16, this.textSizeIndex)).fontWeight(FontWeight.Medium)
-            .fontColor(this.cards.some(card => card.subscription?.stoppedAt !== undefined) ?
-              this.palette.dangerStrong : this.palette.att);
-          Text(this.summary().split('\n')[1]).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
-        }.alignItems(HorizontalAlign.Start).padding({ left: 4, bottom: 5 }).accessibilityGroup(true);
-      }
       Row({ space: 8 }) {
         Column({ space: 1 }) {
           Row({ space: 6 }) {
@@ -157,7 +146,7 @@ export struct UsageLimitsSection {
           }
           if (this.readLine().length > 0) {
             Text(this.readLine()).fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+              .maxLines(this.subscriptionDates ? undefined : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
           }
         }
         .alignItems(HorizontalAlign.Start)
@@ -170,7 +159,7 @@ export struct UsageLimitsSection {
               .fontColor(this.displayMode === 'used' ? this.palette.ink : this.palette.ink3)
               .backgroundColor(this.displayMode === 'used' ? this.palette.card : Color.Transparent)
               .borderRadius(8)
-              .height(26)
+              .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
               .padding({ left: 10, right: 10 })
               .onClick((): void => this.onDisplayModeChange('used'));
             Button(usageLimitsText(this.language, 'Left', '剩余'), { type: ButtonType.Normal })
@@ -179,7 +168,7 @@ export struct UsageLimitsSection {
               .fontColor(this.displayMode === 'left' ? this.palette.ink : this.palette.ink3)
               .backgroundColor(this.displayMode === 'left' ? this.palette.card : Color.Transparent)
               .borderRadius(8)
-              .height(26)
+              .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
               .padding({ left: 10, right: 10 })
               .onClick((): void => this.onDisplayModeChange('left'));
           }
@@ -405,7 +394,7 @@ struct UsageLimitsCardView {
         } else {
           Row({ space: 7 }) {
             if (this.card.state === 'reading') {
-              TurnDots({ phase: 'fetch', color: this.palette.control, dotGridSize: 20 });
+              TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 20 });
             } else {
               UsageLimitsRings({ palette: this.palette, ringSize: 34 });
             }

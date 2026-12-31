@@ -12,6 +12,7 @@ import { addLogSecret, LOCAL_ONLY, logLevel, writeLog } from '@shared/log/proces
 import { COMPUTER_LIVE_FEATURE, parseComputerLiveRequest } from '@shared/remote/computer-live'
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
+import { ExpiryEvents } from './expiry-events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { open, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -84,11 +85,9 @@ import {
   BACKGROUND_RESUME_MS,
   BOT_MOVE_KEEPS_CHATS_FEATURE,
   BOT_ROUTINE_FULL_ACCESS_FEATURE,
-  BROWSER_FEATURE,
   BROWSER_SELECT_TAB_FEATURE,
-  COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
-  IMAGE_REFS_FEATURE,
+  PATCH_IMAGE_REFS_FEATURE,
   isClientId,
   isPersonalAgentV1Rpc,
   LOAD_FEATURE,
@@ -98,6 +97,7 @@ import {
   PERSONAL_AGENT_V1_DISABLED_MESSAGE,
   PERSONAL_AGENT_V1_FEATURE,
   QUEUE_REORDER_FEATURE,
+  portDeviceFromHello,
   RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
@@ -105,15 +105,11 @@ import {
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
-  PLUGIN_AGENTS_FEATURE,
-  PLUGIN_FRAMES_FEATURE,
-  PLUGIN_PAGES_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
   SESSION_TOP_LEVEL_FEATURE,
   STANDBY_FEATURE,
   STRUCTURED_DIFF_FEATURE,
-  TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   type Addresses,
   type RelayMoved,
@@ -221,7 +217,12 @@ import {
   type ArchiveTargetSource,
 } from './zip-stream'
 import { HostForwards } from './forwards'
-import { ArtifactFrames, FRAME_PATH } from './frames'
+import {
+  ArtifactFrames,
+  FRAME_PATH,
+  resolveFrameEmbeddedDiagrams,
+  type FrameEmbeddedDiagramsResult,
+} from './frames'
 import { mediaRange, openMedia } from './media-read'
 import type { DeviceNotifications } from './notifications'
 import { PERSONAL_AGENT_V1, YUYU_WEBHOOK_NAMES_FEATURE } from '@shared/yuyu/features'
@@ -234,7 +235,7 @@ import {
   type OutboxTrace,
   type OutboxWriteTiming,
 } from './outbox'
-import type { PairingCode, PairingCodes } from './pairing'
+import type { PairingAttempt, PairingCodes } from './pairing'
 import { StatePacer } from './state-pacer'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
@@ -469,6 +470,8 @@ export class RemoteServer {
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
+  readonly expiryEvents = new ExpiryEvents(this.sessions)
+  private readonly renames = new Set<Promise<PairedDevice | null>>()
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
@@ -563,11 +566,9 @@ export class RemoteServer {
     return this.options.peers?.() ?? null
   }
 
-  /**
-   * The host signed in to another account, or out: devices last seen with another account than
-   * the new one are turned away, their sessions closed, and the next welcomes carry it.
-   */
+  /** Close sessions tied to another account and refresh what devices see on their next welcome. */
   accountChanged(): void {
+    this.expiryEvents.accountChanged()
     this.resetRdRelay()
     const account = this.account
     if (account === null) return
@@ -761,19 +762,18 @@ export class RemoteServer {
     return 'closing'
   }
 
+  /** A resumed session would reuse the agent port and its old pairing identity. */
+  refreshDevicePorts(id: string): void {
+    for (const peer of [...this.connections, ...this.sessions]) {
+      if (peer.device?.id === id) void peer.close('unavailable')
+    }
+  }
+
   /** Tells a device why and ends all it has open here: sessions, standbys and data lanes. */
   private closeDevice(id: string, reason: ClosingReason): Promise<void>[] {
-    return [
-      ...[...this.connections]
-        .filter((connection) => connection.device?.id === id)
-        .map((connection) => connection.close(reason)),
-      ...[...this.sessions]
-        .filter((session) => session.device.id === id)
-        .map((session) => session.close(reason)),
-      ...[...this.dataLanes]
-        .filter((lane) => lane.device.id === id)
-        .map((lane) => lane.close(reason)),
-    ]
+    return [...this.connections, ...this.sessions, ...this.dataLanes]
+      .filter((peer) => peer.device?.id === id)
+      .map((peer) => peer.close(reason))
   }
 
   /**
@@ -846,11 +846,15 @@ export class RemoteServer {
     return removed
   }
 
-  /**
-   * Renames a device and tells its open sessions; null when there is no such device or nothing
-   * of the name is left once it is cleaned up.
-   */
-  async renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+  /** Tell open sessions of a rename. A missing device or empty normalized name yields null. */
+  renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+    if (this.stopped) return Promise.resolve(null)
+    const rename = this.rename(id, name, by)
+    this.renames.add(rename)
+    return rename.finally(() => this.renames.delete(rename))
+  }
+
+  private async rename(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
     const kept = normalizeDeviceName(name)
     const before = this.options.devices.get(id)
     if (!kept || !before) return null
@@ -867,9 +871,11 @@ export class RemoteServer {
 
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
+    const outgoing = this.expiryEvents.forward(event, deviceId, except)
+    if (!outgoing) return
     for (const session of this.sessions) {
       if (except !== undefined && session.device.id === except) continue
-      if (deviceId === null || session.device.id === deviceId) session.adminEvent(event)
+      if (deviceId === null || session.device.id === deviceId) session.adminEvent(outgoing)
     }
   }
 
@@ -878,11 +884,7 @@ export class RemoteServer {
     return Promise.all([...this.sessions].map((session) => session.flush())).then(() => {})
   }
 
-  /**
-   * The host is about to move to another relay, or to none: every device connected hears it.
-   * Settles once the devices reached through the relay have everything sent them so far, so the
-   * host can leave it then.
-   */
+  /** Notify every device of the move and flush relayed sessions before leaving the old relay. */
   relayMoved(relay: HostRelay | null): Promise<void> {
     const flushed: Promise<void>[] = []
     for (const session of this.sessions) {
@@ -947,14 +949,9 @@ export class RemoteServer {
   async stop(reason: 'remote_off' | 'stopping'): Promise<void> {
     this.stopped = true
     this.resetRdRelay(undefined, `by this computer (${reason})`)
-    if (this.refusedTimer) clearTimeout(this.refusedTimer)
-    this.refusedTimer = null
-    if (this.sweeper) clearInterval(this.sweeper)
-    this.sweeper = null
-    if (this.prober) clearInterval(this.prober)
-    this.prober = null
-    if (this.timedTimer) clearTimeout(this.timedTimer)
-    this.timedTimer = null
+    for (const timer of [this.refusedTimer, this.timedTimer]) if (timer) clearTimeout(timer)
+    for (const timer of [this.sweeper, this.prober]) if (timer) clearInterval(timer)
+    this.refusedTimer = this.timedTimer = this.sweeper = this.prober = null
     this.options.pairing.stop()
     this.options.discovery?.stop()
     await Promise.all([
@@ -962,7 +959,16 @@ export class RemoteServer {
       ...[...this.sessions].map((session) => session.close(reason)),
       ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
-    await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
+    // Batch quick renames with terminal closures, but bound the wait for a slow device write.
+    if (this.renames.size) {
+      const deadline = Promise.withResolvers<void>()
+      const timer = setTimeout(() => deadline.resolve(), 500)
+      await Promise.race([Promise.allSettled(this.renames), deadline.promise])
+      clearTimeout(timer)
+    }
+    await this.options.activity.flush()
+    await Promise.allSettled(this.renames)
+    await Promise.all([this.options.devices.flush(), this.options.activity.release()])
   }
 
   note(id: string, event: NewActivity): void {
@@ -1086,6 +1092,16 @@ export class RemoteServer {
     return content?.type ? { type: content.type, version: content.version } : null
   }
 
+  frameEmbeddedDiagrams(
+    token: string,
+    version: number | null,
+  ): Promise<FrameEmbeddedDiagramsResult> {
+    const frame = this.frames.find(token)
+    return frame
+      ? frame.session.artifactEmbeddedDiagrams(frame.artifactId, version)
+      : Promise.resolve(null)
+  }
+
   sessionEnded(session: DeviceSession): void {
     this.sessions.delete(session)
     this.frames.closeAll(session)
@@ -1139,8 +1155,6 @@ class DeviceConnection {
   responseStream = false
   /** Whether the device's hello advertised explicit device list watch polling. */
   deviceListWatch = false
-  /** Whether the device reads prepared slash commands by their content hash. */
-  commandRefs = false
   /** The removed device whose key the handshake named, told why at its hello. */
   private removed: RemovedDevice | null = null
   private state: ConnectionState = 'handshake'
@@ -1152,9 +1166,12 @@ class DeviceConnection {
   private readonly timer: ReturnType<typeof setTimeout>
   /** Watches a welcomed device that answers pings for a silence, which ends the connection. */
   private keepalive: Keepalive | null = null
-  /** The code this connection's handshake used, its key and handshake hash, until it is added. */
-  private pairing: { code: PairingCode; publicKey: Uint8Array; hash: Uint8Array | null } | null =
-    null
+  /** The pairing attempt this connection claimed, its key and handshake hash, until it is added. */
+  private pairing: {
+    attempt: PairingAttempt
+    publicKey: Uint8Array
+    hash: Uint8Array | null
+  } | null = null
   /** False once the first message named a key, so it was no attempt at the pairing code. */
   private mayPair = true
   private discovery: Discovery | null = null
@@ -1280,7 +1297,7 @@ class DeviceConnection {
     }
     if (this.state !== 'handshake') {
       // The connection ended while its handshake was read, after it claimed the code.
-      if (this.pairing) this.server.options.pairing.release(this.pairing.code)
+      if (this.pairing) this.server.options.pairing.release(this.pairing.attempt)
       if (this.discovery) this.server.options.discovery?.release(this.discovery.slot)
       return
     }
@@ -1445,8 +1462,9 @@ class DeviceConnection {
         },
       })
       await responder.readMessage(message)
-      if (!publicKey || !options.pairing.claim(code)) return null
-      this.pairing = { code, publicKey, hash: null }
+      const attempt = publicKey ? options.pairing.claim(code) : null
+      if (!publicKey || !attempt) return null
+      this.pairing = { attempt, publicKey, hash: null }
       return responder
     } catch {
       options.pairing.failed(code)
@@ -1515,7 +1533,6 @@ class DeviceConnection {
     }
     this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
     this.deviceListWatch = hello.features?.includes(DEVICE_LIST_WATCH_FEATURE) === true
-    this.commandRefs = hello.features?.includes(COMMAND_REFS_FEATURE) === true
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
     const joining = this.pairing !== null || this.discovery !== null || this.returnApproval !== null
@@ -1674,22 +1691,7 @@ class DeviceConnection {
     const livePortId = this.supportsComputerLive ? randomUUID() : undefined
     const port = await this.server.options.openAgentPort({
       ...(livePortId ? { livePortId } : {}),
-      id: device.id,
-      name: device.name,
-      ...(device.twoWayHostId ? { hostId: device.twoWayHostId } : {}),
-      ...(hello.features?.includes(BROWSER_FEATURE) ? { browser: true as const } : {}),
-      ...(hello.features?.includes(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
-      ...(hello.features?.includes(COMMAND_REFS_FEATURE) ? { commandRefs: true as const } : {}),
-      ...(hello.features?.includes(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
-      ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
-        ? { toolOutputAppend: true as const }
-        : {}),
-      ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
-        ? { structuredDiff: true as const }
-        : {}),
-      ...(hello.features?.includes(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
-      ...(hello.features?.includes(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
-      ...(hello.features?.includes(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),
+      ...portDeviceFromHello(device, hello.features),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port || !this.server.options.devices.isCurrent(device)) {
@@ -1731,7 +1733,7 @@ class DeviceConnection {
    * as added, or null when it was not.
    */
   private async confirm(hello: Hello): Promise<PairedDevice | null> {
-    const { code, publicKey, hash } = this.pairing!
+    const { attempt, publicKey, hash } = this.pairing!
     const { options } = this.server
     if (!hello.device) {
       this.failPairing('invalid')
@@ -1743,7 +1745,7 @@ class DeviceConnection {
     const { name, model } = hello.device
     const { kind, platform } = hello.client
     const answer = await options.pairing.ask(
-      code,
+      attempt,
       {
         name,
         model,
@@ -1779,7 +1781,7 @@ class DeviceConnection {
     }
     this.pairingOwner = owner
     this.device = added
-    options.pairing.added(code, added)
+    options.pairing.added(attempt, added)
     this.pairing = null
     return added
   }
@@ -1844,7 +1846,7 @@ class DeviceConnection {
 
   /** Closes the connection; a pairing one also spends one of its code's attempts. */
   private failPairing(reason: ClosingReason): Promise<void> {
-    const code = this.pairing?.code
+    const code = this.pairing?.attempt.code
     const closed = this.close(reason)
     if (!code) return closed
     return closed.then(() => this.server.options.pairing.failed(code))
@@ -1954,7 +1956,7 @@ class DeviceConnection {
     clearTimeout(this.timer)
     this.keepalive?.stop()
     this.transport.close()
-    if (this.pairing) this.server.options.pairing.release(this.pairing.code)
+    if (this.pairing) this.server.options.pairing.release(this.pairing.attempt)
     if (this.discovery) this.server.options.discovery?.release(this.discovery.slot)
     if (this.dataLane) {
       const lane = this.dataLane
@@ -2258,6 +2260,7 @@ class DeviceSession {
       this.toDevice(data)
     })
     this.welcomed()
+    this.server.expiryEvents.replay(this)
   }
 
   /**
@@ -2310,6 +2313,8 @@ class DeviceSession {
     this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
     this.backlog.attached()
+    // Replace a disconnected phone's queued snapshot before attach starts draining the outbox.
+    if (!previous) this.server.expiryEvents.replay(this)
     this.outbox.attach(
       { channel: connection.outboxChannel, transport: connection.transport },
       received,
@@ -2720,6 +2725,7 @@ class DeviceSession {
         ...(this.pairingOwner ? [PAIRING_ROLLBACK] : []),
         BYTES_FEATURE,
         LOAD_FEATURE,
+        PATCH_IMAGE_REFS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
@@ -3618,6 +3624,16 @@ class DeviceSession {
       if (isPortError(error) && error.code === 'not_found') return null
       throw error
     }
+  }
+
+  async artifactEmbeddedDiagrams(
+    id: string,
+    version: number | null,
+  ): Promise<FrameEmbeddedDiagramsResult> {
+    if (!this.live) return null
+    return resolveFrameEmbeddedDiagrams(await this.artifactContent(id, version), (v) =>
+      this.ask('artifacts.embeddedDiagrams', { id, version: v }),
+    )
   }
 
   /** Asks the agent host on the device's port, under an id no request of the device's has. */

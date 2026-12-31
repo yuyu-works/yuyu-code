@@ -321,7 +321,7 @@ export struct ConnectionSettings {
             Text(localizedRegionName(node.name, node.names, this.strings.language))
               .fontSize(14).fontColor(this.palette.ink).layoutWeight(1)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
-            Text(desktopStrings(this.strings.language).rdBadge).fontSize(12).fontColor(this.palette.control);
+            Text(desktopStrings(this.strings.language).rdBadge).fontSize(12).fontColor(this.palette.ink3);
           }.width('100%');
         }, (node: RdNode): string => node.id + JSON.stringify(node.names) + node.name);
         Text(desktopStrings(this.strings.language).rdHint).fontSize(13).fontColor(this.palette.ink2);
@@ -434,7 +434,7 @@ export struct ConnectionSettings {
               Row({ space: 5 }) {
                 if (this.regions.measuring && this.regions.relayOn) {
                   TurnDots({
-                    color: this.palette.control,
+                    color: this.palette.ink3,
                     dotGridSize: 12,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -626,7 +626,7 @@ export struct ConnectionSettings {
         Row({ space: 6 }) {
           if (this.regions.measuring) {
             TurnDots({
-              color: this.palette.control,
+              color: this.palette.ink3,
               dotGridSize: 13,
               reduceMotion: this.store.reduceMotion,
             });
@@ -681,12 +681,12 @@ export struct ConnectionSettings {
                   .fontSize(scaledFont(YuyuType.section.size, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3);
-                Text(relayComboStrings(this.strings.language).officialBadgePro)
+                Text(this.strings.language === 'zh-CN' ? '专属' : 'Dedicated')
                   .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control)
+                  .fontColor(this.palette.ink2)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .backgroundColor(this.palette.controlTint)
+                  .backgroundColor(this.palette.subtle)
                   .borderRadius(999);
               }
               .width('100%')

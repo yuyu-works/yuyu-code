@@ -153,6 +153,7 @@ internal fun resolveNoticeCardActionsMap(
     botWorkRetry: SessionSummary? = null,
     lastTurn: LastTurn? = null,
     worktree: SessionWorktree? = null,
+    allowLatePlan: Boolean = false,
 ): Map<String, NoticeCardActions> {
     if (!isOnline || isArchived || origin == SessionOrigin.SUBAGENT) return emptyMap()
     if (worktree?.isUnreadable == true) return emptyMap()
@@ -166,7 +167,7 @@ internal fun resolveNoticeCardActionsMap(
                     (it.cause !in RESUMABLE_NOTICE_CAUSES || (it.cause == NoticeCauses.AGENT_STOPPED && failedStop))
             }
         status == SessionStatus.READY || status == SessionStatus.CLOSED ->
-            findTrailingRetryableNotice(entries, hasOlder, failedStop)
+            findTrailingRetryableNotice(entries, hasOlder, failedStop, allowLatePlan)
         else -> return emptyMap()
     }
     if (retryable != null) {
@@ -205,14 +206,16 @@ internal fun resolveNoticeCardActionsMap(
 /**
  * Mirrors Desktop `retryableTurn` + `trailingRetryableNotice` (`kettu/src/shared/thread.ts`):
  * finds the trailing retryable failure notice of the latest turn, ignoring
- * trailing non-turn-ending notices and git events, while stopping if newer work, a turn end,
- * or another turn-ending notice came after it.
+ * trailing non-turn-ending notices, git events and results of workflows, while stopping if newer
+ * work, a turn end, or another turn-ending notice came after it.
  */
 private fun findTrailingRetryableNotice(
     entries: List<ThreadEntry>,
     hasOlder: Boolean,
     failedStop: Boolean,
+    allowLatePlan: Boolean,
 ): NoticeEntry? {
+    var latePlan = false
     var candidate: NoticeEntry? = null
     for (i in entries.lastIndex downTo 0) {
         when (val item = entries[i]) {
@@ -221,10 +224,18 @@ private fun findTrailingRetryableNotice(
                     return candidate
                 }
             }
+            is ThreadEntry.Plan -> {
+                if (candidate == null) {
+                    if (!allowLatePlan) return null
+                    latePlan = true
+                }
+            }
             is ThreadEntry.Notice -> {
+                if (item.entry.dismissed) continue
                 if (candidate == null) {
                     val cause = item.entry.cause
                     if (cause in RETRYABLE_NOTICE_CAUSES || (cause == NoticeCauses.AGENT_STOPPED && failedStop)) {
+                        if (latePlan && cause != NoticeCauses.TURN_FAILED) return null
                         candidate = item.entry
                     } else if (cause in RESUMABLE_NOTICE_CAUSES) {
                         // A newer agent_stopped / update_resume_blocked supersedes earlier failures.
@@ -232,7 +243,7 @@ private fun findTrailingRetryableNotice(
                     }
                 }
             }
-            is ThreadEntry.Git -> Unit
+            is ThreadEntry.Git, is ThreadEntry.TaskDelivery -> Unit
             else -> {
                 if (candidate == null) return null
             }

@@ -61,8 +61,7 @@ export function beginCommentDraftSubmit(
 
 /**
  * Settles a succeeded comment/reply submission against the current draft.
- * Returns `unchanged: true` and clears the draft only when the current text still matches the
- * submitted snapshot; otherwise keeps the newer text and records which earlier version succeeded.
+ * Only the submitted revision may close. The same words typed again belong to a new draft.
  */
 export function succeedCommentDraftSubmit(
   state: CommentDraftState,
@@ -71,7 +70,7 @@ export function succeedCommentDraftSubmit(
   if (state.inFlight?.id !== submission.id) {
     return { state, unchanged: false }
   }
-  if (state.text === submission.body) {
+  if (state.revision === submission.revision && state.text === submission.body) {
     return {
       state: {
         ...state,

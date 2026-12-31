@@ -13,6 +13,7 @@ import {
 } from '@renderer/components/ui/collapsible'
 import type { HarnessProblem } from '@renderer/features/agents/harness-problem'
 import { PANEL } from '@renderer/features/session/entries/helpers'
+import { statusDetail } from '@renderer/lib/host-words'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAction } from './agent-helpers'
 import { ProblemFixButton, WithCode } from './agent-parts'
@@ -84,7 +85,7 @@ export function BrokenProgramNotice({
       }
     >
       <span data-selectable="">
-        <WithCode text={status.detail ?? problem.text} />
+        <WithCode text={statusDetail(status) ?? problem.text} />
       </span>
       {cause && <p>{t(`harnesses.broken.${cause}`, { name: status.harnessName })}</p>}
     </Notice>

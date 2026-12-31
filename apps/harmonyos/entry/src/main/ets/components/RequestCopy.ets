@@ -5,6 +5,7 @@ import {
   botWorkRequestTitle,
   decisionEntryOf,
   describeFileAccessPath,
+  displayYuyuServerName,
   extractPermissionCommand,
   extractPlanSteps,
   extractPlanTitle,
@@ -23,6 +24,7 @@ import type { OpenRequest, TaskViewSummary, WorkflowSuggestionItem } from '@yuyu
 import type { NeedItem, PendingSessionAskState } from '../state/RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
+import { formatCount } from '../state/CountWords';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -72,7 +74,11 @@ export function openRequestHeadline(
       return firstQ.length > 0 ? firstQ : (lang === 'zh-CN' ? '有个问题需要你回答' : 'Has a question for you');
     }
     case 'mcp_ask': {
-      const srv = req.entry?.permission?.elicitation?.server ?? req.entry?.permission?.title ?? 'MCP';
+      const perm = req.entry?.permission;
+      const rawServer = perm?.elicitation?.server ?? perm?.askedElicitation?.server;
+      const srv = rawServer !== undefined
+        ? displayYuyuServerName(rawServer, lang === 'zh-CN')
+        : (perm !== undefined ? permissionTitle(perm, lang) : 'MCP');
       return s.asksForInput.replace('{server}', srv);
     }
     case 'settings': {
@@ -85,8 +91,7 @@ export function openRequestHeadline(
       if (e.browserUpload !== undefined) {
         const match = e.browserUpload.url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]+)/);
         const host = match !== null ? match[1] : (e.browserUpload.url || e.targetName);
-        return s.browserUploadTitle
-          .replace('{count}', String(e.browserUpload.files.length))
+        return formatCount(e.browserUpload.files.length, s.browserUploadTitleOne, s.browserUploadTitle)
           .replace('{host}', host);
       }
       if (e.browserTarget === true) {

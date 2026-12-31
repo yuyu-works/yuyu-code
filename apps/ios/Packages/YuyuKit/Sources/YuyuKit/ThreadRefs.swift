@@ -24,7 +24,8 @@ public struct ThreadRefTarget: Hashable, Sendable {
   }
 
   /// The link that names it, as the hosts write it.
-  public var link: String { "kettu://\(kind.rawValue)/\(hostId.map { $0 + "/" } ?? "")\(id)" }
+  // yuyu: generated reference links use this app's URL scheme while parsing still accepts kettu://.
+  public var link: String { "\(YuyuBrand.urlScheme)://\(kind.rawValue)/\(hostId.map { $0 + "/" } ?? "")\(id)" }
 }
 
 /// One computer's lists, as a reference is looked up in them.
@@ -223,7 +224,7 @@ public enum ThreadRefMark: String, Hashable, Sendable, CaseIterable {
     case .queued, .waitingHost: self = .queued
     case .received, .running: self = .running
     case .failed: self = .failed
-    case .delivered: self = request.delivery?.waitsForUser == true ? .waiting : .done
+    case .delivered: self = request.delivery?.waits == true ? .waiting : .done
     case .cancelled, .expired, .other: self = .idle
     }
   }

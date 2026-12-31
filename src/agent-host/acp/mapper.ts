@@ -4,7 +4,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AgentAccount } from '@shared/agent-host'
-import { compactDiffItem } from '@shared/diff-hunks'
+import { compactDiffItem, crlfToLf, encodeOldEol } from '@shared/diff-hunks'
 import {
   formatRawToolFailureOutput,
   parseHookFailureTitle,
@@ -36,6 +36,7 @@ import { isPlaceholderSessionCost } from '@shared/turn-usage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
+import { CANCELLED_TOOL_STATUS_META } from './plain-commands'
 import { ambiguousMappedPath } from '../mapped-paths'
 import { extractMutationInputPaths } from '../patch-paths'
 import { normalizeLocalPath } from '../paths'
@@ -153,6 +154,9 @@ export function contentRef(block: acp.ContentBlock): ContentRef {
     case 'resource': {
       const { resource } = block
       const kind = /^(audio|video)\//i.exec(resource.mimeType ?? '')?.[1]?.toLowerCase()
+      if ('blob' in resource && /^image\/(?!svg)/i.test(resource.mimeType ?? '')) {
+        return { kind: 'image', mimeType: resource.mimeType!, data: resource.blob }
+      }
       if ('blob' in resource && resource.mimeType && (kind === 'audio' || kind === 'video')) {
         return carriedRef(kind, resource.mimeType, resource.blob, uriName(resource.uri))
       }
@@ -280,13 +284,20 @@ export function toolContent(
         : { type: 'ref', ref: contentRef(item.content) }
     case 'diff': {
       const raw = item as acp.ToolCallContent & Partial<DiffContent>
-      const oldText = raw.oldText == null ? null : toLf(raw.oldText)
-      const newText = toLf(raw.newText)
+      const oldText = raw.oldText == null ? null : crlfToLf(raw.oldText)
+      const newText = crlfToLf(raw.newText)
+      const oldEol =
+        oldText === null
+          ? undefined
+          : (raw.oldEol ??
+            (typeof raw.oldText === 'string' ? encodeOldEol(raw.oldText) : undefined))
       const plain: DiffContent = {
         type: 'diff',
         path: toolPath(raw.path, platform, mapping),
         oldText,
         newText,
+        ...(oldText === null && raw.beforeUnknown === true ? { beforeUnknown: true } : {}),
+        ...(oldEol ? { oldEol } : {}),
       }
       const hasStructured =
         raw.oldStart !== undefined ||
@@ -303,7 +314,7 @@ export function toolContent(
             hunk !== null &&
             typeof hunk.oldText === 'string' &&
             typeof hunk.newText === 'string'
-              ? { ...hunk, oldText: toLf(hunk.oldText), newText: toLf(hunk.newText) }
+              ? { ...hunk, oldText: crlfToLf(hunk.oldText), newText: crlfToLf(hunk.newText) }
               : hunk,
           )
         : raw.hunks
@@ -543,12 +554,25 @@ function mapUserChunk(ctx: MapperContext, out: Output, chunk: acp.ContentChunk):
   })
 }
 
+/** Whether an ACP tool call carries Claude Code adapter metadata (so the agent reports back). */
+function hasClaudeCodeMeta(update: acp.ToolCallUpdate): boolean {
+  const meta = update._meta as { claudeCode?: unknown } | null | undefined
+  return typeof meta?.claudeCode === 'object' && meta.claudeCode !== null
+}
+
 /**
  * Whether a tool call leaves work running once it ends: Claude Code's command with
  * `run_in_background`, or its Monitor tool, which watches in the background. Claude Code reports
  * when such work ends only to clients it renders terminals or AIR's async tasks for.
  */
-function startsBackgroundWork(update: acp.ToolCallUpdate): boolean {
+function startsBackgroundWork(update: acp.ToolCallUpdate, status?: string): boolean {
+  const metaRecord = update._meta as Record<string, unknown> | null | undefined
+  const effective =
+    status ??
+    (metaRecord?.[CANCELLED_TOOL_STATUS_META] === true
+      ? 'cancelled'
+      : (update.status as string | null | undefined))
+  if (effective === 'failed' || effective === 'cancelled') return false
   const input = update.rawInput
   if (
     typeof input === 'object' &&
@@ -615,7 +639,11 @@ function mapToolCall(
   const changes: Partial<Omit<ToolEntry, 'kind' | 'id'>> = {}
   if (update.title != null) changes.title = update.title
   if (update.kind != null) changes.toolKind = toolKind(update.kind)
-  if (update.status != null) changes.status = update.status
+  const cancelledStatus =
+    (update._meta as Record<string, unknown> | null | undefined)?.[CANCELLED_TOOL_STATUS_META] ===
+    true
+  if (cancelledStatus) changes.status = 'cancelled'
+  else if (update.status != null) changes.status = update.status
   const platform = ctx.platform ?? (process.platform as Platform)
   const effectiveToolKind =
     changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)
@@ -710,7 +738,13 @@ function mapToolCall(
       changes.content = [{ type: 'markdown', markdown: toLf(failureText) }]
     }
   }
-  if (!ctx.replaying && startsBackgroundWork(update)) out.effects.push({ kind: 'background' })
+  if (!ctx.replaying && startsBackgroundWork(update, effectiveStatus)) {
+    out.effects.push(
+      hasClaudeCodeMeta(update)
+        ? { kind: 'background' }
+        : { kind: 'background', reportsBack: false },
+    )
+  }
 
   if (existing?.kind === 'tool') {
     if (Object.keys(changes).length > 0) {

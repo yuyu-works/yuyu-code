@@ -138,6 +138,9 @@ export interface ScanContext {
   readonly excludePaths?: readonly string[]
   /** Log folders of the harness that shares this one's format, whose files are split by owner. */
   readonly peerPaths?: readonly string[]
+  /** Whether a real directory or file belongs to this reader when Codex locations overlap. */
+  ownsPath?(file: string): Promise<boolean>
+  codexOwner?(sessionId: string): AgentId | undefined
   cursor(id: string): FileCursor | null
   /** Stores a file's new rows, its running totals and its cursor in one transaction. */
   commit(rows: UsageRow[], cursor: FileCursor, totals?: SessionTotals): void
@@ -158,6 +161,10 @@ export interface LogReader {
     extraPaths?: readonly string[],
     excludePaths?: readonly string[],
   ): string[]
+  /** Folders a shared reader can scan, by account. An empty list permits refresh only. */
+  readableDirectories?(
+    context: Pick<ScanContext, 'env' | 'home' | 'platform' | 'extraPaths'>,
+  ): Promise<ReadonlyMap<AgentId, readonly string[]>>
   /** Reads what changed since the cursors; resolves false when the agent's logs were not found. */
   scan(context: ScanContext): Promise<boolean>
   /** Creates an independent reader bound to an added instance of this harness. */

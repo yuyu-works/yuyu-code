@@ -22,6 +22,7 @@ import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.reassignBotWork
 import com.anzhiyu.yuyucode.kit.client.retryPendingBotRequest
 import com.anzhiyu.yuyucode.kit.client.setPersonalBot
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.jsonObj
@@ -616,6 +617,42 @@ class PersonalAgentProtocolTest {
             assertNull(receipts.single().entry.jobs.single().targetBotId)
             assertTrue(legacyDeliveries.isEmpty())
             assertTrue(list.requests.all { it.replyDraft == null && it.replyTo == null })
+        }
+    }
+
+    @Test
+    fun `both sets of demo artifacts resolve by id and path without fallback to the dashboard`() = runTest {
+        for (zh in listOf(false, true)) {
+            val client = HostClient(FixtureChannel.demo(includeInboxSamples = true, chinese = zh))
+            val listed = client.artifacts().associateBy { it.id }
+            val expected = mapOf(
+                "art-demo-quote" to ("document.md" to if (zh) "续费报价单" else "Renewal Quote"),
+                "art-demo-pricing" to ("index.html" to if (zh) "团队年付" else "Team Annual"),
+                "art-demo-4" to ("diagram.json" to "nodes"),
+                "art-demo-2" to ("document.md" to "Noise_IKpsk1"),
+            )
+            for ((id, spec) in expected) {
+                val (path, fragment) = spec
+                val summary = listed.getValue(id)
+                val content = client.readArtifact(id)
+                assertEquals(summary.title, content.title)
+                assertEquals(summary.version, content.version)
+                assertEquals(summary.version, client.artifactVersions(id).maxOf { it.version })
+                assertEquals(path, content.files.single().path)
+                if (path == "index.html") assertTrue(content.html.isNotBlank(), id)
+                else assertEquals("", content.html, id)
+                val bytes = client.artifactFile(id, content.version, path)
+                assertEquals(bytes.size, content.files.single().size)
+                assertTrue(bytes.decodeToString().contains(fragment), id)
+            }
+            suspend fun missing(block: suspend () -> Unit) {
+                val failure = runCatching { block() }.exceptionOrNull()
+                assertEquals("not_found", (failure as? HostRpcException)?.code)
+            }
+            missing { client.readArtifact("missing") }
+            missing { client.artifactVersions("missing") }
+            missing { client.artifactFile("missing", 1, "index.html") }
+            missing { client.artifactFile("art-demo-4", 2, "index.html") }
         }
     }
 

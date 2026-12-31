@@ -130,6 +130,7 @@ function usagePage(overrides = {}) {
     ...types, ...stats, ...numbers, ...filters, effectiveUsageRange, usageExport, partsWords,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
     ...load('theme/Strings.ets'), ...load('theme/ProjectStrings.ets'), ...load('theme/UsageFilterStrings.ets'),
+    i18n: { System: { is24HourClock: () => true } },
     scaledFont: (n, index) => n * (1 + index / 10), MONO_FONT_FAMILY: 'mono',
     PersistentStorage: { persistProp() {} }, Scroller: class { scrollEdge() {} },
     setInterval: () => 0, clearInterval() {}, $r: () => 0,
@@ -156,6 +157,96 @@ function press(page, label) {
   assert.ok(result, label + ' in ' + textOn(page));
   result.press();
 }
+
+test('the quota tile dates the newest reading and tracks its computer even outside the filter', async t => {
+  const at = new Date(2026, 11, 29, 14, 30).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: at + 60000 });
+  const laptop = { ...b, online: false };
+  const data = input([a, laptop], await reading([a]), 'ready');
+  const [first, latest] = [a, laptop].map((host, i) => {
+    const place = computer(host, 'same@example.invalid', 40);
+    place.connected = host.online;
+    place.agents[0].limits[0].observedAt = at - (1 - i) * 60000;
+    return place;
+  });
+  data.limitHosts = [first];
+  data.limits = limits.usageLimitsCards([first], [first, latest]);
+  let hour24 = true;
+  const page = open(usagePage({ i18n: { System: { is24HourClock: () => hour24 } } }), {
+    store: storeFor(data.hosts, data.usage), input: data, initialHostId: a.id, language: 'zh-CN', palette: {},
+  });
+  assert.equal(page.board.fullest.card.hostId, a.id);
+  assert.equal(page.board.fullest.card.readOn, laptop.id);
+  const line = () => textNodes(page).map(node => node.text).filter(text => /上次读取|Last read/.test(text));
+  assert.deepEqual(line(), ['已离线 · 上次读取 14:30']);
+  page.language = 'en';
+  assert.deepEqual(line(), ['Offline · Last read 14:30']);
+  laptop.online = true;
+  t.mock.timers.setTime(new Date(2026, 11, 30, 0, 1).getTime());
+  page.update();
+  assert.deepEqual(line(), ['Last read Dec 29, 14:30']);
+  page.language = 'zh-CN';
+  assert.deepEqual(line(), ['上次读取 12-29 14:30']);
+  hour24 = false;
+  assert.deepEqual(line(), ['上次读取 12-29 下午2:30']);
+  page.language = 'en';
+  assert.deepEqual(line(), ['Last read Dec 29, 2:30 PM']);
+});
+
+test('statistics distinguish cached, offline, failed and missing readings across local midnight', async t => {
+  const at = new Date(2026, 0, 2, 0, 5).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: at + 60000 });
+  const usage = await reading([a]);
+  const host = usage.hosts[0];
+  Object.assign(host, { cached: true, readAt: at });
+  const page = open(usagePage({ i18n: { System: { is24HourClock: () => false } } }), {
+    store: storeFor([a], usage), palette: {},
+  });
+  page.stats = true;
+  const lines = () => textNodes(page).map(node => node.text);
+  assert.ok(lines().includes('Studio · Reading… · Last read 12:05 AM'));
+  host.online = false;
+  page.language = 'zh-CN';
+  t.mock.timers.setTime(new Date(2026, 0, 3, 0, 1).getTime());
+  page.update();
+  assert.ok(lines().includes('Studio · 已离线 · 上次读取 01-02 上午12:05'));
+  Object.assign(host, { online: true, error: 'unavailable' });
+  page.update();
+  assert.ok(lines().includes('Studio · 读取失败 · 上次读取 01-02 上午12:05'));
+  host.readAt = null;
+  page.update();
+  assert.ok(lines().includes('Studio · 读取失败'));
+});
+
+test('only confirmed empty quota opens agents on the filtered online computer', async () => {
+  const data = input([a, b], await reading([b]));
+  data.limitHosts = [a, b].map(h => ({ ...h, connected: true, agents: [] }));
+  const opened = [];
+  const page = open(usagePage(), { store: storeFor([a, b], data.usage), input: data, initialHostId: 'b',
+    palette: {}, onOpenAgent: link => opened.push(link) });
+  press(page, 'Open agents');
+  assert.equal(opened[0].hostId, 'b');
+  for (const change of [{ phase: 'reading' }, { busy: true }, { phase: 'failed' }, { missingLimits: ['Laptop'] },
+    { hosts: [a, { ...b, online: false }] }]) {
+    page.input = { ...data, ...change };
+    page.update();
+    assert.doesNotMatch(textOn(page), /Open agents/);
+  }
+});
+
+test('a quota card offers sign-in and verification for the affected places only', async () => {
+  const data = input([a, b], await reading([a, b]), 'ready');
+  data.limitHosts = [a, b].map(h => computer(h, 'same@example.invalid', 30));
+  data.limitHosts[0].agents[0].planAccess = 'signIn';
+  data.limitHosts[1].agents[0].planAccess = 'verify';
+  data.limits = limits.usageLimitsCards(data.limitHosts);
+  const opened = [];
+  const page = open(usagePage(), { store: storeFor([a, b], data.usage), input: data, palette: {},
+    onOpenAgent: link => opened.push(link.hostId) });
+  press(page, 'Sign in');
+  press(page, 'Open agent');
+  assert.deepEqual(opened, ['a', 'b']);
+});
 
 test('large usage text gets full-width notes and legends while figures stay on one line', async () => {
   const columns = [];
@@ -353,4 +444,36 @@ test('filter options compare agents in the visible range and explain estimates o
   assert.match(textOn(page), /2026-10-30。订阅的实际费用可能不同/);
   summary.pricesAsOf = '';
   assert.doesNotMatch(textOn(page), /订阅的实际费用/);
+});
+
+test('the usage subtitle announces a pending read and clears it on completion', async () => {
+  const store = storeFor([a], await reading([a]));
+  const page = open(usagePage(), { store, palette: {} });
+  store.usageLimitsBusy = true;
+  assert.match(textOn(page), /Studio · Reading/);
+  store.usageLimitsBusy = false;
+  assert.doesNotMatch(textOn(page), /Studio · Reading/);
+});
+
+test('a failed statistics page offers an inline retry for the displayed computer only', async () => {
+  const ids = [];
+  const store = storeFor([b], await reading([b], b.id, true));
+  const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
+  const page = open(usagePage(), { store, palette: LIGHT_PALETTE, initialHostId: 'b', onRefresh: id => ids.push(id) });
+  page.stats = true;
+  assert.equal(page.board.stats, 'failed');
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    page.palette = palette;
+    const labels = textNodes(page);
+    assert.ok(labels.some(node => node.text === "Couldn't read" && node.set.fontColor[0] === palette.dangerStrong));
+    const action = labels.find(node => node.text === 'Read again');
+    assert.equal(action.set.fontColor[0], palette.ink);
+    assert.equal(action.set.backgroundColor[0], palette.subtle);
+  }
+  const retry = controls(page).find(button => button.label === 'Read again');
+  assert.ok(retry);
+  retry.press();
+  store.usageLimitsBusy = true;
+  retry.press();
+  assert.deepEqual(ids, ['b']);
 });

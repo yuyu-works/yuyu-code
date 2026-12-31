@@ -53,8 +53,10 @@ import {
   readTeamState,
   teamDirPath,
   writeTeamSecrets,
+  writeTeamState,
   type StoredTeamDeviceKey,
 } from './storage'
+import { noteDigests } from './withdrawals'
 
 // Every step here signs, checks and encrypts for real, which a busy machine takes its time for.
 vi.setConfig({ testTimeout: 30_000 })
@@ -664,6 +666,9 @@ class FakeTeamServer {
           (inv) => !inv.accountId && inv.claimedBy === accountId && !inv.confirmed && !inv.revoked,
         )
         if (!asking || !/^\/(chain\/from|devices\/requests)(\/|$)/.test(sub)) {
+          if (team.restoreReplayMode && sub.startsWith('/chain/from/')) {
+            return this.json(409, { error: 'restore_replay_mode' })
+          }
           return this.json(404, { error: 'not_found' })
         }
       }
@@ -1286,12 +1291,7 @@ class FakeTeamServer {
               : this.rollbackResourceVersion?.resourceId === id
                 ? this.rollbackResourceVersion.version
                 : undefined
-          const found =
-            requestedVer !== undefined
-              ? list.find((v) => v.version === requestedVer)
-              : list[list.length - 1]
-          if (!found) return this.json(404, { error: 'not_found' })
-          return this.json(200, { id, ...found })
+          return this.readRecord(team, key, requestedVer?.toString())
         }
         if (method === 'PUT' && !mTeamRes[2]) {
           if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature'])) {
@@ -1863,12 +1863,7 @@ class FakeTeamServer {
                 : this.rollbackResourceVersion?.resourceId === id
                   ? this.rollbackResourceVersion.version
                   : undefined
-            const found =
-              requestedVer !== undefined
-                ? list.find((v) => v.version === requestedVer)
-                : list[list.length - 1]
-            if (!found) return this.json(404, { error: 'not_found' })
-            return this.json(200, { id, ...found })
+            return this.readRecord(team, key, requestedVer?.toString())
           }
           if (method === 'PUT' && !mProjRes[2]) {
             if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature'])) {
@@ -5710,6 +5705,35 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
   })
 
+  it('keeps the keys and lists of a locked project while it is unlisted', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId, resourceId } = await teamWithContent(owner)
+    const stopped = await owner.withdrawResourceVersion({
+      teamId,
+      projectId,
+      resourceId,
+      version: 1,
+      scope: 'project',
+      resourceScope: 'team',
+      reason: 'superseded',
+      mode: 'block-new',
+    })
+    expect(stopped.ok).toBe(true)
+    const member = await addMember(owner, teamId, memberDir, memberId)
+    const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+    expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+    await member.syncAllTeams()
+    const state = await readTeamState(memberDir, STORAGE_KEY, memberId, teamId)
+    state.projectLockStates[projectId] = { level: 'locked' }
+    await writeTeamState(memberDir, STORAGE_KEY, memberId, teamId, state)
+    expect((await owner.removeProjectMember(teamId, projectId, memberId)).ok).toBe(true)
+    await member.syncAllTeams()
+    const kept = (await secretsOf(memberDir, memberId, teamId))!
+    expect(kept.projectKeys).toHaveProperty(projectId)
+    expect(kept.offlineCache!.activations).toHaveProperty(projectId)
+    expect(kept.offlineCache!.withdrawals).toHaveProperty(projectId)
+  })
+
   it('says that the member is no longer in a project once their own list was read without it', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId, projectId, resourceId } = await teamWithContent(owner)
@@ -5809,6 +5833,41 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await owner.syncTeam(server.instanceId, teamId)
     expect(summaryOf(owner, teamId)?.connection).toBe('online')
     expect(summaryOf(owner, teamId)?.deviceNotAllowed).toBeUndefined()
+  })
+
+  it('checks a pending restore every ten minutes and on demand alongside other retries', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId: paused } = await bootstrapTeam(owner, 'Restoring')
+    const { teamId: busy } = await bootstrapTeam(owner, 'Busy')
+    between = async (path, forward) => {
+      if (path.includes(paused + '/chain/from/'))
+        return Response.json({ error: 'restore_replay_mode' }, { status: 409 })
+      if (path.endsWith(busy + '/members')) return new Response('', { status: 503 })
+      return forward()
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, paused)?.missingInRestore).toBe(true)
+      const checks = vi.spyOn(owner, 'syncTeam')
+      for (let minute = 1; minute <= 10; minute++) {
+        checks.mockClear()
+        vi.advanceTimersByTime(60_000)
+        await vi.waitFor(() => expect(checks.mock.calls.some(([, id]) => id === busy)).toBe(true))
+        await checks.mock.results.at(-1)!.value
+        await owner.act(busy, async () => ({ ok: true, data: undefined }))
+        expect(checks.mock.calls.some(([, id]) => id === paused)).toBe(minute === 10)
+      }
+      sent.length = 0
+      await owner.syncTeam(server.instanceId, paused)
+      await owner.syncAllTeams()
+      expect(sent.filter((r) => r.includes(paused + '/chain/from/'))).toHaveLength(2)
+      between = null
+      await owner.syncTeam(server.instanceId, paused)
+      expect(summaryOf(owner, paused)?.connection).toBe('online')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('asks about a team that shut this computer out when it is opened, and not by the clock', async () => {
@@ -6006,6 +6065,275 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const goOn = (manager: TeamManager, teamId: string) =>
       manager.acceptRolledBack(teamId, rolledBackItems(manager.snapshot().byTeamId[teamId]!))
 
+    async function syncAndAccept(manager: TeamManager, teamId: string) {
+      await manager.syncAllTeams()
+      expect(await goOn(manager, teamId)).toEqual({ ok: true, data: undefined })
+    }
+
+    async function stopVersion(
+      owner: TeamManager,
+      { teamId, resourceId }: { teamId: string; resourceId: string },
+      version: number,
+    ) {
+      const stopped = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version },
+        ...{ reason: 'security', mode: 'security-stop' },
+      })
+      expect(stopped.ok).toBe(true)
+    }
+
+    it('keeps stopped team content out of a new member snapshot', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      await stopVersion(owner, content, 1)
+      const member = await addMember(owner, content.teamId, memberDir, memberId)
+      expect(member.snapshot().byTeamId[content.teamId]!.resources).not.toContainEqual(
+        expect.objectContaining({ resourceId: content.resourceId, body: 'c' }),
+      )
+      expect(server.teams.get(content.teamId)!.wraps.has(`team:3:${content.resourceId}:1`)).toBe(
+        false,
+      )
+    })
+
+    it('keeps a historical stop in force after accepting an earlier list', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      await stopVersion(owner, content, 1)
+      lose(teamId, `team:5:${teamId}`)
+      await syncAndAccept(owner, teamId)
+      await addMember(owner, teamId, memberDir, memberId)
+      expect(server.teams.get(teamId)!.wraps.has(`team:3:${resourceId}:1`)).toBe(false)
+    })
+
+    it('defers active content after an unread withdrawal list and retries the same read', async () => {
+      const waits: number[] = []
+      const owner = makeManager(ownerDir, ownerId, {
+        wait: async (ms) => {
+          waits.push(ms)
+        },
+      })
+      const { teamId, resourceId } = await teamWithContent(owner)
+      drop = { path: /objects\/wraps/, how: 'network' }
+      await addMember(owner, teamId, memberDir, memberId)
+      drop = { path: /withdrawals/, how: 503 }
+      await owner.syncAllTeams()
+      const shared = () => server.teams.get(teamId)!.wraps.has(`team:3:${resourceId}:1`)
+      expect(shared()).toBe(false)
+      drop = null
+      let limited = -1
+      between = async (path, forward) => {
+        if (limited >= 0 || !path.includes('/withdrawals')) return forward()
+        limited = sent.length - 1
+        return Response.json({ error: 'rate_limited', retryAfter: 19 }, { status: 429 })
+      }
+      await owner.syncAllTeams()
+      expect(waits).toEqual([19_000])
+      expect(sent[limited + 1]).toBe(sent[limited])
+      expect(shared()).toBe(true)
+    })
+
+    it('honors a project block on a team version for new readers', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      expect(
+        (
+          await owner.withdrawResourceVersion({
+            ...content,
+            scope: 'project',
+            resourceScope: 'team',
+            version: 1,
+            reason: 'superseded',
+            mode: 'block-new',
+          })
+        ).ok,
+      ).toBe(true)
+      await addMember(owner, teamId, memberDir, memberId)
+      expect(server.teams.get(teamId)!.wraps.has(`team:3:${resourceId}:1`)).toBe(false)
+    })
+
+    it('shares only the replacement selected by the project', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'current', projectId)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      expect(server.teams.get(teamId)!.wraps.has(`team:3:${resourceId}:1`)).toBe(false)
+      expect(member.snapshot().byTeamId[teamId]!.resources).toContainEqual(
+        expect.objectContaining({ resourceId, version: 2, body: 'current' }),
+      )
+    })
+
+    it('shares the project stop notice without its stopped content', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const scope = { teamId, projectId, scope: 'project' } as const
+      const skill = await owner.publishResourceVersion({
+        ...scope,
+        kind: 'skill',
+        name: 'Build',
+        body: 'stopped',
+      })
+      if (!skill.ok) throw new Error('publish failed')
+      const { resourceId, version, digestHex } = skill.data
+      const entries = [{ resourceId, version, digestHex, scope: 'project' as const }]
+      expect((await owner.activateProjectResources({ teamId, projectId, entries })).ok).toBe(true)
+      expect(
+        (
+          await owner.withdrawResourceVersion({
+            ...scope,
+            resourceId,
+            version,
+            resourceScope: 'project',
+            reason: 'security',
+            mode: 'security-stop',
+          })
+        ).ok,
+      ).toBe(true)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      expect(
+        (
+          await owner.setProjectMemberRole({
+            teamId,
+            projectId,
+            accountId: memberId,
+            role: 'member',
+          })
+        ).ok,
+      ).toBe(true)
+      expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([
+        { withdrawn: { mode: 'security-stop' }, resource: null },
+      ])
+    })
+
+    it('resumes active content within a 120 request minute', { timeout: 180_000 }, async () => {
+      const waits: number[] = []
+      let remaining = 120
+      const owner = makeManager(ownerDir, ownerId, {
+        wait: async (ms) => {
+          waits.push(ms)
+          remaining = 120
+        },
+      })
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      for (let version = 2; version < 122; version++)
+        await useNewVersion(owner, content, String(version))
+      await useNewVersion(owner, content, 'current', projectId)
+      drop = { path: /objects\/wraps/, how: 'network' }
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      expect(
+        (
+          await owner.setProjectMemberRole({
+            teamId,
+            projectId,
+            accountId: memberId,
+            role: 'member',
+          })
+        ).ok,
+      ).toBe(true)
+      drop = null
+      sent.length = 0
+      const limited: number[] = []
+      between = async (path, forward) => {
+        // Other requests on the same account fill the first window just before the write.
+        if (!limited.length && path.endsWith('/objects/wraps')) remaining = 0
+        if (remaining-- > 0) return forward()
+        limited.push(sent.length - 1)
+        return Response.json({ error: 'rate_limited', retryAfter: 37 }, { status: 429 })
+      }
+      for (let minute = 0; minute < 3; minute++) {
+        remaining = 120
+        await owner.syncAllTeams()
+      }
+      between = null
+      expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([
+        { resource: { body: 'current' } },
+      ])
+      expect(waits).toEqual([37_000])
+      expect(sent[limited[0]! + 1]).toBe(sent[limited[0]!])
+      expect(sent.some((path) => path.includes(resourceId) && path.endsWith('/versions/1'))).toBe(
+        false,
+      )
+    })
+
+    it('shares active team and project versions with a new member', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const firstTeam = owner
+        .snapshot()
+        .byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)!
+      await useNewVersion(owner, content, 'newer')
+      const skill = { teamId, projectId, scope: 'project', kind: 'skill', name: 'Build' } as const
+      const first = await owner.publishResourceVersion({ ...skill, body: 'active' })
+      if (!first.ok) throw new Error('publish failed')
+      const id = first.data.resourceId
+      const second = await owner.publishResourceVersion({ ...skill, resourceId: id, body: 'next' })
+      if (!second.ok) throw new Error('update failed')
+      const entries = [
+        { resourceId, scope: 'team' as const, version: 1, digestHex: firstTeam.digestHex },
+        { resourceId: id, scope: 'project' as const, version: 1, digestHex: first.data.digestHex },
+      ]
+      expect((await owner.activateProjectResources({ teamId, projectId, entries })).ok).toBe(true)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([
+        { resource: { body: 'c' } },
+        { resource: { body: 'active' } },
+      ])
+      const { wraps } = server.teams.get(teamId)!
+      expect(wraps.has(`proj:${projectId}:3:${id}:2`)).toBe(false)
+      expect(wraps.has(`team:3:${resourceId}:1`)).toBe(true)
+      expect(wraps.has(`team:3:${resourceId}:2`)).toBe(false)
+      expect(member.snapshot().byTeamId[teamId]!.resources).not.toContainEqual(
+        expect.objectContaining({ body: 'newer' }),
+      )
+      await owner.syncAllTeams()
+      sent.length = 0
+      await owner.syncAllTeams()
+      expect(sent.filter((path) => path.includes('/versions/1'))).toEqual([])
+    })
+
+    it('retries missing wraps on sync and leaves current wraps alone', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      drop = { path: /objects\/wraps/, how: 'network' }
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      drop = null
+      expect(await member.runContent(teamId, projectId)).toBeNull()
+      await makeManager(ownerDir, ownerId).syncAllTeams()
+      expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([
+        { resource: { body: 'c' } },
+      ])
+      sent.length = 0
+      await owner.syncAllTeams()
+      expect(sent.filter((path) => path.includes('/objects/wraps'))).toEqual([])
+    })
+
+    it('shares accepted lists and resources after a restore', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'newer', projectId)
+      await stopVersion(owner, content, 2)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await member.syncAllTeams()
+      lose(teamId, `team:3:${resourceId}`, `proj:${projectId}:4:${projectId}`, `team:5:${teamId}`)
+      server.teams.get(teamId)!.wraps.clear()
+      await syncAndAccept(owner, teamId)
+      await syncAndAccept(member, teamId)
+      expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([
+        { resource: { body: 'c' } },
+      ])
+    })
+
     it('1 goes on with the older content that is left once the user agreed to all of it', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId, projectId, resourceId } = await teamWithContent(owner)
@@ -6118,11 +6446,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       const content = await teamWithContent(owner)
       const { teamId, projectId, resourceId } = content
       await useNewVersion(owner, content, 'bad', projectId)
-      const stopped = await owner.withdrawResourceVersion({
-        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
-        ...{ reason: 'security', mode: 'security-stop' },
-      })
-      expect(stopped.ok).toBe(true)
+      await stopVersion(owner, content, 2)
 
       // The server has all three only as they were before, and then two of them again.
       const lists = [`proj:${projectId}:4:${projectId}`, `team:5:${teamId}`]
@@ -6143,39 +6467,789 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(await loaded()).toMatchObject([{ entry: { version: 3 }, withdrawn: null }])
     })
 
-    it('1 tells a stopped version from the next one with its number, even once replaced', async () => {
+    it.each([
+      { seen: false, published: 'before confirmation' },
+      { seen: true, published: 'before confirmation' },
+      { seen: false, published: 'after confirmation' },
+      { seen: true, published: 'after confirmation' },
+      { seen: false, published: 'after upgrade' },
+    ])(
+      '1 keeps a stopped version withdrawn across restores (seen: $seen, replacement $published)',
+      async ({ seen, published }) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const content = await teamWithContent(owner)
+        const { teamId, projectId, resourceId } = content
+        const away = seen ? null : earlierCopy()
+        await useNewVersion(owner, content, 'original', projectId)
+        await stopVersion(owner, content, 2)
+        const computer = away ?? earlierCopy()
+        await useNewVersion(owner, content, 'current', projectId)
+        await computer.syncAllTeams()
+
+        const skill = `team:3:${resourceId}`
+        const table = `proj:${projectId}:4:${projectId}`
+        const stops = `team:5:${teamId}`
+        const [, stoppedOne, , itsTable] = lose(teamId, skill, skill, table, table, stops)
+        const replaced = published === 'before confirmation'
+        if (replaced) {
+          await syncAndAccept(owner, teamId)
+          await useNewVersion(owner, content, 'replacement')
+        }
+        await computer.syncAllTeams()
+        expect(rolledBackItems(computer.snapshot().byTeamId[teamId]!)).toContainEqual({
+          kind: 'resource',
+          id: resourceId,
+          projectId: null,
+          known: 3,
+          found: replaced ? 2 : 1,
+        })
+        expect(summaryOf(computer, teamId)?.lockState.reasonCode).toBe('content_rolled_back')
+        expect((await goOn(computer, teamId)).ok).toBe(true)
+        expect(summaryOf(computer, teamId)?.lockState.level).toBe('none')
+
+        if (published === 'after upgrade') {
+          // An older app accepted version 1 without marking the missing digest.
+          const saved = (await secretsOf(secondDevDir, ownerId, teamId))!
+          const entries = saved.offlineCache!.withdrawals.team!.entries
+          delete entries.find((e) => e.resourceId === resourceId)!.digestHex
+          await writeTeamSecrets(secondDevDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+        }
+        if (!replaced) await useNewVersion(computer, content, 'replacement')
+        // Only a computer that read the original can tell the replacement apart.
+        const { resources } = computer.snapshot().byTeamId[teamId]!
+        expect(resources.find((r) => r.resourceId === resourceId)).toMatchObject({
+          version: 2,
+          body: 'replacement',
+          withdrawn: seen ? null : { mode: 'security-stop' },
+        })
+
+        lose(teamId, skill)
+        await syncAndAccept(computer, teamId)
+        stoppedOne!()
+        itsTable!()
+        await syncAndAccept(computer, teamId)
+        expect(await computer.runContent(teamId, projectId)).toMatchObject({
+          resources: [
+            { resource: { version: 2, body: 'original' }, withdrawn: { mode: 'security-stop' } },
+          ],
+        })
+      },
+    )
+
+    it('distinguishes a replacement of an inactive withdrawn version', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      const backup = server.backUp()
+      await useNewVersion(owner, content, 'original')
+      await stopVersion(owner, content, 2)
+      const current = () =>
+        owner
+          .snapshot()
+          .byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId && r.version === 2)
+      expect(current()).toMatchObject({ body: 'original', withdrawn: { mode: 'security-stop' } })
+      server.restore(backup)
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement')
+      expect(current()).toMatchObject({ body: 'replacement', withdrawn: null })
+    })
+
+    it.each(['reused number', 'conflicting digests'])(
+      'keeps a number-only stop when a later table looks conclusive (%s)',
+      async (cause) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const content = await teamWithContent(owner)
+        const { teamId, projectId, resourceId } = content
+        await useNewVersion(owner, content, 'original', projectId)
+        await stopVersion(owner, content, 2)
+        const cache = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+        const stop = (copy: typeof cache) =>
+          copy.withdrawals.team!.entries.find((e) => e.resourceId === resourceId)!
+        const table = cache.activations[projectId]!
+        const entry = table.entries[0]!
+        const other = { ...entry, digestHex: 'f'.repeat(64) }
+        const ambiguous = structuredClone(cache)
+        if (cause === 'reused number') {
+          ambiguous.activations[projectId]!.entries = [other]
+        } else {
+          ambiguous.activations[generateUuidV4()] = { ...table, entries: [other] }
+        }
+        delete stop(ambiguous).digestHex
+        noteDigests(ambiguous)
+        expect(stop(ambiguous).digestHex).toBeNull()
+        delete stop(cache).digestHex
+        noteDigests(cache, ambiguous)
+        expect(stop(cache).digestHex).toBeNull()
+      },
+    )
+
+    it('keeps inactive withdrawal digests in the 0.2.17 cache format', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      await useNewVersion(owner, content, 'original')
+      const before = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+      const original = before.detail.resources.find((r) => r.resourceId === resourceId)!
+      await stopVersion(owner, content, 2)
+      // The 0.2.17 reader opens the same envelope and merges the JSON into empty secrets.
+      const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+      const cache = saved.offlineCache!
+      expect(saved.version).toBe(1)
+      expect(cache.resourceHeads?.[original.digestHex]).toBeDefined()
+      expect(cache.activations).toEqual(before.activations)
+      expect(cache.withdrawals.team!.entries).toEqual([
+        ...before.withdrawals.team!.entries,
+        expect.objectContaining({ resourceId, version: 2, digestHex: original.digestHex }),
+      ])
+      delete cache.resourceHeads
+      delete cache.withdrawals.team!.entries.at(-1)!.digestHex
+      await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+      owner.stop()
+      const restarted = makeManager(ownerDir, ownerId)
+      await restarted.syncAllTeams()
+      const legacy = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+      expect(legacy.withdrawals.team!.entries.at(-1)!.digestHex).toBeNull()
+      expect(legacy.withdrawals.team!.entries[0]).toEqual(before.withdrawals.team!.entries[0])
+    })
+
+    it('distinguishes inactive replacements on both the publisher and a member computer', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const content = await teamWithContent(owner)
       const { teamId, projectId, resourceId } = content
-      await useNewVersion(owner, content, 'bad', projectId)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'lead' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await member.syncAllTeams()
+      const backup = server.backUp()
+      await useNewVersion(owner, content, 'original')
+      await member.syncAllTeams()
+      await stopVersion(owner, content, 2)
+      await member.syncAllTeams()
+      const current = (m: TeamManager) =>
+        m.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+      for (const m of [owner, member]) {
+        expect(current(m)).toMatchObject({
+          body: 'original',
+          active: false,
+          withdrawn: { mode: 'security-stop' },
+        })
+      }
+      server.restore(backup)
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      for (const m of [owner, member]) await syncAndAccept(m, teamId)
+      await useNewVersion(owner, content, 'replacement', projectId)
+      await member.syncAllTeams()
+      for (const m of [owner, member]) {
+        expect(current(m)).toMatchObject({ body: 'replacement', version: 2, withdrawn: null })
+        expect(await m.runContent(teamId, projectId)).toMatchObject({
+          resources: [{ resource: { body: 'replacement', version: 2 }, withdrawn: null }],
+        })
+      }
+    })
+
+    it('remembers the inactive version when rereading its body fails during withdrawal', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      await useNewVersion(owner, content, 'original')
+      const original = owner
+        .snapshot()
+        .byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)!
+      drop = { path: new RegExp(`/resources/${resourceId}$`), how: 503 }
+      await stopVersion(owner, content, 2)
+      drop = null
+      const cache = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+      expect(cache.withdrawals.team!.entries.at(-1)).toMatchObject({
+        resourceId,
+        version: 2,
+        digestHex: original.digestHex,
+      })
+    })
+
+    it('keeps a late inactive stop by number if only the replacement was read', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      const computer = earlierCopy()
+      await useNewVersion(owner, content, 'original')
+      await stopVersion(owner, content, 2)
+      const skill = `team:3:${resourceId}`
+      const stops = `team:5:${teamId}`
+      const [original, stop] = lose(teamId, skill, stops)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement')
+      stop!()
+      await computer.syncAllTeams()
+      const cache = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+      expect(cache.withdrawals.team!.entries.at(-1)!.digestHex).toBeNull()
+      lose(teamId, skill, stops)
+      await syncAndAccept(computer, teamId)
+      original!()
+      await computer.syncAllTeams()
+      expect(computer.snapshot().byTeamId[teamId]!.resources).toContainEqual(
+        expect.objectContaining({
+          body: 'original',
+          withdrawn: expect.objectContaining({ mode: 'security-stop' }),
+        }),
+      )
+    })
+
+    it('uses the project chain for an inactive project prompt', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const prompt = { teamId, projectId, scope: 'project', kind: 'prompt', name: 'P' } as const
+      const first = await owner.publishResourceVersion({ ...prompt, body: 'first' })
+      if (!first.ok) throw new Error('publish failed')
+      const { resourceId } = first.data
+      const publish = (body: string) =>
+        owner.publishResourceVersion({ ...prompt, resourceId, body })
+      expect((await publish('original')).ok).toBe(true)
       const stopped = await owner.withdrawResourceVersion({
-        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
-        ...{ reason: 'security', mode: 'security-stop' },
+        ...{ teamId, projectId, resourceId, scope: 'project', resourceScope: 'project' },
+        ...{ version: 2, reason: 'security', mode: 'security-stop' },
       })
       expect(stopped.ok).toBe(true)
-      await useNewVersion(owner, content, 'good', projectId)
+      lose(teamId, `proj:${projectId}:3:${resourceId}`, `proj:${projectId}:5:${projectId}`)
+      await syncAndAccept(owner, teamId)
+      const replacement = await publish('replacement')
+      if (!replacement.ok) throw new Error('publish failed')
+      const entries = [{ ...replacement.data, scope: 'project' as const }]
+      expect((await owner.activateProjectResources({ teamId, projectId, entries })).ok).toBe(true)
+      expect(await owner.runContent(teamId, projectId)).toMatchObject({
+        resources: [{ resource: { body: 'replacement', version: 2 }, withdrawn: null }],
+      })
+    })
+
+    it.each(['withdrawals', 'detail'] as const)(
+      'refreshes a legacy cache without %s',
+      async (field) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await teamWithContent(owner)
+        const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+        Reflect.deleteProperty(saved.offlineCache!, field)
+        await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+        const computer = makeManager(ownerDir, ownerId)
+        expect((await computer.syncTeam(server.instanceId, teamId)).ok).toBe(true)
+        expect((await secretsOf(ownerDir, ownerId, teamId))!.offlineCache![field]).toBeDefined()
+      },
+    )
+
+    it('indexes previous withdrawals once per list', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await teamWithContent(owner)
+      const cache = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+      const list = cache.withdrawals.team!
+      const entry = list.entries[0]!
+      let reads = 0
+      list.entries = Array.from({ length: 200 }, (_, i) => ({
+        ...entry,
+        get resourceId() {
+          reads++
+          return String(i)
+        },
+        digestHex: null,
+      }))
+      const next = structuredClone(cache)
+      reads = 0
+      noteDigests(next, cache)
+      expect(reads).toBeLessThan(400)
+      expect(next.withdrawals.team!.entries.every((e) => e.digestHex === null)).toBe(true)
+    })
+
+    it('1 distinguishes a replacement when only the lists went back', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const made = await owner.createProject({ teamId, name: 'B', enableProjectRecovery: false })
+      if (!made.ok) throw new Error('create failed')
+      const other = made.data.projectId
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+      const computer = earlierCopy()
 
       const skill = `team:3:${resourceId}`
       const table = `proj:${projectId}:4:${projectId}`
-      const stops = `team:5:${teamId}`
-      const goesBack = async (...records: string[]) => {
-        const giveBack = lose(teamId, ...records)
-        await owner.syncAllTeams()
-        expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
-        return giveBack
-      }
-      const [, stoppedOne, , itsTable] = await goesBack(skill, skill, table, table, stops)
-      await useNewVersion(owner, content, 'good')
-      const shown = { version: 2, withdrawn: null }
-      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject(shown)
+      const [original, activation] = lose(teamId, skill, table, `team:5:${teamId}`)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement', other)
 
-      await goesBack(skill)
-      stoppedOne!()
-      itsTable!()
-      await goesBack()
-      expect((await owner.runContent(teamId, projectId))!.resources).toMatchObject([
-        { entry: { version: 2 }, withdrawn: { mode: 'security-stop' } },
-      ])
+      // The computer last saw v2 and still sees v2, so no resource went back.
+      await computer.syncAllTeams()
+      const items = rolledBackItems(computer.snapshot().byTeamId[teamId]!)
+      expect(items.map((i) => i.kind).sort()).toEqual(['activations', 'withdrawals'])
+      expect((await goOn(computer, teamId)).ok).toBe(true)
+      expect(await computer.runContent(teamId, other)).toMatchObject({
+        resources: [{ resource: { version: 2, body: 'replacement' }, withdrawn: null }],
+      })
+
+      lose(teamId, skill, `proj:${other}:4:${other}`)
+      await syncAndAccept(computer, teamId)
+      original!()
+      activation!()
+      expect(await computer.runContent(teamId, projectId)).toMatchObject({
+        resources: [
+          { resource: { version: 2, body: 'original' }, withdrawn: { mode: 'security-stop' } },
+        ],
+      })
+    })
+
+    it('matches a cached withdrawal to the original content before confirmation', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+      const computer = earlierCopy()
+      lose(teamId, `team:3:${resourceId}`, `proj:${projectId}:4:${projectId}`, `team:5:${teamId}`)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement')
+      drop = { path: new RegExp(`/teams/${teamId}/withdrawals$`), how: 'network' }
+      await computer.syncAllTeams()
+      const shown = computer.snapshot().byTeamId[teamId]!
+      expect(shown.resources.find((r) => r.resourceId === resourceId)).toMatchObject({
+        body: 'replacement',
+        withdrawn: null,
+      })
+    })
+
+    it('1 keeps a team stop when its list is unread and the version number is reused', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const computer = earlierCopy()
+      const shown = () =>
+        computer.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+      const savedStop = async () => {
+        const saved = (await secretsOf(secondDevDir, ownerId, teamId))!
+        const entries = saved.offlineCache!.withdrawals.team!.entries
+        return entries.find((e) => e.resourceId === resourceId)!
+      }
+
+      // Only the stop reaches this computer. Seeing v3 would pause the team on the next read.
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+      drop = { path: new RegExp(`/resources/${resourceId}(/versions/2)?$`), how: 'network' }
+      await computer.syncAllTeams()
+      drop = null
+      const before = await savedStop()
+      expect(before).toMatchObject({ version: 2, mode: 'security-stop' })
+      expect(before.digestHex).toBeUndefined()
+      expect(shown()?.version).toBe(1)
+
+      const skill = `team:3:${resourceId}`
+      const table = `proj:${projectId}:4:${projectId}`
+      const [restoreOriginal, restoreTable] = lose(teamId, skill, table, `team:5:${teamId}`)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement')
+      drop = { path: new RegExp(`/teams/${teamId}/withdrawals$`), how: 'network' }
+      await computer.syncAllTeams()
+      drop = null
+      expect(summaryOf(computer, teamId)).toMatchObject({
+        connection: 'partial',
+        lockState: { level: 'none' },
+      })
+      const withdrawn = { mode: 'security-stop', fromScope: 'team' }
+      expect(shown()).toMatchObject({ version: 2, body: 'replacement', withdrawn })
+      expect.soft((await savedStop()).digestHex).toBeNull()
+
+      await syncAndAccept(computer, teamId)
+      lose(teamId, skill)
+      await syncAndAccept(computer, teamId)
+      restoreOriginal!()
+      restoreTable!()
+      expect(await computer.runContent(teamId, projectId)).toMatchObject({
+        resources: [{ resource: { version: 2, body: 'original' }, withdrawn }],
+      })
+      expect(shown()).toMatchObject({ version: 2, body: 'original', active: false, withdrawn })
+    })
+
+    const delays = [
+      { body: 1, table: 0 },
+      { body: 3, table: 0 },
+      { body: 0, table: 1 },
+      { body: 0, table: 3 },
+      { body: 1, table: 1 },
+      { body: 2, table: 1 },
+      { body: 3, table: 2 },
+      { body: 1, table: 3 },
+      { body: 3, table: 3 },
+    ]
+    it.each(delays)(
+      '1 keeps a team stop after caching a replacement (body delayed $body, table $table)',
+      checkLateStop,
+    )
+
+    async function checkLateStop(delay: (typeof delays)[number]) {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const computer = earlierCopy()
+      const shown = () =>
+        computer.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+
+      // This computer goes straight from v1 to the replacement, without either list.
+      const skill = `team:3:${resourceId}`
+      const table = `proj:${projectId}:4:${projectId}`
+      const stops = `team:5:${teamId}`
+      const [original, activation, stop] = lose(teamId, skill, table, stops)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement')
+      drop = { path: /\/(activations|withdrawals)$/, how: 'network' }
+      await computer.syncAllTeams()
+      expect(shown()).toMatchObject({ version: 2, body: 'replacement', withdrawn: null })
+
+      // When the body is readable first, the server still has the replacement. Serving the
+      // original as latest before confirmation would pause the team for an older chain head.
+      if (delay.body >= delay.table) {
+        lose(teamId, skill)
+        original!()
+      }
+      activation!()
+      stop!()
+      const withdrawn = { mode: 'security-stop', fromScope: 'team' }
+      for (let pass = 0; pass < Math.max(delay.body, delay.table); pass++) {
+        const missing = []
+        if (pass < delay.body) missing.push(`resources/${resourceId}(/versions/2)?`)
+        if (pass < delay.table) missing.push('activations')
+        drop = { path: new RegExp(`/(${missing.join('|')})$`), how: 503 }
+        await computer.syncAllTeams()
+        drop = null
+        expect(shown()).toMatchObject({ version: 2, body: 'replacement', active: false, withdrawn })
+        const saved = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+        const entry = saved.activations[projectId]!.entries[0]!
+        expect(entry).toMatchObject({ resourceId, version: pass < delay.table ? 1 : 2 })
+        expect(entry.digestHex).not.toBe(shown()!.digestHex)
+        const stopped = saved.withdrawals.team!.entries.find((e) => e.resourceId === resourceId)!
+        expect.soft(stopped.digestHex).toBeNull()
+      }
+
+      lose(teamId, skill, table, stops)
+      await syncAndAccept(computer, teamId)
+      original!()
+      activation!()
+      expect(await computer.runContent(teamId, projectId)).toMatchObject({
+        resources: [{ resource: { version: 2, body: 'original' }, withdrawn }],
+      })
+      expect(shown()).toMatchObject({ version: 2, body: 'original', active: false, withdrawn })
+    }
+
+    it.each([
+      { stop: 'early', table: 'unread' },
+      { stop: 'late', table: 'unread' },
+      { stop: 'early', table: 'current' },
+      { stop: 'late', table: 'current' },
+      { stop: 'after confirmation', table: 'accepted' },
+      { stop: 'after confirmation', table: 'current' },
+    ])(
+      '1 keeps a team stop across two projects reusing v2 (stop $stop, table $table)',
+      async ({ stop, table: tableState }) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const content = await teamWithContent(owner)
+        const { teamId, projectId, resourceId } = content
+        const made = await owner.createProject({ teamId, name: 'B', enableProjectRecovery: false })
+        if (!made.ok) throw new Error('create failed')
+        const other = made.data.projectId
+        const computer = earlierCopy()
+        const shown = () =>
+          computer.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+        await useNewVersion(owner, content, 'original', projectId)
+        await stopVersion(owner, content, 2)
+        if (stop === 'early') {
+          // The stop reaches this computer before either copy of v2.
+          drop = { path: new RegExp(`/resources/${resourceId}(/versions/2)?$`), how: 503 }
+          await computer.syncAllTeams()
+          drop = null
+          expect(shown()?.version).toBe(1)
+        }
+
+        const skill = `team:3:${resourceId}`
+        const table = `proj:${projectId}:4:${projectId}`
+        const otherTable = `proj:${other}:4:${other}`
+        const stops = `team:5:${teamId}`
+        const [original, activation, stopList] = lose(teamId, skill, table, stops)
+        await syncAndAccept(owner, teamId)
+        await useNewVersion(owner, content, 'replacement', other)
+        // The owner saw the original and can distinguish the two copies.
+        expect(await owner.runContent(teamId, other)).toMatchObject({
+          resources: [{ resource: { body: 'replacement', version: 2 }, withdrawn: null }],
+        })
+        const accepted = stop === 'after confirmation'
+        if (accepted) {
+          // Accept A's v1 table and the older team list while B already uses the replacement.
+          await syncAndAccept(computer, teamId)
+          const cache = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+          expect(cache.activations[projectId]!.entries[0]!.version).toBe(1)
+          expect(shown()).toMatchObject({ body: 'replacement', version: 2, withdrawn: null })
+        }
+        if (tableState !== 'accepted') activation!()
+        if (accepted && tableState === 'current') await computer.syncAllTeams()
+        if (stop === 'late') {
+          drop = { path: new RegExp(`/teams/${teamId}/withdrawals$`), how: 503 }
+          await computer.syncAllTeams()
+          drop = null
+          expect(shown()).toMatchObject({ body: 'replacement', version: 2, withdrawn: null })
+        }
+
+        stopList!()
+        const partial = tableState === 'unread'
+        if (partial) drop = { path: new RegExp(`/projects/${projectId}/activations$`), how: 503 }
+        await computer.syncAllTeams()
+        drop = null
+        const saved = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+        expect(saved.detail.summary.connection).toBe(partial ? 'partial' : 'online')
+        if (accepted) {
+          expect(saved.activations[projectId]!.entries[0]!.version).toBe(
+            tableState === 'accepted' ? 1 : 2,
+          )
+        }
+        expect(shown()).toMatchObject({ body: 'replacement', version: 2, active: false })
+        expect(saved.activations[other]!.entries[0]!.digestHex).toBe(shown()!.digestHex)
+        const stopped = saved.withdrawals.team!.entries.find((e) => e.resourceId === resourceId)!
+        expect.soft(stopped.digestHex).toBeNull()
+        if (tableState === 'accepted') activation!()
+        await computer.syncAllTeams()
+        await computer.syncAllTeams()
+        if (accepted) {
+          const cache = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+          expect(cache.activations[projectId]!.entries[0]!.version).toBe(2)
+          expect(cache.activations[projectId]!.entries[0]!.digestHex).not.toBe(shown()!.digestHex)
+        }
+
+        lose(teamId, skill, table, otherTable, stops)
+        await syncAndAccept(computer, teamId)
+        original!()
+        activation!()
+        const withdrawn = { mode: 'security-stop', fromScope: 'team' }
+        expect.soft(await computer.runContent(teamId, projectId)).toMatchObject({
+          resources: [{ resource: { version: 2, body: 'original' }, withdrawn }],
+        })
+        expect(shown()).toMatchObject({ body: 'original', version: 2, active: false, withdrawn })
+      },
+    )
+
+    it.each([1, 3])(
+      '1 keeps a project stop by number when the body precedes its table (syncs: %i)',
+      async (delay) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const content = await teamWithContent(owner)
+        const { teamId, projectId, resourceId } = content
+        const computer = earlierCopy()
+        await useNewVersion(owner, content, 'original', projectId)
+        const stopped = await owner.withdrawResourceVersion({
+          ...{ teamId, projectId, resourceId, scope: 'project', resourceScope: 'team' },
+          ...{ version: 2, reason: 'security', mode: 'security-stop' },
+        })
+        expect(stopped.ok).toBe(true)
+
+        drop = { path: /\/activations$/, how: 503 }
+        for (let pass = 0; pass < delay; pass++) await computer.syncAllTeams()
+        drop = null
+        const saved = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+        const copy = saved.detail.resources.find((r) => r.resourceId === resourceId)
+        expect(copy).toMatchObject({ body: 'original', version: 2, active: false })
+        expect(saved.activations[projectId]!.entries[0]!.version).toBe(1)
+        expect(saved.withdrawals[projectId]!.entries[0]).toMatchObject({
+          resourceId,
+          version: 2,
+          digestHex: null,
+        })
+        const withdrawn = { mode: 'security-stop', fromScope: 'project' }
+        expect(await computer.runContent(teamId, projectId)).toMatchObject({
+          resources: [{ resource: { version: 2, body: 'original' }, withdrawn }],
+        })
+      },
+    )
+
+    const interruptions = ['rollback', 'unread lists', 'cache write', 'state write'] as const
+    it.each(interruptions)('1 keeps a project stop after an interrupted read (%s)', checkStop)
+
+    async function checkStop(interruption: (typeof interruptions)[number]) {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const prompt = { teamId, projectId, scope: 'project', kind: 'prompt', name: 'P' } as const
+      const first = await owner.publishResourceVersion({ ...prompt, body: 'first' })
+      if (!first.ok) throw new Error('publish failed')
+      const { resourceId } = first.data
+      let computer = earlierCopy()
+      const publish = (body: string) =>
+        owner.publishResourceVersion({ ...prompt, resourceId, body })
+      const original = await publish('original')
+      if (!original.ok) throw new Error('publish failed')
+      const entries = [{ ...original.data, scope: 'project' as const }]
+      expect((await owner.activateProjectResources({ teamId, projectId, entries })).ok).toBe(true)
+      const stopped = await owner.withdrawResourceVersion({
+        ...{ teamId, projectId, resourceId, scope: 'project', resourceScope: 'project' },
+        ...{ version: 2, reason: 'security', mode: 'security-stop' },
+      })
+      expect(stopped.ok).toBe(true)
+
+      // The stop arrives even though both requests for the prompt fail.
+      drop = { path: new RegExp(`/resources/${resourceId}(/versions/2)?$`), how: 'network' }
+      await computer.syncAllTeams()
+      drop = null
+      const savedStop = async () => {
+        const saved = (await secretsOf(secondDevDir, ownerId, teamId))!
+        return saved.offlineCache!.withdrawals[projectId]!.entries[0]!
+      }
+      const before = await savedStop()
+      expect(before).toMatchObject({ resourceId, version: 2, mode: 'security-stop' })
+      expect(before.digestHex).toBeUndefined()
+
+      const prefix = `proj:${projectId}:`
+      const record = `${prefix}3:${resourceId}`
+      const [restoreOriginal, restoreTable] = lose(
+        teamId,
+        record,
+        `${prefix}4:${projectId}`,
+        `${prefix}5:${projectId}`,
+      )
+      await syncAndAccept(owner, teamId)
+      const replacement = await publish('replacement')
+      if (!replacement.ok) throw new Error('publish failed')
+      expect(replacement.data.version).toBe(2)
+      expect(replacement.data.digestHex).not.toBe(original.data.digestHex)
+      const shown = (manager: TeamManager) =>
+        manager.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+      expect(shown(owner)).toMatchObject({ body: 'replacement', withdrawn: null })
+
+      const withdrawn = { mode: 'security-stop', fromScope: 'project' }
+      if (interruption === 'unread lists') {
+        const path = new RegExp(`/projects/${projectId}/(activations|withdrawals)$`)
+        // Two unanswered requests would end the sync before it could fetch the replacement.
+        drop = { path, how: 503 }
+        await computer.syncAllTeams()
+        drop = null
+        const partial = computer.snapshot().byTeamId[teamId]!
+        expect(partial.summary.connection).toBe('partial')
+        expect(rolledBackItems(partial)).toEqual([])
+        expect(shown(computer)).toMatchObject({ body: 'replacement', withdrawn })
+        expect.soft((await savedStop()).digestHex).toBeNull()
+      }
+
+      if (interruption === 'cache write' || interruption === 'state write') {
+        // The alarm is already on disk when the cache and then the final state are written.
+        const fail = () => Promise.reject(new Error(interruption))
+        const save = computer['saveSecrets'].bind(computer)
+        computer['saveSecrets'] = async (...args) => {
+          if (interruption === 'cache write') return fail()
+          await save(...args)
+          computer['saveState'] = fail
+        }
+        expect(await computer.syncTeam(server.instanceId, teamId)).toMatchObject({
+          ok: false,
+          message: interruption,
+        })
+        computer.stop()
+        computer = makeManager(secondDevDir, ownerId)
+        // Read the persisted alarm before a successful sync could recreate it.
+        access = 'closed'
+      }
+      await computer.syncAllTeams()
+      access = 'open'
+      const detail = computer.snapshot().byTeamId[teamId]!
+      const items = rolledBackItems(detail)
+      expect(detail.summary.lockState.level).toBe('none')
+      expect(items.map((i) => i.kind).sort()).toEqual(['activations', 'withdrawals'])
+      const expectedDigest = interruption === 'cache write' ? undefined : null
+      expect.soft((await savedStop()).digestHex).toBe(expectedDigest)
+      expect((await goOn(computer, teamId)).ok).toBe(true)
+      expect(shown(computer)).toMatchObject({ body: 'replacement', withdrawn })
+
+      computer.stop()
+      const restarted = makeManager(secondDevDir, ownerId)
+      lose(teamId, record)
+      await syncAndAccept(restarted, teamId)
+      restoreOriginal!()
+      restoreTable!()
+      expect(await restarted.runContent(teamId, projectId)).toMatchObject({
+        resources: [{ resource: { body: 'original', version: 2 }, withdrawn }],
+      })
+    }
+
+    it('1 keeps an unread project list separate from a freshly read one', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const made = await owner.createProject({ teamId, name: 'B', enableProjectRecovery: false })
+      if (!made.ok) throw new Error('create failed')
+      const other = made.data.projectId
+      const computer = earlierCopy()
+      await useNewVersion(owner, content, 'original', projectId, other)
+      for (const id of [projectId, other]) {
+        const stopped = await owner.withdrawResourceVersion({
+          ...{ teamId, projectId: id, scope: 'project', resourceId, resourceScope: 'team' },
+          ...{ version: 2, reason: 'security', mode: 'security-stop' },
+        })
+        expect(stopped.ok).toBe(true)
+      }
+
+      const digests = async () => {
+        const { withdrawals } = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+        return [projectId, other].map((id) => withdrawals[id]!.entries[0]!.digestHex)
+      }
+      drop = { path: new RegExp(`/resources/${resourceId}(/versions/2)?$`), how: 'network' }
+      await computer.syncAllTeams()
+      expect(await digests()).toEqual([undefined, undefined])
+      drop = { path: new RegExp(`/projects/${projectId}/withdrawals$`), how: 'network' }
+      await computer.syncAllTeams()
+      drop = null
+      const { resources } = computer.snapshot().byTeamId[teamId]!
+      const original = resources.find((r) => r.resourceId === resourceId && r.version === 2)!
+      expect(await digests()).toEqual([null, original.digestHex])
+    })
+
+    it('1 recognizes a stopped version from the content saved by an older app', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+      lose(teamId, `team:3:${resourceId}`, `proj:${projectId}:4:${projectId}`, `team:5:${teamId}`)
+      await owner.syncAllTeams()
+      const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+      for (const entry of saved.offlineCache!.withdrawals.team!.entries) delete entry.digestHex
+      await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+
+      expect((await goOn(owner, teamId)).ok).toBe(true)
+      await useNewVersion(owner, content, 'replacement')
+      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject({ version: 2, withdrawn: null })
+    })
+
+    it('1 keeps a stop when an older list only blocks new use of the same version', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'original', projectId)
+      const blocked = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
+        ...{ reason: 'superseded', mode: 'block-new' },
+      })
+      expect(blocked.ok).toBe(true)
+      await stopVersion(owner, content, 2)
+      const skill = `team:3:${resourceId}`
+      const table = `proj:${projectId}:4:${projectId}`
+      const stops = `team:5:${teamId}`
+      const records = [skill, table, stops]
+      const [version, activation, , block] = lose(teamId, ...records, stops)
+      await syncAndAccept(owner, teamId)
+      version!()
+      activation!()
+      block!()
+      await syncAndAccept(owner, teamId)
+      lose(teamId, ...records)
+      await syncAndAccept(owner, teamId)
+      version!()
+      activation!()
+      expect(await owner.runContent(teamId, projectId)).toMatchObject({
+        resources: [{ entry: { version: 2 }, withdrawn: { mode: 'security-stop' } }],
+      })
     })
 
     it('1 keeps to the project what was only stopped there, and a stop over a block', async () => {
@@ -6207,6 +7281,14 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         const content = await owner.runContent(teamId, id)
         expect(content!.resources).toMatchObject([{ entry: { version: 2 }, withdrawn }])
       }
+      const shown = owner
+        .snapshot()
+        .byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+      expect(shown).toMatchObject({
+        version: 2,
+        active: false,
+        withdrawn: { mode: 'security-stop', fromScope: 'project' },
+      })
     })
 
     it('1 goes by the newer lists again once the server has them', async () => {
@@ -6336,6 +7418,112 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(await owner.replayRestoreHistory(teamId)).toEqual({ ok: false, code: 'restore_over' })
     })
 
+    it.each(['team', 'project'] as const)(
+      'locks a %s on a conflicting head at a known sequence',
+      async (which) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId, projectId } = await teamWithContent(owner)
+        const team = server.teams.get(teamId)!
+        const project = which === 'project'
+        const scope = project ? team.projects.get(projectId)! : team
+        const prefix = `/api/v1/teams/${teamId}${project ? '/projects/' + projectId : ''}/chain/from/`
+        const lock = () => {
+          const detail = owner.snapshot().byTeamId[teamId]!
+          return (project ? detail.projects[0]! : detail.summary).lockState
+        }
+        const last = scope.commits.at(-1)!
+        const earlier = scope.commits.at(-2)!
+        let head = { seq: earlier.seq, hash: earlier.hash }
+        between = async (path, forward) =>
+          path.startsWith(prefix) ? Response.json({ head, commits: [], hasMore: false }) : forward()
+        await owner.syncAllTeams()
+        expect(lock().level).toBe('none')
+        head = { seq: project ? earlier.seq : last.seq, hash: toBase64(randomBytes(32)) }
+        await owner.syncAllTeams()
+        expect(lock()).toMatchObject({ level: 'alarm', reasonCode: 'chain_conflict' })
+      },
+    )
+
+    it('expires unused consent when the latest resource is available', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      await useNewVersion(owner, content, 'newer')
+      const key = `team:3:${resourceId}`
+      const [restore] = lose(teamId, key)
+      await owner.syncAllTeams()
+      restore!()
+      expect((await goOn(owner, teamId)).ok).toBe(true)
+      lose(teamId, key)
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, teamId)?.lockState.reasonCode).toBe('content_rolled_back')
+    })
+
+    it('ignores an empty entry in saved version choices', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await teamWithContent(owner)
+      const state = await readTeamState(ownerDir, STORAGE_KEY, ownerId, teamId)
+      state.acceptedVersions = { [`team:5:${teamId}`]: null! }
+      await writeTeamState(ownerDir, STORAGE_KEY, ownerId, teamId, state)
+      expect((await owner.syncTeam(server.instanceId, teamId)).ok).toBe(true)
+    })
+
+    it('bounds the restore grace period after a clock correction', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      server.restore(goBack)
+      clock = 365 * DAY
+      await member.syncAllTeams()
+      server.restoring = false
+      server.teams.get(teamId)!.restoreReplayMode = false
+      clock = 0
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('approved')
+      clock = 8 * DAY
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+    })
+
+    it('retains local team data on a restore response', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      server.restore(goBack)
+      server.restoring = false
+      await member.syncAllTeams()
+      expect(keyFiles(memberDir, memberId, teamId)).toEqual(['secrets.enc.json'])
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('approved')
+    })
+
+    it('waits for this team even on the first sync after server maintenance', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      server.restore(goBack)
+      server.restoring = false
+      await member.syncAllTeams()
+      expect(restoreStep(summaryOf(member, teamId)!)).toBe('wait')
+      server.teams.get(teamId)!.restoreReplayMode = false
+      clock = DAY
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('approved')
+    })
+
+    it('checks each missing membership independently', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const other = await bootstrapTeam(member)
+      server.teams.get(other.teamId)!.restoreReplayMode = true
+      server.teams.get(teamId)!.members.delete(memberId)
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+    })
+
     it('4 keeps the keys of someone who joined since until the records are back', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId, projectId } = await teamWithContent(owner)
@@ -6358,7 +7546,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         expect([wiped, leftProject].flatMap((told) => told.mock.calls)).toEqual([])
       }
       server.restore(goBack)
-      // At first nobody can tell that the server is being restored.
+      // An older server reports only instance maintenance.
+      server.teams.get(teamId)!.restoreReplayMode = false
       between = async (path, forward) =>
         path === '/api/v1/teams' && sent.at(-1)!.startsWith('POST')
           ? Response.json({ error: 'rate_limited', retryAfter: 60 }, { status: 429 })
@@ -6368,7 +7557,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       const waiting = { restoreReplayMode: true, missingInRestore: true, connection: 'partial' }
       await staysWith(waiting)
       expect(restoreStep(summaryOf(member, teamId)!)).toBe('wait')
-      // It takes changes again, but this team is not over yet, and it cannot say that here.
+      server.teams.get(teamId)!.restoreReplayMode = true
       server.restoring = false
       await staysWith(waiting)
       expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
@@ -6385,6 +7574,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       server.restore(goBack)
       await member.syncAllTeams()
       server.restoring = false
+      server.teams.get(teamId)!.restoreReplayMode = false
       for (const [days, status] of [
         [6, 'approved'],
         [8, 'removed'],

@@ -10,10 +10,13 @@
 //   `bindSheet` (`OverviewContextSheet`)
 // - Sticky bottom unified action dock + Undo toast
 
+import type { LinkApproval } from '../components/ElicitationCards';
 import {
   AnswerNotShown,
+  AnswerPause,
   DrawnItem,
   ReviewDesk,
+  askedRequestOf,
   agentInboxPreferredImageBlob,
   agentInboxRecommendedOption,
   ASKED_ACCESS_FOLD_LIMIT,
@@ -27,9 +30,11 @@ import {
   defaultAgentInboxAnswerLabel,
   extractLastAgentMessage,
   formatWaitingDuration,
+  homeMessageSecondary,
   homeMessageViewModeOf,
   isDestructivePermission,
   isSessionApproval,
+  KETTU_ALLOW_READ_ONLY_OPTION_ID,
   permissionAnswerKey,
   parseArtifactLink,
   parseMarkdown,
@@ -47,6 +52,7 @@ import {
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
   sendAnswer,
+  taskNeedKey,
 } from '@yuyu/kit';
 import type {
   AgentInboxAnswer,
@@ -57,12 +63,14 @@ import type {
   AgentInboxOption,
   AgentInboxTone,
   AnswerCheck,
+  AskedRequest,
   BotDeliveryAction,
   BotDeliveryCheck,
   BotRequest,
   DecisionEntry,
   DiffFile,
   ElicitationFormValue,
+  GenUiEntry,
   GenUiStateMap,
   HomeMessagePrimaryResolution,
   OpenRequest,
@@ -72,7 +80,12 @@ import type {
   QuestionAnswer,
   ReviewView,
 } from '@yuyu/kit';
-import type { AppStore } from '../state/AppStore';
+import type { AnswerOutcome, AppStore } from '../state/AppStore';
+import { evaluateAnswerOutcome } from '../state/RequestAnswerFeedback';
+import { botActionFailedLead, formatBotActionFailure } from '../state/BotActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { ownAnswers } from '../state/HostSessions';
 import {
   permissionAnswerNote,
   shouldClearPendingOverviewNote,
@@ -96,6 +109,7 @@ import { fmtOverviewCount, overviewStrings } from '../theme/OverviewStrings';
 import type { OverviewStrings } from '../theme/OverviewStrings';
 import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { ANSWER_WAIT_OPACITY, showSwitchedTitle } from '../components/AnswerSwitch';
 import { AgentBubble } from '../components/AgentMark';
 import { AskedAccessRows, showsAskedAccess } from '../components/AskedAccessRows';
 import { BotAvatarView } from '../components/BotAvatarView';
@@ -129,7 +143,7 @@ import {
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { QuestionCard } from '../components/QuestionCard';
-import { permissionOptionLabel } from '../components/RequestCardParts';
+import { permissionOptionLabel, ReadOnlyStepScope } from '../components/RequestCardParts';
 import { RequestDock } from '../components/RequestDock';
 import { ReviewItemTitle } from '../components/ReviewItemTitle';
 import { GenUiCard } from '../components/WorkflowGenUiCards';
@@ -147,6 +161,10 @@ function dockBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOp
     colorMode: dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
     adaptiveColor: AdaptiveColor.DEFAULT,
   };
+}
+
+interface PendingDecisionNote extends PendingOverviewNote {
+  onDelivered: () => void;
 }
 
 @Component
@@ -188,7 +206,7 @@ export struct OverviewDetailPage {
   @State submitting: boolean = false;
   @State dockHeight: number = 0;
   @State dockRowWidth: number = 0;
-  @State pendingNote: PendingOverviewNote | null = null;
+  @State pendingNote: PendingDecisionNote | null = null;
   @State retryingNote: boolean = false;
   @State contextSheetOpen: boolean = false;
   @State contextSheetItem: UnifiedReviewItem | undefined = undefined;
@@ -209,22 +227,66 @@ export struct OverviewDetailPage {
   /** Counts how often the item was drawn anew because the screen did not match its buttons. */
   @State redraws: number = 0;
   private refreshTimer: number = -1;
+  /** What the page shows began to ask something else by itself a moment ago; see `AnswerPause`. */
+  @State answersWait: boolean = false;
+  @State titleOpacity: number = 1;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+    const item = this.view.item;
+    if (waits && !this.pause.isOpening && !this.pause.isRevealing && item !== undefined) {
+      showSwitchedTitle(this.getUIContext(), reviewItemTitle(item, this.lang), this.store.reduceMotion,
+        (opacity: number): void => { this.titleOpacity = opacity; });
+    }
+  });
 
   aboutToAppear(): void {
     this.desk.open(this.rowId, this.queueItems());
     this.view = this.desk.view;
+    this.pause.setActive(this.hostForeground);
+    this.pause.show(this.askedNow());
     this.syncDraftForActiveItem();
   }
 
   aboutToDisappear(): void {
     this.closed = true;
     clearTimeout(this.refreshTimer);
+    this.pause.dispose();
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  private askedNow(): AskedRequest | undefined {
+    const item = this.view.item;
+    if (item === undefined) return undefined;
+    const need = item.needItem;
+    if (need?.request !== undefined) return askedRequestOf(need.sessionId ?? need.id, need.request);
+    if (need?.task !== undefined) {
+      const view = this.store.taskViewFor(need.hostId, need.task.id);
+      const stepNeed = view !== undefined && view.needs.length > 0 ? view.needs[0] : undefined;
+      if (stepNeed !== undefined) {
+        return { key: `${need.id}\n${taskNeedKey(stepNeed)}`, answers: [], loading: false };
+      }
+    }
+    const id = reviewItemAnswerId(item);
+    const name = item.botRequest?.id ?? item.inboxItem?.id ?? '';
+    return { key: id.length > 0 ? id : item.key, answers: [name], loading: id.length === 0 };
   }
 
   onTargetChanged(): void {
     if (this.rowId === this.desk.key) return;
+    this.linkVisit++;
     this.desk.open(this.rowId, this.queueItems());
-    this.showDesk(true);
+    this.openedKey = '';
+    this.accessOpenedKey = '';
+    this.diffOpenedKey = '';
+    this.pause.leave();
+    this.showDesk(false);
+    this.contextSheetOpen = false;
+    this.compareDecision = null;
+    this.syncDraftForActiveItem();
   }
 
   /** Several changes made at once are read once. */
@@ -247,7 +309,11 @@ export struct OverviewDetailPage {
     if (!same || before.index !== next.index || before.count !== next.count || before.gone !== next.gone) {
       this.view = next;
     }
-    if (moved) {
+    if (moved) this.pause.choose();
+    this.pause.show(this.askedNow());
+    const previousId = before.item === undefined ? '' : reviewItemAnswerId(before.item);
+    const nextId = next.item === undefined ? '' : reviewItemAnswerId(next.item);
+    if (moved || before.item?.key !== next.item?.key || previousId !== nextId) {
       this.contextSheetOpen = false;
       this.compareDecision = null;
       this.openedKey = '';
@@ -283,6 +349,7 @@ export struct OverviewDetailPage {
    * the same. Otherwise nothing is sent and the page shows how things are now.
    */
   private mayAnswer(item: UnifiedReviewItem): boolean {
+    if (this.closed || !this.hostForeground || this.answersWait) return false;
     if (this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) return true;
     this.reloadItem();
     return false;
@@ -291,7 +358,8 @@ export struct OverviewDetailPage {
   /** Goes along with an answer of `item` to where it is sent, and stops it there. */
   private checkFor(item: UnifiedReviewItem): AnswerCheck {
     return (sentTo: string): void => {
-      if (this.desk.maySend(item, this.drawn.id, sentTo) && this.store.isCurrentOverviewResolution(item) &&
+      if (!this.closed && this.hostForeground && !this.answersWait &&
+        this.desk.maySend(item, this.drawn.id, sentTo) && this.store.isCurrentOverviewResolution(item) &&
         (!item.needItem || !overviewAlreadyAnswered(this.store, item.needItem))) return;
       this.reloadItem();
       throw new AnswerNotShown(overviewStrings(this.lang).detailItemChanged);
@@ -305,17 +373,31 @@ export struct OverviewDetailPage {
     this.refreshQueue();
   }
 
-  /** Sends an answer given on a card of the page, then moves on. */
-  private async answerOnCard(item: UnifiedReviewItem, send: (check: AnswerCheck) => Promise<void>): Promise<void> {
+  /** Without a receipt, let the refreshed queue decide when to leave this request. */
+  private acceptCardAnswer(outcome: AnswerOutcome | undefined): boolean {
+    if (outcome === undefined) return false;
+    if (outcome.gone === true) return false;
+    const decision = evaluateAnswerOutcome(outcome, this.lang);
+    if (!decision.leaveRequest) {
+      this.store.showToast(decision.message, '', undefined, 'alert', 4.5);
+      return false;
+    }
+    return true;
+  }
+
+  private async answerOnCard(item: UnifiedReviewItem, send: (check: AnswerCheck) => Promise<boolean>): Promise<void> {
     if (this.submitting || !this.mayAnswer(item)) return;
     this.submitting = true;
     try {
-      await send(this.checkFor(item));
+      if (!await send(this.checkFor(item))) return;
       // A new form can occupy the same row before the previous receipt arrives.
       if (item.needItem?.request?.kind === 'mcp_ask' && this.queueItems().some(row => row.key === item.key)) return;
       this.advanceAfterResolve(item.key);
     } catch (err) {
-      if (!(err instanceof AnswerNotShown)) throw err as Error;
+      if (!(err instanceof AnswerNotShown)) {
+        this.store.showToast(rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, item.hostName),
+          '', undefined, 'alert', 4.5);
+      }
     } finally {
       this.endSubmitting();
     }
@@ -326,6 +408,33 @@ export struct OverviewDetailPage {
     this.refreshQueue();
   }
 
+  private decisionNoteKey(item: UnifiedReviewItem): string | undefined {
+    const need = item.needItem;
+    const key = permissionAnswerKey(need?.sessionId, need?.request);
+    return key === undefined ? undefined : item.hostId + '/decision/' + key;
+  }
+
+  // A retry confirms the original edit, even if the same words were typed again while it waited.
+  private submittedNote(item: UnifiedReviewItem, note: string): () => void {
+    const key = this.decisionNoteKey(item);
+    const submitted = key === undefined ? undefined : this.store.inboxNotes.get(key);
+    return (): void => {
+      if (key !== undefined && note.length > 0 && submitted?.text.trim() === note &&
+        this.store.inboxNotes.get(key) === submitted) this.store.inboxNotes.delete(key);
+    };
+  }
+
+  private editNote(text: string): void {
+    this.noteText = text;
+    const item = this.view.item;
+    if (item === undefined || !this.store.isCurrentOverviewResolution(item)) return;
+    const key = item.kind === 'message' && item.inboxItem !== undefined
+      ? item.hostId + '/message/' + item.inboxItem.id : this.decisionNoteKey(item);
+    if (key === undefined) return;
+    if (text.length === 0) this.store.inboxNotes.delete(key);
+    else this.store.inboxNotes.set(key, { text });
+  }
+
   private syncDraftForActiveItem(): void {
     this.noteText = '';
     this.selectedOptionId = '';
@@ -333,6 +442,7 @@ export struct OverviewDetailPage {
     if (item === undefined) return;
     if (item.kind === 'message' && item.inboxItem !== undefined) {
       const msg = item.inboxItem;
+      this.noteText = this.store.inboxNotes.get(item.hostId + '/message/' + msg.id)?.text ?? '';
       if (msg.unread) {
         void this.store.markAgentInboxRead(item.hostId, msg.id, false);
       }
@@ -354,6 +464,9 @@ export struct OverviewDetailPage {
           }
         }
       }
+    } else if (item.kind === 'blocking') {
+      const key = this.decisionNoteKey(item);
+      if (key !== undefined) this.noteText = this.store.inboxNotes.get(key)?.text ?? '';
     }
     const fullSid = reviewItemFullSessionId(item);
     if (fullSid !== undefined && this.store.hostOnline(item.hostId)) {
@@ -361,7 +474,15 @@ export struct OverviewDetailPage {
     }
   }
 
+  private linkVisit: number = 0;
+
+  private linkPage(): () => boolean {
+    const visit = this.linkVisit;
+    return (): boolean => !this.closed && visit === this.linkVisit;
+  }
+
   private stepQueue(delta: number): void {
+    this.linkVisit++;
     this.desk.step(delta, this.queueItems());
     this.showDesk(true);
   }
@@ -433,12 +554,21 @@ export struct OverviewDetailPage {
   }
 
   private grantLabel(opt: PermissionOption): string {
+    if (opt.optionId === KETTU_ALLOW_READ_ONLY_OPTION_ID && opt.kind === 'allow_always') {
+      return permissionOptionLabel(opt, this.lang);
+    }
     const s = overviewStrings(this.lang);
     return isSessionApproval(opt.optionId, opt.kind) ? s.detailAllowSession : s.detailAllowAlways;
   }
 
   private targetOpen(perm: PermissionRequest): boolean {
     return this.openedKey === permissionOpenKey(perm);
+  }
+
+  private setTargetOpen(perm: PermissionRequest, open: boolean): void {
+    const wasOpen = this.targetOpen(perm);
+    this.openedKey = open ? permissionOpenKey(perm) : '';
+    if (open && !wasOpen) this.pause.reveal();
   }
 
   private accessOpen(perm: PermissionRequest): boolean {
@@ -499,6 +629,7 @@ export struct OverviewDetailPage {
     failureDetail: string,
     successLabel: string,
     undoLabel: string,
+    onDelivered: () => void,
     onUndo?: () => void,
   ): void {
     this.pendingNote = {
@@ -513,6 +644,7 @@ export struct OverviewDetailPage {
       failureDetail,
       successLabel,
       undoLabel,
+      onDelivered,
       onUndo,
     };
   }
@@ -537,6 +669,7 @@ export struct OverviewDetailPage {
         pending.pendingRequestId,
       );
       if (result.delivered) {
+        pending.onDelivered();
         if (this.pendingNote?.permissionRequestId === pending.permissionRequestId &&
           this.pendingNote.pendingRequestId === pending.pendingRequestId) {
           this.pendingNote = null;
@@ -561,6 +694,7 @@ export struct OverviewDetailPage {
           this.noteFailureDetail(result.error, pending.hostName),
           pending.successLabel,
           pending.undoLabel,
+          pending.onDelivered,
           pending.onUndo,
         );
       }
@@ -579,6 +713,7 @@ export struct OverviewDetailPage {
           rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, pending.hostName),
           pending.successLabel,
           pending.undoLabel,
+          pending.onDelivered,
           pending.onUndo,
         );
       }
@@ -617,11 +752,12 @@ export struct OverviewDetailPage {
     if (option.optionId !== batchDenyOption(perm)?.optionId && this.allowStep(perm, need.folder, need) !== 'now') {
       this.submitting = false;
       if (this.allowStep(perm, need.folder, need) === 'open') {
-        this.openedKey = permissionOpenKey(perm);
+        this.setTargetOpen(perm, true);
       }
       return;
     }
     const inlineNote = permissionAnswerNote(note, option.takesNote);
+    const onDelivered = this.submittedNote(item, note);
     const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
@@ -645,12 +781,14 @@ export struct OverviewDetailPage {
         this.advanceAfterResolve(item.key);
         return;
       }
-      if (shouldClearPendingOverviewNote(this.pendingNote?.permissionRequestId, perm.requestId)) {
+      if (this.pendingNote?.sessionId === need.sessionId &&
+        shouldClearPendingOverviewNote(this.pendingNote.permissionRequestId, perm.requestId)) {
         this.pendingNote = null;
       }
       const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
         ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, !isDeny)
         : undefined;
+      if (inlineNote !== undefined || noteResult?.delivered) onDelivered();
       const answerLabel = option.label.length > 0
         ? permissionOptionLabel(option, this.lang)
         : (isDeny ? s.detailAnsweredDenied : s.detailAnsweredAllowed);
@@ -686,6 +824,7 @@ export struct OverviewDetailPage {
           this.noteFailureDetail(noteResult.error, item.hostName),
           answerLabel,
           !isDeny ? s.detailUndo : '',
+          onDelivered,
           undoAction,
         );
       } else {
@@ -722,6 +861,7 @@ export struct OverviewDetailPage {
       (option: PermissionOption): boolean => option.optionId === optionId,
     );
     const inlineNote = permissionAnswerNote(note, selectedOption?.takesNote);
+    const onDelivered = this.submittedNote(item, note);
     const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
@@ -745,12 +885,14 @@ export struct OverviewDetailPage {
         this.advanceAfterResolve(item.key);
         return;
       }
-      if (shouldClearPendingOverviewNote(this.pendingNote?.permissionRequestId, perm.requestId)) {
+      if (this.pendingNote?.sessionId === need.sessionId &&
+        shouldClearPendingOverviewNote(this.pendingNote.permissionRequestId, perm.requestId)) {
         this.pendingNote = null;
       }
       const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
         ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, approve)
         : undefined;
+      if (inlineNote !== undefined || noteResult?.delivered) onDelivered();
       const label = approve ? s.detailApprovePlan : s.detailRequestChanges;
       this.store.recordOverviewResolved({
         key: answerKey,
@@ -783,6 +925,7 @@ export struct OverviewDetailPage {
           this.noteFailureDetail(noteResult.error, item.hostName),
           label,
           approve ? s.detailUndo : '',
+          onDelivered,
           undoAction,
         );
       } else {
@@ -794,6 +937,11 @@ export struct OverviewDetailPage {
     } finally {
       this.endSubmitting();
     }
+  }
+
+  private botAnswerFailed(error: BotActionError): void {
+    this.store.showToast(formatBotActionFailure(botActionFailedLead('bot_answer_request', this.lang),
+      error, this.lang), '', undefined, 'alert', 4.5);
   }
 
   private async submitBotDelivery(
@@ -826,7 +974,7 @@ export struct OverviewDetailPage {
       this.finishBotDelivery(item, req, action, overviewStrings(this.lang).toastBotDeliveryDone);
     } catch (err) {
       if (err instanceof AnswerNotShown) return;
-      this.store.showToast(rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, item.hostName));
+      this.botAnswerFailed(err as BotActionError);
     } finally {
       this.endSubmitting();
     }
@@ -844,7 +992,7 @@ export struct OverviewDetailPage {
       this.finishBotDelivery(item, req, action, overviewStrings(this.lang).toastBotDeliveryDone);
     } catch (err) {
       if (err instanceof AnswerNotShown) return;
-      this.store.showToast(rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, item.hostName));
+      this.botAnswerFailed(err as BotActionError);
     } finally {
       this.endSubmitting();
     }
@@ -881,11 +1029,18 @@ export struct OverviewDetailPage {
     const s = overviewStrings(this.lang);
     const zh = this.lang === 'zh-CN';
     const label = explicitLabel ?? defaultAgentInboxAnswerLabel(msg, answer, zh);
+    const key = item.hostId + '/message/' + msg.id;
+    const submitted = this.store.inboxNotes.get(key);
     try {
       if (answer === 'archive') {
         await this.store.archiveAgentInbox(item.hostId, msg.id, this.checkFor(item));
       } else {
         await this.store.answerAgentInbox(item.hostId, msg.id, answer, label, this.checkFor(item));
+      }
+      if (!this.store.isCurrentOverviewResolution(item)) return;
+      if (typeof answer !== 'string' && submitted !== undefined && answer.text === submitted.text.trim() &&
+        this.store.inboxNotes.get(key) === submitted) {
+        this.store.inboxNotes.delete(key);
       }
       const feedback = resolveHomeMessageSentFeedback(msg, answer);
       const toastText = feedback === 'archived'
@@ -946,6 +1101,10 @@ export struct OverviewDetailPage {
       option: this.selectedOptionId.length > 0 ? this.selectedOptionId : undefined,
       text: this.noteText,
     });
+  }
+
+  private inboxSecondaryAction(msg: AgentInboxItem): 'archive' | 'decline' | undefined {
+    return homeMessageSecondary(msg, this.primaryAnswer(msg).action);
   }
 
   private primaryLabel(msg: AgentInboxItem): string {
@@ -1293,7 +1452,7 @@ export struct OverviewDetailPage {
         Text(overviewStrings(this.lang).detailItemGoneNext)
           .fontSize(scaledFont(13.5, this.textStep()))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(this.palette.onFill)
           .padding({ left: 18, right: 18, top: 10, bottom: 10 })
           .borderRadius(11)
           .backgroundColor(this.palette.control)
@@ -1329,13 +1488,19 @@ export struct OverviewDetailPage {
         Divider().color(this.palette.lineSubtle);
 
         // Type-specific single-layer reading body
-        if (item.kind === 'blocking' && item.needItem !== undefined) {
-          this.BlockingBody(item, item.needItem);
-        } else if (item.kind === 'bot_delivery' && item.botRequest !== undefined) {
-          this.BotDeliveryBody(item.botRequest);
-        } else if (item.kind === 'message' && item.inboxItem !== undefined) {
-          this.AgentInboxBody(item, item.inboxItem);
+        Column() {
+          if (item.kind === 'blocking' && item.needItem !== undefined) {
+            this.BlockingBody(item, item.needItem);
+          } else if (item.kind === 'bot_delivery' && item.botRequest !== undefined) {
+            this.BotDeliveryBody(item.botRequest);
+          } else if (item.kind === 'message' && item.inboxItem !== undefined) {
+            this.AgentInboxBody(item, item.inboxItem);
+          }
         }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .enabled(!this.answersWait)
+        .opacity(this.answersWait && !this.showsUnifiedBottomDock(item) ? ANSWER_WAIT_OPACITY : 1);
       }
       .width('100%')
       .constraintSize({ maxWidth: 680 })
@@ -1412,7 +1577,8 @@ export struct OverviewDetailPage {
           });
         }
         .width('100%')
-        .alignContent(Alignment.TopStart);
+        .alignContent(Alignment.TopStart)
+        .opacity(this.titleOpacity);
       } else {
         ReviewItemTitle({
           title: reviewItemTitle(item, this.lang),
@@ -1422,7 +1588,7 @@ export struct OverviewDetailPage {
           // The whole command stands in the body.
           lines: reviewItemIsMonoTitle(item, this.lang) ? 3 : 1000,
           drawn: this.drawn,
-        });
+        }).opacity(this.titleOpacity);
       }
 
       if (reviewItemSubtitle(item, this.store.hosts.length > 1).length > 0) {
@@ -1518,6 +1684,7 @@ export struct OverviewDetailPage {
     } else if (req !== undefined && !req.answeredInline && need.sessionId !== undefined) {
       RequestDock({
         store: this.store,
+        linkVisible: this.linkPage(),
         sessionId: need.sessionId,
         hostId: need.hostId,
         hostName: need.hostName,
@@ -1578,9 +1745,11 @@ export struct OverviewDetailPage {
         online: need.hostOnline,
         isDark: this.isDark,
         onSubmit: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
-          this.answerOnCard(item, async (check: AnswerCheck): Promise<void> => {
-            await this.store.submitQuestion(need.sessionId!, requestId, answers, check);
+          this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
+            const outcome = await this.store.submitQuestion(need.sessionId!, requestId, answers, check);
+            if (!this.acceptCardAnswer(outcome)) return false;
             this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
+            return true;
           }),
       });
     } else if (req !== undefined && req.kind === 'mcp_ask' && req.entry?.permission !== undefined && need.sessionId !== undefined) {
@@ -1592,16 +1761,34 @@ export struct OverviewDetailPage {
         online: need.hostOnline,
         isDark: this.isDark,
         onSubmitForm: (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> =>
-          this.answerOnCard(item, async (check: AnswerCheck): Promise<void> => {
+          this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
             const original = this.store.pendingAsksBySession[need.sessionId!];
-            await this.store.submitElicitationForm(need.sessionId!, requestId, values, check);
+            const outcome = await this.store.submitElicitationForm(need.sessionId!, requestId, values, check);
+            if (!this.acceptCardAnswer(outcome)) return false;
             this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
+            return true;
           }),
+        linkApproval: (): LinkApproval => {
+          const original = this.store.pendingAsksBySession[need.sessionId!];
+          return { store: this.store, sessionId: need.sessionId!, visible: this.linkPage(), check: this.checkFor(item),
+            current: (): boolean => !this.closed && this.hostForeground && !this.answersWait && !this.submitting &&
+              this.desk.maySend(item, this.drawn.id, req.entry!.permission!.requestId) &&
+              this.store.isCurrentOverviewResolution(item),
+            finish: (): void => {
+              this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, req.entry!.permission!.requestId, original);
+              if (!this.queueItems().some(row => row.key === item.key)) this.advanceAfterResolve(item.key);
+            } };
+        },
         onRespondOption: (requestId: string, optionId: string): Promise<void> =>
-          this.answerOnCard(item, async (check: AnswerCheck): Promise<void> => {
+          this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
             const original = this.store.pendingAsksBySession[need.sessionId!];
-            await this.store.resolvePermission(need.sessionId!, requestId, optionId, undefined, check);
+            const result = await this.store.resolvePermissionOutcome(need.sessionId!, requestId, optionId, undefined, check);
+            if (result.status === 'failed') {
+              this.store.showToast(result.error || yuyuUiCopy(this.lang).requestFailed, '', undefined, 'alert');
+              return false;
+            }
             this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
+            return result.status === 'answered' || result.status === 'already_answered';
           }),
       });
     } else if (req !== undefined && req.kind === 'bot_channel_reply' && req.entry?.botChannelReply !== undefined) {
@@ -1620,6 +1807,7 @@ export struct OverviewDetailPage {
       need.sessionId !== undefined) {
       BotWorkRequestCard({
         store: this.store,
+        linkVisible: this.linkPage(),
         onOpenArtifactLink: this.onOpenArtifactLink,
         hostId: need.hostId,
         sessionId: need.sessionId,
@@ -1633,7 +1821,13 @@ export struct OverviewDetailPage {
       });
     } else if (req !== undefined && req.kind === 'genui' && req.entry?.genUi !== undefined && need.sessionId !== undefined) {
       GenUiCard({
+        store: this.store,
+        hostId: need.hostId,
+        sessionId: need.sessionId!,
         entry: req.entry.genUi,
+        readLiveEntry: (sessionId: string, entryId: string): GenUiEntry | undefined =>
+          this.store.pendingAsksBySession[sessionId]?.requests.find((r: OpenRequest): boolean =>
+            r.kind === 'genui' && r.entry?.genUi?.id === entryId)?.entry?.genUi,
         onOpenArtifactLink: this.onOpenArtifactLink !== undefined && need.hostId.length > 0
           ? (url: string): void => this.onOpenArtifactLink?.(url, need.hostId) : undefined,
         online: need.hostOnline,
@@ -1641,21 +1835,36 @@ export struct OverviewDetailPage {
         lang: this.lang,
         textSizeIndex: this.textStep(),
         isDark: this.isDark,
-        onSaveState: (entryId: string, state: GenUiStateMap): Promise<void> =>
+        onSaveState: (entryId: string, state: GenUiStateMap): Promise<boolean> =>
           this.store.genUiSaveState(need.sessionId!, entryId, state),
-        onSubmitAction: (
+        onSubmitAction: async (
           entryId: string,
           action: string,
           state: GenUiStateMap,
           label?: string,
           summary?: string,
-        ): Promise<void> => this.answerOnCard(item, async (check: AnswerCheck): Promise<void> => {
-          await sendAnswer(entryId, check, (): Promise<void> =>
-            this.store.genUiSubmit(need.sessionId!, entryId, action, state, label, summary));
-        }),
-        onDismiss: (entryId: string): Promise<void> => this.answerOnCard(item, async (check: AnswerCheck): Promise<void> => {
-          await sendAnswer(entryId, check, (): Promise<void> => this.store.genUiDismiss(need.sessionId!, entryId));
-        }),
+        ): Promise<boolean> => {
+          let sent = false;
+          await this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
+            const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
+              this.store.genUiSubmit(need.sessionId!, entryId, action, state, label, summary));
+            const leave = this.acceptCardAnswer(outcome);
+            sent = leave || outcome?.gone === true;
+            return leave;
+          });
+          return sent;
+        },
+        onDismiss: async (entryId: string): Promise<boolean> => {
+          let sent = false;
+          await this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
+            const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
+              this.store.genUiDismiss(need.sessionId!, entryId));
+            const leave = this.acceptCardAnswer(outcome);
+            sent = leave || outcome?.gone === true;
+            return leave;
+          });
+          return sent;
+        },
         onPromote: (entryId: string): Promise<string | undefined> =>
           this.store.genUiPromote(need.sessionId!, entryId),
       });
@@ -1707,7 +1916,7 @@ export struct OverviewDetailPage {
         palette: this.approvalPalette(),
         lang: this.lang,
         textSizeIndex: this.textStep(),
-        onOpenChange: (open: boolean): void => { this.openedKey = open ? permissionOpenKey(perm) : ''; },
+        onOpenChange: (open: boolean): void => this.setTargetOpen(perm, open),
       });
       if (need.folder.length > 0) {
         this.FactRow(overviewStrings(this.lang).detailFactDirectory, need.folder, true);
@@ -1720,6 +1929,7 @@ export struct OverviewDetailPage {
           textSizeIndex: this.textStep(),
           expanded: this.accessOpen(perm),
           onExpandedChange: (open: boolean): void => {
+            if (open && !this.accessOpen(perm)) this.pause.reveal();
             this.accessOpenedKey = open ? permissionOpenKey(perm) : '';
           },
         });
@@ -1791,7 +2001,7 @@ export struct OverviewDetailPage {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.approvalPalette().control)
               .padding({ top: 2, bottom: 2 })
-              .onClick((): void => { this.diffOpenedKey = permissionOpenKey(perm); });
+              .onClick((): void => { this.diffOpenedKey = permissionOpenKey(perm); this.pause.reveal(); });
           } else {
             ForEach(permissionDiffs(perm), (diff: DiffFile, idx: number) => {
               DiffBlock({
@@ -2049,7 +2259,7 @@ export struct OverviewDetailPage {
                   .border({ width: 0.5, color: this.approvalPalette().line })
                   .margin({ right: 6, bottom: 6 })
                   .onClick((): void => {
-                    this.noteText = sug;
+                    this.editNote(sug);
                   });
               },
               (sug: string): string => sug,
@@ -2092,10 +2302,10 @@ export struct OverviewDetailPage {
           Text(overviewStrings(this.lang).detailRecommended)
             .fontSize(scaledFont(11, this.textStep()))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.approvalPalette().ok)
+            .fontColor(this.approvalPalette().control)
             .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
             .borderRadius(999)
-            .backgroundColor(this.approvalPalette().successTint);
+            .backgroundColor(this.approvalPalette().controlTint);
         }
       }
       .width('100%')
@@ -2243,7 +2453,7 @@ export struct OverviewDetailPage {
             .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(10)
             .padding({ left: 12, right: 12 })
-            .onChange((val: string): void => { this.noteText = val; });
+            .onChange((val: string): void => { this.editNote(val); });
         }
 
         // Action buttons tailored to item kind
@@ -2257,6 +2467,8 @@ export struct OverviewDetailPage {
           this.AgentInboxDockButtons(item, item.inboxItem);
         }
       }
+      .enabled(!this.answersWait)
+      .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
       .width('100%')
       .constraintSize({ maxWidth: 680 })
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
@@ -2278,8 +2490,10 @@ export struct OverviewDetailPage {
   private permissionActions(need: NeedItem, perm: PermissionRequest): DockAction[] {
     const s = overviewStrings(this.lang);
     const actions: DockAction[] = [{ id: 'later', label: s.detailLater, tone: 'plain' }];
-    if (batchDenyOption(perm) !== undefined) {
-      actions.push({ id: 'deny', label: s.detailDeny, tone: 'danger' });
+    const deny = batchDenyOption(perm);
+    if (deny !== undefined) {
+      const label = deny.kind === 'reject_always' ? s.detailDenyAlways : s.detailDeny;
+      actions.push({ id: 'deny', label, tone: 'danger' });
     }
     const step = this.allowStep(perm, need.folder, need);
     if (step !== 'now') {
@@ -2317,7 +2531,8 @@ export struct OverviewDetailPage {
     if (id === 'open') {
       if (this.allowStep(perm, need.folder, need) !== 'elsewhere') {
         const key = permissionOpenKey(perm);
-        this.openedKey = key;
+        if (this.targetOpen(perm)) this.pause.reveal();
+        this.setTargetOpen(perm, true);
         this.accessOpenedKey = key;
         this.diffOpenedKey = key;
       } else if (need.sessionId !== undefined) {
@@ -2334,6 +2549,12 @@ export struct OverviewDetailPage {
 
   @Builder
   private PlainPermissionDockButtons(item: UnifiedReviewItem, need: NeedItem, perm: PermissionRequest) {
+    if (this.findAllowAlwaysOption(perm)?.optionId === KETTU_ALLOW_READ_ONLY_OPTION_ID &&
+      this.allowStep(perm, need.folder, need) === 'now') {
+      ReadOnlyStepScope({
+        options: perm.options, lang: this.lang, palette: this.approvalPalette(), textSizeIndex: this.textStep(),
+      });
+    }
     DockActionRow({
       actions: this.permissionActions(need, perm),
       rowWidth: this.dockRowWidth,
@@ -2361,7 +2582,7 @@ export struct OverviewDetailPage {
       Text(overviewStrings(this.lang).detailApprovePlan)
         .fontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
+        .fontColor(this.approvalPalette().onFill)
         .textAlign(TextAlign.Center)
         .layoutWeight(1)
         .padding({ top: 10, bottom: 10 })
@@ -2429,24 +2650,25 @@ export struct OverviewDetailPage {
         .opacity(this.submitting ? 0.5 : 1)
         .onClick((): void => { void this.deferActiveItem(item); });
 
-      if (homeMessageViewModeOf(msg) === 'approval' || msg.kind === 'failed') {
-        Text(msg.kind === 'failed' ? overviewStrings(this.lang).detailArchive : overviewStrings(this.lang).detailDecline)
+      if (this.inboxSecondaryAction(msg) !== undefined) {
+        Text(this.inboxSecondaryAction(msg) === 'archive' ? overviewStrings(this.lang).detailArchive : overviewStrings(this.lang).detailDecline)
           .fontSize(scaledFont(13.5, this.textStep()))
           .fontWeight(FontWeight.Medium)
-          .fontColor(msg.kind === 'failed' ? this.approvalPalette().ink : this.approvalPalette().dangerStrong)
+          .fontColor(this.inboxSecondaryAction(msg) === 'archive' ? this.approvalPalette().ink : this.approvalPalette().dangerStrong)
           .padding({ left: 13, right: 13, top: 10, bottom: 10 })
           .borderRadius(11)
-          .backgroundColor(msg.kind === 'failed' ? this.approvalPalette().subtle : this.approvalPalette().dangerTint)
+          .backgroundColor(this.inboxSecondaryAction(msg) === 'archive' ? this.approvalPalette().subtle : this.approvalPalette().dangerTint)
           .opacity(this.submitting ? 0.5 : 1)
           .onClick((): void => {
-            void this.submitAgentInbox(item, msg, msg.kind === 'failed' ? 'archive' : 'decline');
+            const answer = this.inboxSecondaryAction(msg);
+            if (answer !== undefined) void this.submitAgentInbox(item, msg, answer);
           });
       }
 
       Text(this.primaryLabel(msg))
         .fontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
+        .fontColor(this.approvalPalette().onFill)
         .textAlign(TextAlign.Center)
         .layoutWeight(1)
         .padding({ top: 10, bottom: 10 })

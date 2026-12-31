@@ -383,6 +383,7 @@ describe('a paired device', () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
@@ -742,6 +743,7 @@ describe("a device's notifications", () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
@@ -799,6 +801,7 @@ describe("a device's notifications", () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
@@ -833,6 +836,7 @@ describe("a device's notifications", () => {
       features: [
         'bytes',
         'load',
+        'patch-image-refs',
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
@@ -890,6 +894,54 @@ describe("a device's notifications", () => {
       data: { reason: 'already_answered' },
     })
   })
+
+  it.each(['ios', 'android', 'desktop'])(
+    'pairs and forwards 0.2.14-0.2.17 requests from %s',
+    async (kind) => {
+      const patch = { git: { backgroundFetch: true } }
+      const t = await setup({
+        withAgent: true,
+        admin: async (_id, method, params) => {
+          expect(method).toBe('settings.update')
+          expect(params).toEqual({ patch })
+          return { result: patch }
+        },
+      })
+      const device = await t.connect(
+        await generateKeyPair(),
+        {
+          client: { kind, version: '0.2.14', platform: kind },
+          features: [],
+          device: { name: 'Client', model: 'Test' },
+        },
+        t.openCode(),
+      )
+      await t.until(1, 'confirm')
+      expect(t.pairing.answer(1, { add: true, name: 'Client' })).toBe(true)
+      expect(await device.first).toMatchObject({ type: 'welcome' })
+      expect(await call(device)('settings.update', { patch })).toEqual(patch)
+      const session = await device.port.request('sessions.create', {
+        agentId: 'fake-agent',
+        projectPath: t.agent.project,
+      })
+      await device.port.open(session.id)
+      await device.port.request('sessions.prompt', {
+        sessionId: session.id,
+        content: [{ type: 'text', text: '/permission' }],
+      })
+      let answer = { sessionId: session.id, requestId: '', optionId: '' }
+      await device.port.untilEntry(session.id, (entry) => {
+        if (entry.kind !== 'tool' || !entry.permission) return false
+        const { requestId, options } = entry.permission
+        const optionId = options.find((option) => option.kind === 'allow_once')!.id
+        answer = { sessionId: session.id, requestId, optionId }
+        return true
+      })
+      await device.port.request('permissions.respond', answer)
+      await device.port.untilEntry(session.id, (entry) => entry.kind === 'turn_end')
+      await device.close()
+    },
+  )
 
   async function patchHost(hold?: (id: number) => boolean) {
     const snapshots: number[] = []
@@ -2367,7 +2419,7 @@ describe('pairing', () => {
     expect(clientHash).not.toBeNull()
     const expectedCode = await pairingCode(clientHash!)
     expect(expectedCode).toMatch(/^\d{6}$/)
-    expect(asked).toEqual({
+    expect(asked).toMatchObject({
       state: 'confirm',
       code: expectedCode,
       device: {
@@ -2378,9 +2430,10 @@ describe('pairing', () => {
         known: false,
       },
     })
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
     // Nothing is added before the answer.
     expect(t.devices.list()).toHaveLength(1)
-    t.pairing.answer(1, { add: true, name: 'My iPad' })
+    expect(t.pairing.answer(1, { add: true, name: 'My iPad', attempt: asked.attempt })).toBe(true)
 
     const id = await deviceId(padKey.publicKey)
     expect(await pad.first).toMatchObject({ type: 'welcome', device: { id, name: 'My iPad' } })
@@ -2462,8 +2515,9 @@ describe('pairing', () => {
     const t = await setup()
     const secret = t.openCode()
     const pad = await t.pairWith(secret, await generateKeyPair())
-    await t.until(1, 'confirm')
-    t.pairing.answer(1, { add: false, name: 'iPad Air' })
+    const asked = await t.until(1, 'confirm')
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+    expect(t.pairing.answer(1, { add: false, name: 'iPad Air', attempt: asked.attempt })).toBe(true)
     expect(await pad.first).toEqual({ type: 'closing', reason: 'rejected' })
     expect(await t.until(1, 'void')).toEqual({ state: 'void', reason: 'rejected' })
     expect(t.devices.list()).toHaveLength(1)
@@ -2483,12 +2537,92 @@ describe('pairing', () => {
     next.close()
   })
 
+  it('accepts an unnumbered answer from a 0.2.14-0.2.17 controller on the first prompt', async () => {
+    const t = await setup()
+    const phone = await t.pairWith(t.openCode(), await generateKeyPair())
+    await t.until(1, 'confirm')
+    expect(t.pairing.answer(1, { add: true, name: 'Phone' })).toBe(true)
+    expect(await phone.first).toMatchObject({ type: 'welcome' })
+    expect(await t.until(1, 'added')).toMatchObject({ device: { name: 'Phone' } })
+    phone.close()
+  })
+
+  it('ends pairing on both sides when an unnumbered answer follows a second prompt', async () => {
+    const t = await setup()
+    const secret = t.openCode()
+    const first = await t.pairWith(secret, await generateKeyPair())
+    await t.until(1, 'confirm')
+    first.close()
+    await t.until(1, 'waiting')
+    const second = await t.pairWith(secret, await generateKeyPair())
+    await t.until(1, 'confirm')
+    expect(t.pairing.answer(1, { add: true, name: 'Phone' })).toBe(false)
+    expect(await second.first).toEqual({ type: 'closing', reason: 'rejected' })
+    expect(await t.until(1, 'void')).toEqual({ state: 'void', reason: 'rejected' })
+    expect(t.devices.list()).toHaveLength(1)
+  })
+
+  it('rejects stale or missing attempt answers after a different device claims the reopened code', async () => {
+    const t = await setup()
+    const secret = t.openCode()
+    const first = await t.pairWith(secret, await generateKeyPair(), 'First iPhone')
+    const firstConfirm = await t.until(1, 'confirm')
+    if (firstConfirm.state !== 'confirm' || !firstConfirm.attempt) {
+      throw new Error('Expected first confirm attempt')
+    }
+    const firstAttempt = firstConfirm.attempt
+
+    // First device drops before the owner answers; the same code returns to waiting.
+    first.close()
+    expect(await t.until(1, 'waiting')).toMatchObject({ state: 'waiting' })
+
+    // A second device claims the same code and gets a distinct attempt nonce.
+    const secondKey = await generateKeyPair()
+    const second = await t.pairWith(secret, secondKey, 'Second iPhone')
+    const secondConfirm = await t.until(1, 'confirm')
+    if (secondConfirm.state !== 'confirm' || !secondConfirm.attempt) {
+      throw new Error('Expected second confirm attempt')
+    }
+    const secondAttempt = secondConfirm.attempt
+    expect(secondAttempt).not.toBe(firstAttempt)
+
+    // Stale approval/rejection for the first attempt and missing attempt are all rejected.
+    expect(t.pairing.answer(1, { add: true, name: 'First iPhone', attempt: firstAttempt })).toBe(
+      false,
+    )
+    expect(t.pairing.answer(1, { add: false, name: '', attempt: firstAttempt })).toBe(false)
+    expect(t.pairing.answer(1, { add: true, name: 'First iPhone', attempt: '' })).toBe(false)
+    expect(t.devices.list()).toHaveLength(1)
+
+    // Answering with the second attempt's nonce adds the second device; duplicate answers are ignored.
+    expect(t.pairing.answer(1, { add: true, name: 'Second iPhone', attempt: secondAttempt })).toBe(
+      true,
+    )
+    expect(t.pairing.answer(1, { add: true, name: 'Duplicate', attempt: secondAttempt })).toBe(
+      false,
+    )
+    const secondId = await deviceId(secondKey.publicKey)
+    expect(await second.first).toMatchObject({
+      type: 'welcome',
+      device: { id: secondId, name: 'Second iPhone' },
+    })
+    expect(await t.until(1, 'added')).toMatchObject({
+      state: 'added',
+      device: { id: secondId, name: 'Second iPhone' },
+    })
+    second.close()
+  })
+
   it('pairs a known key again, replacing its entry', async () => {
     const t = await setup()
     const secret = t.openCode()
     const phone = await t.pairWith(secret, t.phoneKey, 'Phone again')
-    expect(await t.until(1, 'confirm')).toMatchObject({ device: { known: true } })
-    t.pairing.answer(1, { add: true, name: 'Phone again' })
+    const asked = await t.until(1, 'confirm')
+    expect(asked).toMatchObject({ device: { known: true } })
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+    expect(t.pairing.answer(1, { add: true, name: 'Phone again', attempt: asked.attempt })).toBe(
+      true,
+    )
     expect(await phone.first).toMatchObject({ type: 'welcome', device: { id: t.phone.id } })
     expect(t.devices.list()).toEqual([
       expect.objectContaining({ id: t.phone.id, name: 'Phone again', model: 'iPad Air' }),
@@ -2500,8 +2634,12 @@ describe('pairing', () => {
     await t.server.removeDevice(t.phone.id)
     const secret = t.openCode()
     const phone = await t.pairWith(secret, t.phoneKey, 'Phone again')
-    expect(await t.until(1, 'confirm')).toMatchObject({ device: { known: false } })
-    t.pairing.answer(1, { add: true, name: 'Phone again' })
+    const asked = await t.until(1, 'confirm')
+    expect(asked).toMatchObject({ device: { known: false } })
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+    expect(t.pairing.answer(1, { add: true, name: 'Phone again', attempt: asked.attempt })).toBe(
+      true,
+    )
     expect(await phone.first).toMatchObject({ type: 'welcome', device: { id: t.phone.id } })
     phone.close()
     const again = await t.connect()
@@ -2552,7 +2690,9 @@ describe('pairing', () => {
     expect(asked.code).toMatch(/^\d{6}$/)
     expect(clientWaiting.code).toBe(asked.code)
 
-    t.pairing.answer(1, { add: true, name: 'Chrome · macOS' })
+    expect(
+      t.pairing.answer(1, { add: true, name: 'Chrome · macOS', attempt: asked.attempt! }),
+    ).toBe(true)
     const paired = await pairingPromise
     expect(paired).not.toBeNull()
     expect(await pairingCode(paired!.opened.channel.handshakeHash)).toBe(asked.code)
@@ -2625,7 +2765,9 @@ describe('pairing', () => {
       .poll(() => secondProgress.find((state) => state.state === 'waiting'))
       .toEqual({ state: 'waiting', code: secondConfirm.code })
 
-    t.pairing.answer(2, { add: true, name: 'Edge · Windows' })
+    expect(
+      t.pairing.answer(2, { add: true, name: 'Edge · Windows', attempt: secondConfirm.attempt! }),
+    ).toBe(true)
     const paired = await secondAttempt
     expect(paired).not.toBeNull()
     paired!.opened.channel.close()
@@ -2974,6 +3116,77 @@ describe('ending a request of the account that was approved', () => {
 })
 
 describe('a device name', () => {
+  function fileOptions(store: DeviceStore | ActivityLog): JsonFileOptions<unknown> {
+    return (store as unknown as { file: { options: JsonFileOptions<unknown> } }).file.options
+  }
+
+  async function renameWithOpenTerminal() {
+    const t = await setup()
+    const [port, terminal] = memoryPorts()
+    t.server.options.openTerminalPort = async () => port
+    terminal.onMessage((message) => {
+      const { id, method } = message as { id: number; method: string }
+      const result = method === 'terminals.list' ? [] : { id: 'term', projectPath: t.dir }
+      terminal.send({ type: 'response', id, result })
+    })
+    const device = await t.connect()
+    await device.first
+    await device.send({ type: 'request', id: 1, method: 'terminals.create', params: {} })
+    await expect.poll(() => t.activity.list(t.phone.id)[0]?.kind).toBe('terminal-opened')
+    await t.devices.flush()
+    await t.activity.flush()
+    const options = fileOptions(t.devices)
+    const writing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    options.writeFile = async (file, contents) => {
+      writing.resolve()
+      await release.promise
+      await writeFileAtomic(file, contents)
+    }
+    await device.send({ type: 'rename', name: 'Pocket' })
+    await writing.promise
+    return { t, release: () => release.resolve() }
+  }
+
+  it('writes terminal closure and a quick phone rename together during shutdown', async () => {
+    const { t, release } = await renameWithOpenTerminal()
+    const write = vi.fn(writeFileAtomic)
+    fileOptions(t.activity).writeFile = write
+    const timer = setTimeout(release, 100)
+    try {
+      await t.server.stop('remote_off')
+    } finally {
+      clearTimeout(timer)
+      release()
+      delete fileOptions(t.devices).writeFile
+      delete fileOptions(t.activity).writeFile
+    }
+    expect(write).toHaveBeenCalledOnce()
+    const events = (await ActivityLog.load(t.dir, () => {})).list(t.phone.id)
+    expect(events.filter((event) => event.kind === 'renamed')).toHaveLength(1)
+    expect(events.filter((event) => event.kind === 'terminal-closed')).toHaveLength(1)
+  })
+
+  it('writes terminal closure before a slow phone rename finishes during shutdown', async () => {
+    const { t, release } = await renameWithOpenTerminal()
+    const stopped = t.server.stop('remote_off')
+    try {
+      await expect
+        .poll(async () => (await ActivityLog.load(t.dir, () => {})).list(t.phone.id)[0])
+        .toMatchObject({ kind: 'terminal-closed', projectPath: t.dir })
+    } finally {
+      release()
+      await stopped
+      delete fileOptions(t.devices).writeFile
+    }
+    const devices = await DeviceStore.load(t.dir, () => {})
+    expect(devices.get(t.phone.id)?.name).toBe('Pocket')
+    const activity = await ActivityLog.load(t.dir, () => {})
+    expect(activity.list(t.phone.id).filter((event) => event.kind === 'renamed')).toMatchObject([
+      { kind: 'renamed', from: 'Phone', to: 'Pocket', by: 'device' },
+    ])
+  })
+
   it('changes from the owner and from the device, each telling the device', async () => {
     const t = await setup()
     const device = await t.connect()
@@ -3790,8 +4003,9 @@ describe('a device of another account', () => {
       },
       secret,
     )
-    await t.until(1, 'confirm')
-    t.pairing.answer(1, { add: true, name: 'iPad Air' })
+    const asked = await t.until(1, 'confirm')
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+    expect(t.pairing.answer(1, { add: true, name: 'iPad Air', attempt: asked.attempt })).toBe(true)
     expect(await pad.first).toMatchObject({ type: 'welcome', account: 'account-a' })
     expect(t.devices.get(await deviceId(padKey.publicKey))!.account).toBe('account-a')
   })
@@ -4167,6 +4381,29 @@ describe('structured-diff hello negotiation', () => {
     await modern.first
     expect(t.agentPorts[1]!.device.structuredDiff).toBe(true)
     await modern.close()
+  })
+})
+
+describe('patch-image-refs hello negotiation', () => {
+  it('forwards patchImageRefs to openAgentPort only when hello advertises patch-image-refs', async () => {
+    const t = await setup()
+    const legacy = await t.connect(undefined, { features: ['image-refs'] })
+    const legacyWelcome = (await legacy.first) as { features?: string[] }
+    expect(legacyWelcome.features).toContain('patch-image-refs')
+    expect(t.agentPorts[0]!.device.patchImageRefs).toBeUndefined()
+    await legacy.close()
+
+    const modern = await t.connect(undefined, { features: ['image-refs', 'patch-image-refs'] })
+    await modern.first
+    expect(t.agentPorts[1]!.device.patchImageRefs).toBe(true)
+    expect(t.agentPorts[1]!.device.commandRefs).toBeUndefined()
+    await modern.close()
+
+    const commands = await t.connect(undefined, { features: ['command-refs'] })
+    await commands.first
+    expect(t.agentPorts[2]!.device.commandRefs).toBe(true)
+    expect(t.agentPorts[2]!.device.patchImageRefs).toBeUndefined()
+    await commands.close()
   })
 })
 

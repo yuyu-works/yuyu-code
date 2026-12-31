@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostLink } from '@shared/remote/link'
-import type { FileReadParams } from '@shared/remote/streams'
+import { MAX_FILE_STREAMS, type FileReadParams } from '@shared/remote/streams'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
 import { FILE_CHANGED_ERROR, PART_BYTES, type Part } from './media-ranges'
 
@@ -1641,5 +1641,169 @@ describe('web Blob fallback file downloads without Service Worker (#7229, #7230)
     ).rejects.toThrow(FILE_CHANGED_ERROR)
     expect(close2).toHaveBeenCalledTimes(1)
     expect(harness.saved).toHaveLength(0)
+  })
+
+  it('cancels the pending first chunk and all prefetched chunks without saving a Blob', async () => {
+    const signals: AbortSignal[] = []
+    const harness = await createBlobFallbackHarness(async (method, rawParams, signal) => {
+      expect(method).toBe('file.read')
+      if ((rawParams as FileReadParams).length === 0) {
+        return {
+          kind: 'granted',
+          name: 'slow.bin',
+          size: PART_BYTES * 3,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      if (!signal) throw new Error('Missing read signal')
+      signals.push(signal)
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    activeCleanup = harness.cleanup
+    const { cancelWebTransfer } = await import('./media')
+    const events: RemoteTransferItem[] = []
+    const { transferId } = await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/slow.bin' },
+      (item) => events.push(item),
+    )
+    await vi.waitFor(() => expect(signals).toHaveLength(3))
+
+    cancelWebTransfer(transferId)
+    expect(signals.every((signal) => signal.aborted)).toBe(true)
+    await vi.waitFor(() => expect(events.at(-1)?.state).toBe('cancelled'))
+    expect(events.map((event) => event.state)).toEqual(['running', 'cancelled'])
+    expect(harness.saved).toHaveLength(0)
+  })
+
+  it('shares file.read slots across six Blob downloads and a later metadata probe', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let active = 0
+    let busy = 0
+    let failFirstProbe = true
+    const harness = await createBlobFallbackHarness(async (method, rawParams) => {
+      expect(method).toBe('file.read')
+      const { path, offset = 0, length = 0 } = rawParams as FileReadParams
+      if (failFirstProbe && length === 0) {
+        failFirstProbe = false
+        throw new Error('Disconnected')
+      }
+      if (active >= MAX_FILE_STREAMS) {
+        busy++
+        throw new Error('busy')
+      }
+      active++
+      if (length) await gate
+      active--
+      return {
+        kind: 'granted',
+        name: path,
+        size: path === 'empty' ? 0 : PART_BYTES * 3,
+        offset,
+        length,
+        bytes: makeBytes(length, offset / PART_BYTES + 1),
+      }
+    })
+    activeCleanup = harness.cleanup
+    const completed: RemoteTransferItem[] = []
+    const start = (path: string) =>
+      harness.downloadRemoteFileWeb(harness.link, { hostId: 'host-1', path }, (item) => {
+        if (item.state !== 'running') completed.push(item)
+      })
+
+    await expect(start('file-0')).rejects.toThrow('Disconnected')
+    await Promise.all(Array.from({ length: 6 }, (_, i) => start(`file-${i}`)))
+    await vi.waitFor(() => expect(active).toBe(MAX_FILE_STREAMS))
+    const probe = start('empty')
+    release()
+    await probe
+    await vi.waitFor(() => expect(completed).toHaveLength(7))
+    expect(busy).toBe(0)
+    expect(completed.every((item) => item.state === 'done')).toBe(true)
+    expect(harness.saved).toHaveLength(7)
+    for (const { name, blob } of harness.saved) {
+      if (name === 'empty') continue
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      expect(bytes.byteLength).toBe(3 * PART_BYTES)
+      expect([bytes[0], bytes[PART_BYTES], bytes[2 * PART_BYTES]]).toEqual([1, 2, 3])
+    }
+  })
+
+  it('pipelines concurrent 1 MiB file.read chunks in Blob fallback and reassembles in offset order (#11247)', async () => {
+    expect(PART_BYTES).toBe(1024 * 1024)
+    const totalSize = PART_BYTES * 3 + 64
+    let inFlight = 0
+    let maxInFlight = 0
+    const resolvers = new Map<number, () => void>()
+    const harness = await createBlobFallbackHarness(async (method, rawParams) => {
+      expect(method).toBe('file.read')
+      const params = rawParams as FileReadParams
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'deck.pptx',
+          size: totalSize,
+          mtimeMs: 7777,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      const offset = params.offset ?? 0
+      const length = Math.min(params.length ?? PART_BYTES, totalSize - offset)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise<void>((resolve) => {
+        resolvers.set(offset, () => {
+          inFlight--
+          resolve()
+        })
+      })
+      const fill = Math.floor(offset / PART_BYTES) + 1
+      return {
+        kind: 'granted',
+        name: 'deck.pptx',
+        size: totalSize,
+        mtimeMs: 7777,
+        offset,
+        length,
+        bytes: makeBytes(length, fill),
+      }
+    })
+    activeCleanup = harness.cleanup
+
+    const events: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/deck.pptx' },
+      (item) => events.push(item),
+    )
+
+    // Pipeline launches multiple chunk requests concurrently before chunk 0 completes.
+    await vi.waitFor(() => expect(resolvers.size).toBeGreaterThanOrEqual(3))
+    expect(maxInFlight).toBeGreaterThanOrEqual(3)
+
+    // Resolve chunks out of order (chunk 2, chunk 1, then chunk 0); output must stay ordered.
+    resolvers.get(PART_BYTES * 2)!()
+    resolvers.get(PART_BYTES)!()
+    resolvers.get(0)!()
+
+    // Chunk 3 is scheduled once chunk 0 completes.
+    await vi.waitFor(() => expect(resolvers.has(PART_BYTES * 3)).toBe(true))
+    resolvers.get(PART_BYTES * 3)!()
+
+    await vi.waitFor(() => expect(events.at(-1)?.state).toBe('done'))
+    expect(harness.saved).toHaveLength(1)
+    const bytes = new Uint8Array(await harness.saved[0]!.blob.arrayBuffer())
+    expect(bytes.byteLength).toBe(totalSize)
+    expect(bytes[0]).toBe(1)
+    expect(bytes[PART_BYTES]).toBe(2)
+    expect(bytes[PART_BYTES * 2]).toBe(3)
+    expect(bytes[PART_BYTES * 3]).toBe(4)
   })
 })

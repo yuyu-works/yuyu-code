@@ -197,7 +197,7 @@ struct YuyuPluginPage: View {
     }
     .deskForm()
     .contentMargins(.top, -6, for: .scrollContent)
-    .navigationTitle(Text(verbatim: ""))
+    .yuyuNavigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if let link = (plugin?.contents.repository ?? plugin?.contents.homepage).flatMap(URL.init(string:)) {

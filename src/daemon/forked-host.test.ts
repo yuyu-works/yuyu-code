@@ -2,6 +2,7 @@
 // a script of this test, with sockets in a folder of its own.
 
 import type { ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,8 +11,21 @@ import type { SocketPath } from '@shared/socket-port'
 import type { Logger } from '../main/log'
 import { ForkedHost, type ForkedHostConfig } from './forked-host'
 
-type FromChild = { type: 'ready' } | { type: 'stopped' } | { type: 'renewing' }
-type ToChild = { type: 'init'; start: number } | { type: 'shutdown' } | { type: 'renew' }
+type FromChild =
+  | { type: 'ready' }
+  | { type: 'stopped' }
+  | { type: 'renewing' }
+  | { type: 'progress'; step: string }
+type ToChild =
+  | {
+      type: 'init'
+      start: number
+      mode?: 'normal' | 'stepped' | 'long-stderr'
+    }
+  | { type: 'progress'; step: string }
+  | { type: 'ready' }
+  | { type: 'shutdown' }
+  | { type: 'renew' }
 
 const state = vi.hoisted(() => ({
   children: [] as ChildProcess[],
@@ -34,7 +48,19 @@ const HOST = `
 process.on('disconnect', () => process.exit(0))
 const stop = () => process.send({ type: 'stopped' }, () => process.exit(0))
 process.on('message', (message) => {
-  if (message.type === 'init') process.send({ type: 'ready' })
+  if (message.type === 'init') {
+    if (message.mode === 'stepped') {
+      process.send({ type: 'progress', step: 'boot' })
+    } else if (message.mode === 'long-stderr') {
+      process.stderr.write('x'.repeat(70 * 1024))
+      process.stderr.write('y'.repeat(10 * 1024) + '\\nafter-long\\n')
+      for (let i = 1; i <= 10; i++) process.stderr.write('step ' + i + '\\r')
+      process.stderr.write('final-progress\\n', () => process.send({ type: 'ready' }))
+    } else {
+      process.send({ type: 'ready' })
+    }
+  }
+  if (message.type === 'progress' || message.type === 'ready') process.send(message)
   if (message.type === 'shutdown') stop()
   if (message.type === 'renew') process.send({ type: 'renewing' }, stop)
 })
@@ -248,5 +274,203 @@ describe('ForkedHost', () => {
     await vi.waitFor(() => expect(renewal).not.toBeNull())
     await renewal
     await expectOneProcess()
+  })
+
+  it('extends startup ready timeout while progress advances and still enforces total ceiling', async () => {
+    gate.open()
+    // Keep the real fork and IPC. The watchdog clock advances only between received messages.
+    const start = (readyMs: number, maxStartMs: number) => {
+      const boot = Promise.withResolvers<ChildProcess>()
+      let starts = 0
+      makeHost({
+        progressType: 'progress',
+        initMessage: () => {
+          const start = ++starts
+          if (start > 1) return { type: 'init', start }
+          const child = state.children.at(-1)!
+          child.once('message', () => boot.resolve(child))
+          return { type: 'init', start, mode: 'stepped' }
+        },
+        timings: { readyMs, maxStartMs, stopMs: 2_000, killGraceMs: 500 },
+      })
+      host.start()
+      return boot.promise
+    }
+    const advance = async (child: ChildProcess, ms: number, step: string) => {
+      vi.advanceTimersByTime(ms)
+      expect(child.killed).toBe(false)
+      const received = once(child, 'message')
+      expect(host.post({ type: 'progress', step })).toBe(true)
+      await received
+    }
+    const expectRestart = async (child: ChildProcess, remaining: number) => {
+      vi.advanceTimersByTime(remaining - 1)
+      expect(child.killed).toBe(false)
+      const exited = once(child, 'exit')
+      vi.advanceTimersByTime(1)
+      expect(child.killed).toBe(true)
+      await exited
+      vi.advanceTimersByTime(10) // Restart backoff in makeHost.
+      await expectOneProcess()
+      expect(host.restarts).toBe(1)
+    }
+
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const slow = await start(450, 2_000)
+      await advance(slow, 220, 'stores')
+      await advance(slow, 220, 'bots')
+      vi.advanceTimersByTime(220)
+      expect(slow.killed).toBe(false)
+      expect(host.post({ type: 'ready' })).toBe(true)
+      await expectOneProcess()
+      expect(host.restarts).toBe(0)
+      await host.stop()
+
+      // Even continuous progress cannot extend the 800 ms total deadline.
+      const livelock = await start(450, 800)
+      for (let n = 0; n < 9; n++) await advance(livelock, 80, 'loop')
+      await expectRestart(livelock, 80)
+      await host.stop()
+
+      // The inactivity deadline starts over at the last step.
+      const stalled = await start(300, 3_000)
+      await advance(stalled, 150, 'tasks')
+      await expectRestart(stalled, 300)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('bounds long stderr lines and records dropped bytes and CR progress (#11798)', async () => {
+    gate.open()
+    const warnings: string[] = []
+    let starts = 0
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn(message: string) {
+          warnings.push(message)
+        },
+        error() {},
+      } as unknown as Logger,
+      initMessage: () => ({ type: 'init', start: ++starts, mode: 'long-stderr' }),
+    })
+    await expectOneProcess()
+    await vi.waitFor(() => expect(warnings).toContain('final-progress'))
+    expect(warnings[0]).toContain('truncated')
+    expect(Buffer.byteLength(warnings[0]!, 'utf8')).toBeLessThan(65 * 1024)
+    expect(warnings[1]).toContain('discarded')
+    expect(warnings[1]).toContain(String(16 * 1024))
+    expect(warnings[2]).toBe('after-long')
+    expect(warnings[3]).toBe('final-progress')
+  })
+
+  it('logs, kills the child, backs off, and fails when initMessage throws', async () => {
+    gate.open()
+    const errors: string[] = []
+    let initCalls = 0
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      initMessage: () => {
+        initCalls++
+        throw new Error('corrupt init snapshot')
+      },
+      timings: { readyMs: 500, stopMs: 2_000, killGraceMs: 500 },
+      policy: {
+        initialDelayMs: 40,
+        maxDelayMs: 40,
+        healthyAfterMs: 60_000,
+        maxCrashes: 2,
+        crashWindowMs: 60_000,
+      },
+    })
+
+    await expect(host.ready()).rejects.toThrow('exited too often')
+    expect(host.state).toBe('failed')
+    expect(initCalls).toBe(2)
+    expect(running()).toHaveLength(0)
+    expect(errors.some((line) => /init/i.test(line))).toBe(true)
+  })
+
+  it('recovers via backoff restart when startMessages throws once', async () => {
+    gate.open()
+    const errors: string[] = []
+    let attempts = 0
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      startMessages: () => {
+        attempts++
+        if (attempts === 1) throw new Error('transient startMessages failure')
+        return []
+      },
+      timings: { readyMs: 500, stopMs: 2_000, killGraceMs: 500 },
+      policy: {
+        initialDelayMs: 40,
+        maxDelayMs: 40,
+        healthyAfterMs: 60_000,
+        maxCrashes: 3,
+        crashWindowMs: 60_000,
+      },
+    })
+
+    await expectOneProcess()
+    expect(attempts).toBe(2)
+    expect(host.restarts).toBe(1)
+    expect(state.children).toHaveLength(2)
+    expect(errors.some((line) => /init/i.test(line))).toBe(true)
+  })
+
+  it('bounds stop() when a child ignores shutdown, SIGTERM, and SIGKILL', async () => {
+    gate.open()
+    const errors: string[] = []
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      timings: { readyMs: 2_000, stopMs: 60, killGraceMs: 60 },
+    })
+    await host.ready()
+    const child = state.children[0]!
+    const realKill = child.kill.bind(child)
+    const signalsSent: Array<NodeJS.Signals | number | undefined> = []
+    // Simulate a kernel-wedged child that never responds to shutdown or signals.
+    child.send = (() => true) as unknown as typeof child.send
+    child.kill = ((signal?: NodeJS.Signals | number) => {
+      signalsSent.push(signal)
+      return true
+    }) as typeof child.kill
+
+    try {
+      await host.stop()
+      expect(signalsSent).toEqual(['SIGTERM', 'SIGKILL'])
+      expect(host.state).toBe('stopped')
+      expect(host.pid).toBeNull()
+      expect(errors.some((line) => line.includes('SIGKILL'))).toBe(true)
+      expect(await exists(folders[0]!)).toBe(false)
+    } finally {
+      child.kill = realKill
+      realKill('SIGKILL')
+    }
   })
 })

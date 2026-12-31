@@ -10,15 +10,42 @@ import {
   type SettingId,
 } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
-import { WORKBENCH_MIGRATION } from '@shared/yuyu/features'
+import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
+import * as features from '@shared/yuyu/features'
+import { AgentPage } from '@renderer/features/settings/agent-page'
+import { EnableGroup } from '@renderer/features/settings/agent-page-groups'
+import { ProviderErrorAlert } from '@renderer/features/settings/providers/provider-alert'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
+import { HostsNote } from '@renderer/features/settings/hosts-section'
+import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
+import { NO_USAGE, type UsageSummary } from '@shared/usage'
+import { Activity } from '@renderer/features/usage/activity'
+import {
+  addDays,
+  dayStarts,
+  dayTotals,
+  heatmapRange,
+  type RangeChoice,
+} from '@renderer/features/usage/model'
 import UsagePage from '@renderer/features/usage/usage-page'
 import { useAgentsStore } from '@renderer/stores/agents'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
+import {
+  HostScopeContext,
+  hostScope,
+  hostScopeOpened,
+  LOCAL_SCOPE,
+  useSettingsHostStore,
+} from '@renderer/stores/host-scope'
+import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { hostSettingsPart } from '@shared/remote/host-admin'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { receiveSshVault } from '@renderer/stores/ssh-vault'
-import { setUsageView } from '@renderer/stores/usage'
+import { setUsageView, type UsagePage as UsagePageData } from '@renderer/stores/usage'
 import {
   openSettings,
   openSettingsItem,
@@ -63,7 +90,11 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
       for (const [alias, expectedSection, expectedRow] of [
         ['bots', 'workflows', 'bots-manage'],
         ['usage', 'storage', 'from-computer'],
-        ['migration', 'storage', WORKBENCH_MIGRATION ? 'migration-orca' : 'migration-offline'],
+        [
+          'migration',
+          'storage',
+          features.WORKBENCH_MIGRATION ? 'migration-orca' : 'migration-offline',
+        ],
       ] as const) {
         act(() => openSettings(alias))
         await settle()
@@ -80,6 +111,7 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
         'always-allow-sites',
         'always-allow-devices',
         'always-allow-apps',
+        'blocked-apps',
         'always-allow-artifacts',
         'always-allow-project-config',
       ] as const) {
@@ -195,6 +227,7 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'appearance.sidebar-plugin-pages',
   'appearance.toolbar-plugin-buttons',
   'account.plan',
+  'appearance.effort-translated',
   'account.devices',
   'account.storage',
   'account.points',
@@ -391,5 +424,774 @@ describe('Settings links', () => {
       setUsageView('usage')
       guard.restore()
     }
+  })
+
+  it('only offers device key recovery for this computer', () => {
+    applyLanguage('en')
+    seedStores()
+    const original = window.kettu.hosts
+    const setDeviceKeyView = vi.fn(async () => {})
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({ status: { ...status, keyFailed: true, keyResettable: true } })
+    useSettingsHostStore.setState({ hostId: null })
+    Object.defineProperty(window.kettu, 'hosts', {
+      value: {
+        ...original,
+        setDeviceKeyView,
+        retryDeviceKey: vi.fn(),
+        answerDeviceKeyReset: vi.fn(),
+      },
+      configurable: true,
+    })
+    try {
+      const view = render(<HostsNote />)
+      const actions = () =>
+        view.queryAllByRole('button', { name: /^(Retry|Reset connection key…)$/ })
+      expect(actions()).toHaveLength(2)
+      expect(setDeviceKeyView).toHaveBeenLastCalledWith(true)
+      act(() => useSettingsHostStore.setState({ hostId: 'studio' }))
+      expect(actions()).toHaveLength(0)
+      expect(setDeviceKeyView).toHaveBeenLastCalledWith(false)
+    } finally {
+      Object.defineProperty(window.kettu, 'hosts', { value: original, configurable: true })
+      useSettingsHostStore.setState({ hostId: null })
+      useHostsStore.setState({ status })
+    }
+  })
+
+  it('shows the restart action in Advanced on this computer, finds it by search, and hides it for another computer', async () => {
+    applyLanguage('en')
+    seedStores()
+    useSettingsHostStore.setState({ hostId: null })
+    const restartSpy = vi.fn(async () => {})
+    const originalApp = window.kettu.app
+    Object.defineProperty(window.kettu, 'app', {
+      value: new Proxy(originalApp, {
+        get(target, key) {
+          if (key === 'restart') return restartSpy
+          return Reflect.get(target, key)
+        },
+      }),
+      configurable: true,
+    })
+    openSettings('advanced')
+
+    const guard = mountGuard()
+    try {
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+      const row = view.baseElement.querySelector('[data-setting-row="restart"]')
+      expect(row).not.toBeNull()
+      const button = row!.querySelector('button')
+      expect(button).not.toBeNull()
+      act(() => {
+        fireEvent.click(button!)
+      })
+      await settle()
+      expect(restartSpy).toHaveBeenCalledTimes(1)
+
+      // Searching finds the restart action in both English and Chinese.
+      const search = view.baseElement.querySelector<HTMLInputElement>(
+        '.kettu-settings__search input',
+      )
+      expect(search).not.toBeNull()
+      act(() => {
+        fireEvent.change(search!, { target: { value: 'restart' } })
+      })
+      await settle()
+      expect(view.baseElement.textContent).toContain(`Restart ${PRODUCT_NAME}`)
+
+      applyLanguage('zh-CN')
+      act(() => {
+        fireEvent.change(search!, { target: { value: '重启' } })
+      })
+      await settle()
+      expect(view.baseElement.textContent).toContain(`重启${PRODUCT_NAME_ZH}`)
+
+      // Viewing another computer's settings hides the restart action (in both page and search).
+      act(() => {
+        fireEvent.change(search!, { target: { value: '' } })
+        useSettingsHostStore.setState({ hostId: 'studio' })
+        openSettings('advanced')
+      })
+      await settle()
+      expect(view.baseElement.querySelector('[data-setting-row="restart"]')).toBeNull()
+      act(() => {
+        fireEvent.change(search!, { target: { value: '重启' } })
+      })
+      await settle()
+      expect(view.baseElement.textContent).not.toContain(`重启${PRODUCT_NAME_ZH}`)
+    } finally {
+      Object.defineProperty(window.kettu, 'app', {
+        value: originalApp,
+        configurable: true,
+      })
+      useSettingsHostStore.setState({ hostId: null })
+      guard.restore()
+    }
+  })
+
+  it('scopes Conversation host settings and thinking translation agents to the selected remote host (#11494)', async () => {
+    applyLanguage('en')
+    seedStores()
+    const studioHostId = 'studio'
+    const remotePart = {
+      ...hostSettingsPart(DEFAULT_SETTINGS),
+      general: {
+        ...hostSettingsPart(DEFAULT_SETTINGS).general,
+        sessionTitles: false,
+      },
+    }
+    const remotePatches: unknown[] = []
+    const originalAgents = window.kettu.agents
+    const originalHosts = window.kettu.hosts
+    const agentsProxy = new Proxy(originalAgents, {
+      get(target, key) {
+        if (key === 'request') {
+          return async (method: string) => {
+            if (method === 'agents.lightAgents') return { agents: [] }
+            return new Promise(() => {})
+          }
+        }
+        return Reflect.get(target, key)
+      },
+    })
+    const hostsProxy = new Proxy(originalHosts, {
+      get(target, key) {
+        if (key === 'request') {
+          return async (hostId: string, method: string, params?: Record<string, unknown>) => {
+            if (hostId !== studioHostId) return new Promise(() => {})
+            if (method === 'settings.get') return remotePart
+            if (method === 'settings.update') {
+              remotePatches.push(params?.patch)
+              return {
+                ...remotePart,
+                general: {
+                  ...remotePart.general,
+                  ...((params?.patch as { general?: Record<string, unknown> } | undefined)
+                    ?.general ?? {}),
+                },
+              }
+            }
+            if (method === 'agents.lightAgents') {
+              return { agents: [{ agentId: 'opencode', name: 'OpenCode' }] }
+            }
+            if (method === 'host.info')
+              return { version: '0.1.109', sharing: false, updates: false }
+            return new Promise(() => {})
+          }
+        }
+        return Reflect.get(target, key)
+      },
+    })
+    Object.defineProperty(window.kettu, 'agents', { value: agentsProxy, configurable: true })
+    Object.defineProperty(window.kettu, 'hosts', { value: hostsProxy, configurable: true })
+
+    useAgentOptionsStore.setState({
+      hosts: {
+        [studioHostId]: {
+          opencode: {
+            agentId: 'opencode',
+            config: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                value: 'gpt-5-mini',
+                choices: [{ value: 'gpt-5-mini', name: 'GPT-5 mini' }],
+              },
+            ],
+            remembered: {},
+            levels: {},
+            pinned: [],
+            observedAt: 1,
+          },
+        },
+      },
+    })
+    useAgentProvidersStore.setState({
+      byHost: {
+        [studioHostId]: { providers: [], configs: {}, loaded: true, loading: false },
+      },
+    })
+
+    // Pre-populate studio scope settings as loaded with sessionTitles=false so localize-upstream-titles reflects studio.
+    const studioScope = hostScope(studioHostId)
+    studioScope.useSettingsStore.setState((s) => ({
+      ...s,
+      loaded: true,
+      error: null,
+      settings: {
+        ...s.settings,
+        general: { ...s.settings.general, sessionTitles: false },
+      },
+    }))
+
+    openSettings('conversation')
+    openHostSettings(studioHostId)
+
+    const guard = mountGuard()
+    try {
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+
+      // Switching HostPicker while on Conversation must stay on Conversation.
+      expect(useViewStore.getState().settings.section).toBe('conversation')
+      expect(useSettingsHostStore.getState().hostId).toBe(studioHostId)
+      expect(view.baseElement.textContent).toContain('apply to Studio')
+
+      // Thinking translation model dropdown loads remote host lightAgents (OpenCode), not local [].
+      const translationTrigger = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-setting-row="thinking-translation-model"] button[aria-haspopup="menu"]',
+      )
+      expect(translationTrigger).not.toBeNull()
+      act(() => {
+        fireEvent.click(translationTrigger!)
+      })
+      await settle()
+      expect(view.baseElement.textContent).toContain('OpenCode')
+
+      // Auto-translate thoughts must NOT report "No agent can translate thinking" when studio has OpenCode.
+      const autoTranslateRow = view.baseElement.querySelector(
+        '[data-setting-row="auto-translate-thoughts"]',
+      )
+      expect(autoTranslateRow).not.toBeNull()
+      expect(autoTranslateRow!.textContent).not.toContain('No agent can translate thinking')
+
+      // Localize upstream titles switch reflects studio's sessionTitles=false (disabled).
+      const localizeSwitch = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-setting-row="localize-upstream-titles"] [role="switch"]',
+      )
+      expect(localizeSwitch?.disabled).toBe(true)
+
+      // Toggling prompt-suggestions updates studio (remote), not only local.
+      const promptSuggestionsSwitch = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-setting-row="prompt-suggestions"] [role="switch"]',
+      )
+      expect(promptSuggestionsSwitch).not.toBeNull()
+      act(() => {
+        fireEvent.click(promptSuggestionsSwitch!)
+      })
+      await settle()
+      expect(remotePatches).toContainEqual({ general: { promptSuggestions: false } })
+
+      guard.expectNoCrash('Settings › Conversation on remote host')
+    } finally {
+      Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
+      Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
+      useSettingsHostStore.setState({ hostId: null })
+      guard.restore()
+    }
+  })
+
+  it('hides editable Reply Cards control on an older computer (0.2.17) and keeps it working on local and 0.2.18', async () => {
+    applyLanguage('en')
+    seedStores()
+    const studioHostId = 'studio'
+    let remoteVersion: string | undefined = '0.2.17'
+    const remotePart = hostSettingsPart(DEFAULT_SETTINGS)
+    const remotePatches: unknown[] = []
+    const localPatches: unknown[] = []
+    const originalAgents = window.kettu.agents
+    const originalHosts = window.kettu.hosts
+    const { update: originalUpdate } = useSettingsStore.getState()
+
+    Object.defineProperty(window.kettu, 'agents', {
+      value: new Proxy(originalAgents, {
+        get(target, key) {
+          if (key === 'request') {
+            return async (method: string) => {
+              if (method === 'agents.lightAgents') return { agents: [] }
+              return new Promise(() => {})
+            }
+          }
+          return Reflect.get(target, key)
+        },
+      }),
+      configurable: true,
+    })
+    Object.defineProperty(window.kettu, 'hosts', {
+      value: new Proxy(originalHosts, {
+        get(target, key) {
+          if (key === 'request') {
+            return async (hostId: string, method: string, params?: Record<string, unknown>) => {
+              if (hostId !== studioHostId) return new Promise(() => {})
+              if (method === 'settings.get') return remotePart
+              if (method === 'settings.update') {
+                remotePatches.push(params?.patch)
+                return {
+                  ...remotePart,
+                  general: {
+                    ...remotePart.general,
+                    ...((params?.patch as { general?: Record<string, unknown> } | undefined)
+                      ?.general ?? {}),
+                  },
+                }
+              }
+              if (method === 'agents.lightAgents') return { agents: [] }
+              if (method === 'host.info') {
+                return { version: remoteVersion, sharing: false, updates: false }
+              }
+              return new Promise(() => {})
+            }
+          }
+          return Reflect.get(target, key)
+        },
+      }),
+      configurable: true,
+    })
+
+    const setStudioVersion = (version: string | undefined) => {
+      remoteVersion = version
+      const status = useHostsStore.getState().status!
+      useHostsStore.setState({
+        status: {
+          ...status,
+          hosts: (status.hosts ?? []).map((h) =>
+            h.id === studioHostId ? { ...h, version: version ?? '' } : h,
+          ),
+        },
+      })
+      const scope = hostScope(studioHostId)
+      hostScopeOpened(studioHostId)
+      scope.useSettingsStore.setState((s) => ({
+        ...s,
+        loaded: true,
+        error: null,
+        settings: { ...DEFAULT_SETTINGS },
+      }))
+    }
+
+    useSettingsStore.setState({
+      update: async (patch) => {
+        localPatches.push(patch)
+      },
+    })
+
+    const guard = mountGuard()
+    try {
+      // 1. Older remote host (0.2.17): no editable segmented control, shows older-host notice.
+      setStudioVersion('0.2.17')
+      openSettings('conversation')
+      openHostSettings(studioHostId)
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+
+      const replyCardOff = i18n.t('settings:conversation.replyCards.off')
+      const hasReplyCardButtons = (row: Element | null) =>
+        [...(row?.querySelectorAll('button') ?? [])].some((b) =>
+          b.textContent?.includes(replyCardOff),
+        )
+
+      const olderRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(olderRow).not.toBeNull()
+      expect(olderRow!.querySelector('[data-older-host]')?.textContent).toContain(
+        i18n.t('common:errors.hostTooOld', { host: 'Studio' }),
+      )
+      expect(hasReplyCardButtons(olderRow)).toBe(false)
+      expect(remotePatches).toEqual([])
+
+      // 2. Local desktop: segmented control renders and applies changes.
+      act(() => openHostSettings(null))
+      await settle()
+      const localRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(localRow).not.toBeNull()
+      expect(localRow!.querySelector('[data-older-host]')).toBeNull()
+      const localOff = [...localRow!.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes(i18n.t('settings:conversation.replyCards.off')),
+      )
+      expect(localOff).not.toBeUndefined()
+      act(() => {
+        fireEvent.click(localOff!)
+      })
+      await settle()
+      expect(localPatches).toContainEqual({ general: { replyCards: 'off' } })
+
+      // 3. Newer remote host (0.2.18): segmented control renders and sends remote settings.update.
+      act(() => {
+        setStudioVersion('0.2.18')
+        openHostSettings(studioHostId)
+      })
+      await settle()
+      const newerRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(newerRow).not.toBeNull()
+      expect(newerRow!.querySelector('[data-older-host]')).toBeNull()
+      const newerOff = [...newerRow!.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes(i18n.t('settings:conversation.replyCards.off')),
+      )
+      expect(newerOff).not.toBeUndefined()
+      act(() => {
+        fireEvent.click(newerOff!)
+      })
+      await settle()
+      expect(remotePatches).toContainEqual({ general: { replyCards: 'off' } })
+
+      // 4. Unknown version and dev 0.0.0 keep Reply Cards editable (never misclassified as old).
+      for (const flexVersion of [undefined, '0.0.0'] as const) {
+        act(() => {
+          setStudioVersion(flexVersion)
+        })
+        await settle()
+        const flexRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+        expect(flexRow).not.toBeNull()
+        expect(flexRow!.querySelector('[data-older-host]')).toBeNull()
+        expect(hasReplyCardButtons(flexRow)).toBe(true)
+      }
+
+      // 5. Cold start (status: null) with kept 0.2.17 hides editable control on frame 1.
+      const prevStatus = useHostsStore.getState().status
+      act(() => {
+        remoteVersion = undefined
+        useHostsStore.setState({
+          status: null,
+          kept: [
+            {
+              id: studioHostId,
+              name: 'Studio',
+              platform: 'linux',
+              version: '0.2.17',
+              connection: { state: 'online', peer: true },
+              lastOnlineAt: 1,
+            },
+          ],
+        })
+        hostScopeOpened(studioHostId)
+      })
+      await settle()
+      const keptRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(keptRow).not.toBeNull()
+      expect(keptRow!.querySelector('[data-older-host]')?.textContent).toContain(
+        i18n.t('common:errors.hostTooOld', { host: 'Studio' }),
+      )
+      expect(hasReplyCardButtons(keptRow)).toBe(false)
+
+      // Cold start (status: null) with empty kept keeps Reply Cards editable.
+      act(() => {
+        useHostsStore.setState({ status: null, kept: [] })
+      })
+      await settle()
+      const unknownColdRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(unknownColdRow!.querySelector('[data-older-host]')).toBeNull()
+      expect(hasReplyCardButtons(unknownColdRow)).toBe(true)
+
+      act(() => {
+        useHostsStore.setState({ status: prevStatus, kept: [] })
+      })
+
+      guard.expectNoCrash('Settings › Conversation › Reply cards older-host gating')
+    } finally {
+      Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
+      Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
+      useSettingsStore.setState({ update: originalUpdate })
+      useSettingsHostStore.setState({ hostId: null })
+      guard.restore()
+    }
+  })
+})
+
+it('targets only the account whose switch was changed', async () => {
+  seedStores()
+  const { settings, update } = useSettingsStore.getState()
+  const save = vi.fn().mockResolvedValue(undefined)
+  useSettingsStore.setState({
+    settings: { ...settings, disabledAgents: ['codex', 'opencode'] },
+    update: save,
+  })
+  try {
+    const status = useAgentsStore.getState().byId.opencode!
+    render(<EnableGroup status={status} compact />)
+    fireEvent.click(screen.getByRole('switch'))
+    await settle()
+    expect(save).toHaveBeenCalledWith({ disabledAgents: ['codex'], disabledAgentIds: ['opencode'] })
+  } finally {
+    useSettingsStore.setState({ settings, update })
+  }
+})
+
+describe('Agent subscription details', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('keeps back and rename available while the selected computer reconnects', async () => {
+    vi.spyOn(features, 'SUBSCRIPTION_ACCOUNTS', 'get').mockReturnValue(true)
+    seedStores()
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({
+      status: { ...status, hosts: [{ ...status.hosts![0]!, connection: { state: 'connecting' } }] },
+    })
+    useAgentsStore.setState(({ byId }) => ({
+      byId: {
+        ...byId,
+        codex: {
+          ...byId.codex!,
+          account: { kind: 'account', label: 'Pro', email: null },
+          subscription: { renews: false },
+        },
+      },
+    }))
+    const { container } = render(
+      <HostScopeContext.Provider value={{ ...LOCAL_SCOPE, hostId: 'studio' }}>
+        <AgentPage agentId="codex" />
+      </HostScopeContext.Provider>,
+    )
+    await settle()
+    expect(container.querySelector<HTMLButtonElement>('.k-detail-calendar')?.disabled).toBe(true)
+    for (const selector of ['.k-back', '.k-title-edit button']) {
+      const button = container.querySelector<HTMLButtonElement>(selector)!
+      expect(button.disabled).toBe(false)
+      expect.soft(button.closest('[inert]') === null, selector).toBe(true)
+    }
+  })
+
+  it('omits the date and email hint for an API key alone', async () => {
+    vi.spyOn(features, 'SUBSCRIPTION_ACCOUNTS', 'get').mockReturnValue(true)
+    seedStores()
+    useAgentsStore.setState(({ byId }) => ({
+      byId: {
+        ...byId,
+        codex: {
+          ...byId.codex!,
+          account: { kind: 'api_key', label: 'API Key', email: null },
+          apiKey: { set: true, providers: false },
+        },
+      },
+    }))
+    const { container } = render(<AgentPage agentId="codex" />)
+    await settle()
+    expect(container.querySelector('.k-detail-page')?.textContent).toContain('API Key')
+    expect(screen.queryByText(i18n.t('agents:detail.private'))).toBeNull()
+  })
+
+  it('shows full HTTP status in generic provider alerts over masked stubs', async () => {
+    const view = render(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage="HTTP *00"
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const body = view.container.querySelector('.k-alert__body')?.textContent ?? ''
+    expect(body).toContain('500')
+    expect(body).not.toContain('*00')
+    expect(view.container.querySelector('.kmp-alert__raw')).toBeNull()
+
+    view.rerender(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage="Upstream rejected *"
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const withDetail = view.container.querySelector('.k-alert__body')?.textContent ?? ''
+    expect(withDetail).toContain('500')
+    expect(withDetail).toContain('Upstream rejected *')
+  })
+
+  it('keeps full diagnostic fields from 500 JSON error bodies in generic provider alerts', async () => {
+    const raw = '{"message":"HTTP 500","detail":"Route disabled","request_id":"R42"}'
+    const view = render(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage={raw}
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const rawEl = view.container.querySelector('.kmp-alert__raw')
+    expect(rawEl).not.toBeNull()
+    expect(rawEl?.textContent).toContain('Route disabled')
+    expect(rawEl?.textContent).toContain('R42')
+    expect(rawEl?.getAttribute('title')).toBe(raw)
+  })
+
+  it('shows HTML error bodies and plain Forbidden bodies in generic provider alerts with full hover text', async () => {
+    const longHtml = `<!doctype html><html><body>502 Bad Gateway: ${'upstream-down '.repeat(20)}end-marker</body></html>`
+    const view = render(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={502}
+        rawMessage={longHtml}
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const htmlEl = view.container.querySelector('.kmp-alert__raw')
+    expect(htmlEl).not.toBeNull()
+    expect(htmlEl?.textContent).toContain('502 Bad Gateway')
+    expect(htmlEl?.textContent?.endsWith('…')).toBe(true)
+    expect(htmlEl?.getAttribute('title')).toBe(longHtml)
+
+    view.rerender(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage="Forbidden"
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const forbiddenEl = view.container.querySelector('.kmp-alert__raw')
+    expect(forbiddenEl?.textContent).toBe('Forbidden')
+    expect(forbiddenEl?.getAttribute('title')).toBe('Forbidden')
+  })
+
+  it('keeps escaped short credentials escaped instead of JSON-decoding them to plaintext', async () => {
+    const raw = '{"message":"Rejected A\\u0026B"}'
+    const view = render(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage={raw}
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const rawEl = view.container.querySelector('.kmp-alert__raw')
+    expect(rawEl).not.toBeNull()
+    expect(rawEl?.textContent).toContain('A\\u0026B')
+    expect(rawEl?.textContent).not.toContain('A&B')
+    expect(rawEl?.getAttribute('title')).toContain('A\\u0026B')
+    expect(rawEl?.getAttribute('title')).not.toContain('A&B')
+  })
+})
+
+describe.each(['en', 'zh-CN'] as const)('Usage activity heatmap (%s)', (locale) => {
+  const renderActivity = (
+    choice: RangeChoice,
+    range: { from: number; to: number },
+    today: number,
+  ) => {
+    const firstDay = 1
+    const heat = heatmapRange(today, firstDay)
+    const starts = dayStarts(heat)
+    const lastIndex = starts.length - 2
+    const pastIndex = lastIndex - 45
+    const recentIndex = lastIndex - 10
+    const summary: UsageSummary = {
+      days: [
+        { ...NO_USAGE, day: pastIndex, agentId: 'codex', input: 1000, requests: 2 },
+        { ...NO_USAGE, day: recentIndex, agentId: 'codex', input: 500, requests: 1 },
+        { ...NO_USAGE, day: lastIndex, agentId: 'codex', input: 200, requests: 1 },
+      ],
+      clock: [],
+      models: [],
+      projects: [],
+      sources: {},
+      first: starts[pastIndex]!,
+      agents: ['codex'],
+      pricesAsOf: '2026-06-15',
+    }
+    const days = dayTotals(summary, starts, 'all')
+    const page: UsagePageData = {
+      key: '',
+      filters: { range: choice, scope: 'computer', model: null, project: null },
+      generation: 1,
+      today,
+      firstDay,
+      starts,
+      range,
+      summary,
+      used: { '': ['codex'] },
+      hours: null,
+      clock: range,
+      compare: { kind: 'none' },
+      sameTime: null,
+      byHost: { summaries: new Map(), hours: new Map(), sameTime: new Map() },
+      missing: [],
+      unread: false,
+    }
+    const view = render(
+      <Activity
+        days={days}
+        page={page}
+        metric="tokens"
+        scope="computer"
+        currency={{ code: 'USD', name: null }}
+      />,
+    )
+    return { view, lastIndex, pastIndex }
+  }
+
+  it('keeps past active days colored when the range is today and omits the range outline', () => {
+    applyLanguage(locale)
+    const today = new Date(2026, 5, 15).getTime()
+    const { view, lastIndex, pastIndex } = renderActivity(
+      { kind: '1' },
+      { from: today, to: addDays(today, 1) },
+      today,
+    )
+    const pastCell = view.container.querySelector(`.k-u-act__grid i[data-i="${pastIndex}"]`)
+    const todayCell = view.container.querySelector(`.k-u-act__grid i[data-i="${lastIndex}"]`)
+    expect(pastCell).not.toBeNull()
+    expect(Number(pastCell?.getAttribute('data-v'))).toBeGreaterThan(0)
+    expect(pastCell?.hasAttribute('data-out')).toBe(false)
+    expect(view.container.querySelectorAll('.k-u-act__grid i[data-out]')).toHaveLength(0)
+    expect(todayCell?.hasAttribute('data-today')).toBe(true)
+    expect(view.container.querySelector('.k-u-act__outline')).toBeNull()
+
+    const meta = view.container.querySelector('.k-u-meta')?.textContent ?? ''
+    expect(meta).toBe(locale === 'en' ? 'Last 12 months' : '近 12 个月')
+    expect(meta).not.toMatch(/gray|灰/i)
+  })
+
+  it('draws a range outline for the last 30 days and omits it for all time and a full year', () => {
+    applyLanguage(locale)
+    const today = new Date(2026, 5, 15).getTime()
+    const month = renderActivity(
+      { kind: '30' },
+      { from: addDays(today, -29), to: addDays(today, 1) },
+      today,
+    )
+    const outlinePathEl = month.view.container.querySelector('.k-u-act__outline path')
+    expect(outlinePathEl?.getAttribute('d')).toMatch(/^M.+Z$/)
+    expect(month.view.container.querySelectorAll('.k-u-act__grid i[data-out]')).toHaveLength(0)
+    const outsideCell = month.view.container.querySelector(
+      `.k-u-act__grid i[data-i="${month.pastIndex}"]`,
+    )
+    expect(Number(outsideCell?.getAttribute('data-v'))).toBeGreaterThan(0)
+    expect(month.view.container.querySelector('.k-u-meta')?.textContent).toBe(
+      locale === 'en' ? 'Last 12 months' : '近 12 个月',
+    )
+    month.view.unmount()
+
+    const allTime = renderActivity(
+      { kind: 'all' },
+      { from: addDays(today, -400), to: addDays(today, 1) },
+      today,
+    )
+    expect(allTime.view.container.querySelector('.k-u-act__outline')).toBeNull()
+    allTime.view.unmount()
+
+    const year = renderActivity(
+      { kind: '365' },
+      { from: addDays(today, -364), to: addDays(today, 1) },
+      today,
+    )
+    expect(year.view.container.querySelector('.k-u-act__outline')).toBeNull()
+    year.view.unmount()
+
+    const noOverlap = renderActivity(
+      { kind: 'custom', from: addDays(today, -800), to: addDays(today, -790) },
+      { from: addDays(today, -800), to: addDays(today, -789) },
+      today,
+    )
+    expect(noOverlap.view.container.querySelector('.k-u-act__outline')).toBeNull()
+    noOverlap.view.unmount()
+
+    const yesterday = addDays(today, -1)
+    const onePastDay = renderActivity(
+      { kind: 'custom', from: yesterday, to: yesterday },
+      { from: yesterday, to: today },
+      today,
+    )
+    const pastOutline = onePastDay.view.container.querySelector('.k-u-act__outline path')
+    expect(pastOutline?.getAttribute('d')).toMatch(/^M.+Z$/)
   })
 })

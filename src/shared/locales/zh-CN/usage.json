@@ -255,6 +255,78 @@
     "day_other": "<b>{{requests}}</b> 次请求",
     "dayCost_other": "<b>{{requests}}</b> 次请求 · 约 <b>{{cost}}</b>"
   },
+  "subscription": {
+    "stoppedDate": "{{date}}停了",
+    "stopReason": "没续费，或者扣款没成。{{time}} 开会话时发现的。",
+    "unknown": "不知道哪天到期",
+    "unknownHint": "登录信息里没有日期。填上以后，快到期时提醒你。",
+    "change": "改日期",
+    "chatgptBilling": "在 ChatGPT 官网打开设置，选择账单。",
+    "attention_other": "个账号要你处理",
+    "counts": "已停 <b>{{stopped}}</b> · 要登录 <b>{{login}}</b> · 快到期 <b>{{soon}}</b>",
+    "needsAction": "要你处理",
+    "others": "其余",
+    "stopped": "已停",
+    "login": "要登录",
+    "signIn": "重新登录",
+    "loginLabel": "要重新登录",
+    "loginHint": "登录过期了。重新登录后才看得到套餐和额度。",
+    "loginDate": "登录后才看得到日期",
+    "stopHint": "没续费，或者扣款没成。现在开不了新会话。",
+    "detected": "{{time}} 开会话时发现的",
+    "stoppedOn": "{{date}}停的",
+    "today": "今天到期",
+    "soon_other": "{{count}} 天后到期",
+    "left_other": "还有 {{count}} 天",
+    "leftShort_other": "还有 {{count}} 天",
+    "renewsToday": "今天续费",
+    "expiry": "{{date}}到期",
+    "renewal": "{{date}}续费",
+    "estimate": "约{{date}}",
+    "estimateExpiry": "约{{date}}到期",
+    "estimateRenewal": "约{{date}}续费",
+    "passed": "{{date}}过了",
+    "unchecked": "还没核对到新日期",
+    "asOf": "截至{{date}}",
+    "manual": "你填的",
+    "exact": "登录信息里写的。",
+    "checked": "登录信息里写的，{{time}} 核对过。",
+    "exactAsOf": "登录信息里写的，截至{{date}}。",
+    "entered": "你自己填的。",
+    "daysAndSource_other": "还有 {{count}} 天。{{source}}",
+    "estimated": "按开通日和每月续费时间推算，实际以官网为准。",
+    "about": "写「约」的日期是按开通日推算的，实际以官网为准。点日期可以改。",
+    "missing": "登录信息里没有",
+    "fill": "填到期日",
+    "edit": "改日期…",
+    "clear": "清除手填日期",
+    "reset": "恢复默认续费设置",
+    "pick": "到哪天？",
+    "guide": "官网的订阅页写哪天，就选哪天。会标成「你填的」。",
+    "past": "这天已经过了，仍然可以保存。",
+    "save": "存成{{date}}",
+    "cancel": "取消",
+    "automatic": "会自动续费",
+    "automaticOffHint": "打开后到期前不提醒，没续上才告诉你",
+    "automaticHint": "到期前不提醒，没续上才告诉你",
+    "renew": "去续费",
+    "manage": "管理订阅",
+    "settings": "账号设置",
+    "recheck": "重新检查",
+    "more": "{{name}}的更多操作",
+    "failed": "没存到：{{hosts}}。",
+    "recheckFailed": "没能重新检查：{{hosts}}。",
+    "unavailable": "没有在线且登录这个账号的电脑。",
+    "ringHint": "按上下方向键查看各账号。",
+    "age": "{{ago}}的数",
+    "customHint": "拖动整行，或按 Alt 加方向键调整顺序。",
+    "saving": "正在保存…",
+    "notSaved": "没存到：{{host}}",
+    "notSavedCount_other": "没存到 {{count}} 台电脑",
+    "disconnected": "没连上，没存到：{{hosts}}。连上以后再重试。",
+    "sourceLine": "{{detail}}，{{source}}",
+    "hostSeparator": "、"
+  },
   "quota": {
     "title": "套餐额度",
     "refresh": "重新读取额度",
@@ -270,14 +342,14 @@
     "creditsOutWaiting": "积分也用完了，等窗口恢复",
     "failedLastReadKept": "上次读取 {{ago}}，上面是那时的数",
     "noPlanUsage": "已连接的服务商都没有套餐用量可读。",
-    "notYetLong": "还没有报告套餐用量。这个 Agent 下次发请求后就会读到。",
+    "notYetLong": "还没有报告套餐用量。这个智能体下次发请求后就会读到。",
     "remainingOnly": "剩余 {{amount}}",
     "cardsLabel": "各账号的套餐额度",
     "reorderHint": "拖动卡片调整顺序，也可以按住 Alt 键并按方向键。",
     "cardMoved": "已将 {{name}} 移到第 {{position}} 位。",
     "tile": {
       "none": "没有套餐账号",
-      "noneFoot": "用订阅登录的 Agent 会显示在这里",
+      "noneFoot": "用订阅登录的智能体会显示在这里",
       "reachedUnit_other": "个窗口已用完",
       "paceOutUnit_other": "个窗口会提前用完",
       "outShort_other": "<b>{{count}}</b> 个会提前用完",
@@ -289,6 +361,7 @@
       "moreWindows_other": "还有 {{count}} 个窗口"
     },
     "sort": {
+      "expiry": "最早到期",
       "label": "排序",
       "risk": "风险最高",
       "reset": "最快恢复",
@@ -320,13 +393,13 @@
       "detail": "读不到套餐用量：{{detail}}"
     },
     "empty": {
-      "title": "还没有用订阅登录的 Agent",
-      "description": "用 Claude、ChatGPT 或 Google 的订阅登录后，这里会显示每个账号 5 小时和 7 天的窗口还剩多少、什么时候重置。用 API key 的 Agent 按量计费，没有套餐额度，在用量统计里看。",
-      "openSettings": "打开设置 › Agents"
+      "title": "还没有用订阅登录的智能体",
+      "description": "用 Claude、ChatGPT 或 Google 的订阅登录后，这里会显示每个账号 5 小时和 7 天的窗口还剩多少、什么时候重置。用 API key 的智能体按量计费，没有套餐额度，在用量统计里看。",
+      "openSettings": "打开设置 › 智能体"
     },
     "footer": {
-      "withUnreported_other": "{{name}} 不报告套餐额度；用 API key 或自定义服务商的 Agent 没有套餐，只在用量统计里。",
-      "apiKeyOnly": "用 API key 或自定义服务商的 Agent 没有套餐额度，只在用量统计里。"
+      "withUnreported_other": "{{name}} 不报告套餐额度；用 API key 或自定义服务商的智能体没有套餐，只在用量统计里。",
+      "apiKeyOnly": "用 API key 或自定义服务商的智能体没有套餐额度，只在用量统计里。"
     },
     "sections": {
       "native": "订阅账号"
@@ -368,16 +441,7 @@
       "average": "日均",
       "onActive": "按活跃天"
     },
-    "span": "近 12 个月",
-    "spanGray": "近 12 个月 · {{range}}以外的日子显示为灰色",
-    "ranges": {
-      "1": "今天",
-      "7": "近 7 天",
-      "30": "近 30 天",
-      "90": "近 90 天",
-      "365": "近一年",
-      "all": "全部时间"
-    }
+    "span": "近 12 个月"
   },
   "parts": {
     "input": "输入",
@@ -532,8 +596,8 @@
     "fromComputer": {
       "name": "统计本机用量",
       "name_web": "统计 {{host}} 上的用量",
-      "description": "同时统计本机各类智能体（Claude Code、Codex、opencode、Pi、Oh My Pi、Google Antigravity、Gemini CLI、GitHub Copilot、CodeBuddy、DeepSeek、Kimi Code、MiniMax、Grok、Qoder、Qoder CN、ZCode、Cline、Qwen Code、Kilo Code、goose、Hermes Agent、Mistral Vibe、Devin）在 Kettu 之外的日志，自动发现多配置目录。只读 token 数、模型和时间，不读内容。",
-      "description_web": "同时统计 {{host}} 上各类智能体（Claude Code、Codex、opencode、Pi、Oh My Pi、Google Antigravity、Gemini CLI、GitHub Copilot、CodeBuddy、DeepSeek、Kimi Code、MiniMax、Grok、Qoder、Qoder CN、ZCode、Cline、Qwen Code、Kilo Code、goose、Hermes Agent、Mistral Vibe、Devin）在 Kettu 之外的日志，自动发现多配置目录。只读 token 数、模型和时间，不读内容。",
+      "description": "同时统计本机各类智能体（Claude Code、Codex、opencode、Pi、Oh My Pi、Google Antigravity、Gemini CLI、GitHub Copilot、CodeBuddy、DeepSeek、Kimi Code、MiniMax、Grok、Qoder、Qoder CN、ZCode、Cline、Qwen Code、Kilo Code、DevEco Code、goose、Hermes Agent、Mistral Vibe、Devin）在 Kettu 之外的日志，自动发现多配置目录。只读 token 数、模型和时间，不读内容。",
+      "description_web": "同时统计 {{host}} 上各类智能体（Claude Code、Codex、opencode、Pi、Oh My Pi、Google Antigravity、Gemini CLI、GitHub Copilot、CodeBuddy、DeepSeek、Kimi Code、MiniMax、Grok、Qoder、Qoder CN、ZCode、Cline、Qwen Code、Kilo Code、DevEco Code、goose、Hermes Agent、Mistral Vibe、Devin）在 Kettu 之外的日志，自动发现多配置目录。只读 token 数、模型和时间，不读内容。",
       "keywords": "日志 历史 导入 token 统计"
     },
     "logToggle": "扫描 {{agent}} 的本地日志",
@@ -579,6 +643,14 @@
       "keywords": "token 单位 计量 万 亿 K M B 百万 十亿 缩写 格式 unit compact",
       "locale": "跟随语言",
       "kmb": "K / M / B"
+    },
+    "turnDisplay": {
+      "name": "回复用量按钮",
+      "description": "每条回复下方用量按钮显示的内容。没有已知价格的模型始终显示 Token。",
+      "keywords": "回复 本轮 用量 按钮 费用 金额 Token 两者 美元 价格 turn usage cost tokens both",
+      "cost": "费用",
+      "tokens": "Token",
+      "both": "两者"
     },
     "clear": {
       "name": "清除 Kettu 的记录",

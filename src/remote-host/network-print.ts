@@ -40,10 +40,44 @@ export interface NetworkSnapshot {
 
 // A return to the same addresses starts a new snapshot. Both ends of a relay
 // lane share the observations already made by the client and direct listener.
-let current: NetworkSnapshot = { print: '' }
+let current: NetworkSnapshot | undefined
+const listeners = new Set<() => void>()
+
+/** Share the client's and listener's existing observations, without another polling timer. */
+export function onNetworkChange(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
 
 export function observeNetwork(interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>): NetworkSnapshot {
   const print = networkPrint(interfaces)
-  if (current.print !== print) current = { print }
+  if (!current || current.print !== print) {
+    const previous = current
+    current = { print }
+    if (previous && print) {
+      for (const notify of listeners) notify()
+    }
+  }
   return current
+}
+
+/** Check more often while somebody is watching a desktop. Keep a single timer across windows. */
+export function pollNetwork(
+  every: number | undefined,
+  watching: () => boolean,
+  check: () => void,
+): () => void {
+  const schedule = (): ReturnType<typeof setTimeout> => {
+    const timer = setTimeout(
+      () => {
+        next = schedule()
+        check()
+      },
+      every ?? (watching() ? 2_000 : 5_000),
+    )
+    timer.unref?.()
+    return timer
+  }
+  let next = schedule()
+  return () => clearTimeout(next)
 }

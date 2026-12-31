@@ -3,6 +3,7 @@
 
 import type {
   ArtifactSummary,
+  BackgroundTask,
   SessionPullRequest,
   SessionSummary,
   SessionThread,
@@ -11,6 +12,8 @@ import type {
 } from './DomainModels';
 import { isWindowsPath, quoteForFolder } from './ShellQuote';
 import { isSessionAtWork } from './SessionWork';
+import { isKimiAuto } from './BotModelsV2';
+import { YUYU_OWN_TOOLS } from '../yuyu/OwnTools';
 
 export type SessionMenuLanguage = 'en' | 'zh-CN';
 
@@ -188,6 +191,12 @@ export function sessionNeedsAnswer(summary: SessionSummary): boolean {
   return summary.attention === 'permission' || summary.pendingRequestCount > 0 || summary.phase === 'needs_you';
 }
 
+/** A Bot job can be archived once its turn and outstanding requests have ended. */
+export function isActiveBotWork(summary: SessionSummary): boolean {
+  return summary.origin === 'bot_work' && (summary.phase === 'running' || summary.phase === 'background' ||
+    isSessionRunning(summary) || sessionNeedsAnswer(summary));
+}
+
 /** Direct unarchived sub-agents of `sessionId`, oldest first. Mirrors `HostModel.subagents(of:)`. */
 export function directSubagentsOf(sessions: ReadonlyArray<SessionSummary>, sessionId: string): SessionSummary[] {
   const rawParent = rawSessionIdOf(sessionId);
@@ -355,26 +364,119 @@ export function panelArtifactsCount(
   return { projectCount, sessionCount, badge: shown > 0 ? String(shown) : '' };
 }
 
-/** Count of running sub-agents plus running background tasks for the Board row badge. */
+export interface SessionBoardWork {
+  agents: SessionSummary[];
+  runningAgents: SessionSummary[];
+  tasks: BackgroundTask[];
+  runningTasks: BackgroundTask[];
+  taskCount: number;
+  agentCount: number;
+  unnamed: boolean;
+  hasWork: boolean;
+  live: boolean;
+  lastCount: number;
+  runningCount: number;
+}
+
+export function boardAgentWaiting(child: SessionSummary): boolean {
+  return sessionNeedsAnswer(child) || child.status === 'awaiting_permission' || child.needsYouReason === 'awaiting_permission';
+}
+
+export function boardAgentRunning(child: SessionSummary): boolean {
+  return !boardAgentWaiting(child) && isSessionRunning(child);
+}
+
+/** Only follow sub-agent edges on this host. Nested approvals stay on their own parent's board. */
+export function sessionBoardWork(
+  sessions: ReadonlyArray<SessionSummary>,
+  sessionId: string,
+  thread: SessionThread | undefined,
+  live: boolean,
+  hasSwarm: boolean = thread?.hasSwarm === true,
+): SessionBoardWork {
+  const hostId = sessionId.includes('/') ? sessionId.substring(0, sessionId.indexOf('/')) : '';
+  const root = rawSessionIdOf(sessionId);
+  const latest = new Map<string, SessionSummary>();
+  for (const row of sessions) {
+    if (hostId.length === 0 || row.hostId === hostId) latest.set(rawSessionIdOf(row.id, hostId), row);
+  }
+  const children = new Map<string, SessionSummary[]>();
+  latest.forEach((row: SessionSummary): void => {
+    if (row.origin !== 'subagent' || row.archivedAt !== undefined || row.prepared || !row.parentId) return;
+    const parent = rawSessionIdOf(row.parentId, row.hostId);
+    const list: SessionSummary[] = children.get(parent) ?? [];
+    list.push(row);
+    children.set(parent, list);
+  });
+  const seen = new Set<string>([root]);
+  const parents: string[] = [root];
+  const agents: SessionSummary[] = [];
+  const candidates: SessionSummary[] = [];
+  const waiting = new Set<string>();
+  for (let i = 0; i < parents.length; i++) {
+    const rows: SessionSummary[] = children.get(parents[i]) ?? [];
+    for (const child of rows) {
+      const id = rawSessionIdOf(child.id, hostId);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      parents.push(id);
+      const running = boardAgentRunning(child);
+      if (running) {
+        candidates.push(child);
+      } else {
+        if (boardAgentWaiting(child)) waiting.add(id);
+        if (i === 0) agents.push(child);
+      }
+    }
+  }
+  const byId = new Map<string, BackgroundTask>();
+  if (thread?.sessionId === sessionId && thread.background !== undefined) {
+    for (const task of thread.background) byId.set(task.id, task);
+  }
+  // The host reports the larger of two counts. Only the tree includes waiting agents.
+  const summary = latest.get(root);
+  const still = summary?.stillRunning;
+  const reported = still?.subagents ?? 0;
+  const workers = thread?.sessionId === sessionId ? thread.workingSwarmSessions ?? [] : [];
+  const working = workers.filter((id: string): boolean => !waiting.has(rawSessionIdOf(id, hostId))).length;
+  // Hosts omit the field on older versions and do not report totals for sub-agent roots.
+  const agentCount = still === undefined || summary?.origin === 'subagent' ? candidates.length :
+    Math.max(reported - waiting.size, Math.min(reported, working));
+  // When flags outnumber the host's workers, there is no way to identify the stale rows.
+  const runningAgents: SessionSummary[] = candidates.length <= agentCount ? candidates : [];
+  for (const child of runningAgents) agents.push(child);
+  agents.sort((a: SessionSummary, b: SessionSummary): number => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt));
+  const tasks: BackgroundTask[] = [];
+  const runningTasks: BackgroundTask[] = [];
+  let scheduled = 0;
+  let monitors = 0;
+  byId.forEach((task: BackgroundTask): void => {
+    tasks.push(task);
+    if (task.status !== 'running') return;
+    if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') scheduled++;
+    else if (task.kind === 'monitor') monitors++;
+    else if (!task.schedule && (task.daemon || (hasSwarm && agentCount === 0 && task.kind === 'shell'))) return;
+    runningTasks.push(task);
+  });
+  // Older hosts include workflows in commands. Merge each group once, never synthesize actionable rows.
+  const commands = runningTasks.length - scheduled - monitors;
+  const taskCount = Math.max(commands, (still?.commands ?? 0) + (still?.workflows ?? 0)) +
+    Math.max(monitors, still?.monitors ?? 0) + Math.max(scheduled, still?.scheduled ?? 0);
+  const lastCount = agentCount + taskCount;
+  const unnamed = lastCount === 0 && still?.unnamed === true;
+  return {
+    agents, runningAgents, tasks, runningTasks, taskCount, agentCount, unnamed, hasWork: lastCount > 0 || unnamed,
+    live, lastCount, runningCount: live ? lastCount : 0,
+  };
+}
+
 export function panelBoardRunningCount(
   sessions: ReadonlyArray<SessionSummary>,
   sessionId: string,
   thread?: SessionThread,
+  live: boolean = true,
 ): number {
-  const agents = directSubagentsOf(sessions, sessionId);
-  let count = 0;
-  for (let i = 0; i < agents.length; i++) {
-    if (!sessionNeedsAnswer(agents[i]) && isSessionAtWork(agents[i])) {
-      count++;
-    }
-  }
-  const bg = thread?.background ?? [];
-  for (let i = 0; i < bg.length; i++) {
-    if (bg[i].status === 'running') {
-      count++;
-    }
-  }
-  return count;
+  return sessionBoardWork(sessions, sessionId, thread, live).runningCount;
 }
 
 /** True when the last thread entry is an error notice. Mirrors iOS `SessionScreen.endsInError`. */
@@ -565,7 +667,9 @@ export function shortPermissionModeLabel(
   name: string,
   language: SessionMenuLanguage,
   shownName: string = name,
+  agentId: string = '',
 ): string {
+  if (isKimiAuto(agentId, value)) return shownName;
   const val = value.trim().toLowerCase();
   const label = name.trim().toLowerCase();
   const zh = language === 'zh-CN';
@@ -616,6 +720,8 @@ export interface ToolShortDisplay {
   name: string;
   server?: string;
   icon: string;
+  /** Show the name beside any target or summary even when the spelling stays the same. */
+  keepName?: boolean;
 }
 
 interface YuyuToolSpec {
@@ -769,69 +875,168 @@ function humanizeSnakeCase(raw: string): string {
   return cleaned.charAt(0).toUpperCase() + cleaned.substring(1);
 }
 
+const STRICT_KETTU_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/;
+const AMBIGUOUS_KETTU_TOOL_RE: RegExp = /^kettu[_./]([a-z0-9_]+)$/;
+const EXTERNAL_CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
+const EXTERNAL_DOTTED_CALL_RE: RegExp = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/;
+const JOINED_TOOL_RE: RegExp = /^(?:mcp__?)?kettu_([\w-]+)$/;
+// Match isPluginToolName in src/shared/plugins.ts.
+const PLUGIN_TOOL_RE: RegExp = /^([a-z0-9_]{1,24})__([a-z][a-z0-9_]{0,23})$/;
+
+/** Only the display of joined names needs the list. Explicit server names stand on their own. */
+export function unlistedJoinedTool(name: string): string | undefined {
+  if (EXTERNAL_CLAUDE_MCP_RE.test(name)) return undefined;
+  const tool = JOINED_TOOL_RE.exec(name)?.[1];
+  return tool !== undefined && !YUYU_OWN_TOOLS.has(tool) ? tool : undefined;
+}
+
+function isNonCommandJsonInput(rawInput?: string): boolean {
+  if (rawInput === undefined) return false;
+  const trimmed = rawInput.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    return !('command' in obj) && !('cmd' in obj);
+  } catch {
+    return false;
+  }
+}
+
+function allowsAmbiguousShortTool(toolKind?: string, rawInput?: string): boolean {
+  if (toolKind === undefined || toolKind.length === 0 || toolKind === 'other' || toolKind === 'switch_mode') {
+    return true;
+  }
+  if (toolKind === 'execute') {
+    return isNonCommandJsonInput(rawInput);
+  }
+  return false;
+}
+
+function matchOwnShortTool(part: string, allowAmbiguous: boolean): string | undefined {
+  const strict = STRICT_KETTU_TOOL_RE.exec(part);
+  if (strict !== null) return strict[1];
+  if (allowAmbiguous) {
+    const amb = AMBIGUOUS_KETTU_TOOL_RE.exec(part);
+    if (amb !== null) return amb[1];
+  }
+  return undefined;
+}
+
+function builtinFallbackToolName(tool: string): string {
+  if (tool === 'read_kettu_guide') return 'read_guide';
+  if (tool === 'call_kettu_tool') return 'call_tool';
+  return tool;
+}
+
+function formatKettuToolDisplay(tool: string, language: SessionMenuLanguage): ToolShortDisplay {
+  const zh = language === 'zh-CN';
+  const spec = lookupKettuTool(tool);
+  if (spec !== undefined) {
+    return { name: zh ? spec.zh : spec.en, icon: spec.icon };
+  }
+  const approval = approvalToolLabel(tool);
+  if (approval !== undefined) {
+    return { name: zh ? approval.zh : approval.en, icon: 'tool' };
+  }
+  const brand = zh ? '鱼鱼 Code' : 'Yuyu Code';
+  const sep = zh ? '：' : ': ';
+  return { name: `${brand}${sep}${builtinFallbackToolName(tool)}`, icon: 'tool' };
+}
+
 /**
- * Formats raw tool names (Kettu built-ins, `mcp__<server>__<tool>`, `<server>: <tool>`) into clean
- * human-readable short names matching iOS `ToolName.of` & `g4-thread` hi-fi.
+ * Formats raw tool names (built-ins, `mcp__<server>__<tool>`, `<server>: <tool>`, script lists)
+ * into clean human-readable short names matching iOS `ToolName.of` & `g4-thread` hi-fi.
  */
-export function formatToolShortName(rawTitle: string, language: SessionMenuLanguage): ToolShortDisplay {
+export function formatToolShortName(
+  rawTitle: string,
+  language: SessionMenuLanguage,
+  toolKind?: string,
+  rawInput?: string,
+): ToolShortDisplay {
   const trimmed = rawTitle.trim();
   if (trimmed.length === 0) return { name: '', icon: 'tool' };
+  const allowAmbiguous = allowsAmbiguousShortTool(toolKind, rawInput);
+  if (/(?:^|,)\s*mcp__?kettu_(?:[\s,]|$)/.test(trimmed)) {
+    return { name: rawTitle, icon: 'tool', keepName: allowAmbiguous };
+  }
 
-  // Pattern 1: mcp__<server>__<tool>
+  // Pattern 0: script call lists and joined plugin names.
+  if (trimmed.includes(',') || unlistedJoinedTool(trimmed) !== undefined) {
+    const parts = trimmed.split(',').map((part: string): string => part.trim());
+    let hasOwn = false;
+    let allValid = parts.length > 0;
+    const names: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const joined = unlistedJoinedTool(part);
+      if (joined !== undefined) {
+        const plugin = allowAmbiguous ? PLUGIN_TOOL_RE.exec(joined) : null;
+        if (plugin === null) return { name: rawTitle, icon: 'tool', keepName: allowAmbiguous };
+        hasOwn = true;
+        names.push(`${plugin[1]}: ${plugin[2]}`);
+        continue;
+      }
+      const own = matchOwnShortTool(part, allowAmbiguous);
+      if (own !== undefined) {
+        hasOwn = true;
+        names.push(formatKettuToolDisplay(own, language).name);
+        continue;
+      }
+      const extClaude = EXTERNAL_CLAUDE_MCP_RE.exec(part);
+      if (extClaude !== null && extClaude[1] !== 'kettu') {
+        names.push(`${extClaude[1]}: ${extClaude[2]}`);
+        continue;
+      }
+      const extDotted = allowAmbiguous ? EXTERNAL_DOTTED_CALL_RE.exec(part) : null;
+      if (extDotted !== null && extDotted[1] !== 'kettu') {
+        names.push(`${extDotted[1]}: ${extDotted[2]}`);
+        continue;
+      }
+      allValid = false;
+    }
+    if (hasOwn && allValid) {
+      return { name: names.join(', '), icon: 'tool' };
+    }
+  }
+
+  // Pattern 1: built-in calls (unambiguous always; kettu.x / kettu_x / kettu/x only when toolKind permits)
+  const ownTool = matchOwnShortTool(trimmed, allowAmbiguous);
+  if (ownTool !== undefined) {
+    return formatKettuToolDisplay(ownTool, language);
+  }
+
+  // Pattern 2: external mcp__<server>__<tool>
   if (trimmed.startsWith('mcp__')) {
     const rest = trimmed.substring('mcp__'.length);
     const sep = rest.indexOf('__');
     if (sep > 0) {
       const server = rest.substring(0, sep);
       const tool = rest.substring(sep + 2);
-      if (server === 'kettu') {
-        const spec = lookupKettuTool(tool);
-        if (spec !== undefined) {
-          return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
-        }
-        return { name: humanizeSnakeCase(tool), icon: 'tool' };
+      if (server !== 'kettu') {
+        return { name: humanizeSnakeCase(tool), server, icon: 'mcp' };
       }
-      return { name: humanizeSnakeCase(tool), server, icon: 'mcp' };
     }
   }
 
-  // Pattern 2: kettu: <tool> / kettu_<tool>
-  if (trimmed.startsWith('kettu:') || trimmed.startsWith('kettu：')) {
-    const tool = trimmed.substring(6).trim();
-    const spec = lookupKettuTool(tool);
-    if (spec !== undefined) {
-      return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
-    }
-    return { name: humanizeSnakeCase(tool), icon: 'tool' };
-  }
-  if (trimmed.startsWith('kettu_')) {
-    const tool = trimmed.substring(6);
-    const spec = lookupKettuTool(tool);
-    if (spec !== undefined) {
-      return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
+  // Pattern 3: direct bare built-in tool name (ambiguous; only when toolKind permits)
+  if (allowAmbiguous) {
+    const direct = lookupKettuTool(trimmed);
+    if (direct !== undefined) {
+      return { name: language === 'zh-CN' ? direct.zh : direct.en, icon: direct.icon };
     }
   }
 
-  // Pattern 3: direct Kettu tool name
-  const direct = lookupKettuTool(trimmed);
-  if (direct !== undefined) {
-    return { name: language === 'zh-CN' ? direct.zh : direct.en, icon: direct.icon };
-  }
-
-  // Pattern 4: `<server>: <tool>` (e.g., Codex MCP naming)
+  // Pattern 4: external `<server>: <tool>` (e.g., Codex MCP naming)
   const colon = trimmed.indexOf(':');
   if (colon > 0 && colon < trimmed.length - 1 && !trimmed.includes('://') && !trimmed.substring(0, colon).includes(' ')) {
     const server = trimmed.substring(0, colon).trim();
     const tool = trimmed.substring(colon + 1).trim();
-    if (server.toLowerCase() === 'kettu') {
-      const spec = lookupKettuTool(tool);
-      if (spec !== undefined) {
-        return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
-      }
-      return { name: humanizeSnakeCase(tool), icon: 'tool' };
+    if (server.toLowerCase() !== 'kettu') {
+      const displayTool = !tool.includes(' ') && tool.includes('_') ? humanizeSnakeCase(tool) : tool;
+      return { name: displayTool, server, icon: 'mcp' };
     }
-    const displayTool = !tool.includes(' ') && tool.includes('_') ? humanizeSnakeCase(tool) : tool;
-    return { name: displayTool, server, icon: 'mcp' };
   }
 
   return { name: trimmed, icon: 'tool' };

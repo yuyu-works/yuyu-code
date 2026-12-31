@@ -2,12 +2,27 @@
 // host-level actions of the Settings page. The remote host hands each call to its parent, the
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
+import type { Platform } from '../platform'
+import { offersPrivacyScreen } from '../remote-desktop-privacy'
 import type { ThemeComponentSource } from '../theme-components/files'
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
-import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
+import {
+  isComputerApp,
+  isStopShortcut,
+  normalizeComputerApp,
+  normalizeComputerAppId,
+  sameComputerAppGrant,
+  sameComputerAppId,
+  type ComputerApp,
+  type ComputerUseStatus,
+} from '../computer-use'
 import { PortRequestError } from '../port-rpc'
-import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
+import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  isRemoteDesktopQuality,
+  PRIVACY_LOOKS,
+} from '../remote-desktop'
 import type { DebugStatus } from '../debug'
 import type { HostToMain } from '../host-control'
 import type { AppInfo, RemotePairingEvent, ReportRecording, RunningWork } from '../ipc'
@@ -125,6 +140,7 @@ export const HOST_SETTING_KEYS = {
     'agentPasswords',
     'strictPermissions',
     'documentProjectFiles',
+    'replyCards',
     'lightModel',
     'localizeUpstreamTitles',
     'sessionTitleConstraints',
@@ -150,9 +166,9 @@ export const HOST_SETTING_KEYS = {
   bots: 'all',
   updates: 'all',
   diagnostics: 'all',
-  computerUse: ['enabled', 'allowedApps', 'pauseOnUse', 'stopShortcut'],
+  computerUse: ['enabled', 'allowedApps', 'blockedApps', 'pauseOnUse', 'stopShortcut'],
   remoteDesktop: 'all',
-  notifications: ['botWork'],
+  notifications: ['subSessions', 'botWork'],
   usage: ['fromComputer', 'disabledLogAgents', 'customLogPaths'],
   remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
@@ -208,6 +224,10 @@ export interface HostSettingPatchOptions {
 
 /** The host's part of the settings file. */
 export interface HostSettingsPart {
+  /** Read-only destinations for key forms, kept outside the servers that devices edit. */
+  mcpKeyTargetVersions?: Record<string, string>
+  /** A conditional mcpEdit can restore one server on hosts that provide these revisions. */
+  mcpServerRevisions?: Record<string, string>
   general: Pick<
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
@@ -244,6 +264,8 @@ export interface HostSettingsPart {
     archiveInactiveDays?: SettingsFile['general']['archiveInactiveDays']
     archiveInactiveConfirmedDays?: SettingsFile['general']['archiveInactiveConfirmedDays']
     sponsoredProviders?: boolean // yuyu: absent from older hosts, which list sponsored presets
+    /** Whether agents draw cards in their replies; absent from older hosts, which know none. */
+    replyCards?: SettingsFile['general']['replyCards']
   }
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
@@ -341,9 +363,10 @@ export interface HostSettingsPart {
    */
   computerUse?: SettingsFile['computerUse']
   /** Remote desktop host settings; absent from older hosts or headless daemons without desktop support. */
-  remoteDesktop?: SettingsFile['remoteDesktop']
+  remoteDesktop?: Omit<SettingsFile['remoteDesktop'], 'privacyScreen' | 'privacyLook'> &
+    Partial<Pick<SettingsFile['remoteDesktop'], 'privacyScreen' | 'privacyLook'>>
   /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
-  notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
+  notifications?: Partial<Pick<SettingsFile['notifications'], 'subSessions' | 'botWork'>>
   /** Local CLI opt-in settings; read-only for paired devices, off by default. */
   cli?: CliSettings
 }
@@ -371,7 +394,7 @@ function pick(value: object, keys: readonly string[], kept: boolean): Record<str
 }
 
 /** The host's part of a settings file. */
-export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
+export function hostSettingsPart(file: SettingsFile, platform?: Platform): HostSettingsPart {
   const part: Record<string, unknown> = {}
   for (const [section, keys] of [
     ...Object.entries(HOST_SETTING_KEYS),
@@ -380,7 +403,9 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     const rawValue = file[section]
     const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
     if (value === undefined) continue
-    if (keys === 'all') {
+    if (section === 'remoteDesktop' && !offersPrivacyScreen(platform)) {
+      part[section] = pick(value as object, ['privacyScreen', 'privacyLook'], false)
+    } else if (keys === 'all') {
       part[section] = structuredClone(value)
     } else {
       const picked = structuredClone(pick(value as object, keys, true))
@@ -540,6 +565,36 @@ function cloudOf(part: HostSettingsPart['cloud'] | undefined): SettingsFile['clo
     : structuredClone(DEFAULT_SETTINGS.cloud)
 }
 
+function sanitizeAllowedApps(raw: unknown): ComputerApp[] {
+  if (!Array.isArray(raw)) return []
+  const out: ComputerApp[] = []
+  for (const app of raw) {
+    if (!isComputerApp(app)) continue
+    if (out.some((known) => sameComputerAppGrant(known, app))) continue
+    const clean = normalizeComputerApp(app)
+    out.push({
+      id: app.id,
+      name: app.name,
+      ...(clean.installRoot ? { installRoot: clean.installRoot } : {}),
+      ...(clean.publisher ? { publisher: clean.publisher } : {}),
+      ...(clean.path ? { path: clean.path } : {}),
+    })
+  }
+  return out
+}
+
+function sanitizeBlockedApps(raw: unknown): ComputerApp[] {
+  if (!Array.isArray(raw)) return []
+  const out: ComputerApp[] = []
+  for (const app of raw) {
+    if (!isComputerApp(app)) continue
+    const id = normalizeComputerAppId(app.id)
+    if (!id || out.some((known) => sameComputerAppId(known.id, id))) continue
+    out.push({ id, name: app.name.trim() || id })
+  }
+  return out
+}
+
 /** The host's computer use section as a client keeps it, from a host of any version. */
 function computerUseOf(
   part: HostSettingsPart['computerUse'] | undefined,
@@ -553,9 +608,8 @@ function computerUseOf(
       typeof part.allowRemoteAgentAutomation === 'boolean'
         ? part.allowRemoteAgentAutomation
         : DEFAULT_SETTINGS.computerUse.allowRemoteAgentAutomation,
-    allowedApps: Array.isArray(part.allowedApps)
-      ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
-      : [],
+    allowedApps: sanitizeAllowedApps(part.allowedApps),
+    blockedApps: sanitizeBlockedApps(part.blockedApps),
     pauseOnUse:
       typeof part.pauseOnUse === 'boolean'
         ? part.pauseOnUse
@@ -580,6 +634,14 @@ function remoteDesktopOf(
     defaultQuality: isRemoteDesktopQuality(part.defaultQuality)
       ? part.defaultQuality
       : DEFAULT_REMOTE_DESKTOP_SETTINGS.defaultQuality,
+    privacyScreen:
+      typeof part.privacyScreen === 'boolean'
+        ? part.privacyScreen
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyScreen,
+    privacyLook:
+      part.privacyLook && PRIVACY_LOOKS.includes(part.privacyLook)
+        ? part.privacyLook
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.privacyLook,
     autoLockOnDisconnect:
       typeof part.autoLockOnDisconnect === 'boolean'
         ? part.autoLockOnDisconnect
@@ -595,35 +657,50 @@ function remoteDesktopOf(
   }
 }
 
+type RemoteSettingsMessage =
+  'hostAdmin.settingLocalOnly' | 'hostAdmin.privacyLocalOnly' | 'hostAdmin.privacyUnavailable'
+
 /**
  * Security guard for remote `settings.update` patches: a paired remote device may tighten
  * remote desktop protections or tune its quality, but may never enable `remoteDesktop.enabled`,
- * enable `remoteDesktop.shareClipboard`, or disable `remoteDesktop.autoLockOnDisconnect`.
+ * enable `remoteDesktop.shareClipboard`, or disable auto-lock or the privacy screen.
  */
 export function assertRemoteSettingsPatchAllowed(
   current: SettingsFile,
   patch: Record<string, unknown>,
+  platform?: Platform,
+  translate?: (key: RemoteSettingsMessage) => string,
 ): void {
+  const deny = (fallback: string, key: RemoteSettingsMessage = 'hostAdmin.settingLocalOnly') => {
+    throw new PortRequestError({ code: 'forbidden', message: translate?.(key) ?? fallback })
+  }
   const rd = patch.remoteDesktop
   if (typeof rd === 'object' && rd !== null && !Array.isArray(rd)) {
     const rdPatch = rd as Record<string, unknown>
     if (rdPatch.enabled === true && !current.remoteDesktop.enabled) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Remote desktop can only be enabled locally on the host computer',
-      })
+      deny('Remote desktop can only be enabled locally on the host computer')
     }
     if (rdPatch.shareClipboard === true && !current.remoteDesktop.shareClipboard) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Clipboard sharing can only be enabled locally on the host computer',
-      })
+      deny('Clipboard sharing can only be enabled locally on the host computer')
+    }
+    const disablesPrivacy = rdPatch.privacyScreen === false && current.remoteDesktop.privacyScreen
+    if (
+      !offersPrivacyScreen(platform) &&
+      ('privacyScreen' in rdPatch || 'privacyLook' in rdPatch)
+    ) {
+      deny(
+        'Privacy screen settings are unavailable',
+        disablesPrivacy ? 'hostAdmin.privacyLocalOnly' : 'hostAdmin.privacyUnavailable',
+      )
+    }
+    if (disablesPrivacy) {
+      deny(
+        'The privacy screen can only be disabled locally on the host computer',
+        'hostAdmin.privacyLocalOnly',
+      )
     }
     if (rdPatch.autoLockOnDisconnect === false && current.remoteDesktop.autoLockOnDisconnect) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Auto-lock on disconnect can only be disabled locally on the host computer',
-      })
+      deny('Auto-lock on disconnect can only be disabled locally on the host computer')
     }
   }
   const cu = patch.computerUse
@@ -633,10 +710,7 @@ export function assertRemoteSettingsPatchAllowed(
       allowRemote !== undefined &&
       allowRemote !== current.computerUse.allowRemoteAgentAutomation
     ) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: 'Remote Agent automation can only be changed locally on the host computer',
-      })
+      deny('Remote Agent automation can only be changed locally on the host computer')
     }
   }
 }
@@ -751,6 +825,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       const hostNotifications = (value as HostSettingsPart['notifications'] | undefined) ?? {}
       next.notifications = {
         ...own,
+        subSessions: hostNotifications.subSessions ?? DEFAULT_SETTINGS.notifications.subSessions,
         botWork: hostNotifications.botWork ?? DEFAULT_SETTINGS.notifications.botWork,
       }
       continue
@@ -1061,6 +1136,8 @@ export const ARTIFACT_RECORDS = [
   'repin',
   'deleteComment',
   'deleteCommentMessage',
+  'commentBatches',
+  'queueCommentBatches',
   'projectFiles',
   'officeFiles',
 ] as const
@@ -1125,7 +1202,10 @@ export interface AccountAttachResult {
 export interface HostAdminContract {
   'settings.get': { params: undefined; result: HostSettingsPart }
   /** Refused unless every key it sets is the host's. */
-  'settings.update': { params: { patch: SettingsPatch }; result: HostSettingsPart }
+  'settings.update': {
+    params: { patch: SettingsPatch; disabledAgentIds?: AgentId[] }
+    result: HostSettingsPart
+  }
   /** Adds an agent to a multi-agent harness, in a folder on the host or a new one. */
   'settings.addAgent': {
     params: { harnessId: HarnessId; name: string; folder: string | null; sharedConfig?: boolean }
@@ -1137,7 +1217,10 @@ export interface HostAdminContract {
     params: { agentId: AgentId; sharedConfig: boolean }
     result: null
   }
-  'settings.removeAgent': { params: { agentId: AgentId; trash: boolean }; result: null }
+  'settings.removeAgent': {
+    params: { agentId: AgentId; trash: boolean; expectedLoginId?: string }
+    result: null
+  }
   /** A program on the host for the harness; the host checks it is a file it may run. */
   'settings.setAgentBinary': {
     params: { harnessId: HarnessId; path: string }
@@ -1149,7 +1232,10 @@ export interface HostAdminContract {
    * Fills or clears inputs of a server in the host's `marketplace.mcp`, as `marketplace.setKeys`
    * of the window does; answers which inputs are set, never their values.
    */
-  'marketplace.setKeys': { params: { patch: MarketKeysPatch }; result: MarketKeyState }
+  'marketplace.setKeys': {
+    params: { patch: MarketKeysPatch; expectedTargetVersion?: string }
+    result: MarketKeyState
+  }
   'marketplace.setAgentEnv': {
     params: { agentId: string; variable: string; value: string | null }
     result: void
@@ -1160,7 +1246,10 @@ export interface HostAdminContract {
   /** Closes an active pairing code owned by the calling device. */
   'remote.closePairing': { params: { codeId: number }; result: null }
   /** Answers a pairing confirmation owned by the calling device. */
-  'remote.answerPairing': { params: { codeId: number; add: boolean; name: string }; result: null }
+  'remote.answerPairing': {
+    params: { codeId: number; add: boolean; name: string; attempt?: string }
+    result: null
+  }
   /**
    * The request of a device of the account that waits now, if any; returned only to paired native
    * mobile clients permitted to approve discovery requests, and null to other device kinds.
@@ -1603,6 +1692,20 @@ const EVENTS: Record<HostAdminEvent['type'], true> = {
   'inbox.changed': true,
   'sync.changed': true,
   attention: true,
+}
+
+/** Only a snapshot addressed to every owner can be replayed to a later connection. */
+export function isExpiryBroadcast(
+  event: HostAdminEvent,
+  deviceId: string | null,
+  except?: string,
+): boolean {
+  return (
+    deviceId === null &&
+    except === undefined &&
+    event.type === 'attention' &&
+    event.attention?.kind === 'subscription-expiry'
+  )
 }
 
 export function isHostAdminEvent(event: { type?: unknown }): event is HostAdminEvent {

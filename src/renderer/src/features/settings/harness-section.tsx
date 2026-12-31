@@ -163,7 +163,7 @@ function NewVersionNote({ status, version }: { status: AgentStatus; version: str
   return skippedAgentVersion(status) !== null ? (
     <span className="k-end k-muted">{t('updates:version.skippedVersion', { version })}</span>
   ) : (
-    <Pill tone="attention">{t('harnesses.updateAvailable', { version })}</Pill>
+    <Pill tone="primary">{t('harnesses.updateAvailable', { version })}</Pill>
   )
 }
 
@@ -261,7 +261,7 @@ function HarnessState({ status }: { status: AgentStatus }) {
   if (status.versionWarning) {
     const { broken, supported } = status.versionWarning
     return (
-      <Pill tone="attention">
+      <Pill tone="warning">
         {t(
           broken || !supported
             ? 'harnesses.versionWarning.pillBroken'

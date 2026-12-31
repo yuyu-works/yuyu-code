@@ -272,7 +272,8 @@ export class PathTimes {
   private readonly guessed = new Set<string>();
   private readonly failures = new Map<string, number[]>();
   private readonly repeatedCooldownUntil = new Map<string, number>();
-
+  private readonly lastFailureSeq: Map<string, number> = new Map();
+  private failureSequenceCounter: number = 0;
   private readonly now: () => number;
 
   constructor(now: () => number = (): number => Date.now()) {
@@ -553,6 +554,8 @@ export class PathTimes {
     const kept = this.retainedFailures(key, now);
     kept.push(now);
     this.failures.set(key, kept);
+    this.failureSequenceCounter += 1;
+    this.lastFailureSeq.set(key, this.failureSequenceCounter);
     let inWindow = 0;
     for (let i = 0; i < kept.length; i++) {
       const age = now - kept[i];
@@ -571,6 +574,8 @@ export class PathTimes {
   clearFailures(): boolean {
     const held = this.failures.size > 0 || this.repeatedCooldownUntil.size > 0;
     this.failures.clear();
+    this.lastFailureSeq.clear();
+    this.failureSequenceCounter = 0;
     this.repeatedCooldownUntil.clear();
     return held;
   }
@@ -594,6 +599,11 @@ export class PathTimes {
     const kept = this.samples.get(key);
     if (!kept || kept.length === 0) return 0;
     return jitterPenalty(kept);
+  }
+
+  /** Monotonic sequence of the latest failure on `key` (0 if never failed), for rotating cooling endpoints. */
+  lastFailureSequence(key: string): number {
+    return this.lastFailureSeq.get(key) ?? 0;
   }
 
   /**
@@ -752,6 +762,7 @@ export class PathTimes {
     }
     if (kept.length === 0) {
       this.failures.delete(key);
+      this.lastFailureSeq.delete(key);
     } else if (kept.length !== existing.length) {
       this.failures.set(key, kept);
     }

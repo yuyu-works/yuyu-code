@@ -4,7 +4,8 @@
 // - AddAgentSheet: adds an agent to a harness that takes several
 
 import { showAppAlert } from '../state/AppAlert';
-import type { RichAgentStatus, SessionSummary } from '@yuyu/kit';
+import { isAgentNameTooLong, normalizedAgentName } from '@yuyu/kit';
+import type { RichAgentStatus } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import {
   ADDABLE_HARNESSES, compactLabel, compactRows, compactSteps, parseCompactInput,
@@ -40,6 +41,7 @@ export struct AgentSwitch {
   }
 
   aboutToAppear(): void {
+    this.closed = false;
     this.reset();
   }
 
@@ -47,42 +49,42 @@ export struct AgentSwitch {
     this.shown = this.on;
   }
 
-  private runningCount(): number {
-    return this.store.sessions.filter((session: SessionSummary): boolean =>
-      session.hostId === this.hostId && session.agentId === this.agentId && this.store.running(session.id)).length;
+  private label(): string {
+    const account = this.store.hostRichAgentsByHost[this.hostId]?.find((a: RichAgentStatus): boolean => a.id === this.agentId);
+    return [this.agentName, account?.account?.email ?? '', this.agentId].filter((s: string): boolean => !!s).join(' · ');
   }
 
   private choose(on: boolean): void {
-    if (on === this.on || this.saving) return;
-    const running = on ? 0 : this.runningCount();
-    if (running === 0) {
-      void this.save(on);
+    this.reset();
+    if (on === this.on || this.saving || !this.usable) return;
+    const hostId = this.hostId;
+    const agentId = this.agentId;
+    const current = this.store.hostAccountGuard(hostId, agentId, (): boolean =>
+      !this.closed && this.hostId === hostId && this.agentId === agentId && this.on !== on);
+    if (!current()) return;
+    if (on) {
+      void this.save(true, current);
       return;
     }
     const copy = yuyuAgentText(this.language);
-    const hostId = this.hostId;
-    const agentId = this.agentId;
     showAppAlert(this.getUIContext(), {
-      title: copy.turnOffTitle.replace('{name}', this.agentName),
-      message: copy.turnOffMessage.replace('{count}', `${running}`),
+      title: copy.turnOffTitle.replace('{name}', this.label()),
+      message: copy.turnOffMessage.replace('{host}', this.store.hostById(hostId)?.name ?? hostId),
       cancel: (): void => this.reset(),
       primaryButton: { value: hostAdminStrings(this.language).cancel, action: (): void => this.reset() },
       secondaryButton: {
         value: copy.turnOff,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.save(false, hostId, agentId); },
+        action: (): void => { void this.save(false, current); },
       },
-    }, (): boolean => !this.closed && this.hostId === hostId && this.agentId === agentId && this.on,
-      (): void => {
-        this.reset();
-        if (this.runningCount() > 0) this.choose(false);
-      });
+    }, current, (): void => this.reset());
   }
 
-  private async save(on: boolean, hostId: string = this.hostId, agentId: string = this.agentId): Promise<void> {
+  private async save(on: boolean, current: () => boolean): Promise<void> {
+    if (!current() || this.saving) return;
     this.saving = true;
     try {
-      await this.store.setHostAgentEnabled(hostId, agentId, on);
+      await this.store.setHostAgentEnabled(this.hostId, this.agentId, on, current);
     } catch (err) {
       showAppToast(rpcFailureWords(err, this.language, yuyuAgentText(this.language).changeFailed));
     } finally {
@@ -94,7 +96,10 @@ export struct AgentSwitch {
   build() {
     Toggle({ type: ToggleType.Switch, isOn: $$this.shown })
       .selectedColor(this.palette.switchOn)
-      .enabled(this.usable && !this.saving)
+      .accessibilityText(hostAdminStrings(this.language).agentEnabledLabel + ' ' + this.label())
+      .enabled(this.usable && !this.saving && this.store.hostSettingsByHost[this.hostId]?.disabledAgents !== undefined &&
+        this.store.hostRichAgentsByHost[this.hostId]?.some((a: RichAgentStatus): boolean =>
+          a.id === this.agentId && a.registered !== false) === true)
       .onChange((on: boolean): void => this.choose(on));
   }
 }
@@ -147,7 +152,7 @@ export struct AgentCompactCard {
     Button(label)
       .height(30).padding({ left: 11, right: 11 }).borderRadius(15).margin({ right: 6, bottom: 6 })
       .fontSize(scaledFont(12.5, this.textSizeIndex))
-      .fontColor(chosen ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(chosen ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(chosen ? this.palette.control : this.palette.subtle)
       .enabled(this.usable && !this.saving)
       .onClick((): void => { void this.save(model, value); });
@@ -170,7 +175,7 @@ export struct AgentCompactCard {
           .onSubmit((): void => this.commitDraft(row.model));
         Button(this.saving ? hostAdminStrings(this.language).loading : hostAdminStrings(this.language).save)
           .height(38).padding({ left: 14, right: 14 }).borderRadius(10)
-          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
           .enabled(this.usable && !this.saving && parseCompactInput(this.settings, this.draft) !== undefined)
           .onClick((): void => this.commitDraft(row.model));
       }.width('100%');
@@ -239,16 +244,18 @@ export struct AddAgentSheet {
   }
 
   private ready(): boolean {
-    return this.harnessId.length > 0 && this.name.trim().length > 0 && !this.saving;
+    return !this.saving && normalizedAgentName(this.name) !== null &&
+      this.offered().some((agent: RichAgentStatus): boolean => agent.id === this.harnessId);
   }
 
   private async submit(): Promise<void> {
-    if (!this.ready()) return;
+    const name = normalizedAgentName(this.name);
+    if (name === null || !this.ready()) return;
     this.saving = true;
     this.errorText = '';
     try {
       const folder = this.folder.trim();
-      await this.onAdd(this.harnessId, this.name.trim(), folder.length > 0 ? folder : undefined);
+      await this.onAdd(this.harnessId, name, folder.length > 0 ? folder : undefined);
       this.onClose();
     } catch (err) {
       this.errorText = rpcFailureWords(err, this.language, yuyuUiCopy(this.language).addAgentFailed);
@@ -285,7 +292,7 @@ export struct AddAgentSheet {
             Button(agent.harnessName ?? agent.name)
               .height(32).padding({ left: 12, right: 12 }).borderRadius(16).margin({ right: 6, bottom: 6 })
               .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.harnessId === agent.id ? '#FFFFFF' : this.palette.ink2)
+              .fontColor(this.harnessId === agent.id ? this.palette.onFill : this.palette.ink2)
               .backgroundColor(this.harnessId === agent.id ? this.palette.control : this.palette.card)
               .onClick((): void => { this.harnessId = agent.id; });
           }, (agent: RichAgentStatus): string => agent.id);
@@ -293,8 +300,13 @@ export struct AddAgentSheet {
 
         this.Label(yuyuAgentText(this.language).name);
         TextInput({ text: $$this.name })
-          .height(44).borderRadius(12).backgroundColor(this.palette.card).maxLength(40)
+          .height(44).borderRadius(12).backgroundColor(this.palette.card)
           .fontColor(this.palette.ink).fontSize(scaledFont(14.5, this.textSizeIndex));
+
+        if (isAgentNameTooLong(this.name)) {
+          Text(hostAdminStrings(this.language).agentNameTooLong)
+            .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.dangerStrong).width('100%');
+        }
 
         this.Label(yuyuAgentText(this.language).folder);
         TextInput({ text: $$this.folder })
@@ -309,7 +321,7 @@ export struct AddAgentSheet {
 
         Button(this.saving ? hostAdminStrings(this.language).loading : hostAdminStrings(this.language).add)
           .width('100%').height(44).borderRadius(14)
-          .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor('#FFFFFF')
+          .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor(this.ready() ? this.palette.onFill : '#FFFFFF')
           .backgroundColor(this.ready() ? this.palette.control : this.palette.disabled)
           .enabled(this.ready())
           .onClick((): void => { void this.submit(); });

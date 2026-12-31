@@ -24,8 +24,11 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.HostAppIssue
+import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.ClientInfo
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.DirectAddress
@@ -36,6 +39,7 @@ import com.anzhiyu.yuyucode.kit.remote.NoiseHandshake
 import com.anzhiyu.yuyucode.kit.remote.NoiseKeyPair
 import com.anzhiyu.yuyucode.kit.remote.NoisePattern
 import com.anzhiyu.yuyucode.kit.remote.PROTOCOL_VERSION
+import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.Transport
 import com.anzhiyu.yuyucode.kit.remote.pongMessage
@@ -109,6 +113,90 @@ class HostModelConnectionTest {
         main.catchUp { computer.listsRead.get() >= 1 }
 
         assertConnected(host, refreshes = 1)
+    }
+
+    @Test
+    fun `a subscription replay queued before pairing finishes reaches the registered host once`() = runBlocking {
+        val replay = jsonObj("type" to "attention", "attention" to jsonObj("kind" to "subscription-expiry", "away" to true))
+        channel.start()
+        computer.answering.complete(Unit)
+        awaitWelcome(1)
+        computer.reportEvent(replay)
+        withTimeout(5_000L) { channel.request("probe") }
+
+        val host = model()
+        val events = mutableListOf<JsonElement>()
+        host.observeSubscriptionAlerts { source, event ->
+            assertTrue(source === host && source.isOnline)
+            events.add(event)
+        }
+        main.catchUp { computer.listsRead.get() >= 1 }
+        assertEquals(listOf(replay), events)
+
+        computer.reportEvent(jsonObj("type" to "attention", "attention" to jsonObj("kind" to "turn-ended")))
+        computer.reportEvent(replay)
+        withTimeout(5_000L) { channel.request("probe") }
+        main.catchUp()
+        assertEquals(listOf(replay, replay), events)
+    }
+
+    @Test
+    fun `a replay after a computer upgrade refreshes a missing expiry choice but respects explicit off`() = runBlocking {
+        val host = connected()
+        main.catchUp { !host.cachedNotificationChoices.details }
+        val original = host.cachedNotificationChoices
+        assertEquals(false, original.details)
+        assertNull(original.subscriptionExpiry)
+        assertEquals(1, computer.notificationReads.get())
+
+        computer.subscriptionExpiry = true
+        computer.drop()
+        awaitWelcome(2)
+        main.catchUp { computer.listsRead.get() >= 2 }
+        assertEquals(original, host.notificationChoices())
+        assertEquals(1, computer.notificationReads.get())
+        repeat(2) { assertEquals(original.copy(subscriptionExpiry = true), host.subscriptionChoices()) }
+        assertEquals(2, computer.notificationReads.get())
+
+        host.rememberNotificationChoices(original.copy(subscriptionExpiry = false))
+        computer.drop()
+        awaitWelcome(3)
+        main.catchUp { computer.listsRead.get() >= 3 }
+        assertEquals(false, host.subscriptionChoices().subscriptionExpiry)
+        assertEquals(2, computer.notificationReads.get())
+    }
+
+    @Test
+    fun `app issues follow the connection even when the model starts late`(): Unit = runBlocking {
+        suspend fun report(issue: String?) {
+            computer.reportAppIssue(issue)
+            // The reply follows the event on the same wire, even while the main thread is busy.
+            withTimeout(5_000L) { channel.request("probe") }
+        }
+
+        channel.start()
+        computer.answering.complete(Unit)
+        awaitWelcome(1)
+        report("suspended")
+        val host = model()
+        main.catchUp { computer.listsRead.get() >= 1 }
+        assertConnected(host, refreshes = 1)
+        assertEquals(HostAppIssue.SUSPENDED, host.state.value.appIssue)
+
+        report("unresponsive")
+        main.catchUp()
+        assertEquals(HostAppIssue.UNRESPONSIVE, host.state.value.appIssue)
+        report(null)
+        main.catchUp()
+        assertNull(host.state.value.appIssue)
+
+        // Let the old issue and a fresh connection queue up together.
+        report("suspended")
+        computer.drop()
+        awaitWelcome(2)
+        main.catchUp { computer.listsRead.get() >= 2 }
+        assertConnected(host, refreshes = 2)
+        assertNull(host.state.value.appIssue)
     }
 
     @Test
@@ -226,6 +314,9 @@ class HostModelConnectionTest {
         val answering = CompletableDeferred<Unit>()
         val welcomes = AtomicInteger()
         val listsRead = AtomicInteger()
+        val notificationReads = AtomicInteger()
+        @Volatile
+        var subscriptionExpiry: Boolean? = null
         private val key = NoiseKeyPair.generate()
         private val phoneKey = NoiseKeyPair.generate()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -244,6 +335,12 @@ class HostModelConnectionTest {
         private var tell: (JsonObject) -> Unit = {}
 
         fun renameItself(name: String) = tell(jsonObj("type" to "host.renamed", "name" to name))
+
+        fun reportEvent(event: JsonObject) = tell(jsonObj("type" to "event", "event" to event))
+
+        fun reportAppIssue(issue: String?) = tell(
+            jsonObj("type" to "event", "event" to jsonObjNullable("type" to "host.app", "issue" to issue)),
+        )
 
         fun channel() = RemoteChannel(
             host = KnownHost(
@@ -271,6 +368,16 @@ class HostModelConnectionTest {
 
         private fun answer(message: JsonElement, result: JsonElement) =
             jsonObj("type" to "response", "id" to message.int("id"), "result" to result)
+
+        private fun notifications(message: JsonElement): JsonObject {
+            notificationReads.incrementAndGet()
+            return answer(message, jsonObj(
+                "choices" to jsonObj("details" to false, "subscriptionExpiry" to subscriptionExpiry),
+                "target" to jsonObj("apns" to false, "activityStart" to false, "activityUpdate" to false),
+                "signedIn" to true,
+                "host" to jsonObj("id" to Relay.hostId(key.publicKey), "key" to Base64Url.encode(key.publicKey)),
+            ))
+        }
 
         private fun renamed(message: JsonElement): JsonObject {
             refusal?.let {
@@ -313,7 +420,11 @@ class HostModelConnectionTest {
                     "ping" -> say(pongMessage())
                     "request" -> {
                         if (message.str("method") == "sessions.list") listsRead.incrementAndGet()
-                        say(if (message.str("method") == "settings.update") renamed(message) else answer(message, JsonArray(emptyList())))
+                        say(when (message.str("method")) {
+                            "settings.update" -> renamed(message)
+                            "notifications.get" -> notifications(message)
+                            else -> answer(message, JsonArray(emptyList()))
+                        })
                     }
                 }
             }

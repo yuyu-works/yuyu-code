@@ -37,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -61,7 +60,9 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.kit.model.BotChanges
 import com.anzhiyu.yuyucode.kit.model.BotTargetRef
@@ -281,7 +282,7 @@ internal fun BotProjectsSheet(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(11.dp))
-                        .background(colors.primaryBg),
+                        .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
                     YuyuIconView(icon = YuyuIcon.Folder, size = 18.dp, tint = colors.folder)
@@ -326,7 +327,8 @@ internal fun BotProjectsSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
+                    .weight(1f, fill = false)
+                    .sheetProtectedBody(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -338,7 +340,12 @@ internal fun BotProjectsSheet(
                         padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = anyProject,
+                                    onCheckedChange = { anyProject = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -360,6 +367,7 @@ internal fun BotProjectsSheet(
                             YuyuSwitch(
                                 checked = anyProject,
                                 onCheckedChange = { anyProject = it },
+                                decorative = true,
                             )
                         }
                     }
@@ -539,7 +547,7 @@ private fun ProjectCheckbox(selected: Boolean) {
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
-            YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = Color.White)
+            YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.onFill)
         }
     }
 }
@@ -574,16 +582,16 @@ internal fun BotPrimaryActionButton(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (loading) {
-                DotMatrix(size = 16.dp, color = Color.White)
+                DotMatrix(size = 16.dp, color = colors.onFill)
             } else {
                 if (icon != null) {
-                    YuyuIconView(icon = icon, size = 17.dp, tint = Color.White)
+                    YuyuIconView(icon = icon, size = 17.dp, tint = colors.onFill)
                     Spacer(Modifier.width(7.dp))
                 }
                 Text(
                     text = text,
                     style = YuyuType.button.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
+                    color = colors.onFill,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

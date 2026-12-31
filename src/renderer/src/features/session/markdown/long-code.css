@@ -114,7 +114,7 @@
   background-color: var(--mark);
 }
 :root::highlight(code-find-current) {
-  background-color: color-mix(in srgb, var(--attention-dot) 45%, transparent);
+  background-color: color-mix(in srgb, var(--control-on) 45%, transparent);
 }
 
 /* In a tool call's section it has no frame, as its other code (tool-calls.css). */

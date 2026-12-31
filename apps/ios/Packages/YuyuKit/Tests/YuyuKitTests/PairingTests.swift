@@ -1285,7 +1285,7 @@ private final class Flag: Sendable {
     // Block just the test store's parent. Restore it before trying the late callback.
     try fm.moveItem(at: folder, to: backup)
     try Data().write(to: folder)
-    await #expect(throws: CocoaError.self) { try await attach(failed, setup.code(), request) }
+    await #expect(throws: KnownHostStore.Unread.self) { try await attach(failed, setup.code(), request) }
     #expect(await failed.host.account == "account-a")
     #expect(!cloud.steps.contains("logout"))
     #expect(saved == nil)
@@ -1415,7 +1415,7 @@ private final class Flag: Sendable {
 
     await #expect(throws: HostRequestError.self) { try await channel.rename(" \n ") }
     await channel.stop()
-    await #expect(throws: HostRequestError(code: "offline", message: "The host is offline.")) {
+    await #expect(throws: HostRequestError(code: "offline", message: "The host is offline.", unsentLocally: true)) {
       try await channel.rename("Pocket")
     }
   }

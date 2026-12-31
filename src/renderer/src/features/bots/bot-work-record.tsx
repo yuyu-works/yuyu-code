@@ -34,6 +34,7 @@ import {
   DEFAULT_BOT_LIMITS,
   canDeleteBotRequest,
   groupBotAttempts,
+  isBotRequestWaitingLimit,
   isWorkingSessionStatus,
   type BotRequest,
   type BotView,
@@ -866,6 +867,9 @@ function ResultPill({ request }: { request: BotRequest }) {
     case 'waiting_host':
       return <Badge variant="warning">{t('tasks.groups.host')}</Badge>
     default:
-      return <Badge variant="info">{t('record.working')}</Badge>
+      if (isBotRequestWaitingLimit(request)) {
+        return <Badge variant="warning">{t('tasks.waitingLimit')}</Badge>
+      }
+      return <Badge variant="attention">{t('record.working')}</Badge>
   }
 }

@@ -12,7 +12,7 @@ import type {
   ComputerUseSettings,
   RemoteComputerCaller,
 } from '@shared/computer-use'
-import { COMPUTER_APP_WAIT_MS } from '@shared/computer-use'
+import { COMPUTER_APP_WAIT_MS, COMPUTER_SETUP_POLL_MS } from '@shared/computer-use'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { ComputerUseView } from '@shared/thread'
@@ -107,7 +107,11 @@ class FakeDriver implements DriverLike {
     return { content: [{ type: 'text', text: `${tool} done` }] }
   }
 
-  async stop(): Promise<void> {}
+  stopCalls = 0
+
+  async stop(): Promise<void> {
+    this.stopCalls += 1
+  }
 
   acted(): string[] {
     return this.calls.map((call) => call.tool).filter((tool) => tool !== 'list_apps')
@@ -125,15 +129,14 @@ interface Harness {
   notes: string[]
 }
 
-function harness(
-  overrides?: Partial<Pick<ComputerUseDeps, 'platform' | 'osRelease' | 'turnRefusal'>>,
-): Harness {
-  const driver = new FakeDriver()
+function harness(overrides?: Partial<ComputerUseDeps>): Harness {
+  const driver = overrides?.driver instanceof FakeDriver ? overrides.driver : new FakeDriver()
   const h: Omit<Harness, 'service'> = {
     driver,
     settings: {
       enabled: true,
       allowedApps: [],
+      blockedApps: [],
       pauseOnUse: true,
       stopShortcut: '',
       allowRemoteAgentAutomation: false,
@@ -145,12 +148,11 @@ function harness(
     notes: [],
   }
   const deps: ComputerUseDeps = {
-    platform: overrides?.platform ?? 'darwin',
-    ...(overrides?.osRelease !== undefined ? { osRelease: overrides.osRelease } : {}),
+    platform: 'darwin',
     driver,
     self: { pids: [13], ids: ['sh.kettu.app'] },
     settings: () => h.settings,
-    turnRefusal: overrides?.turnRefusal ?? (() => null),
+    turnRefusal: () => null,
     sessionTitle: (sessionId) => `Title of ${sessionId}`,
     asked: (sessionId, requestId, app) => h.asked.push({ sessionId, requestId, app }),
     settled: (requestId, answer) => h.settled.push([requestId, answer]),
@@ -166,6 +168,7 @@ function harness(
     agent: () => ({ id: 'claude-code', name: 'Claude Code' }),
     held: (hold) => h.holds.push(hold),
     log: () => {},
+    ...overrides,
   }
   return Object.assign(h, { service: new ComputerUse(deps) })
 }
@@ -1126,6 +1129,7 @@ describe('timeout recovery and call isolation', () => {
         pauseOnUse: true,
         stopShortcut: 'CommandOrControl+Alt+.',
         allowedApps: [],
+        blockedApps: [],
         allowRemoteAgentAutomation: false,
       }),
       allowAppsDirectly: () => allowDirectly,
@@ -1207,6 +1211,7 @@ describe('cross-host computer use (#5903)', () => {
     const settings: ComputerUseSettings = {
       enabled: overrides?.enabled ?? true,
       allowedApps: [{ id: 'com.apple.textedit', name: 'TextEdit' }],
+      blockedApps: [],
       pauseOnUse: true,
       stopShortcut: '',
       allowRemoteAgentAutomation: overrides?.allowRemote ?? true,
@@ -1364,6 +1369,20 @@ describe('cross-host computer use (#5903)', () => {
     })
     expect(unapproved.isError).toBe(true)
     expect(unapproved.structuredContent?.code).toBe('not_allowed')
+
+    // Stored mixed-case allowedApps matches case-insensitively in strict mode, while mixed-case blockedApps still wins.
+    h.settings.allowedApps = [{ id: 'Com.Apple.Notes', name: 'Notes' }]
+    const approvedMixedCase = await h.service.callRemote('dev-1', CALLER, 'computer_list_windows', {
+      pid: 12,
+    })
+    expect(approvedMixedCase.isError).toBeUndefined()
+    h.settings.blockedApps = [{ id: 'COM.APPLE.NOTES', name: 'Notes' }]
+    const blockedMixedCase = await h.service.callRemote('dev-1', CALLER, 'computer_list_windows', {
+      pid: 12,
+    })
+    expect(blockedMixedCase.isError).toBe(true)
+    expect(blockedMixedCase.structuredContent?.code).toBe('blocked')
+    h.settings.blockedApps = []
 
     // Turning allowRemoteAgentAutomation off immediately tears down the active remote hold.
     h.settings.allowRemoteAgentAutomation = false
@@ -1796,6 +1815,7 @@ describe('strict computerUse.enabled enforcement (#6145)', () => {
       settings: () => ({
         enabled,
         allowedApps: [{ id: 'com.apple.textedit', name: 'TextEdit' }],
+        blockedApps: [],
         pauseOnUse: true,
         stopShortcut: '',
         allowRemoteAgentAutomation: false,
@@ -1841,6 +1861,7 @@ describe('strict computerUse.enabled enforcement (#6145)', () => {
       settings: () => ({
         enabled,
         allowedApps: [],
+        blockedApps: [],
         pauseOnUse: true,
         stopShortcut: '',
         allowRemoteAgentAutomation: false,
@@ -2020,6 +2041,125 @@ function makeFakeDriverConnection(
   }
   return handle
 }
+
+describe('macOS computer setup', () => {
+  const granted = { accessibility: true, screenRecording: true }
+  const missingScreen = { accessibility: true, screenRecording: false }
+
+  function setup(driver?: ComputerDriver) {
+    vi.useFakeTimers()
+    const permissions = vi
+      .fn<NonNullable<ComputerUseDeps['permissions']>>()
+      .mockResolvedValue(granted)
+    const setupAsked = vi.fn()
+    const setupDone = vi.fn()
+    const setupSettled = vi.fn()
+    const h = harness({
+      ...(driver && { driver }),
+      permissions,
+      setupAsked,
+      setupDone,
+      setupSettled,
+    })
+    const list = (id: string) => h.service.call(id, 'computer_list_apps', {})
+    return { ...h, permissions, setupAsked, setupDone, setupSettled, list }
+  }
+
+  it.each(['null', 'error'])('keeps progress when a recheck fails (%s)', async (failure) => {
+    const h = setup()
+    h.permissions.mockResolvedValueOnce({ accessibility: false, screenRecording: false })
+    h.permissions.mockResolvedValueOnce(missingScreen)
+    if (failure === 'null') h.permissions.mockResolvedValueOnce(null)
+    else h.permissions.mockRejectedValueOnce(new Error('probe failed'))
+
+    const call = h.list('a')
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    expect(h.setupDone.mock.calls).toEqual([[1, ['accessibility']]])
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    expect(h.setupSettled).not.toHaveBeenCalled()
+    expect(h.setupDone.mock.calls).toEqual([[1, ['accessibility']]])
+    expect(h.driver.calls).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(2 * COMPUTER_SETUP_POLL_MS)
+    expect((await call).isError).toBeFalsy()
+    expect(h.setupSettled.mock.calls).toEqual([[1, 'ready']])
+    expect(h.permissions).toHaveBeenCalledTimes(4)
+  })
+
+  it('leaves an unknown initial check to the driver', async () => {
+    const h = setup()
+    h.permissions.mockResolvedValueOnce(null)
+    expect((await h.list('a')).isError).toBeFalsy()
+    expect(h.setupAsked).not.toHaveBeenCalled()
+    expect(h.driver.calls[0]?.tool).toBe('list_apps')
+  })
+
+  it('waits for a single missing permission across both sessions', async () => {
+    const h = setup()
+    h.permissions.mockResolvedValueOnce(missingScreen).mockResolvedValueOnce(missingScreen)
+    h.permissions.mockResolvedValueOnce(null)
+    const calls = [h.list('a'), h.list('b')]
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    expect(h.setupAsked.mock.calls).toEqual([
+      ['a', 1, ['screen-recording']],
+      ['b', 2, ['screen-recording']],
+    ])
+    expect(h.setupSettled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    await Promise.all(calls)
+    expect(h.setupSettled.mock.calls).toEqual([
+      [1, 'ready'],
+      [2, 'ready'],
+    ])
+  })
+
+  it.each(['idle', 'busy'])('replaces the %s driver before the first screenshot', async (state) => {
+    const pending = Promise.withResolvers<CallToolResult>()
+    const connections: FakeDriverConnectionHandle[] = []
+    const screenshots: number[] = []
+    const fake = new FakeDriver()
+    const driver = new ComputerDriver({
+      path: '/fake/cua-driver',
+      log: () => {},
+      killPid: async () => {},
+      createConnection: async () => {
+        const connection = makeFakeDriverConnection(connections.length + 1, {
+          callHandler: async (tool, args, current) => {
+            if (tool === 'list_windows') return pending.promise
+            if (tool === 'get_window_state') screenshots.push(current.pid)
+            return fake.call(tool, args)
+          },
+        })
+        connections.push(connection)
+        return connection
+      },
+    })
+    const h = setup(driver)
+    h.settings.allowedApps = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+    h.permissions.mockResolvedValueOnce(null).mockResolvedValueOnce(missingScreen)
+    await h.list('before')
+    h.service.turnEnded('before')
+    const old = connections[0]!
+    let pidAtReady: number | null | undefined
+    h.setupSettled.mockImplementation(() => {
+      pidAtReady = old.transport.pid
+    })
+    const busy = state === 'busy' ? driver.call('list_windows', { pid: 10 }) : null
+    const read = h.service.call('a', 'computer_get_window_state', READ)
+    await vi.advanceTimersByTimeAsync(COMPUTER_SETUP_POLL_MS)
+    if (busy) {
+      expect(old.transport.pid).toBe(old.pid)
+      expect(h.setupSettled).not.toHaveBeenCalled()
+      pending.resolve({ content: [] })
+      await expect(busy).resolves.toEqual({ content: [] })
+    }
+    expect((await read).isError).toBeFalsy()
+    expect(h.setupSettled.mock.calls).toEqual([[1, 'ready']])
+    expect(screenshots).toEqual([old.pid + 1])
+    expect(pidAtReady).toBeNull()
+    await driver.stop()
+  })
+})
 
 describe('cua-driver MCP launch protocol', () => {
   it('requests direct legacy per-tool MCP surface with embedded and offline env switches', () => {
@@ -2686,5 +2826,413 @@ describe('delivery_mode escalation & schema/allowlist parity (#8303)', () => {
         delivery_mode: 'foreground',
       },
     })
+  })
+})
+
+describe('user-blocked apps (#10200)', () => {
+  const TEXTEDIT: ComputerApp[] = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+  const NOTES: ComputerApp[] = [{ id: 'com.apple.notes', name: 'Notes' }]
+
+  it('enforces three-layer precedence: built-in -> user blockedApps -> allowedApps', async () => {
+    const h = harness()
+    // Put Terminal (built-in), Notes (user-blocked), and TextEdit (allowed) into allowedApps too.
+    h.settings.allowedApps = [
+      { id: 'com.apple.terminal', name: 'Terminal' },
+      { id: 'com.apple.notes', name: 'Notes' },
+      { id: 'com.apple.textedit', name: 'TextEdit' },
+    ]
+    h.settings.blockedApps = [
+      { id: 'com.apple.terminal', name: 'Terminal' },
+      { id: 'Com.Apple.Notes', name: 'Notes' },
+    ]
+
+    // Layer 1: Built-in denylist wins even when also present in blockedApps and allowedApps.
+    const termRes = await h.service.call('a', 'computer_list_windows', { pid: 11 })
+    expect(code(termRes)).toBe('blocked')
+    expect(String((termRes.structuredContent as { message?: string }).message ?? '')).toMatch(
+      /never uses terminals/i,
+    )
+
+    // Layer 2: User blockedApps wins over allowedApps (case-insensitive id match) and warns agent not to work around it.
+    const notesRes = await h.service.call('a', 'computer_list_windows', { pid: 12 })
+    expect(code(notesRes)).toBe('blocked')
+    const notesMsg = String((notesRes.structuredContent as { message?: string }).message ?? '')
+    expect(notesMsg).toMatch(/user blocked computer use/i)
+    expect(notesMsg).toMatch(/do not try another way/i)
+    expect(h.asked).toEqual([])
+    expect(h.driver.acted()).toEqual([])
+
+    // Layer 3: Non-blocked app in allowedApps runs without prompting.
+    const textEditRes = await h.service.call('a', 'computer_list_windows', { pid: 10 })
+    expect(textEditRes.isError).toBeUndefined()
+    expect(h.asked).toEqual([])
+  })
+
+  it('blocks user-blocked apps across every window tool, list_apps, and remote calls', async () => {
+    const h = harness()
+    h.settings.allowRemoteAgentAutomation = true
+    h.settings.allowedApps = [...TEXTEDIT, ...NOTES]
+    // Seed a valid snapshot token for TextEdit before blocking it so element-token calls also hit the blocklist first.
+    await h.service.call('a', 'computer_get_window_state', READ)
+    h.settings.blockedApps = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+    h.service.settingsChanged()
+    h.driver.calls = []
+
+    // computer_list_apps marks user-blocked app unavailable and instructs not to work around it.
+    const listed = await h.service.call('a', 'computer_list_apps', {})
+    expect(listed.isError).toBeUndefined()
+    const listedApps = (
+      listed.structuredContent as {
+        apps: Array<{ id: string; available: boolean; blockedByUser?: boolean }>
+      }
+    ).apps
+    expect(listedApps.find((a) => a.id === 'com.apple.textedit')).toMatchObject({
+      available: false,
+      blockedByUser: true,
+    })
+    expect(listedApps.find((a) => a.id === 'com.apple.notes')).toMatchObject({ available: true })
+    expect(listed.content[0]?.type === 'text' ? listed.content[0].text : '').toMatch(
+      /blocked by user/i,
+    )
+
+    // Every window read/action tool is blocked before calling the driver.
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['computer_list_windows', { pid: 10 }],
+      ['computer_get_window_state', READ],
+      ['computer_click', { ...READ, element_token: 's00000010:1' }],
+      ['computer_type_text', { ...READ, text: 'hello' }],
+      ['computer_press_key', { ...READ, key: 'return' }],
+      ['computer_hotkey', { ...READ, keys: ['cmd', 's'] }],
+      ['computer_scroll', { ...READ, x: 10, y: 10, direction: 'down' }],
+      ['computer_drag', { ...READ, from_x: 1, from_y: 1, to_x: 5, to_y: 5 }],
+      ['computer_invoke_menu', { ...READ, path: ['File', 'Save'] }],
+    ]
+    for (const [tool, input] of calls) {
+      const res = await h.service.call('a', tool, input)
+      expect(code(res), tool).toBe('blocked')
+      expect(String((res.structuredContent as { message?: string }).message ?? ''), tool).toMatch(
+        /do not try another way/i,
+      )
+    }
+
+    // Remote calls on the blocked app are also blocked even when allowRemoteAgentAutomation is on.
+    h.service.turnEnded('a')
+    const remoteRes = await h.service.callRemote(
+      'dev-1',
+      {
+        sourceHostName: 'Office Mac',
+        sourceSessionId: 'remote-block-1',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        sessionTitle: 'Remote blocked check',
+      },
+      'computer_get_window_state',
+      READ,
+    )
+    expect(remoteRes.isError).toBe(true)
+    expect(remoteRes.structuredContent?.code).toBe('blocked')
+    expect(String(remoteRes.structuredContent?.message ?? '')).toMatch(/do not try another way/i)
+
+    // Zero driver actions were invoked for the blocked app.
+    expect(h.driver.acted()).toEqual([])
+  })
+
+  it('blocks immediately mid-session: stops in-flight action, rejects next action, and keeps other apps usable', async () => {
+    const h = harness()
+    await answered(h, 'a', 'computer_get_window_state', READ, 'session')
+    expect(h.holds.at(-1)).toMatchObject({ app: 'TextEdit' })
+
+    // Start an in-flight click that hangs on the driver.
+    let resolveInFlight!: (result: CallToolResult) => void
+    h.driver.override = (tool) => {
+      if (tool !== 'click') return null
+      return new Promise<CallToolResult>((resolve) => {
+        resolveInFlight = resolve
+      })
+    }
+    const inFlight = h.service.call('a', 'computer_click', { ...READ, x: 5, y: 5 })
+    await vi.waitFor(() => expect(resolveInFlight).toBeTypeOf('function'))
+
+    // User blocks TextEdit mid-action.
+    const stopsBefore = h.driver.stopCalls
+    h.settings.blockedApps = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+    h.service.settingsChanged()
+
+    // In-flight action stops immediately with code 'blocked' and user-blocked guidance.
+    const aborted = await inFlight
+    expect(code(aborted)).toBe('blocked')
+    expect(String((aborted.structuredContent as { message?: string }).message ?? '')).toMatch(
+      /user blocked computer use/i,
+    )
+    expect(h.driver.stopCalls).toBeGreaterThan(stopsBefore)
+    expect(h.holds.at(-1)).toBeNull()
+    // Resolving the orphaned driver call later has no effect.
+    resolveInFlight({ content: [{ type: 'text', text: 'late' }] })
+
+    // Next action on TextEdit is also immediately blocked without prompting.
+    h.driver.override = null
+    const next = await h.service.call('a', 'computer_type_text', { ...READ, text: 'secret' })
+    expect(code(next)).toBe('blocked')
+
+    // show() and frame() also refuse to touch a newly blocked app even before settingsChanged() runs.
+    h.settings.blockedApps = []
+    h.settings.allowedApps = NOTES
+    await h.service.call('a', 'computer_get_window_state', { pid: 12, window_id: 2 })
+    h.driver.calls = []
+    h.settings.blockedApps = [{ id: 'com.apple.notes', name: 'Notes' }]
+    await expect(h.service.frame()).resolves.toBeNull()
+    await h.service.show('a')
+    expect(h.driver.calls).toEqual([])
+    expect(h.holds.at(-1)).toBeNull()
+
+    // Other non-blocked apps in the same session still work (session is not globally stopped).
+    h.settings.blockedApps = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+    const otherOk = await h.service.call('a', 'computer_list_windows', { pid: 12 })
+    expect(otherOk.isError).toBeUndefined()
+  })
+
+  it('settles a waiting approval card and stops a paused take-over call when the app becomes blocked', async () => {
+    const h = harness()
+    // 1. Waiting approval card settles immediately and returns 'blocked' rather than 'not_allowed'.
+    const pendingAsk = h.service.call('a', 'computer_list_windows', { pid: 10 })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    h.settings.blockedApps = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+    h.service.settingsChanged()
+    expect(code(await pendingAsk)).toBe('blocked')
+    expect(h.settled).toEqual([[1, 'deny']])
+    expect(h.always).toEqual([])
+
+    // Removing the app from blockedApps in the SAME session asks again instead of treating the block as a user denial.
+    h.settings.blockedApps = []
+    h.service.settingsChanged()
+    const reAsk = h.service.call('a', 'computer_list_windows', { pid: 10 })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(2))
+    h.service.answer(2, 'session')
+    expect((await reAsk).isError).toBeUndefined()
+
+    // Stale approval answered with 'always' after the app is already blocked is overridden to 'blocked' without recording a session denial.
+    const staleAsk = h.service.call('a', 'computer_list_windows', { pid: 12 })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(3))
+    h.settings.blockedApps = [{ id: 'com.apple.notes', name: 'Notes' }]
+    h.service.answer(3, 'always')
+    expect(code(await staleAsk)).toBe('blocked')
+    expect(h.always).toEqual([])
+    h.settings.blockedApps = []
+    h.service.settingsChanged()
+    const notesReAsk = h.service.call('a', 'computer_list_windows', { pid: 12 })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(4))
+    h.service.answer(4, 'session')
+    expect((await notesReAsk).isError).toBeUndefined()
+
+    // 2. Call waiting on Take over stops immediately with 'blocked' when its app is blocked.
+    h.settings.blockedApps = []
+    h.settings.allowedApps = NOTES
+    await h.service.call('a', 'computer_get_window_state', { pid: 12, window_id: 2 })
+    h.service.takeOver('a')
+    const pausedCall = h.service.call('a', 'computer_click', { pid: 12, window_id: 2, x: 2, y: 2 })
+    await Promise.resolve()
+    await Promise.resolve()
+    h.settings.blockedApps = [{ id: 'com.apple.notes', name: 'Notes' }]
+    h.service.settingsChanged()
+    expect(code(await pausedCall)).toBe('blocked')
+    expect(h.holds.at(-1)).toBeNull()
+  })
+
+  it('cannot be bypassed by allowAppsDirectly (Full access)', async () => {
+    const driver = new FakeDriver()
+    const service = new ComputerUse({
+      platform: 'darwin',
+      driver,
+      self: { pids: [13], ids: ['sh.kettu.app'] },
+      settings: () => ({
+        enabled: true,
+        allowedApps: TEXTEDIT,
+        blockedApps: TEXTEDIT,
+        pauseOnUse: true,
+        stopShortcut: '',
+        allowRemoteAgentAutomation: false,
+      }),
+      allowAppsDirectly: () => true,
+      turnRefusal: () => null,
+      sessionTitle: () => 'Session',
+      asked: () => {},
+      settled: () => {},
+      allowAlways: () => {},
+      using: () => {},
+      permissions: async () => ({ accessibility: true, screenRecording: true }),
+      setupAsked: () => {},
+      setupDone: () => {},
+      setupSettled: () => {},
+      stopped: () => {},
+      handedBack: () => {},
+      paused: () => {},
+      agent: () => ({ id: 'claude-code', name: 'Claude Code' }),
+      held: () => {},
+      log: () => {},
+    })
+    const res = await service.call('a', 'computer_list_windows', { pid: 10 })
+    expect(code(res)).toBe('blocked')
+    expect(driver.acted()).toEqual([])
+  })
+
+  it('matches stored mixed-case allowedApps and blockedApps case-insensitively in local calls', async () => {
+    // Local call with existing mixed-case allowedApps entry succeeds without prompting.
+    const local = harness()
+    local.settings.allowedApps = [{ id: 'Com.Apple.TextEdit', name: 'TextEdit' }]
+    const localResult = await local.service.call('s1', 'computer_list_windows', { pid: 10 })
+    expect(local.asked).toHaveLength(0)
+    expect(localResult.isError).toBeUndefined()
+
+    // A block must also invalidate a live view before settingsChanged gets to the hold.
+    await local.service.call('s1', 'computer_get_window_state', {
+      ...READ,
+      include_screenshot: false,
+    })
+    expect(local.service.liveTarget('s1')).toMatchObject({ windowId: 1 })
+    local.settings.blockedApps = [{ id: 'COM.APPLE.TEXTEDIT', name: 'TextEdit' }]
+    expect(local.service.liveTarget('s1')).toBe('forbidden')
+
+    // Mixed-case blockedApps entry still blocks even when allowedApps also lists it.
+    local.settings.allowedApps = [{ id: 'Com.Apple.Notes', name: 'Notes' }]
+    local.settings.blockedApps = [{ id: 'COM.APPLE.NOTES', name: 'Notes' }]
+    expect(code(await local.service.call('s1', 'computer_list_windows', { pid: 12 }))).toBe(
+      'blocked',
+    )
+  })
+})
+
+describe('Windows/Linux approval identity binding (#13038)', () => {
+  it('keeps a signed grant on timeout but asks for another signer at the same location', async () => {
+    const driver = new FakeDriver()
+    const apps = [101, 102].map((pid) => ({
+      pid,
+      name: 'Editor',
+      launch_path: 'C:/Editor/app-' + pid + '.0.0/editor.exe',
+      running: true,
+    }))
+    driver.override = (tool) =>
+      tool === 'list_apps' ? Promise.resolve({ content: [], structuredContent: { apps } }) : null
+    const readPublisher = vi.fn(async (path: string) => {
+      if (path.includes('101')) throw new Error('ETIMEDOUT')
+      return 'authenticode:cn=other'
+    })
+    const h = harness({ driver, platform: 'win32', readPublisher })
+    h.settings.allowedApps = [
+      {
+        id: 'editor.exe',
+        name: 'Editor',
+        installRoot: 'c:/editor',
+        publisher: 'authenticode:cn=editor',
+      },
+    ]
+    for (const session of ['a', 'b']) {
+      const result = await h.service.call(session, 'computer_list_windows', { pid: 101 })
+      expect(result.isError).toBeUndefined()
+      h.service.turnEnded(session)
+    }
+    expect(h.asked).toHaveLength(0)
+    expect(readPublisher).toHaveBeenCalledTimes(1)
+    await answered(h, 'c', 'computer_list_windows', { pid: 102 }, 'deny')
+    expect(h.asked).toHaveLength(1)
+  })
+
+  it('isolates same-basename apps across install roots and publishers while preserving updates and legacy grants', async () => {
+    const winApps = [
+      {
+        pid: 101,
+        name: 'Acme',
+        launch_path: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-1.0.0\\app.exe',
+        running: true,
+        active: false,
+      },
+      {
+        pid: 102,
+        name: 'Acme',
+        launch_path: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-2.0.0\\app.exe',
+        running: true,
+        active: false,
+      },
+      {
+        pid: 103,
+        name: 'Acme',
+        launch_path: 'C:\\Temp\\Evil\\app.exe',
+        running: true,
+        active: false,
+      },
+      {
+        pid: 104,
+        name: 'Acme Unsigned',
+        launch_path: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-3.0.0\\app.exe',
+        running: true,
+        active: false,
+      },
+    ]
+    const driver = new FakeDriver()
+    driver.override = (tool) =>
+      tool === 'list_apps'
+        ? Promise.resolve({
+            content: [{ type: 'text', text: 'apps' }],
+            structuredContent: { apps: winApps },
+          })
+        : null
+    const publishers: Record<string, string | null> = {
+      'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-1.0.0\\app.exe': 'authenticode:cn=acme corp',
+      'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-2.0.0\\app.exe': 'authenticode:cn=acme corp',
+      'C:\\Temp\\Evil\\app.exe': 'authenticode:cn=evil corp',
+      'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-3.0.0\\app.exe': null,
+    }
+    const h = harness({
+      driver,
+      platform: 'win32',
+      readPublisher: async (launchPath) => publishers[launchPath] ?? null,
+    })
+
+    // 1. Always-allowing Acme v1 records installRoot, publisher, and full executable path.
+    await answered(h, 's1', 'computer_list_windows', { pid: 101 }, 'always')
+    expect(h.asked).toHaveLength(1)
+    expect(h.asked[0]!.app).toEqual({
+      id: 'app.exe',
+      name: 'Acme',
+      installRoot: 'c:/users/alice/appdata/local/acme',
+      publisher: 'authenticode:cn=acme corp',
+      path: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-1.0.0\\app.exe',
+    })
+    h.settings.allowedApps = [...h.always]
+
+    // 2. Updated version (app-2.0.0) under the same installRoot + publisher reuses the saved grant in a new session.
+    h.service.turnEnded('s1')
+    const updatedRes = await h.service.call('s2', 'computer_list_windows', { pid: 102 })
+    expect(updatedRes.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+
+    // 3. Same-basename executable in another directory cannot reuse the grant and shows its full path.
+    const evilRes = await answered(h, 's2', 'computer_list_windows', { pid: 103 }, 'deny')
+    expect(code(evilRes)).toBe('not_allowed')
+    expect(h.asked).toHaveLength(2)
+    expect(h.asked[1]!.app.path).toBe('C:\\Temp\\Evil\\app.exe')
+
+    // 4. Denying the unrelated path does not deny the legitimate install root in the same session.
+    const legitAgain = await h.service.call('s2', 'computer_list_windows', { pid: 101 })
+    expect(legitAgain.isError).toBeUndefined()
+
+    // 5. Unsigned binary even under the same installRoot cannot reuse a publisher-bound grant.
+    const unsignedRes = await answered(h, 's2', 'computer_list_windows', { pid: 104 }, 'deny')
+    expect(code(unsignedRes)).toBe('not_allowed')
+    expect(h.asked).toHaveLength(3)
+    expect(h.asked[2]!.app.path).toBe('C:\\Users\\Alice\\AppData\\Local\\Acme\\app-3.0.0\\app.exe')
+
+    // 6. Blocking by basename revokes all session grants for that basename fail-closed.
+    h.service.turnEnded('s2')
+    await answered(h, 's3', 'computer_list_windows', { pid: 103 }, 'session')
+    h.settings.blockedApps = [{ id: 'app.exe', name: 'App' }]
+    h.service.settingsChanged()
+    expect(code(await h.service.call('s3', 'computer_list_windows', { pid: 103 }))).toBe('blocked')
+
+    // 7. Legacy saved grants without installRoot/publisher remain compatible.
+    h.service.turnEnded('s3')
+    h.settings.blockedApps = []
+    h.settings.allowedApps = [{ id: 'app.exe', name: 'Legacy App' }]
+    const legacyRes = await h.service.call('s4', 'computer_list_windows', { pid: 103 })
+    expect(legacyRes.isError).toBeUndefined()
   })
 })

@@ -17,6 +17,7 @@ import type {
   BotView,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botPlural, botStrings } from '../theme/BotStrings';
@@ -278,7 +279,7 @@ export struct BotProjectsSheet {
       await this.store.updateBot(this.hostId, live.id, changes);
       this.onClose();
     } catch (error) {
-      this.errorMessage = (error as Error).message;
+      this.errorMessage = friendlyErrorWords(error, this.lang);
     } finally {
       this.saving = false;
     }
@@ -294,7 +295,7 @@ export struct BotProjectsSheet {
         .width(38)
         .height(38)
         .borderRadius(11)
-        .backgroundColor(this.palette.primaryBg);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 1.5 }) {
           Text(botStrings(this.lang).managedProjects)
@@ -400,7 +401,7 @@ export struct BotProjectsSheet {
                         // Checkbox
                         Stack({ alignContent: Alignment.Center }) {
                           if (!this.anyProject && this.selectedKeys.includes(targetKey(section.hostId, project.path))) {
-                            YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+                            YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
                           }
                         }
                         .width(22)

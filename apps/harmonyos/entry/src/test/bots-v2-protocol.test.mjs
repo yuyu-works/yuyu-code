@@ -7,7 +7,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
-import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import {
@@ -16,6 +16,7 @@ import {
   encodeBotDraft,
   encodeBotWebhookInput,
   parseBotChannelView,
+  parseBotTargetAccessEntry,
   parseBotView,
 } from '../main/ets/state/BotProtocol.ts';
 import { collectWaitingBotWork, extractPendingAsk } from '../main/ets/state/BotHelpers.ts';
@@ -579,7 +580,7 @@ test('BotHelpers and RequestStore surface v2 pending asks and delivery-awaiting 
   assert.equal(waiting.length, 1);
   assert.equal(waiting[0].fullSessionId, 'h1/s-del');
 
-  const needs = buildGlobalNeedItems({
+  const needsOf = (request, botSessions = [], pendingAsks = {}) => buildGlobalNeedItems({
     hosts,
     hostOnline: () => true,
     sessions: [],
@@ -587,13 +588,31 @@ test('BotHelpers and RequestStore surface v2 pending asks and delivery-awaiting 
     tasks: [],
     taskSessions: [],
     bots: [bot],
-    botRequests: [deliveryReq],
-    botSessions: [],
-    pendingAsks: {},
+    botRequests: [request],
+    botSessions,
+    pendingAsks,
   });
-  assert.equal(needs.length, 1);
-  assert.equal(needs[0].kind, 'bot_work');
-  assert.equal(needs[0].sessionId, 'h1/s-del');
+  const work = {
+    id: 'h1/s-del', hostId: 'h1', hostName: 'Mac', title: 'Ship patch', agentId: 'claude-code', agentName: 'Claude Code',
+    projectPath: '/repo', projectName: 'repo', status: 'idle', phase: 'idle', pendingRequestCount: 0, updatedAt: 200,
+    origin: 'bot_work', bot: { botId: 'bot-dev', requestId: 'req-del' },
+  };
+
+  // The delivery is an item of its own in Overview, so it is no request beside that.
+  assert.equal(kit.isPendingBotWorktreeDelivery(deliveryReq), true);
+  assert.deepEqual(needsOf(deliveryReq), []);
+  assert.deepEqual(needsOf(deliveryReq, [work]), []);
+  assert.deepEqual(needsOf({ ...deliveryReq, supersededBy: 'req-next' }), []);
+
+  // Work that asks something is still listed, delivered or not.
+  const asks = needsOf(deliveryReq, [{ ...work, phase: 'needs_you', pendingRequestCount: 1 }]);
+  assert.deepEqual(asks.map((item) => [item.kind, item.sessionId]), [['bot_work', 'h1/s-del']]);
+  const read = needsOf(deliveryReq, [], {
+    'h1/s-del': { requests: [{ id: 'r1', entryId: 'e1', kind: 'permission' }], answeredHere: false, loading: false, readKey: '' },
+  });
+  assert.deepEqual(read.map((item) => item.id), ['h1/s-del::r1']);
+  const waits = needsOf({ ...deliveryReq, status: 'waiting_user', delivery: undefined });
+  assert.deepEqual(waits.map((item) => [item.kind, item.sessionId]), [['bot_work', 'h1/s-del']]);
 });
 
 test('AppStore coordinates BotScreens visibility, optimistic unread clearing, and stale unread suppression', async () => {
@@ -833,12 +852,13 @@ test('AppStore handles bot_work direct approval and transparent restricted fallb
   const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
     .replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-  const factory = new Function('securityLock', 'notificationController', ...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
+  const factory = new Function('securityLock', 'notificationController', ...Object.keys(kit),
+    'HostRequestNotStarted', 'isUnsentHostRequest', 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
     'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
   const Store = factory({ isLocked: false }, { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
-    ...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...Object.values(kit), HostRequestNotStarted, isUnsentHostRequest, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder',
     { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
@@ -925,12 +945,13 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
   const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
     .replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-  const factory = new Function('securityLock', 'notificationController', ...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
+  const factory = new Function('securityLock', 'notificationController', ...Object.keys(kit),
+    'HostRequestNotStarted', 'isUnsentHostRequest', 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'collectWaitingBotWork', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER', 'effectiveAppLanguageTag', 'relayRegions',
     'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
   const Store = factory({ isLocked: false }, { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
-    ...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...Object.values(kit), HostRequestNotStarted, isUnsentHostRequest, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, collectWaitingBotWork, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder', () => 'en', { knownRegionRows: () => [] },
     { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
@@ -982,7 +1003,7 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
       targetHostId: HOST_B, targetHostName: 'Laptop B', targetPlatform: 'darwin',
       projectPath: '/repo', projectName: 'repo', agentId: 'claude-code',
       scope: { level: 'commands', web: false }, worktree: false,
-      sessionId: 's-work-from-a', status: 'waiting_user', createdAt: 1, updatedAt: 2,
+      sessionId: 's-work-from-a', status: 'waiting_user', escalatedEntryId: 'review', createdAt: 1, updatedAt: 2,
     },
   ];
   const crossFromA = {
@@ -1018,6 +1039,12 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
   });
   store.threads[`${HOST_B}/s-work-from-a`] = makeThread('s-work-from-a');
   store.threads[`${HOST_B}/s-work-unknown`] = makeThread('s-work-unknown');
+  const permission = { ...store.threads[crossFromA.id].entries[0].permission, requestId: 'home-permission' };
+  const card = { id: 'review', workHostId: HOST_B, workSessionId: 's-work-from-a', permission,
+    step: { id: 'review', kind: 'permission', permission: { ...permission, sessionId: 's-main-a' } } };
+  store.threads[`${HOST_A}/s-main-a`] = {
+    sessionId: 's-main-a', entries: [{ id: card.id, kind: 'bot_work_request', botWorkRequest: card }],
+  };
 
   // 1. Resolves DEVICE_A -> HOST_A via A's Bot + request (and sibling session without requestId).
   assert.equal(store.resolveBotHomeHost(HOST_B, crossFromA.bot), HOST_A);
@@ -1031,6 +1058,7 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
   assert.equal(calls[0].req.params.sessionId, 's-work-from-a');
   assert.equal(calls[1].hostId, HOST_A);
   assert.equal(calls[1].req.params.sessionId, 's-main-a');
+  assert.equal(calls[1].req.params.requestId, 'home-permission');
 
   // 2. When requests are gone, twoWayHostId from remote.changed still resolves DEVICE_A -> HOST_A.
   store.botRequests = [];
@@ -1221,6 +1249,8 @@ test('AppStore emitTurnCompletions targets home host for paired Bot links and se
     phase: 'running', status: 'running', updatedAt: 10, unread: false, pendingRequestCount: 0,
   };
 
+  // Modern hosts use attention events. Exercise the summary fallback on a legacy host.
+  store.hostById(HOST_B).version = '0.0.9';
   store.emitTurnCompletions(
     HOST_B,
     [runningFromA, runningFromUnknown],
@@ -1277,15 +1307,16 @@ test('webhook and external channel grant pickers cap selectable levels at comman
   assert.equal(kit.botExternalGrantLevels('commands').includes('full'), false);
 
   const webhookPage = readFileSync(new URL('../main/ets/pages/BotWebhookDetailPage.ets', import.meta.url), 'utf8');
-  assert.doesNotMatch(webhookPage, /ForEach\(BOT_GRANT_LEVELS\b/);
-  assert.match(webhookPage, /ForEach\(BOT_EXTERNAL_GRANT_LEVELS,/);
-  assert.match(webhookPage, /ForEach\(botExternalGrantLevels\(this\.maxLevelDraft\),/);
-  assert.match(webhookPage, /if \(lvl !== 'full'\) \{ this\.maxLevelDraft = lvl; \}/);
+  assert.doesNotMatch(webhookPage, /\bBOT_GRANT_LEVELS\b/);
+  assert.match(webhookPage, /levels: BOT_EXTERNAL_GRANT_LEVELS,/);
+  assert.match(webhookPage, /if \(lvl !== 'full'\) this\.maxLevel = lvl;/);
+  assert.match(webhookPage, /levels: botExternalGrantLevels\(this\.maxLevelDraft\),/);
+  assert.match(webhookPage, /if \(lvl !== 'full'\) this\.maxLevelDraft = lvl;/);
 
   const channelPage = readFileSync(new URL('../main/ets/pages/BotChannelEntryPage.ets', import.meta.url), 'utf8');
-  assert.doesNotMatch(channelPage, /ForEach\(BOT_GRANT_LEVELS\b/);
-  assert.match(channelPage, /ForEach\(botExternalGrantLevels\(this\.binding\(\)\?\.maxLevel\),/);
-  assert.match(channelPage, /if \(lvl !== 'full'\) \{ void this\.patchBinding\(\{ maxLevel: lvl \}\); \}/);
+  assert.doesNotMatch(channelPage, /\bBOT_GRANT_LEVELS\b/);
+  assert.match(channelPage, /levels: botExternalGrantLevels\(this\.binding\(\)\?\.maxLevel\),/);
+  assert.match(channelPage, /if \(lvl !== 'full'\) void this\.patchBinding\(\{ maxLevel: lvl \},/);
 });
 
 test('extractPendingAsk requires clean allow_once and blocks destructive, incomplete, takesNote, and plan requests', () => {
@@ -1516,17 +1547,19 @@ test('personal setup checks the captured owner at the first send and cannot repl
 });
 
 test('session snapshots and opens calibrate only this computer and connection', () => {
-  const { store } = openApp();
+  const { store } = openApp(new Map(), { collectWaitingBotWork, buildGlobalNeedItems, isSessionPending, pendingAskReadKey });
   const wire = store.clients.get('h1').wire;
   wire.connectionGeneration = () => store.hostConnectionGeneration('h1');
   const session = { id: 's', agentId: 'codex', title: 'Chat', status: 'ready', updatedAt: 10 };
   const read = (request, skew) => {
     const result = { session, entries: [], seq: 1, hostNow: Date.now() + skew };
-    wire.receive({ type: 'response', id: request.id, result });
+    const update = wire.receive({ type: 'response', id: request.id, result });
+    store.receiveUpdate('h1', update);
   };
   const check = (skew) => {
-    assert.ok(Math.abs(store.hostClockNow('h1') - Date.now() - skew) < 1000);
-    assert.ok(Math.abs(store.hostClockNow('h2') - Date.now()) < 1000);
+    const now = Date.now();
+    assert.ok(Math.abs(store.onPhoneClock('h1', now + skew) - now) < 1000);
+    assert.equal(store.onPhoneClock('h2', now), now);
   };
   read(wire.openSession('s')[1], -120000);
   check(-120000);
@@ -1536,10 +1569,299 @@ test('session snapshots and opens calibrate only this computer and connection', 
   read(old, -120000);
   check(0);
   const delayed = wire.snapshotSession('s');
+  const earlierClock = wire.readClock('s');
   read(wire.snapshotSession('s'), 120000);
+  check(120000);
+  read(earlierClock, -120000);
   check(120000);
   read(delayed, -120000);
   check(120000);
   read(wire.snapshotSession('s'), 100);
   check(0);
+});
+
+test('legacy unchecked project access receipts stay unknown while checked and covered receipts resolve exact levels', () => {
+  const outcome = {
+    decision: 'allow_permanent',
+    projectMode: 'selected_projects',
+    projectPaths: ['/project'],
+    level: 'read',
+  };
+  const decode = (overrides = {}, outcomeOverrides = {}) =>
+    parseBotTargetAccessEntry({
+      id: 'ta-legacy',
+      botId: 'b1',
+      botName: 'Dev',
+      botHandle: 'dev',
+      hostId: null,
+      hostName: 'Mac',
+      requestedProjectPath: '/project',
+      requestedProjectName: 'project',
+      level: 'read',
+      ...overrides,
+      outcome: { ...outcome, ...outcomeOverrides },
+    });
+
+  for (const register of [true, false]) {
+    const base = register
+      ? { registerProjectOnly: true, existingFolderGrantLevel: 'write' }
+      : { existingFolderGrantLevel: 'write' };
+
+    const unchecked = decode(base);
+    assert.equal(unchecked.grantsChecked, undefined);
+    assert.equal(unchecked.existingFolderGrantLevel, 'write');
+    assert.equal(unchecked.existingComputerGrantLevel, undefined);
+    assert.deepEqual(kit.botTargetAccessReceipt(unchecked, unchecked.outcome), {
+      registered: register,
+      migrated: !register,
+      level: undefined,
+    });
+
+    const checked = decode({ ...base, grantsChecked: true });
+    assert.equal(checked.grantsChecked, true);
+    assert.deepEqual(kit.botTargetAccessReceipt(checked, checked.outcome), {
+      registered: register,
+      migrated: !register,
+      level: 'read',
+    });
+
+    const full = decode({ ...base, existingFolderGrantLevel: 'full' });
+    assert.equal(kit.botTargetAccessReceipt(full, full.outcome).level, 'full');
+
+    const withComputer = decode({ ...base, existingComputerGrantLevel: 'commands' });
+    assert.equal(withComputer.existingComputerGrantLevel, 'commands');
+    assert.equal(kit.botTargetAccessReceipt(withComputer, withComputer.outcome).level, 'commands');
+  }
+
+  // Plain folder allow that was not promoted keeps the recorded level; promoting makes an unchecked receipt unknown.
+  const folderOnly = decode({ requestedFolder: true, existingFolderGrantLevel: 'write' });
+  assert.equal(kit.botTargetAccessReceipt(folderOnly, folderOnly.outcome).level, 'read');
+  const promoted = decode(
+    { requestedFolder: true, existingFolderGrantLevel: 'write' },
+    { promotedProject: true },
+  );
+  assert.deepEqual(kit.botTargetAccessReceipt(promoted, promoted.outcome), {
+    registered: true,
+    migrated: false,
+    level: undefined,
+  });
+
+  // Missing outcome.level stays unknown when known existing grant is below the card's requested level.
+  const missingOutcomeLower = decode(
+    { registerProjectOnly: true, level: 'commands', existingComputerGrantLevel: 'write' },
+    { level: undefined },
+  );
+  assert.equal(kit.botTargetAccessReceipt(missingOutcomeLower, missingOutcomeLower.outcome).level, undefined);
+  const missingOutcomeCovered = decode(
+    { registerProjectOnly: true, level: 'commands', existingComputerGrantLevel: 'commands' },
+    { level: undefined },
+  );
+  assert.equal(kit.botTargetAccessReceipt(missingOutcomeCovered, missingOutcomeCovered.outcome).level, 'commands');
+
+  // Invalid wire values are ignored rather than coerced to checked or read.
+  const malformed = decode({
+    registerProjectOnly: true,
+    grantsChecked: 'true',
+    existingFolderGrantLevel: 'admin',
+    existingComputerGrantLevel: 'admin',
+  });
+  assert.equal(malformed.grantsChecked, undefined);
+  assert.equal(malformed.existingFolderGrantLevel, undefined);
+  assert.equal(malformed.existingComputerGrantLevel, undefined);
+  assert.equal(kit.botTargetAccessReceipt(malformed, malformed.outcome).level, undefined);
+
+  // Unknown-level receipt copy only says allowed without claiming read-only or edit access.
+  const zhUnknown = kit.botTargetAccessAllowedUnknownText('project', 'zh-CN');
+  assert.match(zhUnknown, /已允许/);
+  assert.doesNotMatch(zhUnknown, /只读|读写|修改|命令|完全/);
+  const enUnknown = kit.botTargetAccessAllowedUnknownText('project', 'en');
+  assert.match(enUnknown, /Allowed/);
+  assert.doesNotMatch(enUnknown, /Read|Edit|Write|Commands|Full/i);
+
+  // BotThreadCardsV2 settledText uses botTargetAccessReceipt instead of reading outcome.level directly.
+  const cardSrc = readFileSync(new URL('../main/ets/components/BotThreadCardsV2.ets', import.meta.url), 'utf8');
+  assert.match(cardSrc, /botTargetAccessReceipt\(this\.entry,\s*out\)/);
+  assert.match(cardSrc, /botTargetAccessAllowedUnknownText/);
+});
+
+test('HarmonyOS Bot chat mode footer separates personal chats from uncapped outside group chats', () => {
+  const stringsSrc = readFileSync(new URL('../main/ets/theme/BotV2Strings.ets', import.meta.url), 'utf8');
+  assert.ok(stringsSrc.includes("botChatModeFooter: 'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.'"));
+  assert.ok(stringsSrc.includes("botChatModeFooter: '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。'"));
+  assert.equal(
+    kit.botOutsideUncappedModeFooter('en'),
+    'Applies to this Bot’s chat in its own space; work sessions dispatched to projects stay within Settings › Access.',
+  );
+  assert.equal(
+    kit.botOutsideUncappedModeFooter('zh-CN'),
+    '作用于 Bot 在其空间内的当前对话；派发到项目的工作会话仍受「设置 › 授权」约束。',
+  );
+  const chatPage = readFileSync(new URL('../main/ets/pages/BotChatPage.ets', import.meta.url), 'utf8');
+  assert.match(chatPage, /if \(this\.isOutsideGroup\(\)\)\s*\{\s*return botOutsideUncappedModeFooter\(this\.lang\(\)\);/);
+});
+
+test('HarmonyOS bot_target_access incomplete registration receipts cover all four desktop cases and tolerate bad fields', () => {
+  const decode = (outcomeOverrides, entryOverrides = {}) =>
+    parseBotTargetAccessEntry({
+      id: 'ta-inc',
+      botId: 'b1',
+      botName: 'Dev',
+      botHandle: 'dev',
+      hostId: null,
+      hostName: 'Mac',
+      platform: 'darwin',
+      requestedProjectPath: '/work/demo',
+      requestedProjectName: 'demo',
+      registerProjectOnly: true,
+      grantsChecked: true,
+      level: 'write',
+      ...entryOverrides,
+      outcome: {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/work/demo'],
+        level: 'write',
+        ...outcomeOverrides,
+      },
+    });
+
+  // 1. registrationStatus.archived
+  const archived = decode({
+    registrationIncomplete: true,
+    registrationStatus: { availableLevel: null, archived: true },
+  });
+  assert.equal(archived.outcome.registrationIncomplete, true);
+  assert.deepEqual(archived.outcome.registrationStatus, { availableLevel: null, archived: true });
+  assert.deepEqual(kit.botTargetAccessReceipt(archived, archived.outcome), {
+    registered: false,
+    migrated: false,
+    level: 'write',
+  });
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(archived, archived.outcome, 'en'),
+    '“demo” is archived. To show it in the sidebar, restore it from Archived projects in Settings.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(archived, archived.outcome, 'zh-CN'),
+    '“demo”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。',
+  );
+
+  // 2. registrationStatus.availableLevel
+  const available = decode({
+    registrationIncomplete: true,
+    registrationStatus: { availableLevel: 'commands' },
+  });
+  assert.deepEqual(available.outcome.registrationStatus, { availableLevel: 'commands' });
+  assert.equal(kit.botTargetAccessReceipt(available, available.outcome).registered, false);
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(available, available.outcome, 'en'),
+    'Couldn’t confirm project registration. The Bot can still access demo (Read-write + commands). Try adding the project again.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(available, available.outcome, 'zh-CN'),
+    '未能确认项目已添加。Bot 仍可访问“demo”（读写 + 命令），请重试添加项目。',
+  );
+
+  // 3. registrationStatus with availableLevel: null
+  const unavailable = decode({
+    registrationIncomplete: true,
+    registrationStatus: { availableLevel: null },
+  });
+  assert.deepEqual(unavailable.outcome.registrationStatus, { availableLevel: null });
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unavailable, unavailable.outcome, 'en'),
+    'Couldn’t confirm project registration. The Bot can’t access demo yet. Try adding the project again.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unavailable, unavailable.outcome, 'zh-CN'),
+    '未能确认项目已添加。Bot 暂时无法访问“demo”，请重试添加项目。',
+  );
+
+  // 4. registrationIncomplete only (hidden char + multi-path comma join)
+  const incomplete = decode(
+    {
+      projectPaths: ['/work/a', '/work/b'],
+      registrationIncomplete: true,
+    },
+    {
+      availableProjects: [
+        { path: '/work/a', name: 'Alpha\u202E' },
+        { path: '/work/b', name: 'Beta' },
+      ],
+    },
+  );
+  assert.equal(incomplete.outcome.registrationIncomplete, true);
+  assert.equal(incomplete.outcome.registrationStatus, undefined);
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(incomplete, incomplete.outcome, 'en'),
+    'The grant for Alpha[U+202E], Beta (Read-write files) was saved. Project registration and current folder access are unconfirmed.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(incomplete, incomplete.outcome, 'zh-CN'),
+    '已保存“Alpha[U+202E], Beta”的授权记录（读写文件）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
+  );
+
+  // 4b. registrationIncomplete without saved level uses unknown-level wording
+  const unknownLevel = decode({ level: undefined, registrationIncomplete: true }, { level: undefined });
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unknownLevel, unknownLevel.outcome, 'en'),
+    'The grant for demo (Access level unknown. Check on that computer.) was saved. Project registration and current folder access are unconfirmed.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unknownLevel, unknownLevel.outcome, 'zh-CN'),
+    '已保存“demo”的授权记录（档位未知，请到那台电脑上看）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
+  );
+
+  // 5. Missing registrationIncomplete keeps normal receipt intact
+  const normal = decode({});
+  assert.equal(normal.outcome.registrationIncomplete, undefined);
+  assert.equal(normal.outcome.registrationStatus, undefined);
+  assert.equal(kit.botTargetAccessRegistrationReceiptText(normal, normal.outcome, 'en'), undefined);
+  assert.deepEqual(kit.botTargetAccessReceipt(normal, normal.outcome), {
+    registered: true,
+    migrated: false,
+    level: 'write',
+  });
+
+  // 6. Malformed field types never drop the card and fall back safely
+  for (const badFlag of ['true', 1, null, {}, [], false]) {
+    const entry = decode({
+      registrationIncomplete: badFlag,
+      registrationStatus: { availableLevel: 'read' },
+    });
+    assert.ok(entry !== undefined);
+    assert.equal(entry.outcome.registrationIncomplete, undefined);
+    assert.equal(entry.outcome.registrationStatus, undefined);
+    assert.equal(kit.botTargetAccessRegistrationReceiptText(entry, entry.outcome, 'en'), undefined);
+  }
+  for (const badStatus of [
+    'bad',
+    123,
+    null,
+    [],
+    {},
+    { availableLevel: 'admin' },
+    { availableLevel: 123 },
+    { availableLevel: null, archived: 'true' },
+    { availableLevel: null, archived: 1 },
+  ]) {
+    const entry = decode({
+      registrationIncomplete: true,
+      registrationStatus: badStatus,
+    });
+    assert.ok(entry !== undefined);
+    assert.equal(entry.outcome.registrationIncomplete, true);
+    assert.equal(entry.outcome.registrationStatus, undefined);
+    assert.equal(
+      kit.botTargetAccessRegistrationReceiptText(entry, entry.outcome, 'en'),
+      'The grant for demo (Read-write files) was saved. Project registration and current folder access are unconfirmed.',
+    );
+  }
+
+  // 7. BotThreadCardsV2 wires incomplete registration receipt with error icon, danger tint, and top alignment
+  const cardSrc = readFileSync(new URL('../main/ets/components/BotThreadCardsV2.ets', import.meta.url), 'utf8');
+  assert.match(cardSrc, /botTargetAccessRegistrationReceiptText\(this\.entry,\s*out,\s*this\.lang\)/);
+  assert.match(cardSrc, /icon:\s*this\.isRegistrationIncomplete\(\)\s*\?\s*'x-circle'\s*:\s*'shield'/);
+  assert.match(cardSrc, /this\.isRegistrationIncomplete\(\)\s*\?\s*this\.palette\.danger\s*:\s*this\.palette\.ink3/);
+  assert.match(cardSrc, /this\.isRegistrationIncomplete\(\)\s*\?\s*VerticalAlign\.Top\s*:\s*VerticalAlign\.Center/);
 });

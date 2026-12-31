@@ -1,6 +1,5 @@
-// The Marketplace's catalog: the servers the app's own lists name, read from the official MCP
-// Registry and kept for a day in the host's state, and the registry's search as the user types.
-// When the registry cannot be reached, the catalog comes from what was kept, with the reason.
+// The Marketplace combines bundled entries with replies from the official MCP Registry.
+// Registry replies are kept for a day and remain available offline alongside bundled entries.
 
 import path from 'node:path'
 import {
@@ -28,6 +27,8 @@ const ENTRY_BYTES = 1024 * 1024
 const SEARCH_BYTES = 4 * 1024 * 1024
 const PARALLEL = 6
 
+const CNB_ID = 'cool.cnb/cnb-mcp-server'
+const CNB_VERSION = '0.6.7'
 const BEARER = { Authorization: 'Bearer ' }
 
 /** The servers the app's own lists name, with what they add to the registry's entries. */
@@ -61,6 +62,41 @@ export const LISTINGS: Readonly<Record<string, Listing>> = {
   'com.vercel/vercel-mcp': { official: true, brand: 'vercel', title: 'Vercel' },
   'io.github.ChromeDevTools/chrome-devtools-mcp': { official: true, brand: 'chrome' },
   'com.gitlab/mcp': { official: true, brand: 'gitlab', title: 'GitLab' },
+  [CNB_ID]: {
+    official: true,
+    title: 'CNB',
+    keywords: ['cnb.cool', '云原生构建', '腾讯云', 'cloud native build', 'tencent cloud'],
+    entry: {
+      server: {
+        name: CNB_ID,
+        version: CNB_VERSION,
+        websiteUrl: 'https://cnb.cool',
+        repository: { url: 'https://cnb.cool/cnb/tools/cnb-mcp-server' },
+        description: 'Manage CNB repositories, issues, pull requests and pipelines.',
+        packages: [
+          {
+            registryType: 'npm',
+            identifier: '@cnbcool/mcp-server',
+            version: CNB_VERSION,
+            transport: { type: 'stdio' },
+            // Leave -p open so the runner supplies the pinned package before its stdio command.
+            runtimeArguments: [{ type: 'named', name: '-p', isRequired: true }],
+            packageArguments: [{ type: 'positional', value: 'cnb-mcp-stdio' }],
+            environmentVariables: [
+              {
+                name: 'API_TOKEN',
+                isRequired: true,
+                isSecret: true,
+                description: 'https://cnb.cool/profile/token',
+              },
+              // Keep dotenv's startup message out of the MCP stream on stdout.
+              { name: 'DOTENV_CONFIG_QUIET', value: 'true' },
+            ],
+          },
+        ],
+      },
+    },
+  },
   'io.github.timescale/pg-aiguide': { brand: 'postgresql', title: 'Postgres AI Guide' },
   'com.neon/mcp': { official: true, title: 'Neon', prefixes: BEARER },
   'io.prisma/mcp': { official: true, brand: 'prisma', prefixes: BEARER },
@@ -170,6 +206,7 @@ export const SECTIONS: readonly { id: string; ids: readonly string[] }[] = [
       'io.github.getsentry/sentry-mcp',
       'io.github.ChromeDevTools/chrome-devtools-mcp',
       'com.gitlab/mcp',
+      CNB_ID,
       'com.microsoft/microsoft-learn-mcp',
       'dev.svelte/mcp',
       'com.postman/postman-mcp-server',
@@ -256,7 +293,7 @@ export interface CatalogFile {
   version: 1
   fetchedAt: number | null
   entries: Record<string, unknown>
-  /** Unique curated section ids present when `entries` was fetched. */
+  /** Unique curated ids queried when fetching `entries`. */
   ids?: string[]
 }
 
@@ -319,14 +356,15 @@ async function cappedJson(response: Response, limit: number): Promise<unknown> {
   }
 }
 
-function curatedIds(): string[] {
-  return [...new Set(SECTIONS.flatMap((section) => section.ids))]
+function registryIds(): string[] {
+  const ids = new Set(SECTIONS.flatMap((section) => section.ids))
+  return [...ids].filter((id) => !LISTINGS[id]?.entry)
 }
 
 /** Whether the current curated sections contain server ids missing from the cached snapshot. */
 function hasMissingCuratedIds(kept: CatalogFile): boolean {
   const known = kept.ids ? new Set(kept.ids) : null
-  return curatedIds().some((id) => (known ? !known.has(id) : !Object.hasOwn(kept.entries, id)))
+  return registryIds().some((id) => (known ? !known.has(id) : !Object.hasOwn(kept.entries, id)))
 }
 
 function matchesAny(parts: readonly (string | undefined)[], key: string): boolean {
@@ -344,13 +382,16 @@ function matchesCuratedMetadata(id: string, listing: Listing, key: string): bool
   return matchesAny([id, listing.title, listing.description, ...(listing.keywords ?? [])], key)
 }
 
-/** Builds the sections from the entries the registry gave for the listed names. */
+function curatedEntry(id: string, entries: Record<string, unknown>): unknown {
+  return LISTINGS[id]?.entry ?? (Object.hasOwn(entries, id) ? entries[id] : undefined)
+}
+
+/** Builds the sections from bundled entries and registry replies. */
 export function catalogSections(entries: Record<string, unknown>): CatalogSection[] {
   const read = new Map<string, CatalogServer | null>()
   const server = (id: string): CatalogServer | null => {
     if (!read.has(id)) {
-      const entry = Object.hasOwn(entries, id) ? entries[id] : undefined
-      const parsed = catalogServer(entry, LISTINGS[id])
+      const parsed = catalogServer(curatedEntry(id, entries), LISTINGS[id])
       read.set(id, parsed?.id === id ? parsed : null)
     }
     return read.get(id) ?? null
@@ -415,8 +456,9 @@ export class MarketCatalogService {
     const missing: string[] = []
     for (const id of Object.keys(LISTINGS)) {
       const listing = LISTINGS[id]!
-      if (Object.hasOwn(kept.entries, id)) {
-        const server = catalogServer(kept.entries[id], listing)
+      const entry = curatedEntry(id, kept.entries)
+      if (entry !== undefined) {
+        const server = catalogServer(entry, listing)
         if (server && matchesCuratedServer(server, key)) listed.push(server)
       } else if (matchesCuratedMetadata(id, listing, key)) {
         missing.push(id)
@@ -458,6 +500,7 @@ export class MarketCatalogService {
           const id = isRecord(entry) && isRecord(entry.server) ? entry.server.name : undefined
           const listing =
             typeof id === 'string' && Object.hasOwn(LISTINGS, id) ? LISTINGS[id] : undefined
+          if (listing?.entry) return []
           return catalogServer(entry, listing) ?? []
         })
       } catch (error) {
@@ -499,12 +542,12 @@ export class MarketCatalogService {
   }
 
   /**
-   * Asks the registry for each listed server. A name it no longer has is left out; any other
-   * failure keeps the copy from before for the servers it hit, and the file is not rewritten.
+   * Fetches only servers without a bundled entry. A name the registry no longer has is left out.
+   * Other failures keep the previous entry for that server and prevent a cache rewrite.
    */
   private async read(): Promise<MarketCatalog> {
     const kept = await this.load()
-    const ids = curatedIds()
+    const ids = registryIds()
     const entries: Record<string, unknown> = {}
     const failures: unknown[] = []
     let next = 0

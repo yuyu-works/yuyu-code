@@ -23,15 +23,25 @@ function broken() {
     problems: [{ at: 'line 4', message: 'Missing step name' }, { at: 'line 9', message: 'Missing prompt' }] };
 }
 
-function library(raw = broken()) {
+function library(raw = broken(), options = {}) {
   const lock = { isLocked: false, lockCount: 0 };
   const { store } = openApp(new Map(), { securityLock: lock });
+  const version = Object.hasOwn(options, 'hostVersion') ? options.hostVersion : '0.2.18';
+  store.hosts = [{ ...store.hosts[0], version }];
   const client = store.clients.get('h1');
+  const reads = [];
   const writes = [];
+  const refreshes = [];
   const opened = [];
+  const toasts = [];
   let pairing = 'first';
+  let readRaw = Object.hasOwn(options, 'readRaw') ? options.readRaw : raw;
+  let readError = options.readError ?? null;
+  let listRaw = raw;
   store.hostPairingKey = () => pairing;
+  store.showToast = (message) => { toasts.push(message); };
   const receive = value => {
+    listRaw = value;
     const request = client.wire.listWorkflows();
     const reply = client.wire.receive({ type: 'response', id: request.id,
       result: [entry('before'), value, entry('after')] });
@@ -39,6 +49,16 @@ function library(raw = broken()) {
   };
   receive(raw);
   client.call = async (req, _, current, mode) => {
+    if (req.method === 'workflows.read') {
+      reads.push({ req, current, mode });
+      if (readError) throw readError;
+      return client.wire.receive({ type: 'response', id: req.id, result: { entry: readRaw, text: 'broken: [' } });
+    }
+    if (req.method === 'workflows.list') {
+      refreshes.push({ req, current, mode });
+      return client.wire.receive({ type: 'response', id: req.id,
+        result: [entry('before'), listRaw, entry('after')] });
+    }
     writes.push({ req, current, mode });
     return client.wire.receive({ type: 'response', id: req.id, result: null });
   };
@@ -49,7 +69,12 @@ function library(raw = broken()) {
     hostId: 'h1', store, palette: {}, lang: 'en', onOpenWorkflow: (...args) => opened.push(args),
   });
   const button = label => controls(page).find(c => c.label === label)?.press;
-  return { lock, page, store, writes, client, opened, receive, button, repair: () => { pairing = 'replacement'; } };
+  return {
+    lock, page, store, reads, writes, refreshes, toasts, client, opened, receive, button, parts,
+    repair: () => { pairing = 'replacement'; },
+    setReadRaw: value => { readRaw = value; },
+    setReadError: error => { readError = error; },
+  };
 }
 
 test('a rejected file keeps its place, name and problems without a route to run or approve it', () => {
@@ -83,7 +108,7 @@ test('only recognized, removable files on a connected computer offer removal', (
 
 test('a confirmation cannot remove a repaired, replaced or newly paired file', async () => {
   for (const change of ['fixed', 'changed', 'pairing', 'lock', 'none']) {
-    const { page, writes, button, receive, repair, lock } = library();
+    const { page, reads, writes, button, receive, repair, lock } = library();
     button('Remove')();
     const confirm = button('Remove file');
     assert.equal(writes.length, 0);
@@ -95,11 +120,73 @@ test('a confirmation cannot remove a repaired, replaced or newly paired file', a
     confirm();
     await tick();
     if (change === 'changed') assert.match(String(textOn(page)), /New reason/);
+    assert.equal(reads.length, change === 'none' ? 1 : 0, change);
     assert.equal(writes.length, change === 'none' ? 1 : 0, change);
     if (change === 'none') {
+      assert.equal(reads[0].req.method, 'workflows.read');
+      assert.deepEqual(reads[0].req.params, { workflowId: 'draft' });
       assert.equal(writes[0].mode, 'noReplay');
       assert.equal(writes[0].req.method, 'workflows.remove');
       assert.deepEqual(writes[0].req.params, { workflowId: 'draft' });
+    }
+  }
+});
+
+test('confirming re-reads the broken workflow and stops if it changed, recovered, vanished or could not be read', async () => {
+  for (const scenario of ['repaired', 'replaced_file', 'changed_problems', 'file_gone', 'not_found', 'read_failed', 'version_dropped', 'unchanged']) {
+    const app = library();
+    app.button('Remove')();
+    const confirm = app.button('Remove file');
+    assert.ok(confirm);
+    if (scenario === 'repaired') {
+      app.setReadRaw(entry('draft'));
+    } else if (scenario === 'replaced_file') {
+      app.setReadRaw({ ...broken(), file: '/private/location/draft.yml' });
+    } else if (scenario === 'changed_problems') {
+      app.setReadRaw({ ...broken(), problems: [{ at: 'line 1', message: 'Different reason' }] });
+    } else if (scenario === 'file_gone') {
+      app.setReadRaw({ ...broken(), problems: [{ at: '', code: 'workflowFile.fileGone', message: 'File gone' }] });
+    } else if (scenario === 'not_found') {
+      app.setReadError(new HostCallError('not_found', 'Workflow not found'));
+    } else if (scenario === 'read_failed') {
+      app.setReadError(new Error('Request timed out'));
+    } else if (scenario === 'version_dropped') {
+      const baseCall = app.client.call;
+      app.client.call = async (req, upload, current, mode) => {
+        if (req.method === 'workflows.read') {
+          const reply = await baseCall(req, upload, current, mode);
+          app.store.hosts = [{ ...app.store.hosts[0], version: '0.2.17' }];
+          return reply;
+        }
+        return baseCall(req, upload, current, mode);
+      };
+    }
+
+    confirm();
+    await tick();
+
+    assert.equal(app.reads.length, 1, scenario);
+    assert.equal(app.reads[0].req.method, 'workflows.read', scenario);
+    assert.equal(app.button('Remove file'), undefined, scenario);
+
+    if (scenario === 'unchanged') {
+      assert.equal(app.writes.length, 1, scenario);
+      assert.equal(app.writes[0].req.method, 'workflows.remove');
+      assert.equal(app.writes[0].mode, 'noReplay');
+      assert.equal(app.refreshes.length, 0);
+    } else {
+      assert.equal(app.writes.length, 0, scenario);
+      if (['repaired', 'replaced_file', 'changed_problems', 'file_gone', 'not_found'].includes(scenario)) {
+        assert.equal(app.refreshes.length, 1, scenario);
+        assert.match(String(textOn(app.page)), /This workflow file has changed\. Check it again\./, scenario);
+        assert.equal(app.toasts.length, 1, scenario);
+        assert.match(app.toasts[0], /This workflow file has changed\. Check it again\./, scenario);
+      } else if (scenario === 'read_failed') {
+        assert.equal(app.refreshes.length, 0, scenario);
+        assert.match(String(textOn(app.page)), /Removal not confirmed/, scenario);
+      } else if (scenario === 'version_dropped') {
+        assert.equal(app.refreshes.length, 0, scenario);
+      }
     }
   }
 });
@@ -132,4 +219,48 @@ test('a queued removal checks the connection again and an unsupported removal di
   assert.equal(button('Remove'), undefined);
   assert.ok(button('Show reason'));
   assert.match(String(textOn(page)), /Removal not confirmed/);
+});
+
+test('older or unversioned computers hide broken-file removal while keeping the reason visible', async () => {
+  const { parts } = library();
+  assert.equal(typeof parts.hostRemovesBrokenWorkflowFileSafely, 'function');
+  for (const unsafe of [undefined, '', '   ', 'unknown', '0.2', '0.0.0', '0.1.99', '0.2.17', 'v0.2.17', '0.2.18-rc.1']) {
+    assert.equal(parts.hostRemovesBrokenWorkflowFileSafely(unsafe), false, String(unsafe));
+  }
+  for (const safe of ['0.2.18', 'v0.2.18', ' 0.2.18+build.1 ', '0.2.19', '0.2.19-rc.1', '0.3.0', '1.0.0']) {
+    assert.equal(parts.hostRemovesBrokenWorkflowFileSafely(safe), true, safe);
+  }
+
+  for (const version of [undefined, '', 'unknown', '0.0.0', '0.2.17', '0.2.18-rc.1']) {
+    const { page, reads, writes, button } = library(broken(), { hostVersion: version });
+    assert.match(String(textOn(page)), /plan\.yaml.*Missing step name/s);
+    assert.ok(button('Show reason'));
+    assert.equal(button('Remove'), undefined, String(version));
+    assert.deepEqual(reads, []);
+    assert.deepEqual(writes, []);
+  }
+
+  // A version downgrade or loss while confirming blocks dispatch before sending workflows.read or workflows.remove.
+  const { store, reads, writes, button } = library(broken(), { hostVersion: '0.2.18' });
+  button('Remove')();
+  const confirm = button('Remove file');
+  assert.ok(confirm);
+  store.hosts = [{ ...store.hosts[0], version: '0.2.17' }];
+  confirm();
+  await tick();
+  assert.deepEqual(reads, []);
+  assert.deepEqual(writes, []);
+});
+
+
+test('a broken workflow whose file is already gone does not offer removal', () => {
+  for (const problems of [
+    [{ at: '', code: 'workflowFile.fileGone', message: 'File gone' }],
+    [{ at: 'line 1', message: 'Missing name' }, { at: '', code: 'workflowFile.fileGone', message: 'File gone' }],
+  ]) {
+    const { page, button } = library({ ...broken(), problems });
+    assert.match(String(textOn(page)), /plan\.yaml/s);
+    assert.ok(button('Show reason'));
+    assert.equal(button('Remove'), undefined);
+  }
 });

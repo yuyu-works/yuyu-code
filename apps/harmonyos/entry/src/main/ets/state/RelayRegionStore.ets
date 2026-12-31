@@ -224,6 +224,7 @@ class RelayRegionStore {
   private manualMeasurementToken: number = 0;
   private manualCancelResolve: (() => void) | null = null;
   private lastOfficialSession: number = -1;
+  private readonly repeatedCooldownOrigins: Set<string> = new Set();
   private rdApproved: string = '';
   private readonly measureScheduler: RelayMeasureScheduler = new RelayMeasureScheduler({
     now: (): number => this.now(),
@@ -606,6 +607,7 @@ class RelayRegionStore {
     if (changed && Object.keys(this.history).length > 0) this.retryOnReturn = true;
     this.scheduleRetries();
     const cleared = this.failureTracker.clearFailures() || this.waits.size > 0;
+    this.repeatedCooldownOrigins.clear();
     this.waits.clear();
     this.waitsChanged = false;
     this.cancelMeasurements();
@@ -1300,6 +1302,9 @@ class RelayRegionStore {
       this.failureTracker.failed(normalized);
       if (official) {
         const nowRepeated = this.isRepeatedFailureCoolingDown(normalized);
+        if (nowRepeated) {
+          this.repeatedCooldownOrigins.add(normalized);
+        }
         const preferAfter = JSON.stringify(this.preferredRegions());
         if (restChanged || (!wasRepeated && nowRepeated) || preferBefore !== preferAfter) {
           this.publish();
@@ -1715,6 +1720,7 @@ class RelayRegionStore {
       relayTokensFeature: this.relayTokensFeature,
       isDrained: (origin: string): boolean => this.isDrained(origin),
       isCoolingDown: (origin: string): boolean => this.isCoolingDown(origin),
+      lastFailureSequence: (origin: string): number => this.failureTracker.lastFailureSequence(this.normalizeOrigin(origin)),
       recentFailures: (origin: string): number => this.recentFailureCount(origin),
       regionPenalty: (origin: string): number => this.regionPenalty(origin),
       includeOfficial,
@@ -1874,10 +1880,11 @@ class RelayRegionStore {
   }
 
   /** The regions `relay.prefer` reports: best active regional nodes by effectiveRtt + penaltyMs,
-   * excluding regions in 15m repeated-failure cooldown unless all are cooling down. */
+   * excluding regions in 15m repeated-failure cooldown unless all are cooling down. Returns empty
+   * while the local signed list lags behind the newest seen serial so stale lists are not sent. */
   preferredRegions(): string[] {
     const list = this.list;
-    if (list === null) {
+    if (list === null || list.serial < this.serial) {
       return [];
     }
     const regionalList: RegionList = {
@@ -2329,7 +2336,8 @@ class RelayRegionStore {
         return;
       }
       const now = this.now();
-      const due = (this.lastListSuccess === null || now - this.lastListSuccess >= REGION_TIMING.check) &&
+      const staleLocal = this.list !== null && this.list.serial < this.serial;
+      const due = (this.lastListSuccess === null || staleLocal || now - this.lastListSuccess >= REGION_TIMING.check) &&
         (this.lastListAttempt === null || now - this.lastListAttempt >= REGION_TIMING.retryGap);
       if (due) {
         await this.refreshList();
@@ -2338,6 +2346,12 @@ class RelayRegionStore {
         return;
       }
       await this.measureStale();
+      if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+        return;
+      }
+      if (this.pruneExpiredRepeatedCooldowns()) {
+        this.publish();
+      }
     }
     if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
       return;
@@ -2969,8 +2983,25 @@ class RelayRegionStore {
     return rows;
   }
 
+  private pruneExpiredRepeatedCooldowns(): boolean {
+    if (this.repeatedCooldownOrigins.size === 0) {
+      return false;
+    }
+    let expired = false;
+    for (const origin of Array.from(this.repeatedCooldownOrigins)) {
+      if (!this.isRepeatedFailureCoolingDown(origin)) {
+        this.repeatedCooldownOrigins.delete(origin);
+        expired = true;
+      }
+    }
+    return expired;
+  }
+
   /** Publishes the whole state as one object; ArkUI V1 re-renders on the replacement. */
   private publish(): void {
+    if (this.officialActive()) {
+      this.pruneExpiredRepeatedCooldowns();
+    }
     this.scheduleRetries();
     const rows = this.knownRegionRows();
     const sponsorRows: RelayRegionRow[] = this.officialActive() && this.sponsorList !== null

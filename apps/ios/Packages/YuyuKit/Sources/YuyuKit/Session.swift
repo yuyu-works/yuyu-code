@@ -150,6 +150,8 @@ public struct BackgroundTask: Codable, Hashable, Sendable, Identifiable {
   public var endedAt: Double?
   /// How it ended, as the agent reported it; nil while it runs.
   public var summary: String?
+  public var daemon: Bool?
+  public var schedule: JSONValue?
 
   public init(
     id: String, kind: String, title: String, command: String? = nil, status: Status, startedAt: Double,
@@ -163,6 +165,26 @@ public struct BackgroundTask: Codable, Hashable, Sendable, Identifiable {
     self.startedAt = startedAt
     self.endedAt = endedAt
     self.summary = summary
+  }
+}
+
+extension BackgroundTask {
+  /// A failure description to show verbatim when no exit code can replace it.
+  public var hostFailureReason: String? {
+    guard status == .failed, let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      exitCode == nil
+    else { return nil }
+    return summary
+  }
+
+  /// The exit code reported at the end of the summary, never one quoted in the command.
+  public var exitCode: Int? {
+    guard
+      let match = summary?.firstMatch(
+        of: /(?:\(exit code (-?[0-9]+)\)|(?:^|\s)(?:exit code|exited with code) (-?[0-9]+))\.?\s*$/),
+      let digits = match.1 ?? match.2
+    else { return nil }
+    return Int(digits)
   }
 }
 
@@ -292,6 +314,7 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
   public var result: String?
   public var tookMs: Double
   public var files: [FromHandoffFile]?
+  public var later: Bool?
   public var requestId: String?
   public var deliverables: [BotDeliverable]?
   public var replySuggestion: BotReplySuggestion?
@@ -300,7 +323,7 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
   public init(
     id: String, botId: String, name: String, avatar: BotAvatar? = nil, title: String,
     status: Status, result: String? = nil, tookMs: Double = 0, files: [FromHandoffFile]? = nil,
-    requestId: String? = nil, deliverables: [BotDeliverable]? = nil,
+    later: Bool? = nil, requestId: String? = nil, deliverables: [BotDeliverable]? = nil,
     replySuggestion: BotReplySuggestion? = nil, reassignedFrom: BotReassignRef? = nil
   ) {
     self.id = id
@@ -312,6 +335,7 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
     self.result = result
     self.tookMs = tookMs
     self.files = files
+    self.later = later
     self.requestId = requestId
     self.deliverables = deliverables
     self.replySuggestion = replySuggestion
@@ -319,7 +343,7 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, botId, name, avatar, title, status, result, tookMs, files
+    case id, botId, name, avatar, title, status, result, tookMs, files, later
     case requestId, deliverables, replySuggestion, reassignedFrom
   }
 
@@ -334,6 +358,7 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
     result = try c.decodeIfPresent(String.self, forKey: .result)
     tookMs = try c.decodeIfPresent(Double.self, forKey: .tookMs) ?? 0
     files = try c.decodeIfPresent([FromHandoffFile].self, forKey: .files)
+    later = try c.decodeIfPresent(Bool.self, forKey: .later)
     requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
     deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)
     replySuggestion = try? c.decodeIfPresent(BotReplySuggestion.self, forKey: .replySuggestion)
@@ -586,6 +611,17 @@ public struct SubagentInfo: Codable, Hashable, Sendable {
   public var canCancel: Bool
   public var stateKnown: Bool
   public var stopReason: String?
+  /// The model it runs on, as its agent names it; nil from hosts before it and until it is known.
+  public var model: String?
+  /// How hard that model thinks; nil from hosts before it and when the agent tells none.
+  public var effort: String?
+  /// What its Swarm says of it; nil for a sub-agent of no Swarm.
+  public var swarmMember: SwarmMember?
+
+  public struct SwarmMember: Codable, Hashable, Sendable {
+    /// Its model, which can end with the effort.
+    public var model: String?
+  }
 }
 
 public enum ConfigValue: Codable, Hashable, Sendable {
@@ -663,19 +699,23 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     /// What Kettu wrote, for `shownName` and `shownDescription` to say; an agent's own words have none.
     public var nameTemplate: HostMessage?
     public var descriptionTemplate: HostMessage?
+    /// The choice of the same model that menus show in place of this one.
+    public var shownAs: String?
 
     public init(
       value: String,
       name: String,
       description: String? = nil,
       group: String? = nil,
-      modelId: String? = nil
+      modelId: String? = nil,
+      shownAs: String? = nil
     ) {
       self.value = value
       self.name = name
       self.description = description
       self.group = group
       self.modelId = modelId
+      self.shownAs = shownAs
     }
   }
 
@@ -1252,12 +1292,12 @@ public enum ContentRef: Codable, Hashable, Sendable {
       self = .audio(
         mimeType: try c.decode(String.self, forKey: .mimeType), data: try c.decode(String.self, forKey: .data),
         size: try c.decode(Int.self, forKey: .size),
-        name: try c.decodeIfPresent(String.self, forKey: .name))
+        name: MediaFileSafety.sanitizeAttachmentName(try c.decodeIfPresent(String.self, forKey: .name)))
     case "video":
       self = .video(
         mimeType: try c.decode(String.self, forKey: .mimeType), data: try c.decode(String.self, forKey: .data),
         size: try c.decode(Int.self, forKey: .size),
-        name: try c.decodeIfPresent(String.self, forKey: .name))
+        name: MediaFileSafety.sanitizeAttachmentName(try c.decodeIfPresent(String.self, forKey: .name)))
     case "link":
       self = .link(uri: try c.decode(String.self, forKey: .uri), name: try c.decode(String.self, forKey: .name))
     case "attachment":
@@ -1337,6 +1377,21 @@ public struct Attachment: Codable, Hashable, Sendable, Identifiable {
   public var sent: String?
   public var thumb: String?
   public var blob: String?
+
+  public init(
+    id: String, type: String, name: String, uri: String? = nil, mimeType: String? = nil, size: Int? = nil,
+    sent: String? = nil, thumb: String? = nil, blob: String? = nil
+  ) {
+    self.id = id
+    self.type = type
+    self.name = name
+    self.uri = uri
+    self.mimeType = mimeType
+    self.size = size
+    self.sent = sent
+    self.thumb = thumb
+    self.blob = blob
+  }
 }
 
 public struct PlanItem: Codable, Hashable, Sendable {

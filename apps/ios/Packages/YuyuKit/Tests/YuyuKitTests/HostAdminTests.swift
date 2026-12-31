@@ -10,16 +10,19 @@ import Testing
 /// Answers each request with the result given for its method, and keeps what was asked.
 private final class RecordingChannel: HostChannel {
   private let results: [String: JSONValue]
+  private let failure: String?
   private let asked = Mutex<[(String, JSONValue)]>([])
 
-  init(_ results: [String: JSONValue] = [:]) {
+  init(_ results: [String: JSONValue] = [:], failure: String? = nil) {
     self.results = results
+    self.failure = failure
   }
 
   var requests: [(method: String, params: JSONValue)] { asked.withLock { $0.map { ($0.0, $0.1) } } }
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     asked.withLock { $0.append((method, params)) }
+    if let failure { throw HostRequestError(code: failure, message: failure) }
     return results[method] ?? .null
   }
 
@@ -50,6 +53,21 @@ private let settings: JSONValue = [
 ]
 
 @Suite struct HostAdminRequests {
+  @Test func sendsBaseRequestsWithoutOptionalHostFields() async throws {
+    let channel = RecordingChannel(["settings.update": settings])
+    let client = HostClient(channel: channel)
+    try await client.prompt("s", content: [.text("Hello")])
+    try await client.respondToPermission("s", requestId: "p", optionId: "allow")
+    _ = try await client.updateHostSettings(HostSettingsPatch().sessionTitles(false))
+    let expected: [JSONValue] = [
+      ["sessionId": "s", "content": [["type": "text", "text": "Hello"]]],
+      ["sessionId": "s", "requestId": "p", "optionId": "allow"],
+      ["patch": ["general": ["sessionTitles": false]]],
+    ]
+    #expect(channel.requests.map(\.method) == ["sessions.prompt", "permissions.respond", "settings.update"])
+    #expect(channel.requests.map(\.params) == expected)
+  }
+
   @Test func rejectsHostOnlyRemoteChangesBeforeSending() async throws {
     let channel = RecordingChannel(["settings.update": settings])
     let client = HostClient(channel: channel)
@@ -180,6 +198,36 @@ private let settings: JSONValue = [
 }
 
 @Suite struct HostAdminResults {
+  @Test func startModesUseTheSelectedAccountsHostOptions() throws {
+    let host = try settings.decode(as: HostSettings.self)
+    let options: JSONValue = [
+      "agentId": "qoder", "remembered": [:], "observedAt": 1,
+      "config": [
+        [
+          "id": "mode", "name": "Mode", "category": "mode", "type": "select", "value": "default",
+          "choices": [
+            ["value": "default", "name": "Ask"], ["value": "auto", "name": "Auto"],
+            ["value": "yolo", "name": "Full access"], ["value": "other", "name": "Other"],
+          ],
+        ]
+      ],
+    ]
+    var entry = try options.decode(as: AgentOptions.self)
+    for id in ["qoder", "qoder-cn~work"] {
+      entry.agentId = id
+      #expect(host.startModeChoices(entry).map(\.value) == ["default", "auto", "yolo"])
+    }
+    entry.agentId = "codex"
+    #expect(host.startModeChoices(entry).count == 4)
+    entry.agentId = "pi"
+    #expect(host.startModeChoices(entry).isEmpty)
+    entry.agentId = "qoder"
+    entry.config[0].category = .model
+    #expect(host.startModeChoices(entry).isEmpty)
+    entry.config = []
+    #expect(host.startModeChoices(entry).isEmpty)
+  }
+
   @Test func readsTheSettingsPart() throws {
     let part = try settings.decode(as: HostSettings.self)
     #expect(part.proxy == .custom(url: "http://proxy:8080", noProxy: "localhost"))
@@ -884,5 +932,510 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
 
   func messages() -> AsyncStream<ChannelMessage> {
     AsyncStream { $0.finish() }
+  }
+}
+
+@Suite struct NewSessionAccountTests {
+  private func account(_ id: String) throws -> AgentStatus {
+    let value: JSONValue = [
+      "id": .string(id), "name": "Work", "state": "available", "registered": true, "signIn": "signed-in", "limits": [],
+      "account": ["kind": "account", "label": "Work", "id": .string("login-" + id)],
+    ]
+    return try value.decode(as: AgentStatus.self)
+  }
+
+  @MainActor @Test func changedDefaultReachesPreparationAndCreation() async throws {
+    let a = try account("codex~a")
+    let b = try account("codex~b")
+    var initial = try settings.decode(as: HostSettings.self)
+    let general: JSONValue = ["sessionTitles": true, "defaultAgent": "codex~a"]
+    initial.general = try general.decode(as: HostSettings.General.self)
+    initial.agentOrder = [a.id, b.id]
+    var updated = initial
+    updated.general.defaultAgent = b.id
+    func summary(_ id: String) -> JSONValue {
+      [
+        "id": .string("held-" + id), "agentId": .string(id), "status": "ready", "projectPath": "/test",
+        "scratch": false, "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1,
+        "origin": "user", "missing": false,
+      ]
+    }
+    let channel = RecordingChannel([
+      "settings.get": try JSONValue(encoding: initial), "settings.update": try JSONValue(encoding: updated),
+      "sessions.prepare": summary(b.id), "sessions.create": summary(b.id),
+    ])
+    let client = HostClient(channel: channel)
+    let before = try await client.hostSettings()
+    #expect(before.sessionDefault(in: [b, a]) == a.id)
+    #expect(channel.requests.map(\.method) == ["settings.get"])
+    let after = try await client.changeAccount(.use(b.id), from: before)
+    #expect(channel.requests.last?.params == ["patch": ["general": ["defaultAgent": "codex~b"]]])
+    #expect(after.agentOrder == initial.agentOrder)
+    let choice = try #require(NewSessionAccount(agents: [a, b], settings: after, last: a.id))
+    let held = try await choice.prepare(on: client, project: nil, options: [:], provider: nil)
+    let event: JSONValue = [
+      "type": "agent.status",
+      "status": ["id": "codex~b", "name": "Work", "state": "starting", "registered": true, "limits": []],
+    ]
+    guard case .agentStatus(let starting) = try HostEvent(json: event) else {
+      Issue.record("Expected a starting agent")
+      return
+    }
+    let sending = try #require(NewSessionAccount(agents: [a, starting], settings: after, last: a.id))
+    #expect(sending.id == b.id)
+    let stale = try summary(a.id).decode(as: SessionSummary.self)
+    #expect(choice.preparedID(stale) == nil)
+    _ = try await SendOnce().startSession(
+      SessionStart(agentId: sending.id, projectPath: nil, prompt: [.text("Test")], preparedId: sending.preparedID(held),
+                   picks: .init()), on: "test", client: client)
+    let calls = channel.requests.suffix(2)
+    #expect(calls.map(\.method) == ["sessions.prepare", "sessions.create"])
+    #expect(calls.allSatisfy { $0.params["agentId"] == "codex~b" })
+    #expect(calls.last?.params["preparedId"] == "held-codex~b")
+    #expect(NewSessionAccount(agents: [b, a], settings: after, last: b.id, explicit: NewSessionChoice(a))?.id == a.id)
+  }
+
+  @Test func cleanResumeReadsOnlySettingsAndDropsOldReplies() async throws {
+    var recovery = HostConnectionRecovery()
+    let generation = recovery.channelStateChanged(.connected, resuming: false)
+    let first = try #require(generation)
+    recovery.reloadSucceeded(generation: first)
+    var state = SessionAccountSettings()
+    state.disconnected()
+    recovery.channelStateChanged(.reconnecting, resuming: false)
+    #expect(recovery.channelStateChanged(.connected, resuming: true) == nil)
+    let read = RecordingChannel(["settings.get": settings])
+    let client = HostClient(channel: read)
+    let result = await state.readAfterResume(on: client, connection: 1)
+    let old = try #require(result)
+    #expect(state.finish(old, connection: 2) == false)
+    #expect(state.waiting)
+    var pushed = try settings.decode(as: HostSettings.self)
+    pushed.disabledAgents = ["b"]
+    state.accept(pushed)
+    #expect(state.finish(old, connection: 1) == false)
+    #expect(state.value?.disabledAgents == ["b"])
+    state.disconnected()
+    #expect(state.finish(old, connection: 1) == false)
+    let next = await state.readAfterResume(on: client, connection: 2)
+    let current = try #require(next)
+    #expect(state.finish(current, connection: 2) == true)
+    #expect(!state.waiting)
+    #expect(state.value?.disabledAgents == ["codex"])
+    let skipped = await state.readAfterResume(on: client, connection: 2)
+    #expect(skipped == nil)
+    #expect(read.requests.map(\.method) == ["settings.get", "settings.get"])
+    state.disconnected()
+    let failed = RecordingChannel()
+    let missing = await state.readAfterResume(on: HostClient(channel: failed), connection: 3)
+    let failure = try #require(missing)
+    #expect(state.finish(failure, connection: 3) == true)
+    #expect(!state.waiting)
+    #expect(state.value == nil)
+    let agents = [try account("a"), try account("b")]
+    #expect(state.requiresChoice)
+    #expect(
+      NewSessionAccount(
+        agents: agents, settings: state.value, last: "b", waiting: state.waiting,
+        requiresChoice: state.requiresChoice) == nil)
+    #expect(failed.requests.map(\.method) == ["settings.get"])
+  }
+
+  @MainActor @Test func failedListAfterLastRemovalCannotReusePreparation() async throws {
+    let a = try account("a")
+    let raw: JSONValue = [
+      "id": "held-a", "agentId": "a", "status": "ready", "projectPath": "/test",
+      "scratch": false, "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1,
+      "origin": "user", "missing": false, "prepared": ["config": [], "commands": [], "notices": [], "openedAt": 1],
+    ]
+    let held = try raw.decode(as: SessionSummary.self)
+    var cache = HostCache()
+    cache.loadMetadata(projects: [], agents: [a], agentOptions: [])
+    cache.apply(.sessionSummary(held))
+    #expect(cache.prepared?.id == held.id)
+    let other = cache
+    let channel = RecordingChannel(["settings.get": settings])
+    let client = HostClient(channel: channel)
+    let current = try settings.decode(as: HostSettings.self)
+    let after = try await client.changeAccount(.remove(a.id), from: current) { removed in
+      cache.invalidateRegistration(removed)
+    }
+    let failed = try? await client.agents()
+    #expect(failed == nil)
+    cache.apply(.agentStatus(a))
+    cache.apply(.sessionSummary(held))
+    #expect(cache.prepared == nil)
+    #expect(NewSessionAccount(agents: cache.agents, settings: after, last: a.id) == nil)
+    #expect(NewSessionAccount(agents: cache.agents, settings: after, last: nil, explicit: NewSessionChoice(a)) == nil)
+    #expect(other.agents == [a] && other.prepared?.id == held.id)
+    cache.loadAgents([])
+    cache.apply(.agentStatus(a))
+    #expect(cache.agents.isEmpty)
+    #expect(channel.requests.map(\.method) == ["settings.removeAgent", "settings.get", "agents.list"])
+    cache.loadMetadata(projects: [], agents: [a], agentOptions: [])
+    #expect(NewSessionAccount(agents: cache.agents, settings: after, last: nil)?.id == a.id)
+  }
+
+  @MainActor @Test func removalTakesEffectBeforeReadingSettingsAgain() async throws {
+    let a = try account("a")
+    var cache = HostCache()
+    cache.loadAgents([a])
+    let channel = RecordingChannel()
+    let client = HostClient(channel: channel)
+    let current = try settings.decode(as: HostSettings.self)
+    let result = try? await client.changeAccount(.remove(a.id), from: current) { removed in
+      cache.invalidateRegistration(removed)
+    }
+    #expect(result == nil)
+    #expect(channel.requests.map(\.method) == ["settings.removeAgent", "settings.get"])
+    cache.apply(.agentStatus(a))
+    #expect(cache.agents.isEmpty)
+  }
+
+  @Test func aRemovalOnTheComputerInvalidatesThePickedAccountBeforeAListReturns() throws {
+    let picked = try account("codex~work")
+    let other = try account("other")
+    var cache = HostCache()
+    cache.loadAgents([picked, other])
+    let askedAt = cache.accountRevision
+    let choice = NewSessionChoice(picked)
+    let event: JSONValue = ["type": "agent.removed", "agentId": .string(picked.id)]
+    cache.apply(try HostEvent(json: event))
+    #expect(cache.agents == [other])
+    cache.apply(.agentStatus(picked))
+    cache.loadAgents([picked, other], askedAt: askedAt)
+    #expect(cache.agents == [other])
+    #expect(NewSessionAccount(agents: cache.agents, settings: nil, last: other.id, explicit: choice) == nil)
+    let confirmation = cache.accountRevision
+    cache.invalidateRegistration(picked.id)
+    cache.loadAgents([picked, other], askedAt: confirmation)
+    #expect(cache.agents == [picked, other])
+  }
+
+  @Test func loginPushWinsOverLateAgentListsForLiveAndRestoredChoices() throws {
+    let original = try account("codex~work")
+    let other = try account("other")
+    var replacement = original
+    replacement.account?.id = "second"
+    var draft = SessionDraft(text: "Keep this")
+    draft.newSessionAgent = original.id
+    draft.newSessionAccountID = original.account?.id
+    let saved = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
+
+    for metadata in [false, true] {
+      var cache = HostCache()
+      cache.loadAgents([original])
+      let askedAt = cache.accountRevision
+      cache.apply(.agentStatus(replacement))
+      let stale = [original, other]
+      if metadata {
+        let reply = HostListsReply(
+          sessions: .failure(CancellationError()), projects: .failure(CancellationError()),
+          agents: .success(try HostItems(JSONValue(encoding: stale), id: "id")),
+          agentOptions: .failure(CancellationError()))
+        cache.load(reply, agentsAskedAt: askedAt)
+      } else {
+        cache.loadAgents(stale, askedAt: askedAt)
+      }
+      #expect(cache.agents == [replacement, other])
+      for choice in [NewSessionChoice(original), try #require(saved.newSessionChoice)] {
+        #expect(NewSessionAccount(agents: cache.agents, settings: nil, last: other.id, explicit: choice) == nil)
+      }
+      let pick = NewSessionChoice(replacement)
+      #expect(NewSessionAccount(agents: cache.agents, settings: nil, last: other.id, explicit: pick)?.id == original.id)
+      #expect(saved.text == "Keep this")
+      let next = cache.accountRevision
+      cache.invalidateRegistration(original.id)
+      cache.loadAgents(stale, askedAt: next)
+      #expect(cache.agents == [other])
+      cache.loadAgents(stale, askedAt: cache.accountRevision)
+      #expect(cache.agents == stale)
+    }
+  }
+
+  @Test func restoredDraftChecksTheLoginBehindTheSameRegistration() throws {
+    var original = try account("codex~work")
+    original.account = .init(kind: "account", label: "Work", id: "first")
+    var draft = SessionDraft(text: "Keep this")
+    draft.newSessionAgent = original.id
+    draft.newSessionAccountID = original.account?.id
+    let saved = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
+    var replacement = original
+    replacement.account?.id = "second"
+    func resolve(_ status: AgentStatus, _ choice: NewSessionChoice?) -> String? {
+      NewSessionAccount(agents: [status], settings: nil, last: status.id, explicit: choice)?.id
+    }
+    #expect(resolve(original, saved.newSessionChoice) == original.id)
+    #expect(resolve(replacement, saved.newSessionChoice) == nil)
+    #expect(resolve(replacement, NewSessionChoice(original)) == nil)
+    #expect(resolve(replacement, NewSessionChoice(replacement)) == replacement.id)
+    draft.newSessionAccountID = nil
+    #expect(resolve(original, draft.newSessionChoice) == nil)
+    #expect(saved.text == "Keep this")
+  }
+
+  @Test func unavailableDraftAccountRequiresReselection() throws {
+    let a = try account("a")
+    let b = try account("b")
+    var draft = SessionDraft(text: "Draft")
+    draft.newSessionAgent = b.id
+    draft.newSessionAccountID = b.account?.id
+    let saved = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
+    var latest = try settings.decode(as: HostSettings.self)
+    let general: JSONValue = ["sessionTitles": true, "defaultAgent": "a"]
+    latest.general = try general.decode(as: HostSettings.General.self)
+    #expect(NewSessionAccount(agents: [a], settings: latest, last: a.id, explicit: saved.newSessionChoice) == nil)
+    latest.disabledAgents = [b.id]
+    #expect(NewSessionAccount(agents: [a, b], settings: latest, last: a.id, explicit: saved.newSessionChoice) == nil)
+    #expect(NewSessionAccount(agents: [a, b], settings: latest, last: b.id)?.id == a.id)
+    #expect(saved.text == "Draft" && saved.newSessionAgent == b.id)
+    #expect(NewSessionAccount(agents: [a], settings: nil, last: nil, explicit: NewSessionChoice(a), waiting: true) == nil)
+  }
+
+  @Test func modelChoiceBelongsToTheRestoredAccount() throws {
+    var draft = SessionDraft(text: "Draft")
+    draft.newSessionAgent = "a"
+    draft.newSessionAccountID = "login-a"
+    draft.newSessionProvider = .provider(SessionProviderView(providerId: "custom", model: "small"))
+    let saved = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
+    var latest = try settings.decode(as: HostSettings.self)
+    let general: JSONValue = ["sessionTitles": true, "defaultAgent": "b"]
+    latest.general = try general.decode(as: HostSettings.General.self)
+    let agents = [try account("b"), try account("a")]
+    let choice = NewSessionAccount(agents: agents, settings: latest, last: "b", explicit: saved.newSessionChoice)
+    #expect(choice?.id == "a")
+    #expect(saved.newSessionProvider?.view?.providerId == "custom")
+    #expect(saved.newSessionProvider?.view?.model == "small")
+  }
+
+  @Test func defaultsRequireAModelSourceAndTheSameLogin() throws {
+    let raw: JSONValue = [
+      "id": "a", "name": "Work", "state": "available", "registered": true, "limits": [],
+      "officialDisabled": true, "hasUsableProvider": false,
+      "account": ["kind": "account", "id": "old", "label": "Work"],
+    ]
+    var before = try raw.decode(as: AgentStatus.self)
+    #expect(!before.eligibleForDefault)
+    before.hasUsableProvider = true
+    #expect(before.eligibleForDefault)
+    var replacement = before
+    replacement.account?.id = "new"
+    #expect(!AccountChange.use("a").accepts([before], in: [replacement]))
+    #expect(!AccountChange.use("a").accepts([], in: [before]))
+    #expect(AccountChange.use("a").accepts([before], in: [before]))
+  }
+
+  @Test func unsupportedDefaultIsNotAnExplicitNull() async throws {
+    var current = try settings.decode(as: HostSettings.self)
+    let channel = RecordingChannel()
+    let client = HostClient(channel: channel)
+    let old = current
+    await #expect(throws: HostRequestError.self) { _ = try await client.changeAccount(.use(nil), from: old) }
+    #expect(channel.requests.isEmpty)
+    let general: JSONValue = ["sessionTitles": true, "defaultAgent": nil]
+    current.general = try general.decode(as: HostSettings.General.self)
+    #expect(AccountChange.use(nil).matches(current))
+    #expect(!AccountChange.use(nil).matches(old))
+    let a = try account("a")
+    let b = try account("b")
+    #expect(NewSessionAccount(agents: [a, b], settings: current, last: b.id)?.id == b.id)
+    var draft = SessionDraft(text: "Test")
+    draft.newSessionAgent = a.id
+    draft.newSessionAccountID = a.account?.id
+    let restored = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
+    current.general.defaultAgent = b.id
+    #expect(NewSessionAccount(agents: [b, a], settings: current, last: b.id, explicit: restored.newSessionChoice)?.id == a.id)
+    var other = a
+    other.account = .init(kind: "account", label: "Work", id: "other")
+    #expect(!a.sameRegistration(as: other))
+  }
+
+  @Test func unavailableDefaultsAndLateSettings() throws {
+    let a = try account("a")
+    var b = try account("b")
+    var current = try settings.decode(as: HostSettings.self)
+    let general: JSONValue = ["sessionTitles": true, "defaultAgent": "b"]
+    current.general = try general.decode(as: HostSettings.General.self)
+    #expect(NewSessionAccount(agents: [a, b], settings: nil, last: a.id, waiting: true) == nil)
+    #expect(NewSessionAccount(agents: [a, b], settings: nil, last: b.id)?.id == b.id)
+    let edits: [(inout AgentStatus) -> Void] = [
+      { $0.disabled = true }, { $0.credentialExpired = true }, { $0.registered = false }, { $0.hidden = true },
+      { $0.signIn = "required" }, { $0.signIn = "expired" }, { $0.state = "failed" },
+      { $0.subscription = .init(renews: false, stopped: .init(at: 2)) },
+    ]
+    for edit in edits {
+      b = try account("b")
+      edit(&b)
+      #expect(current.sessionDefault(in: [b, a]) == nil)
+      #expect(NewSessionAccount(agents: [b, a], settings: current, last: a.id)?.id == a.id)
+    }
+    current.disabledAgents = ["a", "b"]
+    #expect(NewSessionAccount(agents: [a, b], settings: current, last: a.id) == nil)
+  }
+
+  @Test func changesOnlyOneRegistrationAndChecksTheReply() async throws {
+    let initial = try settings.decode(as: HostSettings.self)
+    var off = initial
+    off.disabledAgents.append("codex~c")
+    let channel = RecordingChannel(["settings.update": try JSONValue(encoding: off), "settings.get": settings])
+    let client = HostClient(channel: channel)
+    _ = try await client.changeAccount(.disabled("codex~c", true), from: initial)
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "codex~c"]], "disabledAgentIds": ["codex~c"],
+    ])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await client.changeAccount(.disabled("codex~c", false), from: off)
+    }
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex"]], "disabledAgentIds": ["codex~c"],
+    ])
+    _ = try await client.changeAccount(.remove("codex~c"), from: off)
+    #expect(channel.requests.suffix(2).map(\.method) == ["settings.removeAgent", "settings.get"])
+    #expect(channel.requests[4].params == ["agentId": "codex~c", "trash": false])
+  }
+
+  @Test func removalCarriesTheConfirmedLoginAndRequiresReviewIfItChanged() async throws {
+    var target = try account("codex~work")
+    let current = try settings.decode(as: HostSettings.self)
+    let channel = RecordingChannel(["settings.get": settings])
+    let client = HostClient(channel: channel)
+    _ = try await client.changeAccount(.remove(target.id), from: current, expectedLoginId: target.sessionLoginID)
+    #expect(channel.requests.first?.params == [
+      "agentId": "codex~work", "trash": false, "expectedLoginId": "login-codex~work",
+    ])
+    target.account?.id = nil
+    let legacy = try #require(target.sessionLoginID)
+    #expect(legacy.hasPrefix("legacy:"))
+    let refused = RecordingChannel(failure: "invalid_params")
+    do {
+      _ = try await HostClient(channel: refused).changeAccount(.remove(target.id), from: current, expectedLoginId: legacy)
+      Issue.record("A changed login was removed")
+    } catch let error as HostRequestError {
+      #expect(error.code == "stale")
+    }
+    #expect(refused.requests.map(\.method) == ["settings.removeAgent"])
+    #expect(refused.requests.first?.params["expectedLoginId"]?.stringValue == legacy)
+  }
+
+  @Test func disabledAccountsStartWithTheLatestComputerList() async throws {
+    let stale = try settings.decode(as: HostSettings.self)
+    var latest = stale
+    latest.disabledAgents.append("other")
+    var result = latest
+    result.disabledAgents.append("work")
+    let channel = RecordingChannel([
+      "settings.get": try JSONValue(encoding: latest), "settings.update": try JSONValue(encoding: result),
+    ])
+    _ = try await HostClient(channel: channel).changeAccount(.disabled("work", true), from: stale)
+    #expect(channel.requests.map(\.method) == ["settings.get", "settings.update"])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "other", "work"]], "disabledAgentIds": ["work"],
+    ])
+    _ = try await HostClient(channel: channel).changeAccount(.disableGroup(["other", "work"]), from: stale)
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "other", "work"]], "disabledAgentIds": ["other", "work"],
+    ])
+    let failed = RecordingChannel()
+    let write = try? await HostClient(channel: failed).changeAccount(.disabled("work", false), from: stale)
+    #expect(write == nil)
+    #expect(failed.requests.map(\.method) == ["settings.get"])
+  }
+
+  @Test func timedOutSettingsAllowOnlyOneVerifiedAgent() async throws {
+    var state = SessionAccountSettings()
+    let timeout = await HostClient(channel: RecordingChannel(failure: "timeout")).sessionSettingsRead()
+    state.accept(timeout.snapshot?.settings, unsupported: timeout.unsupported)
+    let a = try account("a")
+    let b = try account("b")
+    func resolve(_ agents: [AgentStatus], explicit: NewSessionChoice? = nil, waiting: Bool = false) -> String? {
+      NewSessionAccount(
+        agents: agents, settings: state.value, last: a.id, explicit: explicit, waiting: waiting,
+        requiresChoice: state.requiresChoice)?.id
+    }
+    #expect(state.requiresChoice)
+    #expect(resolve([a]) == a.id)
+    #expect(resolve([a], waiting: true) == nil)
+    #expect(resolve([a, b]) == nil)
+    #expect(resolve([a, b], explicit: NewSessionChoice(b)) == b.id)
+    #expect(resolve([a], explicit: NewSessionChoice(b)) == nil)
+    var changed = a
+    changed.account?.id = "replacement"
+    #expect(resolve([changed], explicit: NewSessionChoice(a)) == nil)
+    #expect(
+      NewSessionAccount(
+        agents: [changed], settings: nil, last: a.id, requiresChoice: state.requiresChoice,
+        previousAutomatic: NewSessionChoice(a)) == nil)
+    var disabled = a
+    disabled.disabled = true
+    #expect(resolve([disabled]) == nil)
+    var missing = a
+    missing.registered = nil
+    #expect(resolve([missing]) == nil)
+    var expired = a
+    expired.signIn = "expired"
+    #expect(resolve([expired]) == nil)
+    let legacy = await HostClient(channel: RecordingChannel(failure: "unknown_method")).sessionSettingsRead()
+    state.accept(legacy.snapshot?.settings, unsupported: legacy.unsupported)
+    #expect(!state.requiresChoice)
+    #expect(resolve([b, a]) == a.id)
+    let skipped = await state.readAfterResume(on: HostClient(channel: RecordingChannel()), connection: 1)
+    #expect(skipped == nil)
+  }
+
+  @Test func timedOutSettingsRetryAfterResumeWithoutBlockingTheFirstSend() async throws {
+    var state = SessionAccountSettings()
+    state.disconnected()
+    let failed = HostClient(channel: RecordingChannel(failure: "timeout"))
+    let missing = await state.readAfterResume(on: failed, connection: 1)
+    let failure = try #require(missing)
+    #expect(state.finish(failure, connection: 1) == true)
+    #expect(!state.waiting && state.requiresChoice)
+    let channel = RecordingChannel(["settings.get": settings])
+    let retry = await state.readAfterResume(on: HostClient(channel: channel), connection: 1)
+    let reply = try #require(retry)
+    #expect(!state.waiting)
+    #expect(state.finish(reply, connection: 2) == false)
+    #expect(state.finish(reply, connection: 1) == true)
+    #expect(!state.requiresChoice)
+    #expect(state.value?.disabledAgents == ["codex"])
+    #expect(state.finish(failure, connection: 1) == false)
+    #expect(channel.requests.map(\.method) == ["settings.get"])
+  }
+
+  @Test func sameNameMenusIdentifyTheRegistration() throws {
+    let a = try account("codex")
+    let b = try account("codex~work")
+    #expect(a.registrationLabel == "Work · codex")
+    #expect(b.registrationLabel == "Work · codex~work")
+    #expect(b.subscriptionLabel == "Work · codex~work")
+    var c = b
+    c.account?.email = "work@example.invalid"
+    #expect(c.subscriptionLabel == "work@example.invalid · codex~work")
+  }
+
+  @Test func legacyDraftComparesEmailOrLabel() throws {
+    var a = try account("a")
+    a.account?.id = nil
+    for email: String? in [nil, "a@example.invalid"] {
+      a.account?.email = email
+      let saved = NewSessionChoice(id: a.id, accountID: NewSessionChoice(a).accountID)
+      #expect(NewSessionAccount(agents: [a], settings: nil, last: nil, explicit: saved)?.id == a.id)
+      var other = a
+      other.account?.label = "Other"
+      other.account?.email = email == nil ? nil : "other@example.invalid"
+      #expect(NewSessionAccount(agents: [other], settings: nil, last: nil, explicit: saved) == nil)
+    }
+  }
+
+  @Test func shareSnapshotKeepsThePickedLoginAndFollowsDefaults() throws {
+    let a = try account("codex")
+    var b = try account("codex~work")
+    let list = ShareChoices.Agent.offered([a, b], defaultAgent: b.id)
+    #expect(ShareChoices.Agent.defaultID(in: list) == b.id)
+    #expect(ShareChoices.Agent.defaultID(in: ShareChoices.Agent.offered([a, b])) == nil)
+    let selected = try #require(list.first(where: { $0.id == b.id }))
+    b.account?.id = "new-login"
+    let saved = NewSessionChoice(id: selected.id, accountID: selected.accountID)
+    #expect(NewSessionAccount(agents: [a, b], settings: nil, last: nil, explicit: saved) == nil)
   }
 }

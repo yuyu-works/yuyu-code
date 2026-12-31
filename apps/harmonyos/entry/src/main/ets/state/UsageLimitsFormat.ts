@@ -1,6 +1,6 @@
 import { UsageFormat } from '../components/UsageFormat';
 import { formattedPlanPercent, shownPlanPercent, usageLimitsLength, usageLimitsScope } from './UsageLimitsModel';
-import type { UsageExternalCard, PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsFullest, UsageLimitsWindow } from './UsageLimitsModel';
+import type { UsageExternalCard, PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsClosest, UsageLimitsPool, UsageLimitsFullest, UsageLimitsWindow } from './UsageLimitsModel';
 
 export function usageLimitsText(language: string, en: string, zh: string): string {
   return language === 'zh-CN' ? zh : en;
@@ -105,6 +105,47 @@ export interface UsageLimitsWindowTitle {
   model: string | null;
 }
 
+function usageLimitsBaseDurationName(windowId: string, language: string): string | null {
+  const lang = isChineseLanguage(language) ? 'zh-CN' : 'en';
+  if (windowId === 'daily' || windowId === '1_day') {
+    return usageLimitsText(lang, 'Daily', '每日');
+  }
+  const counted = /^(\d+)_(minute|hour|day)$/.exec(windowId);
+  if (counted !== null) {
+    const count = Number(counted[1]);
+    if (!Number.isFinite(count) || count <= 0) return null;
+    if (counted[2] === 'minute') return usageLimitsText(lang, `${count}-minute`, `${count} 分钟`);
+    if (counted[2] === 'hour') return usageLimitsText(lang, `${count}-hour`, `${count} 小时`);
+    return usageLimitsText(lang, `${count}-day`, `${count} 天`);
+  }
+  if (windowId === 'five_hour' || windowId === 'rolling') return usageLimitsText(lang, '5-hour', '5 小时');
+  if (windowId === 'seven_day' || windowId === 'weekly') return usageLimitsText(lang, 'Weekly', '每周');
+  if (windowId === 'monthly') return usageLimitsText(lang, 'Monthly', '每月');
+  if (windowId === 'annual') return usageLimitsText(lang, 'Annual', '每年');
+  const length = usageLimitsLength(windowId);
+  if (length === null || length < 60000) return null;
+  const minutes = Math.round(length / 60000);
+  if (minutes <= 0) return null;
+  if (minutes % 1440 === 0) {
+    const days = minutes / 1440;
+    return days === 1 ? usageLimitsText(lang, 'Daily', '每日') : usageLimitsText(lang, `${days}-day`, `${days} 天`);
+  }
+  if (minutes % 60 === 0) return usageLimitsText(lang, `${minutes / 60}-hour`, `${minutes / 60} 小时`);
+  return usageLimitsText(lang, `${minutes}-minute`, `${minutes} 分钟`);
+}
+
+export function usageLimitsDurationName(window: string, label: string, language: string): string | null {
+  const colon = window.indexOf(':');
+  const id = colon >= 0 ? window.substring(colon + 1) : window;
+  const base = usageLimitsBaseDurationName(id, language);
+  if (base === null) return null;
+  if (colon >= 0) {
+    const dot = label.indexOf(' · ');
+    if (dot >= 0) return label.substring(0, dot + 3) + base;
+  }
+  return base;
+}
+
 export function usageLimitsWindowTitle(limit: UsageLimitsWindow, language: string): UsageLimitsWindowTitle {
   const scope = usageLimitsScope(limit);
   const length = usageLimitsLength(limit.window);
@@ -118,7 +159,7 @@ export function usageLimitsWindowTitle(limit: UsageLimitsWindow, language: strin
       model: scope,
     };
   }
-  return { name: limit.label, model: null };
+  return { name: usageLimitsDurationName(limit.window, limit.label, language) ?? limit.label, model: null };
 }
 
 /** When a window resets: HH:mm today, weekday + HH:mm within 6 days, else month + day (iOS `UsageFormat.reset`). */
@@ -144,13 +185,33 @@ export function usageLimitsResetTime(at: number, now: number, language: string):
 
 export function usageLimitsWindowName(limit: UsageLimitsWindow, language: string): string {
   const scope = usageLimitsScope(limit);
-  const length = usageLimitsLength(limit.window);
   if (scope !== null) return `${usageLimitsShortName(limit, language)} · ${scope}`;
-  if (length === 604800000) return usageLimitsText(language, 'Weekly', '每周');
-  if (length === 18000000) return usageLimitsText(language, '5 hours', '5 小时');
+  if (limit.window === 'seven_day' || limit.window === 'weekly') return usageLimitsText(language, 'Weekly', '每周');
+  if (limit.window === 'five_hour' || limit.window === 'rolling') return usageLimitsText(language, '5 hours', '5 小时');
   if (limit.window === 'monthly') return usageLimitsText(language, 'Monthly', '每月');
   if (limit.window === 'annual') return usageLimitsText(language, 'Annual', '每年');
-  return limit.label;
+  return usageLimitsDurationName(limit.window, limit.label, language) ?? limit.label;
+}
+
+/** Whose limit it is: the plan's name alone, or with the pool when only that one is meant. */
+export function usageLimitsPoolSubject(plan: string, pool: UsageLimitsPool): string {
+  return pool.name === null ? plan : `${plan} · ${pool.name}`;
+}
+
+/** What is used up: the whole plan, or the pool and the window of it. */
+export function usageLimitsUsedUpText(closest: UsageLimitsClosest, language: string): string {
+  if (closest.summary.usedUp) {
+    return usageLimitsText(language, `${closest.title} plan limit reached`, `${closest.title} 额度已达上限`);
+  }
+  const lead = closest.summary.pools[0];
+  const subject = usageLimitsPoolSubject(closest.title, lead);
+  // A provider's window has the provider in front of its id.
+  const window = lead.window.limit.window.split(':').slice(-1)[0];
+  const length = usageLimitsLength(window);
+  if (length === 18000000) return usageLimitsText(language, `${subject} 5-hour limit used up`, `${subject} 5 小时额度已用完`);
+  if (length === 604800000) return usageLimitsText(language, `${subject} weekly limit used up`, `${subject} 周额度已用完`);
+  if (window === 'monthly') return usageLimitsText(language, `${subject} monthly limit used up`, `${subject} 月额度已用完`);
+  return usageLimitsText(language, `${subject} limit used up`, `${subject} 额度已用完`);
 }
 
 export function usageLimitsFullestLine(

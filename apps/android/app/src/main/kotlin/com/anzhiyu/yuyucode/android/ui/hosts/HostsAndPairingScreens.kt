@@ -148,6 +148,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AttentionCountBadge
+import com.anzhiyu.yuyucode.android.ui.common.secretFieldKeyboardOptions
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -205,6 +206,7 @@ internal fun HostPageTopBar(
     subtitle: String? = null,
     titlePlatform: String? = null,
     subtitlePlatform: String? = null,
+    subtitleOnClick: (() -> Unit)? = null,
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -218,8 +220,8 @@ internal fun HostPageTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 12.dp),
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -260,20 +262,47 @@ internal fun HostPageTopBar(
                     )
                 }
                 if (!subtitle.isNullOrBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (!subtitlePlatform.isNullOrBlank()) {
-                            HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink3)
+                    if (subtitleOnClick != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.card)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                                .clickable(onClick = subtitleOnClick)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!subtitlePlatform.isNullOrBlank()) {
+                                HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink2)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            YuyuIconView(icon = YuyuIcon.ChevronDown, size = 11.dp, tint = colors.ink3)
                         }
-                        Text(
-                            text = subtitle,
-                            style = YuyuType.tag,
-                            color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!subtitlePlatform.isNullOrBlank()) {
+                                HostSystemIcon(system = subtitlePlatform, size = 12.dp, tint = colors.ink3)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = YuyuType.tag,
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -442,6 +471,7 @@ internal fun HostTextField(
             textStyle = textStyle,
             cursorBrush = SolidColor(colors.control),
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = secretFieldKeyboardOptions(secret),
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -1418,8 +1448,19 @@ internal fun routePillColors(tone: RelayDisplay.RoutePillTone): Pair<Color, Colo
     val colors = Palette.colors
     return when (tone) {
         RelayDisplay.RoutePillTone.Success -> colors.success to colors.successTint
-        RelayDisplay.RoutePillTone.Primary -> colors.primaryInk to colors.primaryBg
+        RelayDisplay.RoutePillTone.Warning -> colors.warning to colors.warningTint
         RelayDisplay.RoutePillTone.Neutral -> colors.ink2 to colors.subtle
+    }
+}
+
+/** The ink of an update's badge and the tint under it. */
+@Composable
+internal fun updateBadgeColors(tone: HostUpdateBadge.Tone?): Pair<Color, Color> {
+    val colors = Palette.colors
+    return when (tone) {
+        HostUpdateBadge.Tone.Fox -> colors.att to colors.attTint
+        HostUpdateBadge.Tone.Gray -> colors.info to colors.infoTint
+        else -> colors.primaryInk to colors.primaryBg
     }
 }
 
@@ -1482,8 +1523,7 @@ private fun HostListItemCard(
                         modifier = Modifier.weight(1f),
                     )
                     if (updateBadge != null) {
-                        val badgeColor = if (updateBadge.tone == HostUpdateBadge.Tone.Fox) colors.att else colors.primaryInk
-                        val badgeBg = if (updateBadge.tone == HostUpdateBadge.Tone.Fox) colors.attTint else colors.primaryBg
+                        val (badgeColor, badgeBg) = updateBadgeColors(updateBadge.tone)
                         YuyuTag(
                             text = updateBadge.label,
                             color = badgeColor,
@@ -1677,7 +1717,7 @@ private fun CompactLoadStrip(load: HostLoad) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.Bolt, size = 12.dp, tint = colors.fox)
+                YuyuIconView(icon = YuyuIcon.Bolt, size = 12.dp, tint = colors.ink3)
                 Text(
                     text = powerSpec.compactChipText,
                     style = YuyuType.tag.copy(
@@ -1936,7 +1976,6 @@ fun AddComputerScreen(
                                 title = YuyuStrings.t("Find on your own relay"),
                                 subtitle = YuyuStrings.t("Save your kettu-relay link to discover online computers without a Kettu account."),
                                 icon = YuyuIcon.Relay,
-                                iconTint = colors.primaryInk,
                                 onClick = {
                                     editingOwnRelaySummary = null
                                     ownRelaySetupPrefill = null
@@ -1996,7 +2035,6 @@ fun AddComputerScreen(
                         title = YuyuStrings.t("Scan QR code"),
                         subtitle = YuyuStrings.t("Point the camera at the QR code shown on your computer."),
                         icon = YuyuIcon.Scan,
-                        iconTint = colors.primaryInk,
                         onClick = { onNavigate(AppRoute.Pairing) },
                     )
                     HostCardDivider()
@@ -2004,7 +2042,6 @@ fun AddComputerScreen(
                         title = YuyuStrings.t("Enter code or link"),
                         subtitle = YuyuStrings.t("Enter an 8-character code (K7M9-P4X2) or paste a kettu.sh/pair link."),
                         icon = YuyuIcon.Link,
-                        iconTint = colors.primaryInk,
                         showChevron = false,
                         onClick = {
                             if (showPasteInline) cancelPaste()
@@ -2120,7 +2157,7 @@ fun AddComputerScreen(
                                 ) {
                                     DotMatrix(
                                         size = 15.dp,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                         animated = true,
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
@@ -2142,7 +2179,7 @@ fun AddComputerScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    DotMatrix(size = 15.dp, color = colors.control, animated = true)
+                                    DotMatrix(size = 15.dp, color = colors.ink3, animated = true)
                                     Text(text = pasteStatus!!, style = YuyuType.facts, color = colors.ink2)
                                 }
                             }
@@ -2545,13 +2582,13 @@ private fun GuideCommandRow(
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = step,
                 style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.primaryInk,
+                color = colors.ink2,
             )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2708,7 +2745,7 @@ internal fun AccountPairingModalContent(
         val deviceNoun = if (YuyuStrings.isChinese()) "设备" else "device"
         when {
             matched || step is AccountPairing.Step.Added -> {
-                DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 Text(
                     text = YuyuStrings.tf(
                         "Codes match.\nAdd this %@ on %@ or on another of your devices.",
@@ -2793,7 +2830,7 @@ internal fun AccountPairingModalContent(
                 }
             }
             else -> {
-                DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 Text(
                     text = YuyuStrings.tf("A code shows here and on %@ in a moment.", target.name),
                     style = YuyuType.facts,
@@ -3042,6 +3079,17 @@ private fun localizedClosingReason(reason: ClosingReason): String = when (reason
 // 3. PairingScreen：CameraX + ZXing 离线二维码扫描器 + 粘贴配对链接双模式
 // ============================================================================
 
+/**
+ * Pure decision gate for [PairingScreen] auto-start: external links wait for
+ * explicit confirmation, whereas in-app QR scans and manual paste start immediately once unlocked.
+ */
+internal fun shouldAutoStartPairingLink(
+    initialLink: String?,
+    locked: Boolean,
+    confirmExternalLink: Boolean,
+    confirmed: Boolean,
+): Boolean = !initialLink.isNullOrBlank() && !locked && (!confirmExternalLink || confirmed)
+
 private enum class PairingTabMode { Scan, Paste }
 
 @Composable
@@ -3224,7 +3272,10 @@ fun PairingScreen(
     // Only the onboarding form can submit a manually entered code here.
     var startedSubmission by remember(submittedCode) { mutableStateOf(false) }
     LaunchedEffect(submittedCode, locked) {
-        if (startedSubmission || locked || submittedCode.isNullOrBlank()) return@LaunchedEffect
+        if (startedSubmission || submittedCode == null) return@LaunchedEffect
+        if (!shouldAutoStartPairingLink(submittedCode, locked, confirmExternalLink = false, confirmed = false)) {
+            return@LaunchedEffect
+        }
         startedSubmission = true
         startPairing(submittedCode)
     }
@@ -3334,11 +3385,11 @@ fun PairingScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = Color.White)
+                            YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = if (torchOn) colors.onFill else Color.White)
                             Text(
                                 text = if (torchOn) YuyuStrings.t("Flashlight on") else YuyuStrings.t("Flashlight"),
                                 style = YuyuType.buttonSmall,
-                                color = Color.White,
+                                color = if (torchOn) colors.onFill else Color.White,
                             )
                         }
 
@@ -3433,7 +3484,7 @@ fun PairingScreen(
                                 }
                                 DotMatrix(
                                     size = 24.dp,
-                                    color = colors.control,
+                                    color = colors.ink3,
                                     animated = true,
                                 )
                                 Text(
@@ -3671,7 +3722,7 @@ fun PairingScreen(
                                 ) {
                                     DotMatrix(
                                         size = 16.dp,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                         animated = true,
                                         modifier = Modifier.padding(top = if (code != null) 2.dp else 0.dp),
                                     )
@@ -3922,7 +3973,7 @@ internal fun PairedHostSuccessSheet(
                     deviceWord,
                 ),
                 icon = YuyuIcon.ShieldCheck,
-                tone = "info",
+                tone = "neutral",
             )
 
             // Name-after-adding flow: let the user name this phone on the newly paired computer.
@@ -4544,7 +4595,7 @@ internal fun ScannerReticleOverlay(
             val lineY = top + frameSize * scanProgress
             drawRect(
                 brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, colors.fox, Color.Transparent),
+                    colors = listOf(Color.Transparent, colors.control, Color.Transparent),
                     startX = left + 12.dp.toPx(),
                     endX = right - 12.dp.toPx(),
                 ),
@@ -4664,7 +4715,7 @@ internal fun OwnRelayDiscoveryCardSection(
                             .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Relay, size = 17.dp, tint = colors.primaryInk)
+                        YuyuIconView(icon = YuyuIcon.Relay, size = 17.dp, tint = colors.iconInk)
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -4896,7 +4947,7 @@ internal fun OwnRelayDiscoverySetupSheet(
                         .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Relay, size = 20.dp, tint = colors.primaryInk)
+                    YuyuIconView(icon = YuyuIcon.Relay, size = 20.dp, tint = colors.iconInk)
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

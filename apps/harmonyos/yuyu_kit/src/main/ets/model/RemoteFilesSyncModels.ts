@@ -57,6 +57,7 @@ export interface InboxRecentItem {
 }
 
 export interface HostInboxStatus {
+  canAsk?: boolean;
   resolvedDir: string;
   defaultDir?: string;
   dir: string;
@@ -73,6 +74,8 @@ export interface HostInboxStatus {
 // The cloud sync state a computer sends: `ConfigSyncState` in the host's src/shared/config-sync.ts, by its names.
 
 export interface HostSyncBackendOption {
+  disabled?: boolean;
+  description?: string;
   id: string;
   name: string;
   kind: string;
@@ -116,6 +119,8 @@ export interface HostSyncIssue {
 }
 
 export interface HostSyncKeyHandoffRequest {
+  incoming: boolean;
+  error?: string;
   requestId: string;
   /** `outgoing` when that computer asked for the key. The other one then confirms it. */
   direction: string;

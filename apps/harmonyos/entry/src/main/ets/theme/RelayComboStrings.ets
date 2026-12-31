@@ -18,9 +18,8 @@ export interface RelayComboStrings {
 
   // Tier names & badges
   officialTitle: string;
-  officialBadgePro: string;
   officialDescPro: string;
-  officialDescFreeLocked: string;
+  officialDescLocked: string;
   officialDescSignedOut: string;
   officialDescLocal: string;
   officialRegionsOnline: string;
@@ -35,57 +34,10 @@ export interface RelayComboStrings {
   ownBadge: string;
   ownDefaultName: string;
   ownLimitCounter: string;
-  ownAddButton: string;
-  ownLimitReached: string;
-  ownMaxEnabledReached: string;
-  ownEditTitle: string;
-  ownAddTitle: string;
-  ownNameLabel: string;
-  ownNamePlaceholder: string;
-  ownUrlLabel: string;
-  ownUrlPlaceholder: string;
-  ownKeyLabel: string;
-  ownKeyPlaceholder: string;
-  ownKeyKeepPlaceholder: string;
-  ownPinLabel: string;
-  ownPinPlaceholder: string;
-  ownPasteLink: string;
-  ownSaveAndConnect: string;
-  ownSaveChanges: string;
-  ownRemoveButton: string;
-  ownChecking: string;
-  ownMoveUp: string;
-  ownMoveDown: string;
-  ownTapToEdit: string;
   ownDisconnected: string;
   ownConnecting: string;
   ownConnected: string;
   ownDisabled: string;
-
-  // OwnRelayProblem messages
-  problemAddress: string;
-  problemKettu: string;
-  problemHttp: string;
-  problemKey: string;
-  problemUnreachable: string;
-  problemCertificate: string;
-  problemNotKettu: string;
-  problemProtocol: string;
-  problemNoAccessKey: string;
-  problemKeyRefused: string;
-  problemDuplicate: string;
-  problemLimitReached: string;
-  problemNotFound: string;
-  problemInvalidName: string;
-  problemGeneric: string;
-
-  // Multi-relay disable/remove warnings
-  warnDisableTitle: string;
-  warnRemoveTitle: string;
-  warnLastRelayBody: string;
-  warnOfflineDevicesBody: string;
-  warnContinueDisable: string;
-  warnContinueRemove: string;
 
   // Host Detail › Route & Failover Status
   routeSectionTitle: string;
@@ -143,11 +95,10 @@ const EN_RELAY_COMBO: RelayComboStrings = {
   previewNoRelay: 'Direct / LAN only',
 
   officialTitle: 'Official relay',
-  officialBadgePro: 'Dedicated',
   officialDescPro: 'Dedicated relay nodes',
-  officialDescFreeLocked: 'Unavailable for this account.',
-  officialDescSignedOut: 'Sign in to a Yuyu Code account on this host to enable the official relay.',
-  officialDescLocal: 'Disabled while local-only mode is active on this host.',
+  officialDescLocked: 'Unavailable for this account.',
+  officialDescSignedOut: 'Sign in to a Yuyu Code account on this computer to enable the official relay.',
+  officialDescLocal: 'Disabled while local-only mode is active on this computer.',
   officialRegionsOnline: '%d nodes online',
   officialRegionsLabel: 'Official nodes',
 
@@ -160,55 +111,10 @@ const EN_RELAY_COMBO: RelayComboStrings = {
   ownBadge: 'Self-hosted',
   ownDefaultName: 'Self-hosted relay',
   ownLimitCounter: '%d / 8 saved · %d / 5 enabled',
-  ownAddButton: 'Add self-hosted relay…',
-  ownLimitReached: 'Maximum 8 self-hosted relays saved.',
-  ownMaxEnabledReached: 'Up to 5 self-hosted relays can be enabled at once.',
-  ownEditTitle: 'Edit self-hosted relay',
-  ownAddTitle: 'Add self-hosted relay',
-  ownNameLabel: 'Name (optional)',
-  ownNamePlaceholder: 'e.g. Home NAS, Office Relay',
-  ownUrlLabel: 'Relay URL or link',
-  ownUrlPlaceholder: 'https://relay.example.com#key=krk_...',
-  ownKeyLabel: 'Access key',
-  ownKeyPlaceholder: 'krk_...',
-  ownKeyKeepPlaceholder: 'Leave blank to keep saved key',
-  ownPinLabel: 'Certificate pin (optional)',
-  ownPinPlaceholder: 'Base64url SHA-256 SPKI pin',
-  ownPasteLink: 'Paste link',
-  ownSaveAndConnect: 'Check & Add',
-  ownSaveChanges: 'Save changes',
-  ownRemoveButton: 'Remove relay',
-  ownChecking: 'Checking relay…',
-  ownMoveUp: 'Move up',
-  ownMoveDown: 'Move down',
-  ownTapToEdit: 'Edit',
   ownDisconnected: 'Offline',
   ownConnecting: 'Connecting…',
   ownConnected: 'Connected',
   ownDisabled: 'Off',
-
-  problemAddress: 'Enter a valid http:// or https:// relay address.',
-  problemKettu: 'Yuyu Code domains cannot be added as a self-hosted relay.',
-  problemHttp: 'Plain http:// is only allowed for localhost / loopback addresses.',
-  problemKey: 'Enter a valid relay access key.',
-  problemUnreachable: 'Could not reach the relay server. Check the URL and network.',
-  problemCertificate: 'TLS certificate mismatch or untrusted certificate. Check the certificate pin.',
-  problemNotKettu: 'This server did not respond as a Yuyu Code relay.',
-  problemProtocol: 'Relay protocol version is incompatible with this host.',
-  problemNoAccessKey: 'This relay does not accept access keys.',
-  problemKeyRefused: 'The relay refused this access key.',
-  problemDuplicate: 'A self-hosted relay with this URL is already configured.',
-  problemLimitReached: 'Self-hosted relay limit reached (max 8 saved, 5 enabled).',
-  problemNotFound: 'This self-hosted relay no longer exists on the host.',
-  problemInvalidName: 'Relay name is too long or contains invalid characters.',
-  problemGeneric: 'Could not verify the self-hosted relay.',
-
-  warnDisableTitle: 'Turn off relay?',
-  warnRemoveTitle: 'Remove self-hosted relay?',
-  warnLastRelayBody: 'Turning off the last active relay will stop remote relay access for {count} paired device(s). Only local network or VPN will work.',
-  warnOfflineDevicesBody: '{count} paired device(s) ({names}) are currently offline and may lose remote reachability until they reconnect or re-pair.',
-  warnContinueDisable: 'Turn off',
-  warnContinueRemove: 'Remove',
 
   routeSectionTitle: 'Route & failover',
   routePrimaryOnline: 'Primary online',
@@ -220,7 +126,7 @@ const EN_RELAY_COMBO: RelayComboStrings = {
   routeOverrideFollow: 'Follow host',
   routeOverrideAuto: 'Auto',
   routeOverridePrefer: 'Prefer',
-  routeOverrideFollowDesc: 'Follows the host computer’s relay priority order and failover rules.',
+  routeOverrideFollowDesc: 'Follows the computer’s relay priority order and failover rules.',
   routeOverrideAutoDesc: 'Ignores host priority tiers and always picks the lowest-latency relay.',
   routeOverridePreferDesc: 'Always tries the chosen relay first on this device before failing over.',
   routePreferredSlotLabel: 'Preferred relay',
@@ -264,9 +170,8 @@ const ZH_RELAY_COMBO: RelayComboStrings = {
   previewNoRelay: '仅局域网直连',
 
   officialTitle: '官方中继',
-  officialBadgePro: '专属',
   officialDescPro: '专属中继节点',
-  officialDescFreeLocked: '此账号暂不可用。',
+  officialDescLocked: '此账号暂不可用。',
   officialDescSignedOut: '请先在此电脑登录鱼鱼 Code 账号以启用官方中继。',
   officialDescLocal: '此电脑当前处于纯本地模式，官方中继已暂停。',
   officialRegionsOnline: '%d 个节点在线',
@@ -281,55 +186,10 @@ const ZH_RELAY_COMBO: RelayComboStrings = {
   ownBadge: '自建',
   ownDefaultName: '自建中继',
   ownLimitCounter: '已保存 %d / 8 · 已启用 %d / 5',
-  ownAddButton: '添加自建中继…',
-  ownLimitReached: '最多可保存 8 个自建中继。',
-  ownMaxEnabledReached: '最多同时启用 5 个自建中继。',
-  ownEditTitle: '编辑自建中继',
-  ownAddTitle: '添加自建中继',
-  ownNameLabel: '名称（选填）',
-  ownNamePlaceholder: '例如：家里 NAS、公司专线',
-  ownUrlLabel: '中继地址或完整链接',
-  ownUrlPlaceholder: 'https://relay.example.com#key=krk_...',
-  ownKeyLabel: '访问密钥',
-  ownKeyPlaceholder: 'krk_...',
-  ownKeyKeepPlaceholder: '留空则保留当前已存密钥',
-  ownPinLabel: '证书指纹（选填）',
-  ownPinPlaceholder: 'Base64url SHA-256 SPKI 指纹',
-  ownPasteLink: '粘贴链接',
-  ownSaveAndConnect: '检测并添加',
-  ownSaveChanges: '保存更改',
-  ownRemoveButton: '移除此中继',
-  ownChecking: '正在检测中继…',
-  ownMoveUp: '上移',
-  ownMoveDown: '下移',
-  ownTapToEdit: '编辑',
   ownDisconnected: '离线',
   ownConnecting: '连接中…',
   ownConnected: '已连接',
   ownDisabled: '已停用',
-
-  problemAddress: '请输入有效的 http:// 或 https:// 中继地址。',
-  problemKettu: '鱼鱼 Code 官方域名不能作为自建中继添加。',
-  problemHttp: '仅本机回环地址允许使用明文 http://。',
-  problemKey: '请输入有效的自建中继访问密钥。',
-  problemUnreachable: '无法连接到该中继服务器，请检查地址和网络。',
-  problemCertificate: 'TLS 证书校验失败或指纹不匹配，请检查证书指纹。',
-  problemNotKettu: '该地址未返回有效的鱼鱼 Code 中继响应。',
-  problemProtocol: '该中继协议版本与此主机不兼容。',
-  problemNoAccessKey: '该中继不支持访问密钥认证。',
-  problemKeyRefused: '中继拒绝了此访问密钥。',
-  problemDuplicate: '该自建中继地址已存在。',
-  problemLimitReached: '已达到自建中继数量上限（最多保存 8 个、启用 5 个）。',
-  problemNotFound: '主机上已找不到该自建中继。',
-  problemInvalidName: '中继名称过长或包含非法字符。',
-  problemGeneric: '自建中继检测失败。',
-
-  warnDisableTitle: '关闭此中继？',
-  warnRemoveTitle: '移除自建中继？',
-  warnLastRelayBody: '关闭最后一个启用中的中继后，{count} 台已配对设备将无法通过中继远程连接，仅限局域网或 VPN 访问。',
-  warnOfflineDevicesBody: '{count} 台已配对设备（{names}）当前离线，关闭后可能暂时无法远程连接，直到重新上线或重新配对。',
-  warnContinueDisable: '仍要关闭',
-  warnContinueRemove: '仍要移除',
 
   routeSectionTitle: '路由与故障切换',
   routePrimaryOnline: '主线路在线',
@@ -372,25 +232,4 @@ const ZH_RELAY_COMBO: RelayComboStrings = {
 
 export function relayComboStrings(language: string): RelayComboStrings {
   return language === 'zh-CN' || language.toLowerCase().startsWith('zh') ? ZH_RELAY_COMBO : EN_RELAY_COMBO;
-}
-
-export function ownRelayProblemText(problem: string | undefined, language: string): string {
-  const s = relayComboStrings(language);
-  switch (problem) {
-    case 'address': return s.problemAddress;
-    case 'kettu': return s.problemKettu;
-    case 'http': return s.problemHttp;
-    case 'key': return s.problemKey;
-    case 'unreachable': return s.problemUnreachable;
-    case 'certificate': return s.problemCertificate;
-    case 'not_kettu': return s.problemNotKettu;
-    case 'protocol': return s.problemProtocol;
-    case 'no_access_key': return s.problemNoAccessKey;
-    case 'key_refused': return s.problemKeyRefused;
-    case 'duplicate': return s.problemDuplicate;
-    case 'limit_reached': return s.problemLimitReached;
-    case 'not_found': return s.problemNotFound;
-    case 'invalid_name': return s.problemInvalidName;
-    default: return s.problemGeneric;
-  }
 }

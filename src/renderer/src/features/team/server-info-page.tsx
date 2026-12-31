@@ -8,18 +8,21 @@ import {
   ServerStack01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
-import { TEAM_TASKS } from '@shared/yuyu/features'
+import type { TeamRemovalTarget } from '@shared/teams'
 import { useTeamText } from './team-i18n'
 import { canShow } from '@renderer/app/history'
+import { toast } from '@renderer/components/ui/toast'
 import { isWeb } from '@renderer/lib/platform'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import {
   removeSavedInstance,
   signInInstance,
   signOutInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
-import { useTeamsForInstance, useTeamsStore } from '@renderer/stores/teams'
+import { useTeamsStore } from '@renderer/stores/teams'
 import { goBack, openNewSession, useViewStore } from '@renderer/stores/view'
+import { manageCopies } from './tasks/left'
 import { RemoveQuestion } from './tasks/remove-question'
 import {
   Button,
@@ -52,11 +55,13 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   // The one in force is that of the server in use, which may be another by now.
   const policy = snapshot?.activeInstanceId === instanceId ? snapshot.effectivePolicy : null
   const teamsSnap = useTeamsStore((s) => s.snapshot)
-  const teams = useTeamsForInstance(instanceId)
-  const [confirmRemove, setConfirmRemove] = useState(false)
+  const myAccountId = session?.account?.id ?? null
+  const [requested, request] = useState<Extract<TeamRemovalTarget, { of: 'server' }> | null>(null)
+  const confirmRemove =
+    requested?.instanceId === instanceId && requested.myAccountId === myAccountId ? requested : null
   const [removing, setRemoving] = useState(false)
-  const [copiedFp, setCopiedFp] = useState(false)
-  const [copiedId, setCopiedId] = useState(false)
+  const [copiedFp, setCopiedFp] = useTimedValue(false, 1800)
+  const [copiedId, setCopiedId] = useTimedValue(false, 1800)
 
   const leave = useCallback(() => {
     if (useViewStore.getState().history.back.length > 0) {
@@ -71,7 +76,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
       event.preventDefault()
       if (confirmRemove) {
-        setConfirmRemove(false)
+        request(null)
         return
       }
       leave()
@@ -121,7 +126,6 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     try {
       await navigator.clipboard.writeText(instance.certificate.sha256)
       setCopiedFp(true)
-      window.setTimeout(() => setCopiedFp(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }
@@ -131,7 +135,6 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     try {
       await navigator.clipboard.writeText(id)
       setCopiedId(true)
-      window.setTimeout(() => setCopiedId(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }
@@ -309,7 +312,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
             <button
               type="button"
               className="yy-team-danger-link"
-              onClick={() => setConfirmRemove(true)}
+              onClick={() => request({ of: 'server', instanceId, myAccountId })}
             >
               {t('teamInstances.info.removeButton')}
             </button>
@@ -330,14 +333,18 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
                     {removeKeysText}
                   </p>
                 )}
-                {TEAM_TASKS && !isWeb ? (
+                {manageCopies ? (
                   <RemoveQuestion
-                    of="server"
-                    teams={teams.map((team) => team.teamId)}
-                    isSignedOut={!session?.account}
+                    target={confirmRemove}
                     action={t('teamInstances.info.removeConfirm')}
-                    onCancel={() => setConfirmRemove(false)}
-                    onRemove={handleRemove}
+                    onCancel={() => request(null)}
+                    onAnswer={(answer) => {
+                      request(null)
+                      if (answer.ok) openNewSession(null, null)
+                      else {
+                        toast(t('teamInstances.info.removeFailed'), undefined, { tone: 'warning' })
+                      }
+                    }}
                   />
                 ) : (
                   <div className="yy-team-buttons">
@@ -345,7 +352,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
                       size="md"
                       variant="secondary"
                       disabled={removing}
-                      onClick={() => setConfirmRemove(false)}
+                      onClick={() => request(null)}
                     >
                       {t('teamInstances.common.cancel')}
                     </Button>

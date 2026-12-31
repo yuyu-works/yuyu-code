@@ -21,6 +21,7 @@ import type {
 } from '@shared/teams'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import {
   syncSingleTeam,
   useIsWebShrinkOnly,
@@ -78,7 +79,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   const [error, setError] = useState<string | null>(null)
   /** What is left to do on the new device after an approval by safety code. */
   const [approved, setApproved] = useState<string | null>(null)
-  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [copiedId, setCopiedId] = useTimedValue<string | null>(null, 1800)
 
   // SAS 3-group verification inputs per pending request (never skippable).
   const [sasInputs, setSasInputs] = useState<Record<string, [string, string, string]>>({})
@@ -134,7 +135,6 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     try {
       await navigator.clipboard.writeText(text)
       setCopiedId(key)
-      window.setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 1800)
     } catch {
       // Ignore clipboard failures.
     }
@@ -354,7 +354,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
 
   const memberStatusPill = (status: string) => {
     if (status === 'suspended') {
-      return <Pill tone="attention">{t('teamWorkspace.common.statusSuspended')}</Pill>
+      return <Pill tone="warning">{t('teamWorkspace.common.statusSuspended')}</Pill>
     }
     if (status === 'waiting-key' || status === 'pending-confirm') {
       return <Pill tone="neutral">{t('teamWorkspace.common.statusPending')}</Pill>
@@ -903,7 +903,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 name={labelName}
                 badge={
                   <span className="inline-flex items-center gap-1.5">
-                    {isSelf && <Pill tone="primary">{t('teamWorkspace.common.you')}</Pill>}
+                    {isSelf && <Pill>{t('teamWorkspace.common.you')}</Pill>}
                     <Pill tone="neutral">{roleLabel(member.role)}</Pill>
                     {memberStatusPill(member.status)}
                   </span>

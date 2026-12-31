@@ -2,6 +2,7 @@
 // to agents when their sessions start. Keys never travel in these shapes; clients only learn that one
 // is set.
 
+import { availableMcpName, mcpNameBase } from './yuyu/mcp-names' // yuyu: app names
 import type { AgentId } from './agents'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpConfigSource } from './mcp-discovery'
@@ -59,7 +60,7 @@ export type MarketConnection =
   | { state: 'connected'; account: string | null }
   | { state: 'disconnected' } // never connected, or disconnected by the user
   | { state: 'needs-reconnect'; reason: string } // the token expired and could not be renewed
-  | { state: 'error'; message: string }
+  | { state: 'error'; message: string; superseded?: true }
 export type MarketConnections = Record<string, MarketConnection>
 
 /** What Connect starts: a page to open in the browser, or a code to enter at the service. */
@@ -258,20 +259,14 @@ export function serverName(id: string, kept: readonly MarketServer[]): string {
       .replace(/[^a-z0-9_-]+/g, '-')
       .replace(/-{2,}/g, '-')
       .replace(/^[^a-z0-9]+|[-_]+$/g, '')
-  const short = plain(last.replace(/^mcp[-_]?(server)?[-_]?|[-_]?mcp([-_]?server)?$/gi, ''))
-  const base = (short || plain(last)).slice(0, 40)
+  const short = last.replace(/^mcp[-_]?(server)?[-_]?|[-_]?mcp([-_]?server)?$/gi, '')
+  const base = (plain(short && mcpNameBase(short.toLowerCase())) || plain(last)).slice(0, 40)
   return uniqueName(MARKET_NAME.test(base) ? base : 'server', kept)
 }
 
 /** `base`, or `base-2`, `base-3`… when another server Kettu keeps or Kettu itself has it. */
 function uniqueName(base: string, kept: readonly MarketServer[]): string {
-  const taken = new Set(kept.map((s) => s.name))
-  taken.add('kettu')
-  if (!taken.has(base)) return base
-  for (let n = 2; ; n++) {
-    const name = `${base}-${n}`
-    if (!taken.has(name)) return name
-  }
+  return availableMcpName(base, new Set(kept.map((server) => server.name)))
 }
 
 /** A skill Kettu keeps, stored in the host settings' `marketplace.skills`; its files live on the host. */
@@ -290,9 +285,21 @@ export interface MarketSkill {
   version: string | null // the commit or the listing's version it was copied at; null for a folder
   agents: 'all' | AgentId[]
   on: boolean
+  projects?: McpProjects // the projects whose sessions get it; absent means every project
   // The copy a sync with its local source wrote, set by the host alone: what its folder on the
   // host is named after. Absent until the first sync.
   copy?: string
+}
+
+/** A skill read again from its source, going to the agents and projects the kept one goes to. */
+export function servedAs(
+  fresh: MarketSkill,
+  kept: Pick<MarketSkill, 'agents' | 'on' | 'projects'>,
+): MarketSkill {
+  const next = { ...fresh, agents: kept.agents, on: kept.on }
+  if (kept.projects) next.projects = kept.projects
+  else delete next.projects
+  return next
 }
 
 /** What `MarketSkill.copy` is: the start of the source's digest and a random end. */

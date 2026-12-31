@@ -1,3 +1,5 @@
+import type { VideoDelivery } from './video-delivery'
+import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortError } from '@shared/port-rpc'
 import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@shared/remote-desktop'
@@ -6,7 +8,7 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
   | { type: 'lane.side'; data: Uint8Array }
-  | { type: 'lane.backpressure'; bufferedBytes: number }
+  | { type: 'lane.backpressure'; bufferedBytes: number; stalled?: boolean; startedSeq?: number }
   | { type: 'lane.limits'; bitrateBps: number; fps: number }
   | { type: 'lane.rate'; bitrateBps?: number; fps?: number }
   | { type: 'lane.keyframe' }
@@ -16,6 +18,7 @@ export type RemoteDesktopLanePortMessage =
   | { type: 'lane.ack'; ok: false; error: PortError }
 
 export interface DataLaneOutputSink {
+  delivery?: VideoDelivery
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
   side?(data: Uint8Array): void
@@ -37,8 +40,16 @@ interface MediaControls extends Attached {
 export function viewerCapabilities(
   capabilities: string[],
   sink?: DataLaneOutputSink | null,
+  privacy = false,
 ): string[] {
-  return capabilities.filter((name) => name !== 'video.rate' || sink?.media)
+  const offered = capabilities.filter(
+    (name) =>
+      name !== REMOTE_DESKTOP_PRIVACY_CAPABILITY &&
+      name !== 'screen.cover' &&
+      (name !== 'video.rate' || sink?.media),
+  )
+  if (sink && privacy) offered.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
+  return offered
 }
 
 type MediaRoute = 'direct' | 'p2p' | 'rd-relay'
@@ -92,10 +103,14 @@ export function connectLanePort(
   function release(): void {
     if (pacing === 'media') {
       pacing = 'auto'
+      sink.delivery?.setMedia(false)
       active?.setOpen(false)
       active?.rate({ type: 'video.rate' })
     }
-    if (closed) active = undefined
+    if (closed) {
+      sink.delivery?.close()
+      active = undefined
+    }
   }
   const sendSide = (data: Uint8Array) => port.send({ type: 'lane.side', data })
   const sink: DataLaneOutputSink = {
@@ -144,6 +159,7 @@ export function connectLanePort(
         fps <= max.fps
       ) {
         pacing = 'media'
+        sink.delivery?.setMedia(true)
         active.setOpen(true)
         active.rate({ type: 'video.rate', bitrateBps, fps })
       }
@@ -156,6 +172,7 @@ export function connectLanePort(
       msg.bufferedBytes >= 0
     ) {
       reportedBufferedBytes = msg.bufferedBytes
+      if (typeof msg.stalled === 'boolean') sink.delivery?.pressure(msg.stalled, msg.startedSeq)
     } else if (msg.type === 'lane.end' || msg.type === 'lane.close') {
       notifyClosed()
     }

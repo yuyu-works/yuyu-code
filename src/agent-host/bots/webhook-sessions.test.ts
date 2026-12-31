@@ -2,7 +2,7 @@
 // session takes the key over, at which permission each call runs, and what never crosses between
 // keys, webhooks and the owner's own permissions.
 
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -28,6 +28,12 @@ import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage } from './storage'
 import { webhookKeyOf, type WebhookSessions } from './webhook-sessions'
 import { signWebhookBody, type WebhookCall } from './webhooks'
+
+// Simulate a recipient with move verification. The independent history and grant gates stay real.
+vi.mock('@shared/bot-move', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/bot-move')>()),
+  hostSupportsVerifiedBotMove: () => true,
+}))
 
 const MINUTE = 60_000
 
@@ -735,13 +741,12 @@ describe('webhook calls with a key', () => {
     return (manager as unknown as { webhookSessions: WebhookSessions }).webhookSessions
   }
 
-  async function pairForMove(receive: () => Promise<void>) {
-    await manager.dispose()
-    manager = makeManager({
+  function withLaptop(receive: () => Promise<void>) {
+    return makeManager({
       remote: async (call) => {
         if (call.kind === 'move_bot') {
           await receive()
-          return { ok: false, code: 'offline', message: 'Move failed' }
+          return { ok: false, code: 'offline', message: 'Move failed', unsent: true }
         }
         const laptop = {
           hostId: 'laptop',
@@ -756,9 +761,33 @@ describe('webhook calls with a key', () => {
         return { ok: true, data: call.kind === 'list_targets' ? [laptop] : null }
       },
     })
+  }
+
+  async function pairForMove(receive: () => Promise<void>) {
+    await manager.dispose()
+    manager = withLaptop(receive)
     await manager.load()
     return botWith()
   }
+
+  it('blocks a move for a waiting call even with a damaged runtime snapshot', async () => {
+    const { botId, hookId } = await botWith()
+    expect(await send(hookId, { sessionKey: 'a', n: 1 })).toEqual(ACCEPTED)
+    expect(await send(hookId, { sessionKey: 'a', n: 2 })).toEqual(ACCEPTED)
+    await manager.setPaused(botId, true)
+    await finish(created[0]!.sessionId)
+    expect(waitingKeys().pendingCount(botId)).toBe(1)
+    await manager.dispose()
+
+    const review = path.join(dir, 'state', 'bot-settings-review')
+    await mkdir(review, { recursive: true })
+    await writeFile(path.join(review, 'bots-runtime.saved'), '{')
+    const receive = vi.fn(async () => {})
+    manager = withLaptop(receive)
+    await manager.load()
+    await expect(manager.moveHome(botId, 'laptop')).rejects.toThrow(/webhook calls \(1\)/)
+    expect(receive).not.toHaveBeenCalled()
+  })
 
   it('keeps a pending call on a paused Bot until it can run once before moving', async () => {
     const receive = vi.fn(async () => {})
@@ -783,7 +812,7 @@ describe('webhook calls with a key', () => {
     expect(sent).toHaveLength(1)
   })
 
-  it('answers 429 during a move and allows the same call after a failed move', async () => {
+  it('queues a call during a move and handles it once after a failed move', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => (release = resolve))
     const receive = vi.fn(() => gate)
@@ -792,13 +821,37 @@ describe('webhook calls with a key', () => {
     const next = call(hookId, { sessionKey: 'a' })
     try {
       await vi.waitFor(() => expect(receive).toHaveBeenCalled())
-      expect(await manager.handleWebhookCall(next)).toEqual({ status: 'rate_limited' })
+      expect(await manager.handleWebhookCall(next)).toEqual(ACCEPTED)
+      expect(waitingKeys().pendingCount(botId)).toBe(1)
       expect(created).toHaveLength(0)
     } finally {
       release()
       await moving
     }
+    const bot = await manager.get(botId)
+    expect(bot.paused).toBe(false)
+    expect(bot.pendingMove).toBeUndefined()
+    await vi.waitFor(() => {
+      expect(created).toHaveLength(1)
+      expect(waitingKeys().pendingCount(botId)).toBe(0)
+    })
     expect(await manager.handleWebhookCall(next)).toEqual(ACCEPTED)
+    expect(created).toHaveLength(1)
+  })
+
+  it('releases a temporary queue after a move but remembers the unkeyed delivery', async () => {
+    const receive = vi.fn(async () => {})
+    const { botId, hookId } = await pairForMove(receive)
+    const delivery = { 'x-kettu-delivery': 'during-move' }
+    receive.mockImplementationOnce(async () => {
+      expect(await send(hookId, { n: 1 }, delivery)).toEqual(ACCEPTED)
+      expect(waitingKeys().pendingCount(botId)).toBe(1)
+    })
+    await expect(manager.moveHome(botId, 'laptop')).rejects.toThrow('Move failed')
+    await vi.waitFor(() => expect(created).toHaveLength(1))
+    await finish(created[0]!.sessionId)
+    expect(waitingKeys().snapshot()[botId]?.sessions ?? []).toEqual([])
+    expect(await send(hookId, { n: 1 }, delivery)).toEqual(ACCEPTED)
     expect(created).toHaveLength(1)
   })
 
@@ -1167,6 +1220,21 @@ describe('webhook calls with a key', () => {
     expect(await send(hookId, { sessionKey: 'c1', n: 1 }, delivery)).toEqual(ACCEPTED)
     expect(created).toHaveLength(1)
     expect(sent).toEqual([])
+  })
+
+  it('keeps a delivery scoped to its session when only the key hash was saved', async () => {
+    const { botId, hookId } = await botWith()
+    const delivery = { 'x-kettu-delivery': 'shared-id' }
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    await send(hookId, { sessionKey: 'c1', n: 2, sessionReset: true }, delivery)
+    const saved = waitingKeys().snapshot()
+    saved[botId]!.sessions[0]!.waiting[0]!.key = null
+    waitingKeys().restore(saved)
+    await finish(created[0]!.sessionId)
+    await finish(created[1]!.sessionId)
+    // A call without a key can use the same delivery id independently.
+    expect(await send(hookId, { n: 3 }, delivery)).toEqual(ACCEPTED)
+    expect(created).toHaveLength(3)
   })
 
   it('takes a redelivered call again only when its work could not start', async () => {
@@ -1625,6 +1693,29 @@ describe('webhook calls with a key', () => {
       await manager.load()
       await manager.webhookSessionsSettled()
     }
+
+    it('keeps the last published time on a webhook follow-up after a clock rollback', async () => {
+      const { updatedAt } = work
+      clock = updatedAt - 100
+      expect(await second()).toEqual(ACCEPTED)
+      expect(work).toMatchObject({ status: 'running', updatedAt, startedAt: clock })
+    })
+
+    it('corrects a pending send exposed by a webhook request query', async () => {
+      const before = fieldsOf(work)
+      let shown: BotRequest | undefined
+      const updatedAt = clock
+      vi.mocked(bridge.sendMessage).mockImplementationOnce(async () => {
+        const page = await manager.pages.requests({ botId, requestId: work.id })
+        shown = structuredClone(page.requests[0])
+        clock -= 100
+        throw new Error('Could not start the agent')
+      })
+      expect(await second()).toEqual(ACCEPTED)
+      expect(shown).toMatchObject({ id: work.id, status: 'running', updatedAt })
+      expect(fieldsOf(work)).toEqual(before)
+      expect(work).toMatchObject({ status: 'delivered', updatedAt })
+    })
 
     it('runs a delivered call once when what follows cannot be saved', async () => {
       const id = `wh_${callSeq + 1}`

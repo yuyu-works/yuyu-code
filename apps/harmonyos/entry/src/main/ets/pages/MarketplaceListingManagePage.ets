@@ -107,7 +107,7 @@ export struct MarketplaceListingManagePage {
     const st = this.listing.reviewStatus;
     if (st === 'published') return this.palette.success;
     if (st === 'not_approved' || st === 'taken_down') return this.palette.danger;
-    if (st === 'in_review') return this.palette.att;
+    if (st === 'in_review') return this.palette.warning;
     return this.palette.ink3;
   }
 
@@ -115,7 +115,7 @@ export struct MarketplaceListingManagePage {
     const st = this.listing.reviewStatus;
     if (st === 'published') return this.palette.successTint;
     if (st === 'not_approved' || st === 'taken_down') return this.palette.dangerTint;
-    if (st === 'in_review') return this.palette.attTint;
+    if (st === 'in_review') return this.palette.warningTint;
     return this.palette.subtle;
   }
 
@@ -285,7 +285,7 @@ export struct MarketplaceListingManagePage {
           .height(40)
           .fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(!this.saving && this.editName.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
           .backgroundColor(!this.saving && this.editName.trim().length > 0 ? this.palette.control : this.palette.disabled)
           .enabled(!this.saving && this.editName.trim().length > 0)
           .onClick((): void => {
@@ -333,7 +333,7 @@ export struct MarketplaceListingManagePage {
 
       if (this.filesLoading) {
         Row() {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
@@ -566,7 +566,7 @@ export struct MarketplaceListingManagePage {
                 .height(40)
                 .fontSize(scaledFont(15, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
+                .fontColor(this.palette.onFill)
                 .backgroundColor(this.palette.control)
                 .onClick((): void => {
                   const prompt = buildFixListingPrompt(
@@ -770,7 +770,7 @@ export struct MarketplaceListingManagePage {
             .height(42)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               this.onPublishNewVersion(this.listing.originPath ?? '');

@@ -44,6 +44,7 @@ import com.anzhiyu.yuyucode.kit.model.HostDiagnosticsStatus
 import com.anzhiyu.yuyucode.kit.model.HostDrive
 import com.anzhiyu.yuyucode.kit.model.HostLoadWatch
 import com.anzhiyu.yuyucode.kit.model.HostSettings
+import com.anzhiyu.yuyucode.kit.model.decodeHostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
 import com.anzhiyu.yuyucode.kit.model.LightAgent
@@ -89,7 +90,7 @@ import java.util.UUID
 // 主机设置
 // ----------------------------------------------------------------------------
 
-suspend fun HostClient.hostSettings(): HostSettings = call("settings.get")
+suspend fun HostClient.hostSettings(): HostSettings = decodeHostSettings(call<JsonObject>("settings.get"))
 
 // Keep in sync with HOST_SETTING_KEYS.remote. An owner phone is not a local or web admin.
 fun canUpdateRemoteSetting(key: String): Boolean = when (key) {
@@ -97,7 +98,7 @@ fun canUpdateRemoteSetting(key: String): Boolean = when (key) {
     else -> false
 }
 
-suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSettings {
+suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch, disabledAgentIds: List<String>? = null): HostSettings {
     val remote = patch.json["remote"]
     if (remote != null && (remote !is JsonObject || !remote.keys.all(::canUpdateRemoteSetting))) {
         throw HostRpcException(
@@ -106,7 +107,10 @@ suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSetting
             reason = HostRpcException.REASON_HOST_ONLY_SETTING,
         )
     }
-    return call("settings.update", buildJsonObject { put("patch", patch.json) })
+    return decodeHostSettings(call<JsonObject>("settings.update", buildJsonObject {
+        put("patch", patch.json)
+        if (disabledAgentIds != null) put("disabledAgentIds", JsonArray(disabledAgentIds.map { JsonPrimitive(it) }))
+    }))
 }
 
 suspend fun HostClient.setAgentBinary(harnessId: String, path: String): HostSettings =
@@ -132,10 +136,11 @@ suspend fun HostClient.renameAgent(agentId: String, name: String) {
     })
 }
 
-suspend fun HostClient.removeAgent(agentId: String, trash: Boolean) {
+suspend fun HostClient.removeAgent(agentId: String, trash: Boolean, expectedLoginId: String? = null) {
     send("settings.removeAgent", buildJsonObject {
         put("agentId", agentId)
         put("trash", trash)
+        if (expectedLoginId != null) put("expectedLoginId", expectedLoginId)
     })
 }
 
@@ -627,6 +632,29 @@ suspend fun HostClient.uninstallHarness(agentId: String, removeProgram: Boolean)
         put("agentId", agentId)
         put("removeProgram", removeProgram)
     })
+
+/**
+ * Uninstalls a harness on the host in the same 3-step sequence as desktop and iOS:
+ * 1. `agents.uninstall` to remove files managed by Yuyu Code (and optionally run the CLI uninstaller).
+ * 2. `settings.removeAgent(..., trash = false)` for every registered agent on this harness.
+ * 3. `settings.update` with `agents.<harnessId> = { uninstalled: true, enabled: false }`.
+ */
+suspend fun HostClient.uninstallHarnessAndUpdateSettings(
+    harnessId: String,
+    agents: List<AgentStatus>,
+    removeProgram: Boolean,
+): HarnessUninstall {
+    val result = uninstallHarness(harnessId, removeProgram = removeProgram)
+    val registeredIds = agents
+        .filter { it.harnessKey == harnessId && it.registered != false }
+        .map { it.id }
+        .distinct()
+    for (id in registeredIds) {
+        removeAgent(id, trash = false)
+    }
+    updateHostSettings(HostSettingsPatch().uninstalled(harnessId))
+    return result
+}
 
 suspend fun HostClient.retryAgent(agentId: String) {
     send("agents.retry", buildJsonObject { put("agentId", agentId) })

@@ -57,13 +57,14 @@ import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.addSkill
 import com.anzhiyu.yuyucode.kit.client.checkSkillUpdates
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.reloadSkill
-import com.anzhiyu.yuyucode.kit.client.setMarketSkills
+import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.client.setSkillTerminal
 import com.anzhiyu.yuyucode.kit.client.skillFiles
 import com.anzhiyu.yuyucode.kit.client.skillTerminal
@@ -130,8 +131,7 @@ fun MarketSkillDetailScreen(
             busy = true
             error = null
             runCatching {
-                val next = settings.skills.map { if (it.id == updated.id) updated else it }
-                settings = host.client.setMarketSkills(next)
+                settings = host.client.editMarketSkills(put = listOf(updated))
                 host.marketplaceState.markInstalledDirty()
             }.onFailure { error = it.message }
             busy = false
@@ -398,9 +398,18 @@ fun MarketSkillDetailScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MarketSectionHeader(title = YuyuStrings.t("Who can use it"))
                     MarketGroupedCard {
+                        val onToggleAllAgents: (Boolean) -> Unit = { all ->
+                            val nextAgents = if (all) MarketAgents.All else MarketAgents.Some(allAgentIds)
+                            saveSkill(skill.copy(agents = nextAgents))
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = isAllAgents,
+                                    enabled = !busy,
+                                    onCheckedChange = onToggleAllAgents,
+                                )
                                 .padding(horizontal = 14.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -420,10 +429,8 @@ fun MarketSkillDetailScreen(
                             YuyuSwitch(
                                 checked = isAllAgents,
                                 enabled = !busy,
-                                onCheckedChange = { all ->
-                                    val nextAgents = if (all) MarketAgents.All else MarketAgents.Some(allAgentIds)
-                                    saveSkill(skill.copy(agents = nextAgents))
-                                },
+                                onCheckedChange = onToggleAllAgents,
+                                decorative = true,
                             )
                         }
 
@@ -466,9 +473,30 @@ fun MarketSkillDetailScreen(
                                 .map { agentNames[it.agentId] ?: it.agentId }
                                 .distinct()
                                 .joinToString(", ")
+                            val onToggleTerminal: (Boolean) -> Unit = { on ->
+                                scope.launch {
+                                    busy = true
+                                    error = null
+                                    runCatching {
+                                        var latest = cliTargets
+                                        cliTargets.forEach { row ->
+                                            if (row.on != on) {
+                                                latest = host.client.setSkillTerminal(row.agentId, on)
+                                            }
+                                        }
+                                        terminalRows = latest
+                                    }.onFailure { error = it.message }
+                                    busy = false
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .kettuSwitchRow(
+                                        checked = terminalOn,
+                                        enabled = !busy,
+                                        onCheckedChange = onToggleTerminal,
+                                    )
                                     .padding(horizontal = 14.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -492,22 +520,8 @@ fun MarketSkillDetailScreen(
                                 YuyuSwitch(
                                     checked = terminalOn,
                                     enabled = !busy,
-                                    onCheckedChange = { on ->
-                                        scope.launch {
-                                            busy = true
-                                            error = null
-                                            runCatching {
-                                                var latest = cliTargets
-                                                cliTargets.forEach { row ->
-                                                    if (row.on != on) {
-                                                        latest = host.client.setSkillTerminal(row.agentId, on)
-                                                    }
-                                                }
-                                                terminalRows = latest
-                                            }.onFailure { error = it.message }
-                                            busy = false
-                                        }
-                                    },
+                                    onCheckedChange = onToggleTerminal,
+                                    decorative = true,
                                 )
                             }
                         }
@@ -562,9 +576,15 @@ fun MarketSkillDetailScreen(
             item(key = "skill_controls") {
                 val listingId = CommunityIds.listingOf(skill.id)
                 MarketGroupedCard {
+                    val onToggleSkillOn: (Boolean) -> Unit = { on -> saveSkill(skill.copy(on = on)) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = skill.on,
+                                enabled = !busy,
+                                onCheckedChange = onToggleSkillOn,
+                            )
                             .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -584,7 +604,8 @@ fun MarketSkillDetailScreen(
                         YuyuSwitch(
                             checked = skill.on,
                             enabled = !busy,
-                            onCheckedChange = { on -> saveSkill(skill.copy(on = on)) },
+                            onCheckedChange = onToggleSkillOn,
+                            decorative = true,
                         )
                     }
 
@@ -710,7 +731,7 @@ fun MarketSkillDetailScreen(
                         scope.launch {
                             busy = true
                             runCatching {
-                                host.client.setMarketSkills(settings.skills.filterNot { it.id == skill.id })
+                                host.client.editMarketSkills(remove = listOf(skill.id))
                                 host.marketplaceState.markInstalledDirty()
                                 app.showToast(YuyuStrings.t("Skill uninstalled"))
                                 onBack()

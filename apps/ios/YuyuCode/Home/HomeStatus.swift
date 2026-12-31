@@ -65,7 +65,10 @@ enum RowEnding {
   /// The line in the branch's place: "5-hour limit reached", the error, "Cancelled".
   var line: Text {
     switch self {
-    case .limit(let limit?): Text("\(limit.label) limit reached").foregroundStyle(Palette.danger)
+    case .limit(let limit?):
+      Text(
+        "\(PlanLimit.localizedLengthWindowName(window: limit.window, label: limit.label) ?? limit.label) limit reached"
+      ).foregroundStyle(Palette.danger)
     case .limit(nil): Text("Limit reached").foregroundStyle(Palette.danger)
     case .failed(let error?): Text(verbatim: error).foregroundStyle(Palette.danger)
     case .failed(nil): Text("Failed").foregroundStyle(Palette.danger)

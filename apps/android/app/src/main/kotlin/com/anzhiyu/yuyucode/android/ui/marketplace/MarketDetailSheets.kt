@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -27,8 +28,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,11 +46,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -57,12 +66,17 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.hosts.formatMemoryLayersList
+import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.addMcp
 import com.anzhiyu.yuyucode.kit.client.addSkill
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.addWorkflow
 import com.anzhiyu.yuyucode.kit.client.bundleCommit
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
@@ -85,9 +99,10 @@ import com.anzhiyu.yuyucode.kit.client.mcpTerminalRestore
 import com.anzhiyu.yuyucode.kit.client.previewMcp
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
 import com.anzhiyu.yuyucode.kit.client.setMarketKeys
-import com.anzhiyu.yuyucode.kit.client.setMarketServers
-import com.anzhiyu.yuyucode.kit.client.setMarketSkills
+import com.anzhiyu.yuyucode.kit.client.editMarketSkills
+import com.anzhiyu.yuyucode.kit.model.BundleInput
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CatalogSkill
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
@@ -95,8 +110,10 @@ import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.CommunityListing
 import com.anzhiyu.yuyucode.kit.model.CommunityWorkflow
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
+import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketShownText
 import com.anzhiyu.yuyucode.kit.model.McpDiscoveryRow
 import com.anzhiyu.yuyucode.kit.model.McpImportPick
@@ -109,6 +126,9 @@ import com.anzhiyu.yuyucode.kit.model.McpTerminalOffPlan
 import com.anzhiyu.yuyucode.kit.model.McpTerminalPlan
 import com.anzhiyu.yuyucode.kit.model.McpTerminalRow
 import com.anzhiyu.yuyucode.kit.model.PluginAllowance
+import com.anzhiyu.yuyucode.kit.model.areDecided
+import com.anzhiyu.yuyucode.kit.model.commandLine
+import com.anzhiyu.yuyucode.kit.model.firstChoices
 import com.anzhiyu.yuyucode.kit.model.PluginPermission
 import com.anzhiyu.yuyucode.kit.model.PluginPlan
 import com.anzhiyu.yuyucode.kit.model.PluginRisk
@@ -138,6 +158,10 @@ internal sealed interface TerminalSheetAction {
     data class Backups(val row: McpTerminalRow) : TerminalSheetAction
 }
 
+/** What the switch of a terminal asks for: the sheet with the plan, in both directions. */
+internal fun terminalSwitchAction(row: McpTerminalRow, on: Boolean): TerminalSheetAction =
+    if (on) TerminalSheetAction.TurnOn(row) else TerminalSheetAction.TurnOff(row)
+
 /** 市场条目详情 BottomSheet（接通 communityListing / communityWorkflow / reportCommunity）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,12 +190,20 @@ internal fun MarketDetailSheet(
     var communityDetail by remember(target) { mutableStateOf<CommunityListing?>(null) }
     var workflowPreview by remember(target) { mutableStateOf<CommunityWorkflow?>(null) }
     var loadingDetail by remember(target) { mutableStateOf(target is MarketDetailTarget.Community) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val hostUi by host.state.collectAsState()
+    val routes = hostUi.marketRoutes
+    val install = remember(host, routes, target) {
+        (target as? MarketDetailTarget.Server)?.let { MarketServerInstall(host.client, it.server.id) }
+    }
+    var open by remember(install) { mutableStateOf(true) }
+    DisposableEffect(install) { onDispose { open = false } }
+    fun current() = open && !app.lock.locked.value && host.state.value.marketRoutes === routes
+    var busy by remember(install) { mutableStateOf(false) }
+    var error by remember(install) { mutableStateOf<String?>(null) }
     var showReportDialog by remember { mutableStateOf(false) }
     var reportText by remember { mutableStateOf("") }
     var reporting by remember { mutableStateOf(false) }
-    val keyInputs = remember(target) { mutableStateMapOf<String, String>() }
+    val keyInputs = remember(install) { mutableStateMapOf<String, String>() }
 
     LaunchedEffect(target) {
         if (target is MarketDetailTarget.Community) {
@@ -185,7 +217,10 @@ internal fun MarketDetailSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            open = false
+            onDismiss()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.card,
     ) {
@@ -202,7 +237,8 @@ internal fun MarketDetailSheet(
             when (target) {
                 is MarketDetailTarget.Server -> {
                     val srv = target.server
-                    val installed = findInstalledServerMatch(srv, settings.mcp)
+                    val form = checkNotNull(install)
+                    val installed = findInstalledServerMatch(srv, settings.mcp).takeUnless { busy || form.registered }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -246,7 +282,8 @@ internal fun MarketDetailSheet(
                         srv.spec.inputs.forEach { inp ->
                             MarketTextField(
                                 value = keyInputs[inp.name].orEmpty(),
-                                onValueChange = { keyInputs[inp.name] = it },
+                                enabled = !busy,
+                                onValueChange = { if (!busy) keyInputs[inp.name] = it },
                                 placeholder = inp.description ?: inp.name,
                                 mono = true,
                                 secret = inp.secret,
@@ -280,31 +317,33 @@ internal fun MarketDetailSheet(
                                 enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
+                                    if (busy) return@YuyuButton
                                     busy = true
                                     error = null
                                     scope.launch {
-                                        runCatching {
-                                            if (keyInputs.isNotEmpty()) {
-                                                host.client.setMarketKeys(srv.id, keyInputs.mapValues { it.value.trim().ifBlank { null } })
+                                        runCatchingActive {
+                                            val saved = form.install(keyInputs.toMap(), onSettingsUpdated, ::current) {
+                                                MarketServer(
+                                                    id = srv.id,
+                                                    name = form.nameFor(settings.mcp),
+                                                    title = srv.title,
+                                                    source = "registry",
+                                                    version = srv.version.ifBlank { null },
+                                                    spec = srv.spec,
+                                                )
                                             }
-                                            val added = MarketServer(
-                                                id = srv.id,
-                                                name = MarketServer.nameFor(srv.id, settings.mcp),
-                                                title = srv.title,
-                                                source = "registry",
-                                                version = srv.version.ifBlank { null },
-                                                spec = srv.spec,
-                                            )
-                                            val updated = host.client.editMarketServers(put = listOf(added), kept = settings.mcp)
-                                            onSettingsUpdated(updated)
+                                            if (!saved) {
+                                                error = installKeysError(srv.title)
+                                                return@runCatchingActive
+                                            }
                                             app.showToast(YuyuStrings.tf("%@ installed", srv.title))
                                             if (srv.spec.oauthFlow != null) {
                                                 onStartOAuth(srv.id, srv.title)
                                             } else {
                                                 onDismiss()
                                             }
-                                        }.onFailure { error = it.message }
-                                        busy = false
+                                        }.onFailure { if (current()) error = it.message }
+                                        if (current()) busy = false
                                     }
                                 },
                             )
@@ -374,7 +413,7 @@ internal fun MarketDetailSheet(
                                 busy = true
                                 scope.launch {
                                     runCatching {
-                                        val updated = host.client.setMarketSkills(settings.skills.filterNot { it.id == sk.id })
+                                        val updated = host.client.editMarketSkills(remove = listOf(sk.id))
                                         onSettingsUpdated(updated)
                                         onDismiss()
                                     }.onFailure { error = it.message }
@@ -460,11 +499,7 @@ internal fun MarketDetailSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             tags.forEach { t ->
-                                YuyuTag(
-                                    text = if (t.name != null) t.name!! else "${t.count} ${t.kind.rawValue}",
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = if (t.name != null) t.name!! else "${t.count} ${t.kind.rawValue}")
                             }
                         }
                     }
@@ -584,7 +619,7 @@ internal fun MarketDetailSheet(
                                                         version = listed.listing.version.ifBlank { null },
                                                         spec = srv.spec,
                                                     )
-                                                    val updated = host.client.editMarketServers(put = listOf(added), kept = settings.mcp)
+                                                    val updated = host.client.editMarketServers(put = listOf(added))
                                                     onSettingsUpdated(updated)
                                                     app.showToast(YuyuStrings.tf("%@ installed", ci.name))
                                                     onDismiss()
@@ -700,13 +735,13 @@ private fun CommunityWorkflowPreviewCard(
                         modifier = Modifier
                             .size(20.dp)
                             .clip(CircleShape)
-                            .background(if (node.by == StepBy.YOU) colors.warningTint else colors.primaryBg),
+                            .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = "${idx + 1}",
                             style = YuyuType.tag.copy(fontWeight = FontWeight.Bold),
-                            color = if (node.by == StepBy.YOU) colors.warning else colors.primaryInk,
+                            color = colors.ink2,
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -718,8 +753,8 @@ private fun CommunityWorkflowPreviewCard(
                             if (node.by == StepBy.YOU || node.youReview) {
                                 YuyuTag(
                                     text = if (node.by == StepBy.YOU) YuyuStrings.t("You") else YuyuStrings.t("Review (step)"),
-                                    color = colors.warning,
-                                    background = colors.warningTint,
+                                    color = colors.ink2,
+                                    background = colors.subtle,
                                 )
                             }
                         }
@@ -745,9 +780,10 @@ private fun CommunityWorkflowPreviewCard(
                     style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink2,
                 )
+                val zh = YuyuStrings.isChinese()
                 val reqs = buildList {
-                    neededMcp.forEach { add("MCP · $it") }
-                    neededSkills.forEach { add("Skill · $it") }
+                    neededMcp.forEach { add("MCP · ${YuyuBrand.workflowServerName(it, zh)}") }
+                    neededSkills.forEach { add("Skill · ${YuyuBrand.workflowSkillName(it)}") }
                 }
                 Text(text = reqs.joinToString("  ·  "), style = YuyuType.tag, color = colors.ink3)
             }
@@ -776,27 +812,46 @@ private fun CommunityWorkflowPreviewCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BundleConfigSheet(
+    app: AppModel,
+    pageScope: CoroutineScope,
+    onKeysNeeded: (String) -> Unit,
     host: HostModel,
     item: CommunityItem,
     plan: BundlePlan,
     currentServers: List<MarketServer>,
     onDismiss: () -> Unit,
     onInstalled: (MarketSettings) -> Unit,
+    onComplete: () -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val values = remember(plan.token) {
+    val hostUi by host.state.collectAsState()
+    val routes = hostUi.marketRoutes
+    val id = CommunityIds.kept(item.id)
+    val install = remember(host, routes, id, plan.token) {
+        MarketServerInstall(host.client, id, pageScope) {
+            app.hostById(host.id) === host && host.state.value.marketRoutes === routes
+        }
+    }
+    var open by remember(install) { mutableStateOf(true) }
+    DisposableEffect(install) { onDispose { open = false } }
+    fun current() = open && !app.lock.locked.value && host.state.value.marketRoutes === routes
+    var committed by remember(install) { mutableStateOf<CatalogServer?>(null) }
+    val values = remember(install) {
         mutableStateMapOf<String, String>().apply {
             plan.inputs.forEach { inp ->
                 put(inp.key, plan.previous?.get(inp.key) ?: inp.default.orEmpty())
             }
         }
     }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember(install) { mutableStateOf(false) }
+    var error by remember(install) { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            open = false
+            onDismiss()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.card,
     ) {
@@ -816,7 +871,11 @@ internal fun BundleConfigSheet(
                     Text(text = visibleRequestText(plan.runs), style = YuyuType.code, color = colors.ink2)
                 }
             }
+            val fields = McpInstallFields(install, { busy }, { committed != null })
             plan.inputs.forEach { inp ->
+                fun change(value: String) {
+                    if (fields.canEdit(inp)) values[inp.key] = value
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = if (inp.required) "${inp.title} *" else inp.title,
@@ -830,12 +889,15 @@ internal fun BundleConfigSheet(
                         val boolVal = values[inp.key].equals("true", ignoreCase = true)
                         YuyuSwitch(
                             checked = boolVal,
-                            onCheckedChange = { values[inp.key] = it.toString() },
+                            enabled = fields.canEdit(inp),
+                            onCheckedChange = { change(it.toString()) },
+                            label = inp.title,
                         )
                     } else {
                         MarketTextField(
                             value = values[inp.key].orEmpty(),
-                            onValueChange = { values[inp.key] = it },
+                            enabled = fields.canEdit(inp),
+                            onValueChange = ::change,
                             placeholder = inp.default ?: inp.key,
                             mono = inp.type == "directory" || inp.type == "file" || inp.secret,
                             secret = inp.secret,
@@ -849,6 +911,7 @@ internal fun BundleConfigSheet(
                 enabled = !busy && plan.blocked == null && plan.token != null,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
+                    if (busy) return@YuyuButton
                     val missing = plan.inputs.firstOrNull { it.required && values[it.key].isNullOrBlank() }
                     if (missing != null) {
                         error = YuyuStrings.tf("Please fill in %@", missing.title)
@@ -857,24 +920,27 @@ internal fun BundleConfigSheet(
                     busy = true
                     error = null
                     scope.launch {
-                        runCatching {
+                        runCatchingActive {
                             val split = plan.split(values.toMap())
-                            val server = host.client.bundleCommit(plan.token!!, split.args)
-                            if (split.env.isNotEmpty()) {
-                                host.client.setMarketKeys(CommunityIds.kept(item.id), split.env)
+                            val saved = install.install(
+                                split.env, onInstalled, ::current,
+                                onKeysNeeded = { onKeysNeeded(installKeysNotice(plan.name)) },
+                            ) {
+                                val server = committed ?: host.client.bundleCommit(plan.token!!, split.args).also {
+                                    if (current()) committed = it
+                                }
+                                MarketServer(
+                                    id = id,
+                                    name = install.nameFor(currentServers, server.id),
+                                    title = server.title,
+                                    source = "registry",
+                                    version = plan.version.ifBlank { null },
+                                    spec = server.spec,
+                                )
                             }
-                            val added = MarketServer(
-                                id = CommunityIds.kept(item.id),
-                                name = MarketServer.nameFor(server.id, currentServers),
-                                title = server.title,
-                                source = "registry",
-                                version = plan.version.ifBlank { null },
-                                spec = server.spec,
-                            )
-                            val updated = host.client.editMarketServers(put = listOf(added), kept = currentServers)
-                            onInstalled(updated)
-                        }.onFailure { error = it.message }
-                        busy = false
+                            if (saved) onComplete() else error = installKeysError(plan.name)
+                        }.onFailure { if (current()) error = it.message }
+                        if (current()) busy = false
                     }
                 },
             )
@@ -947,7 +1013,7 @@ internal fun PluginInstallPlanSheet(
 
                 if (!plan.blocked.isNullOrBlank()) MarketBanner(text = visibleRequestText(plan.blocked!!), tone = "danger")
                 if (plan.contents.hooks) {
-                    MarketBanner(text = YuyuStrings.t("This plugin's portable hooks do not run in Kettu."), tone = "info")
+                    MarketBanner(text = YuyuStrings.t("This plugin's portable hooks do not run in Kettu."), tone = "neutral")
                 }
                 if (!plan.skipped.isNullOrEmpty()) {
                     MarketBanner(
@@ -1162,16 +1228,16 @@ internal fun PluginInstallPlanSheet(
 internal fun ServerKeysSheet(
     host: HostModel,
     server: MarketServer,
+    expectedTargetVersion: String?,
     setKeys: Set<String>,
     heldKeys: Set<String>,
     onDismiss: () -> Unit,
+    onTargetChanged: (MarketSettings) -> Unit,
     onSaved: (Map<String, List<String>>) -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val drafts = remember(server.id) { mutableStateMapOf<String, String>() }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val form = remember(host, server.id) { ServerKeyForm(server, expectedTargetVersion) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1182,6 +1248,7 @@ internal fun ServerKeysSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1198,26 +1265,38 @@ internal fun ServerKeysSheet(
                     color = colors.ink,
                 )
                 MarketTextField(
-                    value = drafts[inp.name].orEmpty(),
-                    onValueChange = { drafts[inp.name] = it },
+                    value = form.drafts[inp.name].orEmpty(),
+                    onValueChange = { form.drafts[inp.name] = it },
                     placeholder = inp.description ?: inp.name,
                     mono = true,
                     secret = inp.secret,
                 )
             }
-            if (!error.isNullOrBlank()) MarketBanner(text = error!!, tone = "danger")
+            form.error?.let { MarketBanner(text = it, tone = "danger") }
+            form.review?.let { review ->
+                val notice = YuyuStrings.t("The key destination changed. Check it before saving again.")
+                val instructions = if (review.checkOnComputer || review.nextVersion == null) {
+                    YuyuStrings.t("Check the destination on your computer.")
+                } else null
+                MarketBanner(text = listOfNotNull(notice, review.origin, instructions).joinToString("\n"), tone = "warn")
+                if (review.nextVersion != null) {
+                    YuyuButton(
+                        text = YuyuStrings.t("I've checked"),
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = form::confirm,
+                    )
+                }
+            }
             YuyuButton(
-                text = if (busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Save keys"),
-                enabled = !busy && drafts.isNotEmpty(),
+                text = if (form.busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Save keys"),
+                enabled = form.canSave,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    busy = true
                     scope.launch {
-                        runCatching {
-                            val updated = host.client.setMarketKeys(server.id, drafts.mapValues { it.value.trim().ifBlank { null } })
-                            onSaved(updated)
-                        }.onFailure { error = it.message }
-                        busy = false
+                        form.save(
+                            send = { values, version -> host.client.setMarketKeys(server.id, values, version) },
+                            refresh = { host.client.marketplace().also(onTargetChanged) },
+                        )?.let(onSaved)
                     }
                 },
             )
@@ -1232,6 +1311,7 @@ internal fun ServerKeysSheet(
 internal fun AddMarketItemSheet(
     host: HostModel,
     defaultMode: String,
+    onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     currentServers: List<MarketServer>,
     onDismiss: () -> Unit,
     onWorkflowAdded: (WorkflowEntry) -> Unit,
@@ -1241,6 +1321,9 @@ internal fun AddMarketItemSheet(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val hostUi by host.state.collectAsState()
+    val routes = hostUi.marketRoutes
+    val skillInstall = remember(host, routes) { MarketSkillInstall(host.client) }
     var mode by remember(defaultMode) { mutableStateOf(defaultMode) }
     var workflowInputMode by remember { mutableStateOf("url") }
     var urlOrPath by remember { mutableStateOf("") }
@@ -1353,6 +1436,7 @@ internal fun AddMarketItemSheet(
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
+                    if (busy) return@YuyuButton
                     busy = true
                     error = null
                     scope.launch {
@@ -1383,7 +1467,7 @@ internal fun AddMarketItemSheet(
                                             source = "manual",
                                             spec = McpSpec(specJson),
                                         )
-                                        val updated = host.client.setMarketServers(currentServers + srv)
+                                        val updated = host.client.editMarketServers(put = listOf(srv))
                                         onSettingsUpdated(updated)
                                     } else {
                                         error = YuyuStrings.t("Could not parse any MCP server from this text.")
@@ -1407,9 +1491,10 @@ internal fun AddMarketItemSheet(
                                     } else {
                                         SkillSource.Local(raw)
                                     }
-                                    host.client.addSkill(src)
-                                    val updated = host.client.marketplace()
-                                    onSettingsUpdated(updated)
+                                    val (updated, saved) = skillInstall.install(src) {
+                                        host.state.value.marketRoutes === routes
+                                    }
+                                    onSkillAdded(updated, saved)
                                 }
                                 "plugin" -> {
                                     val raw = urlOrPath.trim()
@@ -1422,7 +1507,11 @@ internal fun AddMarketItemSheet(
                                     onInspectPlugin(plan)
                                 }
                             }
-                        }.onFailure { error = it.message ?: YuyuStrings.t("Could not add item") }
+                        }.onFailure {
+                            if (host.state.value.marketRoutes === routes) {
+                                error = if (mode == "skill") skillInstallError(it) else it.message ?: YuyuStrings.t("Could not add item")
+                            }
+                        }
                         busy = false
                     }
                 },
@@ -1485,9 +1574,23 @@ internal fun McpImportSheet(
 
             picks.forEachIndexed { idx, pick ->
                 val row = rowById[pick.rowId] ?: return@forEachIndexed
+                val onTogglePick: (Boolean) -> Unit = { checked ->
+                    picks = picks.toMutableList().also { it[idx] = pick.copy(checked = checked) }
+                }
                 YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!isAddMode) {
+                                    Modifier.kettuSwitchRow(
+                                        checked = pick.checked,
+                                        onCheckedChange = onTogglePick,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -1503,9 +1606,8 @@ internal fun McpImportSheet(
                         if (!isAddMode) {
                             YuyuSwitch(
                                 checked = pick.checked,
-                                onCheckedChange = { checked ->
-                                    picks = picks.toMutableList().also { it[idx] = pick.copy(checked = checked) }
-                                },
+                                onCheckedChange = onTogglePick,
+                                decorative = true,
                             )
                         }
                     }
@@ -1542,12 +1644,18 @@ internal fun McpImportSheet(
                         }
                     }
 
-                    if (row.nameConflict || pick.copy || !McpImportPlan.validName(pick.name)) {
+                    if (McpImportPlan.needsNameField(row, pick)) {
+                        val reservedName = McpImportPlan.isReservedName(pick.name)
+                        val nameInUse = pick.name in keptNames
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = if (row.nameConflict) YuyuStrings.t("Name already in use — choose a unique name") else YuyuStrings.t("Server name"),
+                            text = when {
+                                reservedName -> YuyuStrings.t("This name is reserved for the app. Choose another.")
+                                nameInUse -> YuyuStrings.t("Name already in use — choose a unique name")
+                                else -> YuyuStrings.t("Server name")
+                            },
                             style = YuyuType.tag,
-                            color = colors.ink2,
+                            color = if (reservedName || nameInUse) colors.dangerStrong else colors.ink2,
                         )
                         Spacer(Modifier.height(4.dp))
                         MarketTextField(
@@ -1587,6 +1695,65 @@ internal fun McpImportSheet(
     }
 }
 
+/** An entry changed outside Kettu: what the file has now and what Kettu would put back, one of them picked. */
+@Composable
+private fun McpDriftCard(
+    drift: McpTerminalDrift,
+    agent: String,
+    isApp: Boolean,
+    kettuCommand: String?,
+    picked: String?,
+    onPick: (String) -> Unit,
+) {
+    val colors = Palette.colors
+    val fileNow = when {
+        drift.isRemoved && isApp -> YuyuStrings.tf("%@ goes without this server", agent)
+        drift.isRemoved -> YuyuStrings.tf("%@ goes without this server in a terminal", agent)
+        !drift.isReadable -> YuyuStrings.t("What the file has now can’t be read. Look at it on the computer before you choose.")
+        else -> listOfNotNull(
+            if (drift.keys == true) YuyuStrings.t("has a key") else drift.command?.let(::visibleRequestText),
+            YuyuStrings.tf("%@ runs it itself, and Kettu lists it under Found elsewhere", agent),
+        ).joinToString("\n")
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.subtle)
+            .selectableGroup(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = visibleRequestText(drift.name), style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.weight(1f))
+            Text(
+                text = if (drift.isRemoved) YuyuStrings.t("Removed") else YuyuStrings.t("Changed"),
+                style = YuyuType.tag,
+                color = if (drift.isRemoved) colors.ink3 else colors.warning,
+            )
+        }
+        MarketRadioRow(
+            selected = picked == "file",
+            title = if (drift.isRemoved) YuyuStrings.t("Leave it out") else YuyuStrings.t("Keep the file’s version"),
+            subtitle = fileNow,
+            onClick = { onPick("file") },
+        )
+        MarketRadioRow(
+            selected = picked == "kettu",
+            title = YuyuStrings.t("Put Kettu’s back"),
+            subtitle = listOfNotNull(
+                kettuCommand?.takeIf { drift.keys != true && it.isNotBlank() }?.let(::visibleRequestText),
+                YuyuStrings.tf("%@ gets it through Kettu again", agent),
+            ).joinToString("\n"),
+            onClick = { onPick("kettu") },
+        )
+    }
+}
+
 /** 终端与第三方应用 MCP 接管预览、关闭还原、漂移解决与备份恢复弹窗。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1608,17 +1775,18 @@ internal fun McpTerminalActionSheet(
     }
     val displayName = McpTerminalApps.displayName(targetRow.target, agentNames[targetRow.target])
 
-    var loading by remember(action) { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember(host, action) { mutableStateOf(true) }
+    var busy by remember(host, action) { mutableStateOf(false) }
+    var error by remember(host, action) { mutableStateOf<String?>(null) }
 
-    var onPlan by remember(action) { mutableStateOf<McpTerminalPlan?>(null) }
-    var offPlan by remember(action) { mutableStateOf<McpTerminalOffPlan?>(null) }
-    var drifts by remember(action) { mutableStateOf<List<McpTerminalDrift>>(emptyList()) }
-    val driftChoices = remember(action) { mutableStateMapOf<String, String>() }
-    var backups by remember(action) { mutableStateOf<List<McpTerminalBackup>>(emptyList()) }
+    var onPlan by remember(host, action) { mutableStateOf<McpTerminalPlan?>(null) }
+    var offPlan by remember(host, action) { mutableStateOf<McpTerminalOffPlan?>(null) }
+    var drifts by remember(host, action) { mutableStateOf<List<McpTerminalDrift>>(emptyList()) }
+    val driftChoices = remember(host, action) { mutableStateMapOf<String, String>() }
+    var kettuCommands by remember(host, action) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var backups by remember(host, action) { mutableStateOf<List<McpTerminalBackup>>(emptyList()) }
 
-    LaunchedEffect(action) {
+    LaunchedEffect(host, action) {
         loading = true
         error = null
         runCatching {
@@ -1627,8 +1795,14 @@ internal fun McpTerminalActionSheet(
                 is TerminalSheetAction.TurnOff -> offPlan = host.client.mcpTerminalOffPlan(targetRow.target)
                 is TerminalSheetAction.ResolveDrift -> {
                     val list = host.client.mcpTerminalDrift(targetRow.target)
+                    driftChoices.putAll(list.firstChoices())
+                    // Only what Kettu's side shows; the choice is there without it.
+                    kettuCommands = runCatching {
+                        host.client.marketplace().mcp
+                            .filterNot { server -> server.spec.inputs.any { it.secret } }
+                            .associate { it.name to it.spec.commandLine }
+                    }.getOrDefault(emptyMap())
                     drifts = list
-                    list.forEach { d -> driftChoices[d.name] = "kettu" }
                 }
                 is TerminalSheetAction.Backups -> backups = host.client.mcpTerminalBackups(targetRow.target)
             }
@@ -1667,7 +1841,7 @@ internal fun McpTerminalActionSheet(
             } else {
                 when (action) {
                     is TerminalSheetAction.TurnOn -> {
-                        val plan = onPlan
+                        val plan = onPlan?.takeIf { it.target == targetRow.target }
                         if (plan != null) {
                             Text(
                                 text = YuyuStrings.t("Kettu backs up the original config first, imports own servers into Kettu's library, and writes lightweight bridge entries with no plaintext secrets."),
@@ -1679,7 +1853,8 @@ internal fun McpTerminalActionSheet(
                                     Text(text = YuyuStrings.tf("Imports first (%lld)", plan.imports.size), style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold), color = colors.ink)
                                     Spacer(Modifier.height(4.dp))
                                     plan.imports.forEach { imp ->
-                                        Text(text = "• ${imp.name}: ${imp.command}", style = YuyuType.code, color = colors.ink2)
+                                        val command = if (imp.keys) YuyuStrings.t("has a key") else visibleRequestText(imp.command)
+                                        Text(text = "• ${visibleRequestText(imp.name)}: $command", style = YuyuType.code, color = colors.ink2)
                                     }
                                 }
                             }
@@ -1690,27 +1865,42 @@ internal fun McpTerminalActionSheet(
                                     Text(text = plan.entries.joinToString(", ") { it.name }, style = YuyuType.facts, color = colors.ink2)
                                 }
                             }
-                            YuyuButton(
-                                text = if (busy) YuyuStrings.t("Applying…") else YuyuStrings.t("Turn on"),
-                                enabled = !busy,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    busy = true
-                                    scope.launch {
-                                        runCatching {
-                                            host.client.mcpTerminalOn(targetRow.target, plan.id)
+                            val folds = remember(host, action, plan) { RequestFolds() }
+                            TerminalPlanReview(folds) { showAll, interceptApply ->
+                                plan.files.forEach { file ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(text = visibleRequestText(file.path), style = YuyuType.code, color = colors.ink3)
+                                        if (plan.imports.none { it.keys }) {
+                                            CompactDiffPreview(
+                                                remember(file) { LineDiff.compute(file.before, file.after, context = 2) },
+                                            )
+                                        }
+                                    }
+                                }
+                                val applying = remember { mutableStateOf(false) }
+                                YuyuButton(
+                                    text = when {
+                                        applying.value -> YuyuStrings.t("Applying…")
+                                        showAll -> YuyuStrings.t("Show all")
+                                        else -> YuyuStrings.t("Turn on")
+                                    },
+                                    enabled = !applying.value,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = scope.terminalPlanClick(applying, interceptApply, {
+                                        host.client.mcpTerminalOn(targetRow.target, plan.id)
+                                    }) { result ->
+                                        result.onSuccess {
                                             app.showToast(YuyuStrings.tf("%@ now uses Kettu’s servers", displayName))
                                             onCompleted()
-                                        }.onFailure { error = it.message }
-                                        busy = false
-                                    }
-                                },
-                            )
+                                        }.onFailure { error = it.message?.ifBlank { null } ?: YuyuStrings.t("Something went wrong") }
+                                    },
+                                )
+                            }
                         }
                     }
 
                     is TerminalSheetAction.TurnOff -> {
-                        val plan = offPlan
+                        val plan = offPlan?.takeIf { it.target == targetRow.target }
                         if (plan != null) {
                             Text(
                                 text = YuyuStrings.tf(
@@ -1721,6 +1911,21 @@ internal fun McpTerminalActionSheet(
                                 style = YuyuType.facts,
                                 color = colors.ink2,
                             )
+                            YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
+                                Text(text = targetRow.file, style = YuyuType.code, color = colors.ink3)
+                                plan.removed.forEach { name ->
+                                    Text(text = "− $name", style = YuyuType.code, color = colors.removed)
+                                }
+                                plan.back.forEach { entry ->
+                                    // A key is never shown; the line then says only that the entry comes back.
+                                    val command = entry.command.takeIf { !entry.keys && it.isNotBlank() }?.let(::visibleRequestText)
+                                    Text(
+                                        text = listOfNotNull("+ ${visibleRequestText(entry.name)}", command).joinToString(": "),
+                                        style = YuyuType.code,
+                                        color = colors.added,
+                                    )
+                                }
+                            }
                             YuyuButton(
                                 text = if (busy) YuyuStrings.t("Restoring…") else YuyuStrings.t("Turn off & restore"),
                                 style = YuyuButtonStyle.Danger,
@@ -1742,26 +1947,32 @@ internal fun McpTerminalActionSheet(
                     }
 
                     is TerminalSheetAction.ResolveDrift -> {
+                        Text(
+                            text = YuyuStrings.tf(
+                                "In %@, entries Kettu wrote were changed outside Kettu. Kettu won’t change them back on its own.",
+                                targetRow.file,
+                            ),
+                            style = YuyuType.facts,
+                            color = colors.ink2,
+                        )
                         drifts.forEach { d ->
-                            val picked = driftChoices[d.name] ?: "kettu"
-                            YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
-                                Text(text = "${d.name} (${d.kind})", style = YuyuType.rowTitle, color = colors.ink)
-                                d.command?.let { Text(text = it, style = YuyuType.code, color = colors.ink3) }
-                                Spacer(Modifier.height(8.dp))
-                                YuyuSegmentedControl(
-                                    options = listOf(
-                                        "kettu" to YuyuStrings.t("Use Kettu"),
-                                        "file" to YuyuStrings.t("Keep file"),
-                                    ),
-                                    selected = picked,
-                                    onSelect = { driftChoices[d.name] = it },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
+                            McpDriftCard(
+                                drift = d,
+                                agent = displayName,
+                                isApp = McpTerminalApps.appOf(targetRow.target) != null,
+                                kettuCommand = kettuCommands[d.name],
+                                picked = driftChoices[d.name],
+                                onPick = { driftChoices[d.name] = it },
+                            )
                         }
+                        Text(
+                            text = YuyuStrings.t("Kettu backs up the file again before it writes."),
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                        )
                         YuyuButton(
                             text = if (busy) YuyuStrings.t("Applying…") else YuyuStrings.t("Apply choices"),
-                            enabled = !busy && drifts.isNotEmpty(),
+                            enabled = !busy && drifts.areDecided(driftChoices),
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 busy = true
@@ -1827,4 +2038,61 @@ internal fun McpTerminalActionSheet(
             Spacer(Modifier.height(10.dp))
         }
     }
+}
+
+@Composable
+internal fun TerminalPlanReview(
+    folds: RequestFolds,
+    content: @Composable (showAll: Boolean, interceptApply: () -> Boolean) -> Unit,
+) {
+    // A different plan can have identical diffs. Reset the previews' own expansion state too.
+    key(folds) {
+        val showAll = folds.any
+        // Expanding the last diff by hand unregisters it without calling openAll. Start the same pause.
+        var wasFolded by remember(folds.openedCount) { mutableStateOf(false) }
+        SideEffect {
+            if (wasFolded && !showAll) folds.openAll()
+            wasFolded = showAll
+        }
+        RequestFoldsScope(folds) {
+            // A tap on a still-visible "Show all" must never apply, even between recompositions.
+            content(showAll) { folds.interceptAllow(allows = true) || showAll }
+        }
+    }
+}
+
+internal fun CoroutineScope.terminalPlanClick(
+    applying: MutableState<Boolean>,
+    interceptApply: () -> Boolean,
+    send: suspend () -> Unit,
+    onResult: (Result<Unit>) -> Unit,
+): () -> Unit = click@{
+    if (applying.value || interceptApply()) return@click
+    applying.value = true
+    launch {
+        // A successful reply can arrive a frame before the button disappears.
+        val result = runCatching { send() }.onFailure { applying.value = false }
+        onResult(result)
+    }
+}
+
+internal fun installKeysError(title: String): String =
+    YuyuStrings.tf("%@ is installed, but its keys weren't saved: %@", title, YuyuStrings.t("Try again"))
+
+internal fun installKeysNotice(title: String): String =
+    YuyuStrings.tf(
+        "%@ is installed, but its keys weren't saved: %@",
+        title,
+        YuyuStrings.t("Manage server") + " → " + YuyuStrings.t("Set up keys"),
+    )
+
+internal class McpInstallFields(
+    private val install: MarketServerInstall,
+    private val busy: () -> Boolean,
+    private val committed: () -> Boolean = { false },
+) {
+    val canChooseAgents: Boolean get() = !busy() && !install.registered
+
+    fun canEdit(input: BundleInput): Boolean =
+        !busy() && ((!committed() && !install.registered) || (!input.args && input.env != null))
 }

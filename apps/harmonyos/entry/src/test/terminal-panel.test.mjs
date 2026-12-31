@@ -26,6 +26,8 @@ async function openSurfaces(terminals) {
   const listeners = [];
   const killed = [];
   const store = {
+    hostById: () => ({ id: 'mac', terminalAllowed: true }),
+    hostOnline: () => true,
     onHostEvent: (told) => { listeners.push(told); return () => {}; },
     retainDeviceListWatch() {}, releaseDeviceListWatch() {}, showToast() {}, findSession() {},
     listTerminalsFull: async () => protocol.parseTerminalInfoList(terminals),
@@ -146,6 +148,21 @@ test('TerminalPage discards a pending resize when the original size is restored'
   page.canvasHeightVp = 332;
   page.scheduleResize(false);
   assert.equal(pending.size, 0);
+});
+
+test('SurfacesPage and TerminalPage share the close confirmation rule and sheet, and draw three dots as one icon', () => {
+  const surfaces = read('pages/SurfacesPage.ets');
+  const termPage = read('pages/TerminalPage.ets');
+
+  assert.match(surfaces, /terminalNeedsCloseConfirm\(/);
+  assert.match(termPage, /terminalNeedsCloseConfirm\(/);
+  assert.match(surfaces, /TerminalKillConfirmSheet\(/);
+  assert.match(termPage, /TerminalKillConfirmSheet\(/);
+  assert.doesNotMatch(surfaces, /killConfirmTitle/);
+  assert.doesNotMatch(termPage, /killConfirmTitle/);
+
+  assert.doesNotMatch(surfaces, /Text\('•••'\)/);
+  assert.doesNotMatch(termPage, /Text\('•••'\)/);
 });
 
 test('only exited tabs restart and only granted user terminals offer revocation', async () => {

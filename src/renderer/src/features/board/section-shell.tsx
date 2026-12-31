@@ -35,7 +35,7 @@ export interface BoardSectionProps {
   /** 分区收起态在标题栏右侧显示的紧凑摘要。 */
   rollup?: ReactNode
   /** 分区收起态摘要前可选的状态圆点。 */
-  rollupDot?: 'live' | 'green' | 'danger' | null
+  rollupDot?: 'live' | 'warning' | 'danger' | null
   /** 主区下方原地次级展开栏内折叠的历史或溢出条数。 */
   remainingCount?: number
   /** 折叠区中是否包含失败或需要关注的条目。 */

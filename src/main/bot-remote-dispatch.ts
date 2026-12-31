@@ -7,10 +7,9 @@ import { hostKnownSince, SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import path from 'node:path'
 import {
   MAX_ARCHIVED_LIST_LIMIT,
-  type AgentStatus,
   type ArchivedSessionsPage,
   type ArchivedSessionsStats,
-  type Project,
+  type HostParams,
   type SessionSummary,
   type SessionSummaryResult,
 } from '@shared/agent-host'
@@ -19,7 +18,6 @@ import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
   botProjectBasename,
   checkBotExtraFolderSafety,
-  countHostWorkingSessions,
   isExternalBotSource,
   isHomeRelativeBotFolderPath,
   isRestrictedBotScope,
@@ -49,26 +47,40 @@ import {
 } from '@shared/bot-grants'
 import { workerOfSummary } from '@shared/bot-worker'
 import { EMPTY_TURN, endedEmpty } from '@shared/empty-reply'
-import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared/host-dispatch'
+import { resolveToolAgentStatus } from '@shared/host-dispatch'
+import {
+  probeTarget,
+  REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
+  remoteHostSupportsArchivedSessionsLazy,
+  type TargetSnapshot,
+} from './remote-targets'
 import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
-import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
-  ARCHIVED_SESSIONS_LAZY_FEATURE,
-  SESSION_AUTHORIZED_ROOT_FEATURE,
-  SESSION_SCOPE_FEATURE,
-} from '@shared/remote/protocol'
+  canWaitForHostPort,
+  hostDisplayName,
+  isHostOnDemandStandby,
+  type HostStatus,
+} from '@shared/remote/hosts'
+import { SESSION_AUTHORIZED_ROOT_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 import type { OlderPage, SessionSnapshot, ThreadEntry } from '@shared/thread'
 import { isTurnOrigin, type TurnOrigin } from '@shared/turn-origin'
 import { pathKey } from '../agent-host/paths'
 import { sameWorktreeState } from '../agent-host/worktrees/held-work'
-import { messageNeedsUpdate, resumeUnsure, tellsRepeats } from './outdated-host'
+import {
+  messageNeedsUpdate,
+  moveNeedsUpdate,
+  resumeUnsure,
+  supportsVerifiedBotMove,
+  tellsRepeats,
+} from './outdated-host'
 import {
   hasOutsideOrigin,
   isRemoteOfflineError,
   isUnknownRemoteMethod,
+  isUnpairedHost,
   unsupportedField,
 } from './remote-compatibility'
 
@@ -80,67 +92,7 @@ export type BotReadSessionArtifactsRemoteCall = Extract<
 >
 export type BotReadArtifactRemoteCall = Extract<BotRemoteCall, { kind: 'read_artifact' }>
 
-/**
- * Per-host probe timeout for remote target discovery (well under the 10s bridge timeout) so one
- * hung or reconnecting peer degrades only itself without dropping healthy paired hosts.
- */
-export const REMOTE_HOST_DISCOVERY_TIMEOUT_MS = 3_500
-
-function settleWithinTimeout<T extends readonly unknown[]>(
-  tasks: { [K in keyof T]: () => Promise<T[K]> },
-  timeoutMs: number,
-): Promise<{ [K in keyof T]: PromiseSettledResult<T[K]> }> {
-  const count = tasks.length
-  if (count === 0) {
-    return Promise.resolve([] as unknown as { [K in keyof T]: PromiseSettledResult<T[K]> })
-  }
-  const effectiveTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : REMOTE_HOST_DISCOVERY_TIMEOUT_MS
-  return new Promise((resolve) => {
-    const timeoutError = new Error(`Remote host discovery timed out after ${effectiveTimeoutMs} ms`)
-    const results: PromiseSettledResult<unknown>[] = Array.from({ length: count }, () => ({
-      status: 'rejected' as const,
-      reason: timeoutError,
-    }))
-    let remaining = count
-    let finished = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const finish = (): void => {
-      if (finished) return
-      finished = true
-      if (timer !== null) {
-        clearTimeout(timer)
-        timer = null
-      }
-      resolve(results as { [K in keyof T]: PromiseSettledResult<T[K]> })
-    }
-    timer = setTimeout(finish, effectiveTimeoutMs)
-    timer.unref?.()
-
-    for (let i = 0; i < count; i++) {
-      let promise: Promise<unknown>
-      try {
-        promise = Promise.resolve(tasks[i]!())
-      } catch (error) {
-        promise = Promise.reject(error)
-      }
-      promise.then(
-        (value) => {
-          if (finished) return
-          results[i] = { status: 'fulfilled', value }
-          remaining -= 1
-          if (remaining === 0) finish()
-        },
-        (reason: unknown) => {
-          if (finished) return
-          results[i] = { status: 'rejected', reason }
-          remaining -= 1
-          if (remaining === 0) finish()
-        },
-      )
-    }
-  })
-}
+export { REMOTE_HOST_DISCOVERY_TIMEOUT_MS, remoteHostSupportsArchivedSessionsLazy }
 
 /**
  * Builds live `BotHostTarget` snapshots for paired remote hosts. `load.workingSessions` uses
@@ -148,6 +100,8 @@ function settleWithinTimeout<T extends readonly unknown[]>(
  * (listed non-routine/non-task sessions in starting, running, or awaiting_permission status).
  */
 export async function listRemoteBotTargets(params: {
+  detail?: 'hosts' | 'projects'
+  targetSnapshot?: TargetSnapshot
   hosts: readonly HostStatus[]
   openHostIds: ReadonlySet<string>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -164,77 +118,41 @@ export async function listRemoteBotTargets(params: {
   return Promise.all(
     known.map(async (h): Promise<BotHostTarget> => {
       const online = openHostIds.has(h.id)
-      if (!online) {
+      const target =
+        online && params.detail !== 'hosts'
+          ? await probeTarget(
+              h,
+              callHost,
+              perHostTimeoutMs,
+              true,
+              params.detail,
+              params.targetSnapshot,
+            )
+          : null
+      if (!target) {
         return {
           hostId: h.id,
           name: hostDisplayName(h),
           platform: h.platform,
-          online: false,
+          ...(h.version ? { version: h.version } : {}),
+          online: online && params.detail === 'hosts',
+          ...(isHostOnDemandStandby(h) ? { onDemand: true as const } : {}),
           self: false,
           projects: [],
           agents: [],
           load: null,
         }
       }
-      const startedAt = Date.now()
-      const [projRes, agentRes, sessRes] = await settleWithinTimeout(
-        [
-          () => callHost(h.id, 'projects.list', undefined) as Promise<Project[]>,
-          () => callHost(h.id, 'agents.list', undefined) as Promise<AgentStatus[]>,
-          () =>
-            callHost(
-              h.id,
-              'sessions.list',
-              remoteHostSupportsArchivedSessionsLazy(h) ? { excludeArchived: true } : {},
-            ) as Promise<SessionSummary[]>,
-        ] as const,
-        perHostTimeoutMs,
-      )
-      const anyProbeSucceeded =
-        projRes.status === 'fulfilled' ||
-        agentRes.status === 'fulfilled' ||
-        sessRes.status === 'fulfilled'
-      if (!anyProbeSucceeded) {
-        return {
-          hostId: h.id,
-          name: hostDisplayName(h),
-          platform: h.platform,
-          online: false,
-          self: false,
-          projects: [],
-          agents: [],
-          load: null,
-        }
-      }
-      const rawProjects =
-        projRes.status === 'fulfilled' && Array.isArray(projRes.value)
-          ? projRes.value.filter((p) => !p.missing)
-          : []
-      const remainingTimeoutMs = Math.max(0, perHostTimeoutMs - (Date.now() - startedAt))
-      const projects = await resolveRemoteHostTargetProjects({
-        hostId: h.id,
-        platform: h.platform,
-        projects: rawProjects,
-        callHost,
-        timeoutMs: remainingTimeoutMs,
-      })
-      const agents =
-        agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
-          ? agentRes.value
-              .filter((a) => !a.disabled && !a.uninstalled)
-              .map((a) => ({
-                id: a.id,
-                name: a.name,
-                ready:
-                  (a.state === 'ready' || a.state === 'available') &&
-                  resolveToolAgentStatus(a) === 'ready',
-                mcp: a.kettuServer?.runs !== false && a.capabilities?.mcpHttp !== false,
-              }))
-          : []
-      const workingSessions =
-        sessRes.status === 'fulfilled' && Array.isArray(sessRes.value)
-          ? countHostWorkingSessions(sessRes.value)
-          : 0
+      const agents = target.agents
+        .filter((a) => !a.disabled && !a.uninstalled)
+        .map((a) => ({
+          id: a.id,
+          name: a.name,
+          ready:
+            (a.state === 'ready' || a.state === 'available') &&
+            resolveToolAgentStatus(a) === 'ready',
+          mcp: a.kettuServer?.runs !== false && a.capabilities?.mcpHttp !== false,
+        }))
       return {
         hostId: h.id,
         name: hostDisplayName(h),
@@ -242,9 +160,9 @@ export async function listRemoteBotTargets(params: {
         ...(h.version ? { version: h.version } : {}),
         online: true,
         self: false,
-        projects,
+        projects: target.projects,
         agents,
-        load: { cpuPct: null, memPct: null, workingSessions },
+        load: target.load,
       }
     }),
   )
@@ -263,14 +181,6 @@ export function remoteHostSupportsAuthorizedRoot(host: HostStatus | undefined): 
   return (
     host?.connection.state === 'online' &&
     host.connection.features?.includes(SESSION_AUTHORIZED_ROOT_FEATURE) === true
-  )
-}
-
-/** Whether the connected remote host advertises lazy archived session RPC support. */
-export function remoteHostSupportsArchivedSessionsLazy(host: HostStatus | undefined): boolean {
-  return (
-    host?.connection.state === 'online' &&
-    host.connection.features?.includes(ARCHIVED_SESSIONS_LAZY_FEATURE) === true
   )
 }
 
@@ -914,18 +824,31 @@ export async function stopRemoteBotSession(params: {
     })
   } catch (error) {
     if (!isUnknownRemoteMethod(error, 'sessions.toolStop')) throw error
+    await callHost(call.hostId, 'sessions.cancelContinue', { sessionId: call.sessionId }).catch(
+      () => {},
+    )
     await callHost(call.hostId, 'sessions.cancel', { sessionId: call.sessionId })
   }
   return { ok: true, data: null }
 }
 
+function summaryContinuesAt(summary: SessionSummary): number | null {
+  if (summary.lastTurn?.reason !== 'limit') return null
+  const at = summary.lastTurn.continuesAt
+  return typeof at === 'number' && Number.isFinite(at) ? at : null
+}
+
 function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
+  const continuesAt = summaryContinuesAt(summary)
   return {
     status: summary.status,
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
+    ...(summary.lastTurn?.botTurnId ? { lastTurnId: summary.lastTurn.botTurnId } : {}),
     lastTurnReason: summary.lastTurn?.reason ?? null,
+    ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
     workPending: summary.workPending === true,
     ...workerOfSummary(summary),
     ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
@@ -945,10 +868,17 @@ function receivedOf(value: unknown): { received?: TurnOrigin } {
 
 const MAX_ARCHIVED_REQUEST_SCAN_PAGES = 100
 
+// A moved Bot keeps its request IDs. Only the sending device can claim a late dispatch
+// by request ID. Updates for an already identified session still travel by session ID.
+function sentFromHere(summary: SessionSummary, deviceId?: string | null): boolean {
+  return deviceId === undefined || (deviceId !== null && summary.bot?.homeHostId === deviceId)
+}
+
 function pickBestBotRequestSession(
   summaries: readonly (SessionSummary | null | undefined)[],
   call: BotFindRequestSessionRemoteCall,
   excluded: ReadonlySet<string> | null,
+  deviceId?: string | null,
 ): SessionSummary | undefined {
   let best: SessionSummary | undefined
   for (const summary of summaries) {
@@ -957,7 +887,8 @@ function pickBestBotRequestSession(
     if (
       summary.bot?.role !== 'work' ||
       summary.bot.requestId !== call.requestId ||
-      summary.bot.botId !== call.botId
+      summary.bot.botId !== call.botId ||
+      !sentFromHere(summary, deviceId)
     ) {
       continue
     }
@@ -986,6 +917,26 @@ function toRemoteRequestSessionMatch(best: SessionSummary): BotRemoteRequestSess
   }
 }
 
+/** A detached or reassigned session is no longer the target of a pending stop. */
+function sessionStateAnswer(
+  call: BotSessionStateRemoteCall,
+  summary: SessionSummary,
+): BotRemoteAnswer {
+  const { owner } = call
+  if (
+    owner &&
+    (summary.id !== call.sessionId ||
+      summary.bot?.role !== 'work' ||
+      summary.bot.botId !== owner.botId ||
+      summary.bot.requestId !== owner.requestId)
+  ) {
+    return { ok: true, data: null }
+  }
+  const state = remoteSessionState(summary)
+  if (summary.botDeliveryAt !== undefined) state.deliveryAt = summary.botDeliveryAt
+  return { ok: true, data: state }
+}
+
 /** Reads a Bot work session's state on another computer, as its summary says it. */
 export async function readRemoteBotSessionState(params: {
   call: BotSessionStateRemoteCall
@@ -1006,7 +957,7 @@ export async function readRemoteBotSessionState(params: {
         }
       }
       if (!res.summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
-      return { ok: true, data: remoteSessionState(res.summary) }
+      return sessionStateAnswer(call, res.summary)
     } catch (error) {
       if (!isUnknownRemoteMethod(error, 'sessions.summary')) throw error
     }
@@ -1021,7 +972,7 @@ export async function readRemoteBotSessionState(params: {
   }
   const summary = list.find((s) => s.id === call.sessionId)
   if (!summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
-  return { ok: true, data: remoteSessionState(summary) }
+  return sessionStateAnswer(call, summary)
 }
 
 /**
@@ -1031,6 +982,7 @@ export async function readRemoteBotSessionState(params: {
  */
 export async function findRemoteBotRequestSession(params: {
   call: BotFindRequestSessionRemoteCall
+  deviceId?: string | null
   host?: HostStatus
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
@@ -1051,7 +1003,7 @@ export async function findRemoteBotRequestSession(params: {
         message: 'Invalid sessions.list response from remote host.',
       }
     }
-    const activeMatch = pickBestBotRequestSession(activeList, call, excluded)
+    const activeMatch = pickBestBotRequestSession(activeList, call, excluded, params.deviceId)
     if (activeMatch) {
       return { ok: true, data: toRemoteRequestSessionMatch(activeMatch) }
     }
@@ -1106,6 +1058,7 @@ export async function findRemoteBotRequestSession(params: {
         page.items.map((item) => item?.summary),
         call,
         excluded,
+        params.deviceId,
       )
       if (match) {
         return { ok: true, data: toRemoteRequestSessionMatch(match) }
@@ -1142,19 +1095,28 @@ export async function findRemoteBotRequestSession(params: {
       message: 'Invalid sessions.list response from remote host.',
     }
   }
-  const best = pickBestBotRequestSession(list, call, excluded)
+  const best = pickBestBotRequestSession(list, call, excluded, params.deviceId)
   if (!best) return { ok: true, data: null }
   return { ok: true, data: toRemoteRequestSessionMatch(best) }
 }
 
-/** 将 Bot 迁移包发送到目标远端主机的 `bots.moveIn`。 */
+/** Send or withdraw a move only on a host that understands verified transfers. */
 export async function moveRemoteBot(params: {
-  call: BotMoveRemoteCall
+  call: BotMoveRemoteCall | { hostId: string; bundle: HostParams<'bots.moveIn'> }
+  hosts: readonly HostStatus[]
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
-  const { call, callHost } = params
-  await callHost(call.hostId, 'bots.moveIn', call.bundle)
-  return { ok: true, data: null }
+  const { call, hosts, callHost } = params
+  if (!supportsVerifiedBotMove(hosts, call.hostId)) {
+    return {
+      ok: false,
+      code: 'outdated',
+      message: moveNeedsUpdate(hosts, call.hostId),
+      unsent: true,
+    }
+  }
+  const data = await callHost(call.hostId, 'bots.moveIn', call.bundle)
+  return { ok: true, data: data ?? null }
 }
 
 const opensTurn = (entry: ThreadEntry): boolean => entry.kind === 'user' && !entry.steered
@@ -1328,11 +1290,13 @@ export async function readRemoteBotArtifact(params: {
 export function botRemoteSessionUpdateEvent(
   hostId: string,
   summary: SessionSummary,
+  deviceId?: string | null,
 ): Extract<BotRemoteEvent, { kind: 'session_update' }> {
   const wt = summary.worktree
   const worktree =
     wt !== undefined ? wt.path !== '' && wt.state !== 'gone' && wt.state !== 'removed' : undefined
   const baseBranch = wt ? normalizeWorktreeBaseBranch(wt.base) : undefined
+  const continuesAt = summaryContinuesAt(summary)
   return {
     kind: 'session_update',
     ...(summary.origin === 'bot_work' ? { agentId: summary.agentId } : {}),
@@ -1346,7 +1310,9 @@ export function botRemoteSessionUpdateEvent(
     archivedAt: summary.archivedAt,
     workPending: summary.workPending === true,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    ...(summary.lastTurn?.botTurnId ? { lastTurnId: summary.lastTurn.botTurnId } : {}),
     lastTurnReason: summary.lastTurn?.reason ?? null,
+    ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
     ...workerOfSummary(summary),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
@@ -1360,7 +1326,7 @@ export function botRemoteSessionUpdateEvent(
       : {}),
     ...(summary.botSeen ? { seen: true as const } : {}),
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
-    ...(summary.bot?.role === 'work' && summary.bot.requestId
+    ...(summary.bot?.role === 'work' && summary.bot.requestId && sentFromHere(summary, deviceId)
       ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
       : {}),
     ...(typeof summary.createdAt === 'number' ? { createdAt: summary.createdAt } : {}),
@@ -1380,8 +1346,13 @@ function unknownBotRemoteCall(call: never): BotRemoteAnswer {
  * 通过 `switch (call.kind)` 与 `never` 穷尽检查，确保未来新增任何 `BotRemoteCall` 变体都在编译期强制补齐。
  */
 export async function handleBotRemoteCall(params: {
+  targetSnapshot?: TargetSnapshot
   call: BotRemoteCall
   hosts: readonly HostStatus[]
+  /** Includes hosts hidden by an account switch. Null until a complete snapshot is available. */
+  knownHosts?: readonly HostStatus[] | null
+  /** The device ID this computer connects with, as stored on the runner. */
+  deviceId?: string | null
   openHostIds: ReadonlySet<string>
   getAccountContext(): Promise<BotAccountContextData>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -1389,8 +1360,18 @@ export async function handleBotRemoteCall(params: {
   hostOfDevice?(deviceId: string): string | null
   /** Optional per-host discovery timeout override (ms) forwarded to `listRemoteBotTargets`. */
   perHostTimeoutMs?: number
+  /** Transparently wakes a standby `on_demand` host and waits until its session port is open. */
+  ensureHostOnline?: (hostId: string) => Promise<boolean>
 }): Promise<BotRemoteAnswer> {
-  const { hosts, openHostIds, getAccountContext, callHost, hostOfDevice, perHostTimeoutMs } = params
+  const {
+    hostOfDevice,
+    hosts,
+    openHostIds,
+    getAccountContext,
+    callHost,
+    perHostTimeoutMs,
+    ensureHostOnline,
+  } = params
   // Work another computer sent here names that computer by the device ID it called with.
   const call =
     params.call.kind === 'work_retry'
@@ -1401,15 +1382,44 @@ export async function handleBotRemoteCall(params: {
       return { ok: true, data: await getAccountContext() }
     }
     if (call.kind === 'list_targets') {
-      const targets = await listRemoteBotTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
+      const targets = await listRemoteBotTargets({
+        hosts,
+        openHostIds,
+        callHost,
+        perHostTimeoutMs,
+        detail: call.detail,
+        targetSnapshot: params.targetSnapshot,
+      })
       return { ok: true, data: targets }
     }
+    if (
+      call.kind === 'has_bot' &&
+      call.moveId !== undefined &&
+      isUnpairedHost(params.knownHosts, call.hostId)
+    ) {
+      return { ok: true, data: { unpaired: true } }
+    }
     if (!openHostIds.has(call.hostId)) {
-      return {
-        ok: false,
-        code: 'offline',
-        message: `Host ${call.hostId} is offline.`,
-        ...(call.kind === 'send_session' ? { unsent: true as const } : {}),
+      const known = hosts.find((host) => host.id === call.hostId)
+      const mayWake =
+        call.kind !== 'session_state' &&
+        call.kind !== 'find_request_session' &&
+        !(call.kind === 'stop_session' && call.guard === 'checked') &&
+        !(call.kind === 'work_delivery' && call.op === 'recheck_gone')
+      let woke = false
+      if (mayWake && known && !known.removed && ensureHostOnline && canWaitForHostPort(known)) {
+        woke = await ensureHostOnline(call.hostId)
+      }
+      if (!woke) {
+        return {
+          ok: false,
+          code: 'offline',
+          message: `Host ${call.hostId} is offline.`,
+          ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
+          ...(call.kind === 'send_session' || call.kind === 'move_bot'
+            ? { unsent: true as const }
+            : {}),
+        }
       }
     }
     switch (call.kind) {
@@ -1434,8 +1444,49 @@ export async function handleBotRemoteCall(params: {
       case 'check_send':
       case 'send_session':
         return await sendRemoteBotSession({ call, hosts, callHost })
-      case 'stop_session':
+      case 'stop_session': {
+        // The first stop can have waited for a connection. Recheck the turn after waking.
+        const { guard, hostId, sessionId } = call
+        if (guard && guard !== 'checked') {
+          const answer = await readRemoteBotSessionState({
+            call: { kind: 'session_state', hostId, sessionId, owner: guard },
+            host: hosts.find((host) => host.id === hostId),
+            callHost,
+          })
+          if (!answer.ok) return answer
+          const state = answer.data as BotWorkSessionState | null
+          if (
+            !state ||
+            state.archivedAt != null ||
+            (state.resumedAt ?? 0) !== guard.resumedAt ||
+            (guard.turnEndedAt !== null &&
+              state.lastTurnEndedAt != null &&
+              state.lastTurnEndedAt !== guard.turnEndedAt)
+          ) {
+            return { ok: true, data: 'changed' }
+          }
+        }
         return await stopRemoteBotSession({ call, callHost })
+      }
+      case 'has_bot': {
+        if (call.moveId !== undefined) {
+          const bundle = {
+            botId: call.botId,
+            cancelMove: call.moveId,
+            ...(call.withdraw && { withdraw: call.withdraw }),
+          }
+          return await moveRemoteBot({ call: { hostId: call.hostId, bundle }, hosts, callHost })
+        }
+        const list = (await callHost(
+          call.hostId,
+          'bots.list',
+          undefined,
+        )) as Partial<BotList> | null
+        if (!Array.isArray(list?.bots) || !list.bots.every((bot) => typeof bot?.id === 'string')) {
+          return { ok: false, code: 'failed', message: 'Bot list is unavailable.' }
+        }
+        return { ok: true, data: list.bots.some((bot) => bot.id === call.botId) }
+      }
       case 'count_bot_requests': {
         // Older hosts return the work of all Bots together. Only the total needs to cross the bridge.
         const list = (await callHost(
@@ -1448,14 +1499,19 @@ export async function handleBotRemoteCall(params: {
           : { ok: false, code: 'failed', message: 'Work history is unavailable.' }
       }
       case 'move_bot':
-        return await moveRemoteBot({ call, callHost })
+        return await moveRemoteBot({ call, hosts, callHost })
       case 'session_state': {
         const targetHost = hosts.find((host) => host.id === call.hostId)
         return await readRemoteBotSessionState({ call, host: targetHost, callHost })
       }
       case 'find_request_session': {
         const targetHost = hosts.find((host) => host.id === call.hostId)
-        return await findRemoteBotRequestSession({ call, host: targetHost, callHost })
+        return await findRemoteBotRequestSession({
+          call,
+          host: targetHost,
+          deviceId: params.deviceId,
+          callHost,
+        })
       }
       case 'read_work_requests':
         return await readRemoteBotWorkRequests({ call, callHost })

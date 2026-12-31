@@ -102,6 +102,8 @@ for (const [button, change] of [['Skip', 'setup'], ['Retry', 'setup'], ['Retry',
     let release;
     const blocked = new Promise(resolve => { release = resolve; });
     link.connection = {
+      canStartUpload() { return true; },
+      pacedUploads: false,
       setWaiting() {},
       async send(raw, upload) {
         writes.push(JSON.parse(raw).method);
@@ -743,4 +745,58 @@ test('only visible rows of a long log are built when the computer returns the wh
   card.aboutToDisappear();
   t.mock.timers.tick(6000);
   assert.equal(f.sent.length, 3);
+});
+
+test('a retry still scrolls to the bottom when the first read fails and a later read returns identical output', async t => {
+  const f = phone(t);
+  const { card, scrolled } = readingAboveEnd(f);
+  await f.log('line 1\nline 2');
+  f.press('Show output');
+  await f.log('line 1\nline 2');
+  all(card, 'List')[0].onDidScroll[0](-500, 1);
+  f.press('Retry');
+  await f.reply();
+  f.push('setup');
+  textOn(card);
+  await f.refuse('busy');
+  assert.deepEqual(scrolled, []);
+  f.press('Reload output');
+  await f.log('line 1\nline 2');
+  assert.deepEqual(scrolled, [1]);
+});
+
+test('a retry still scrolls to the bottom when setup-failed supersedes the first read with identical output', async t => {
+  const f = phone(t);
+  const { card, scrolled } = readingAboveEnd(f);
+  await f.log('line 1\nline 2');
+  f.press('Show output');
+  await f.log('line 1\nline 2');
+  all(card, 'List')[0].onDidScroll[0](-500, 1);
+  f.press('Retry');
+  await f.reply();
+  f.push('setup');
+  textOn(card);
+  const first = f.sent.at(-1);
+  f.push('setup-failed');
+  textOn(card);
+  await f.log('line 1\nline 2');
+  await f.log('line 1\nline 2', first);
+  assert.deepEqual(scrolled, [1]);
+});
+
+test('scrolling up before the new run output arrives still cancels auto-scroll to the bottom', async t => {
+  const f = phone(t);
+  const { card, scrolled } = readingAboveEnd(f);
+  await f.log('line 1\nline 2');
+  f.press('Show output');
+  await f.log('line 1\nline 2');
+  all(card, 'List')[0].onDidScroll[0](-500, 1);
+  f.press('Retry');
+  await f.reply();
+  f.push('setup');
+  textOn(card);
+  all(card, 'List')[0].onDidScroll[0](-200, 1);
+  await f.log('line 1\nline 2');
+  assert.deepEqual(scrolled, []);
+  assert.equal(card.follow, false);
 });

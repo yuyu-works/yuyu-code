@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import * as kit from '../main/ets/index.ts';
+import { load } from './ets-page.mjs';
 
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
@@ -238,18 +240,28 @@ test('every answer given on the detail page is checked where it is sent', () => 
     const body = store.slice(start, store.indexOf('\n  }', start));
     assert.ok(body.includes('this.sendPermissionChoice(sessionId, requestId, optionId, note, check)'), method);
   }
-  const checkedCalls = store.match(/=> wire\.(respond|answer|respondWithValues)\(rawSid, requestId, [^\n]*\n\s*requestId,\n\s*check,\n/g);
-  assert.deepEqual(checkedCalls.map((call) => call.split('(')[0]).sort(),
-    ['=> wire.answer', '=> wire.respond', '=> wire.respondWithValues']);
-
   const page = source('pages/OverviewDetailPage.ets');
-  for (const send of ['resolvePermissionOutcome', 'archiveAgentInbox', 'answerAgentInbox', 'botDeliveryAction']) {
+  for (const send of ['archiveAgentInbox', 'answerAgentInbox', 'botDeliveryAction']) {
     const calls = page.match(new RegExp(`store\\.${send}\\([^;]*;`, 'g'));
     assert.ok(calls.length > 0 && calls.every((call) => call.includes('this.checkFor(item)')), send);
   }
-  for (const send of ['submitQuestion', 'submitElicitationForm', 'resolvePermission']) {
-    const calls = page.match(new RegExp(`store\\.${send}\\([^;]*;`, 'g'));
-    assert.ok(calls.length > 0 && calls.every((call) => /, check\);$/.test(call)), send);
+  // The form's option now uses the same outcome-returning sender as plan and permission.
+  // Direct calls build the check in place. Each card callback must forward the check it receives.
+  assert.match(page, /if \(!await send\(this\.checkFor\(item\)\)\) return;/);
+  assert.doesNotMatch(page, /store\.resolvePermission\(/);
+  for (const send of ['submitQuestion', 'submitElicitationForm', 'resolvePermissionOutcome']) {
+    const calls = [...page.matchAll(new RegExp(`store\\.${send}\\([^;]*;`, 'g'))];
+    assert.equal(calls.length, send === 'resolvePermissionOutcome' ? 3 : 1, send);
+    let viaCard = 0;
+    for (const call of calls) {
+      if (call[0].includes('this.checkFor(item)')) continue;
+      assert.match(call[0], /, check\);$/);
+      const before = page.slice(0, call.index);
+      assert.match(before.slice(before.lastIndexOf('this.answerOnCard(')),
+        /^this\.answerOnCard\(item, async \(check: AnswerCheck\)[^}]*$/);
+      viaCard++;
+    }
+    assert.equal(viaCard, 1, send);
   }
   for (const card of ['RequestDock', 'BotChannelReplyCard', 'BotWorkRequestCard']) {
     const at = page.indexOf(`      ${card}({`);
@@ -321,17 +333,14 @@ test('the panel of waiting requests draws one item as a whole and checks every a
   assert.match(sheet, /ForEach\(\[this\.current\(\)!\], \(item: NeedItem\) => \{\s*this\.ItemPage\(item\);\s*\}, \(item: NeedItem\): string => this\.revisionOf\(item\)\);/);
   const revision = sheet.slice(sheet.indexOf('private revisionOf('), sheet.indexOf('private checkFor('));
   assert.ok(['this.redraws', 'this.answerIdOf(item)', 'item.title', 'item.hostOnline'].every((part) => revision.includes(part)));
-  const drawn = sheet.slice(sheet.indexOf('private JustSaidBlock('), sheet.indexOf('  build() {'));
+  const drawn = sheet.slice(sheet.indexOf('private JustSaidBlock('), sheet.indexOf('  private Pager() {'));
+  assert.ok(drawn.includes('private ItemPage('), 'the page of an item is in this part');
   assert.ok(!drawn.includes('this.current()'), 'the page of an item reads only that item');
   assert.match(drawn, /ReviewItemTitle\(\{\s*title: item\.title,\s*itemId: this\.answerIdOf\(item\),/);
 
   for (const card of ['RequestDock', 'BotChannelReplyCard', 'BotWorkRequestCard', 'BotDeliveryCard']) {
     const at = sheet.indexOf(`        ${card}({`);
     assert.ok(at > 0 && sheet.slice(at, sheet.indexOf('\n        });', at)).includes('check: this.checkFor(item),'), card);
-  }
-  for (const send of ['submitQuestion', 'submitElicitationForm', 'resolvePermission']) {
-    const calls = sheet.match(new RegExp(`store\\.${send}\\([^;]*?\\)\\),`, 'g'));
-    assert.ok(calls.length > 0 && calls.every((call) => /, check\)\),$/.test(call)), send);
   }
   assert.equal(sheet.match(/sendAnswer\(entryId, check, /g).length, 2);
   assert.match(sheet, /check: this\.compareCheck,/);
@@ -358,14 +367,21 @@ test('the panel and the bottom of a session drop the second tap where an answer 
   const check = sheet.slice(sheet.indexOf('private checkFor('), sheet.indexOf('private async answerOnCard('));
   assert.match(check, /if \(this\.secondTap\.drops\(id, Date\.now\(\)\)\) throw new AnswerNotShown\(''\);\s*return;/);
   assert.match(sheet, /this\.shownId = id;\s*this\.secondTap\.show\(this\.shownAnswerId\(\), Date\.now\(\)\);/);
-  assert.match(sheet, /this\.shownId = this\.items\(\)\[next\]\.id;\s*this\.secondTap\.choose\(this\.shownAnswerId\(\)\);/);
+  assert.match(sheet, /this\.shownId = this\.pagerId\(this\.items\(\)\[next\]\);\s*this\.secondTap\.choose\(this\.shownAnswerId\(\)\);/);
   const dock = source('components/RequestDock.ets');
   assert.match(dock, /if \(allow && this\.secondTap\.drops\(requestAnswerId\(req\), Date\.now\(\)\)\) throw new AnswerNotShown\(''\);/);
   assert.match(dock, /this\.secondTap\.appear\(answerId, Date\.now\(\)\);/);
   assert.match(dock, /this\.secondTap\.appear\(requestAnswerId\(req\), Date\.now\(\)\);/);
   assert.match(dock, /this\.syncActiveRequestState\(\);\s*this\.secondTap\.choose\(this\.lastRequestId\);/);
   const botViews = source('components/BotApprovalViews.ets');
-  assert.equal((botViews.match(/this\.secondTap\.appear\(id, Date\.now\(\)\);/g) ?? []).length >= 6, true);
+  for (const name of ['BotNeedsApprovalCard', 'BotWorkApprovalDock']) {
+    const view = botViews.split('export struct ' + name + ' {')[1].split('export struct ')[0];
+    // Opening now calls the same handler as an item change. Check both entry paths and Expand.
+    assert.match(view, /aboutToAppear\(\): void \{[^}]*this\.onItemsChanged\(\);/);
+    assert.match(view, /onItemsChanged\(\): void \{[\s\S]*?this\.pause\.show\(asked\);[\s\S]*?this\.secondTap\.appear\(id, Date\.now\(\)\);/);
+    assert.match(view, /private setOpen\(open: boolean\)[\s\S]*?if \(open\) \{[^}]*this\.secondTap\.appear\(id, Date\.now\(\)\);/);
+    assert.match(view, /if \(approve && this\.secondTap\.drops\(expectedId, Date\.now\(\)\)\) throw new AnswerNotShown\(''\);/);
+  }
 });
 
 test('SecondTap.appear pauses the first popup and re-arms after Expand while choose stays immediate', () => {
@@ -403,5 +419,35 @@ test('SecondTap reports remainingMs/isCooling and UI cooldown visually disables 
     const src = readFileSync(new URL(`../../../entry/src/main/ets/${rel}`, import.meta.url), 'utf8');
     assert.match(src, /remainingMs\(/, `${rel} must schedule auto-restore timer using remainingMs`);
     assert.match(src, /isCooling\(/, `${rel} must reflect visual disabled state via isCooling`);
+  }
+});
+
+test('a sheet answer belongs to the request that was actually drawn', async () => {
+  const { RequestSheet } = load('components/RequestSheet.ets', {
+    ...kit, ownAnswers: new kit.OwnAnswers(), overviewStrings: () => ({ detailItemChanged: 'changed' }),
+  });
+  for (const kind of ['questions', 'mcp_ask']) {
+    const entry = kind === 'questions' ? { question: { requestId: 'q' } } :
+      { permission: { requestId: 'p', elicitation: { url: 'https://example.org' } } };
+    const request = { kind, entry, id: 'r', entryId: 'e' };
+    const item = { id: 'row', hostId: 'h', sessionId: 'h/s', hostOnline: true, request };
+    const sheet = Object.assign(new RequestSheet.struct(), {
+      current: () => item, pagerCurrent: () => true, store: { pendingAsksBySession: {}, showToast() {} },
+    });
+    const id = kind === 'questions' ? 'q' : 'p';
+    sheet.drawn.enter(sheet.answerIdOf(item));
+    sheet.secondTap.choose(sheet.shownAnswerId());
+    const link = kind === 'mcp_ask' ? sheet.linkFor(item, request) : undefined;
+    const check = link?.check ?? sheet.checkFor(item);
+    const sent = [];
+    const answer = () => sendAnswer(id, check, async () => sent.push(id));
+    await answer();
+    if (link) {
+      assert.equal(link.current(), true);
+      entry.permission.elicitation.url += '/new';
+      assert.equal(link.current(), false);
+    } else entry.question.requestId = 'new';
+    await assert.rejects(answer, AnswerNotShown);
+    assert.deepEqual(sent, [id]);
   }
 });

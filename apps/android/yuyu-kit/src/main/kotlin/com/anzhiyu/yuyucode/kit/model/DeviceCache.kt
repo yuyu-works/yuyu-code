@@ -9,6 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -25,14 +26,22 @@ import java.util.concurrent.TimeUnit
  * 判断指定会话是否已归档（自身带有 `archivedAt`，或沿 `parentId` 链向上的任一祖先已归档）。
  * 桌面端整树归档父会话时仅对父会话写入 `archivedAt`，子会话随父树一同隐藏，不会提升回默认列表。
  */
-fun isSessionArchived(summariesById: Map<String, SessionSummary>, sessionId: String): Boolean {
+fun isSessionArchived(summariesById: Map<String, SessionSummary>, sessionId: String): Boolean =
+    sessionArchivedAt(summariesById, sessionId) != null
+
+/** When a session left the list, on its own or with a parent; null while it is in the list. */
+fun sessionArchivedAt(summariesById: Map<String, SessionSummary>, sessionId: String): Double? =
+    archivedRoot(summariesById, sessionId)?.archivedAt
+
+/** The session that was archived itself and took this one along: this one, or a parent of it. */
+fun archivedRoot(summariesById: Map<String, SessionSummary>, sessionId: String): SessionSummary? {
     val seen = hashSetOf<String>()
     var current = summariesById[sessionId]
     while (current != null && seen.add(current.id)) {
-        if (current.archivedAt != null) return true
+        if (current.archivedAt != null) return current
         current = current.parentId?.let { summariesById[it] }
     }
-    return false
+    return null
 }
 
 /**
@@ -85,15 +94,21 @@ class HostCache {
     private val botChatsOrder = BotChatsOrder()
     private val _botRequests = linkedMapOf<String, BotRequest>()
     private var _botChannels: List<BotChannelView> = emptyList()
+    private var _botPins: Map<String, BotPin> = emptyMap()
     private val _botMemoryProposals = linkedMapOf<String, List<BotMemoryProposal>>()
     private var _personalBotId: String? = null
     private var _botRoutingMode: BotRoutingMode = BotRoutingMode.AUTO
     private var _botOrder: List<String>? = null
     private var _supportsPersonalAgent: Boolean = false
-    private val archiving = hashMapOf<String, Double>()
+    private val archiving = hashMapOf<String, ArchivingSession>()
     private val leaving = hashMapOf<String, LeavingSubSession>()
     private val pendingDeletes = hashMapOf<String, PendingSessionDelete>()
     private val pendingTaskDeletes = hashMapOf<String, PendingTaskDelete>()
+
+    private data class ArchivingSession(
+        val at: Double,
+        val previousPin: PinSnapshot,
+    )
 
     private data class LeavingSubSession(
         val at: Double,
@@ -133,6 +148,7 @@ class HostCache {
     val botChatsTaken: Long get() = botChatsOrder.taken
     val botRequests: Map<String, BotRequest> get() = _botRequests.toMap()
     val botChannels: List<BotChannelView> get() = _botChannels
+    val botPins: Map<String, BotPin> get() = _botPins
     val botMemoryProposals: Map<String, List<BotMemoryProposal>> get() = _botMemoryProposals.toMap()
     val personalBotId: String? get() = _personalBotId
     val botRoutingMode: BotRoutingMode get() = _botRoutingMode
@@ -370,6 +386,78 @@ class HostCache {
         }
     }
 
+    /** Loads host-persisted Bot pins from `bots.groups`. */
+    fun loadBotGroups(state: BotGroupsState) {
+        _botPins = state.pins.toMap()
+    }
+
+    /** Optimistically updates one Bot's host-side pin and returns its previous pin state. */
+    fun setBotPin(botId: String, pin: BotPin?): BotPin? {
+        val prev = _botPins[botId]
+        _botPins = if (pin == null) _botPins - botId else _botPins + (botId to pin)
+        return prev
+    }
+
+    /** Optimistically updates one session's pin state and returns its previous snapshot. */
+    fun setSessionPin(sessionId: String, pinnedAt: Double?, pinScope: PinScope?): PinSnapshot? {
+        val current = _summaries[sessionId] ?: return null
+        val prev = PinSnapshot(current.pinnedAt, current.pinScope)
+        _summaries[sessionId] = current.copy(
+            pinnedAt = pinnedAt,
+            pinScope = if (pinnedAt != null) pinScope else null,
+        )
+        return prev
+    }
+
+    /** Optimistically updates one workflow task's pin state and returns its previous snapshot. */
+    fun setTaskPin(taskId: String, pinnedAt: Double?, pinScope: PinScope?): PinSnapshot? {
+        val current = _tasks[taskId] ?: return null
+        val prev = PinSnapshot(current.pinnedAt, current.pinScope)
+        _tasks[taskId] = current.copy(
+            pinnedAt = pinnedAt,
+            pinScope = if (pinnedAt != null) pinScope else null,
+        )
+        return prev
+    }
+
+    /** Optimistically archives or unarchives a workflow task (clearing its pin on archive). */
+    fun setTaskArchived(
+        taskId: String,
+        archivedAt: Double?,
+        clearPin: Boolean = archivedAt != null,
+    ): Pair<Double?, PinSnapshot>? {
+        val current = _tasks[taskId] ?: return null
+        val prev = current.archivedAt to PinSnapshot(current.pinnedAt, current.pinScope)
+        _tasks[taskId] = current.copy(
+            archivedAt = archivedAt,
+            pinnedAt = if (clearPin) null else current.pinnedAt,
+            pinScope = if (clearPin) null else current.pinScope,
+        )
+        return prev
+    }
+
+    /**
+     * Optimistically updates a project's (`path != null`) or No project's (`path == null`) pin
+     * state and returns its previous snapshot.
+     */
+    fun setProjectPin(path: String?, pinnedAt: Double?, pinScope: PinScope?): PinSnapshot? {
+        val normalizedScope = if (pinnedAt != null) pinScope else null
+        if (path == null) {
+            val current = noProject ?: NoProject()
+            val prev = PinSnapshot(current.pinnedAt, current.pinScope)
+            noProject = current.copy(pinnedAt = pinnedAt, pinScope = normalizedScope)
+            return prev
+        }
+        val idx = projects.indexOfFirst { it.path == path }
+        if (idx < 0) return null
+        val current = projects[idx]
+        val prev = PinSnapshot(current.pinnedAt, current.pinScope)
+        projects = projects.toMutableList().also {
+            it[idx] = current.copy(pinnedAt = pinnedAt, pinScope = normalizedScope)
+        }
+        return prev
+    }
+
     /** Upserts a single channel view returned by bots.channelConfigure or pairing. */
     fun upsertBotChannel(channel: BotChannelView) {
         val next = _botChannels.toMutableList()
@@ -401,6 +489,11 @@ class HostCache {
     /** 增量补充列表外的会话摘要（例如 Workflow 任务页加载的步骤会话）。 */
     fun addSessions(sessions: List<SessionSummary>) {
         for (session in sessions) _summaries[session.id] = session
+    }
+
+    fun isOlderBotRequest(request: BotRequest): Boolean {
+        val current = _botRequests[request.id] ?: return false
+        return request.updatedAt < current.updatedAt
     }
 
     /** 将主机推送的列表类事件应用到内存缓存。 */
@@ -478,6 +571,7 @@ class HostCache {
                 botChatsOrder.keepOnly(_bots.keys)
                 _botRequests.entries.removeAll { it.value.botId == event.botId }
                 _botMemoryProposals.remove(event.botId)
+                _botPins = _botPins - event.botId
                 if (_personalBotId == event.botId) {
                     _personalBotId = null
                 }
@@ -489,10 +583,13 @@ class HostCache {
                 loadBotOrder(event.order)
             }
             is HostEventMessage.BotRequestUpdated -> {
-                _botRequests[event.request.id] = event.request
+                if (!isOlderBotRequest(event.request)) _botRequests[event.request.id] = event.request
             }
             is HostEventMessage.BotChannelsChanged -> {
                 _botChannels = event.channels
+            }
+            is HostEventMessage.BotGroupsChanged -> {
+                _botPins = event.state.pins.toMap()
             }
             is HostEventMessage.BotMemoryProposals -> {
                 loadBotMemoryProposals(event.botId, event.proposals)
@@ -514,11 +611,15 @@ class HostCache {
         }
     }
 
-    /** 乐观标记会话为已归档（`subSessions = false` 时把子会话临时提升到顶层列表）。 */
+    /** 乐观标记会话为已归档（`subSessions = false` 时把子会话临时提升到顶层列表；归档同步清除置顶）。 */
     fun archiveNow(id: String, subSessions: Boolean, at: Double) {
-        archiving[id] = at
-        _summaries[id]?.let { current ->
-            if (current.archivedAt == null) _summaries[id] = current.copy(archivedAt = at)
+        val current = _summaries[id]
+        archiving[id] = ArchivingSession(
+            at = at,
+            previousPin = PinSnapshot(current?.pinnedAt, current?.pinScope),
+        )
+        if (current != null && current.archivedAt == null) {
+            _summaries[id] = current.copy(archivedAt = at, pinnedAt = null, pinScope = null)
         }
         if (subSessions) return
         for (kid in listedSubSessionsOf(id)) {
@@ -530,11 +631,18 @@ class HostCache {
 
     /** 归档 RPC 落地后提交或回滚乐观状态。 */
     fun archiveSettled(id: String, at: Double, archived: Boolean) {
-        if (archiving[id] != at) return
+        val entry = archiving[id] ?: return
+        if (entry.at != at) return
         archiving.remove(id)
         if (!archived) {
             _summaries[id]?.let { current ->
-                if (current.archivedAt == at) _summaries[id] = current.copy(archivedAt = null)
+                if (current.archivedAt == at) {
+                    _summaries[id] = current.copy(
+                        archivedAt = null,
+                        pinnedAt = entry.previousPin.pinnedAt,
+                        pinScope = entry.previousPin.pinScope,
+                    )
+                }
             }
         }
         val toRestore = leaving.entries.filter { it.value.at == at }
@@ -777,6 +885,7 @@ class HostCache {
         botRoutingMode = _botRoutingMode,
         botOrder = _botOrder,
         supportsPersonalAgent = _supportsPersonalAgent,
+        botPins = _botPins.takeIf { it.isNotEmpty() },
     )
 
     /** 从磁盘离线缓存初始化列表。 */
@@ -800,6 +909,7 @@ class HostCache {
                 order = cached.botOrder,
             ),
         )
+        _botPins = cached.botPins?.toMap().orEmpty()
     }
 
     /** 按 ID 查询 Agent 名称；未知时返回 `"the agent"`。 */
@@ -815,6 +925,7 @@ class HostCache {
         botChatsOrder.keepOnly(emptySet())
         _botRequests.clear()
         _botChannels = emptyList()
+        _botPins = emptyMap()
         _botMemoryProposals.clear()
         _personalBotId = null
         _botRoutingMode = BotRoutingMode.AUTO
@@ -834,9 +945,9 @@ class HostCache {
 
     private fun listed(summary: SessionSummary): SessionSummary {
         var shown = summary
-        val at = archiving[summary.id]
-        if (at != null && shown.archivedAt == null) {
-            shown = shown.copy(archivedAt = at)
+        val arch = archiving[summary.id]
+        if (arch != null && shown.archivedAt == null) {
+            shown = shown.copy(archivedAt = arch.at, pinnedAt = null, pinScope = null)
         }
         val left = leaving[summary.id]
         if (left != null) {
@@ -1008,6 +1119,7 @@ data class CachedLists(
     val botRoutingMode: BotRoutingMode? = null,
     val botOrder: List<String>? = null,
     val supportsPersonalAgent: Boolean? = null,
+    val botPins: Map<String, BotPin>? = null,
 )
 
 /** 磁盘序列化的单会话离线对话流缓存。 */
@@ -1115,6 +1227,9 @@ class DeviceCache(
     private val generations = hashMapOf<String, Int>()
     private val readAheadEpochs = hashMapOf<String, Int>()
     private var cleared = 0
+    private var usageGeneration = 0L
+    private var usageCleared = 0L
+    private val usageRemoved = mutableMapOf<String, Long>()
     private val changes = hashMapOf<File, Int>()
     private val notesCache = hashMapOf<String, Map<String, CachedThreadNote>>()
     private val expectedThreads = hashMapOf<String, Set<String>>()
@@ -1135,6 +1250,14 @@ class DeviceCache(
     /** Test hook invoked on the cache writer thread right after reading host metadata inside [writeReadAhead]. */
     @Volatile
     internal var onAfterReadAheadNotesForTest: (() -> Unit)? = null
+
+    /** Test hook to override reading a thread file's UTF-8 text while rebuilding host metadata. */
+    @Volatile
+    internal var readTextForTest: ((File) -> String?)? = null
+
+    /** Test hook invoked right before decoding a thread file's JSON text while rebuilding host metadata. */
+    @Volatile
+    internal var onBeforeDecodeThreadForTest: ((File) -> Unit)? = null
 
     /** Counts read-ahead file writes attempted on disk, for deterministic race tests. */
     @Volatile
@@ -1165,6 +1288,115 @@ class DeviceCache(
             return trimmed(mem.snapshot, mem.savedAt)
         }
         return readFile<CachedThread>(file)
+    }
+
+    @Serializable
+    private data class UsageNumbers(
+        val version: Int,
+        val readAt: Double,
+        val from: Double,
+        val to: Double,
+        val all: Boolean,
+        val days: Map<Int, TokenParts>,
+    )
+
+    fun usageFiles(accountId: String?): UsageFiles = synchronized(lock) {
+        UsageFiles(hashId(accountId.orEmpty()), usageGeneration)
+    }
+
+    // Only the serial disk executor touches these fences. Advancing the file name first
+    // keeps a failed deletion from becoming a valid preview again, even after a restart.
+    private val blockedUsage = mutableSetOf<File>()
+    private fun usageFence(dir: File): File = File(dir, ".usage-generation")
+    private fun usageEpoch(dir: File): Long {
+        val marker = usageFence(dir)
+        return if (marker.exists()) marker.readText().toLong() else 0L
+    }
+
+    private fun invalidateUsage(dir: File) {
+        if (!dir.exists()) return
+        runCatching { writeAtomic(usageFence(dir), (usageEpoch(dir) + 1).toString()) }
+            .onSuccess { blockedUsage.remove(dir) }
+            .onFailure { blockedUsage.add(dir) }
+        val targets = if (dir == folder) dir.listFiles()?.filter { it.isDirectory }.orEmpty() else listOf(dir)
+        for (host in targets) {
+            host.listFiles()?.filter { it.name.startsWith("usage-") }?.forEach { it.delete() }
+        }
+    }
+
+    private fun expireUsageLocked(hostId: String?) {
+        usageGeneration++
+        if (hostId == null) {
+            usageCleared = usageGeneration
+            usageRemoved.clear()
+        } else usageRemoved[hostId] = usageGeneration
+    }
+
+    fun clearUsage(hostId: String? = null) {
+        synchronized(lock) {
+            expireUsageLocked(hostId)
+            executor.submit { invalidateUsage(if (hostId == null) folder else hostFolder(hostId)) }
+        }
+    }
+
+    /** The same serial queue, host folder and atomic writes as the session cache. */
+    inner class UsageFiles internal constructor(private val owner: String, private val generation: Long) {
+        private fun current(hostId: String) = synchronized(lock) {
+            !isStopped && generation >= usageCleared && generation >= (usageRemoved[hostId] ?: 0L)
+        }
+
+        private fun file(hostId: String): File? {
+            val dir = hostFolder(hostId)
+            if (!current(hostId) || dir in blockedUsage || folder in blockedUsage) return null
+            return File(dir, "usage-$owner-" + usageEpoch(folder) + "-" + usageEpoch(dir) + ".json")
+        }
+
+        fun save(hostId: String, page: UsagePageSnapshot, readAt: Double, range: UsageRange? = null) {
+            runCatching {
+                executor.submit {
+                    val target = file(hostId) ?: return@submit
+                    val first = page.starts.indexOf(page.range.from)
+                    val end = page.starts.indexOf(page.range.to)
+                    if (first < 0 || end <= first) return@submit
+                    val days = mutableMapOf<Int, TokenParts>()
+                    for (row in page.summary.days) {
+                        if (row.day !in first until end) continue
+                        val parts = row.parts.let {
+                            if (it.currencies == null) it else it.copy(currencies = null, cost = null, cacheSaved = 0.0)
+                        }
+                        val offset = row.day - first
+                        days[offset] = (days[offset] ?: TokenParts()) + parts
+                    }
+                    val data = UsageNumbers(2, readAt, page.range.from, page.range.to, range == UsageRange.All, days)
+                    writeAtomic(target, ModelJson.encodeToString(data))
+                }
+            }
+        }
+
+        suspend fun load(hostId: String, cal: UsageCalendar, today: Double, range: UsageRange):
+            Pair<UsagePageSnapshot, Double>? = suspendCancellableCoroutine { continuation ->
+            val task = runCatching {
+                executor.submit {
+                    val result = runCatching decode@{
+                        val saved = file(hostId) ?: return@decode null
+                        if (!saved.isFile || saved.length() > 8 * 1024 * 1024) return@decode null
+                        val data = ModelJson.decodeFromString<UsageNumbers>(saved.readText())
+                        if (data.version != 2 || data.all != (range == UsageRange.All) || data.readAt <= 0) return@decode null
+                        val dayRange = cal.range(range, today, data.from)
+                        if (data.from != dayRange.from || data.to != dayRange.to) return@decode null
+                        require(cal.days(data.from, data.to) in 1..100_000)
+                        val starts = cal.dayStarts(dayRange)
+                        val days = data.days.map { (offset, parts) ->
+                            require(offset in 0 until starts.lastIndex && parts.currencies == null)
+                            DayUsage(offset, "", parts)
+                        }
+                        UsagePageSnapshot(cal, today, starts, dayRange, UsageSummary(days = days)) to data.readAt
+                    }.getOrNull()
+                    if (continuation.isActive) continuation.resume(result.takeIf { current(hostId) })
+                }
+            }.getOrNull()
+            if (task == null) continuation.resume(null) else continuation.invokeOnCancellation { task.cancel(false) }
+        }
     }
 
     private inline fun <reified T> readFile(file: File): T? {
@@ -1330,9 +1562,33 @@ class DeviceCache(
         val notes = linkedMapOf<String, CachedThreadNote>()
         for (file in files.filter { it.isFile && it.extension == "json" }) {
             val name = file.nameWithoutExtension
-            val note = saved[name] ?: run {
-                val cached = readFile<CachedThread>(file) ?: return null
-                CachedThreadNote.from(cached)
+            val existing = saved[name]
+            if (existing != null) {
+                notes[name] = existing
+                continue
+            }
+            val text = try {
+                if (!file.exists()) continue
+                readTextForTest?.invoke(file) ?: file.readText(Charsets.UTF_8)
+            } catch (_: IOException) {
+                val gone = try {
+                    !file.exists()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (gone) continue
+                return null
+            } catch (_: Throwable) {
+                return null
+            }
+            val note = try {
+                onBeforeDecodeThreadForTest?.invoke(file)
+                val decoded = ModelJson.decodeFromString<Envelope<CachedThread>>(text)
+                if (decoded.version == 1) CachedThreadNote.from(decoded.content) else null
+            } catch (_: IllegalArgumentException) {
+                null
+            } catch (_: Throwable) {
+                return null
             }
             if (note != null) notes[name] = note
         }
@@ -1479,6 +1735,7 @@ class DeviceCache(
     /** 删除指定主机的所有磁盘缓存与待写队列项。 */
     fun remove(hostId: String) {
         synchronized(lock) {
+            expireUsageLocked(hostId)
             generations[hostId] = (generations[hostId] ?: 0) + 1
             readAheadEpochs[hostId] = (readAheadEpochs[hostId] ?: 0) + 1
             pending.entries.removeAll { it.value.hostId == hostId }
@@ -1493,7 +1750,7 @@ class DeviceCache(
         synchronized(sizeCacheLock) { entryByteSizes.clear() }
         val target = hostFolder(hostId)
         executor.submit {
-            if (target.exists()) target.deleteRecursively()
+            if (target.exists() && !target.deleteRecursively()) invalidateUsage(target)
             synchronized(lock) { notesCache.remove(hostId) }
         }.get()
     }
@@ -1501,6 +1758,7 @@ class DeviceCache(
     /** 清空全部主机的缓存文件与待写队列。 */
     fun removeAll() {
         synchronized(lock) {
+            expireUsageLocked(null)
             cleared += 1
             pending.clear()
             notesCache.clear()
@@ -1511,7 +1769,7 @@ class DeviceCache(
         }
         synchronized(sizeCacheLock) { entryByteSizes.clear() }
         executor.submit {
-            if (folder.exists()) folder.deleteRecursively()
+            if (folder.exists() && !folder.deleteRecursively()) invalidateUsage(folder)
             synchronized(lock) { notesCache.clear() }
         }.get()
     }

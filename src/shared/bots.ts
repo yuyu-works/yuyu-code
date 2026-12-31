@@ -29,9 +29,16 @@ import {
   type BotWebhookBurst,
   type BotWebhookCause,
 } from './bot-webhook-answers'
+import type { BotMoveAvatarFile, BotMoveVerification, BotPresenceCall } from './bot-move'
 import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { BotRelocationInfo } from './bot-relocation'
 import type { BotWorker } from './bot-worker'
+import {
+  parseExternalChatRef,
+  type ExternalBotAccount,
+  type ExternalBotState,
+  type ExternalChatRef,
+} from './external-bots'
 import type { WorktreeInspection } from './git'
 import type { HostTargetProject } from './host-dispatch'
 import { hostReachable, type HostReach } from './host-reach'
@@ -480,9 +487,25 @@ export type BotTargetAccessOutcome =
     }
   | { decision: 'decline' | 'expired' | 'ended' }
 
-/** How far a Bot may go in a granted project, folder or computer, lowest first. */
-export const BOT_GRANT_LEVELS = ['read', 'write', 'commands', 'full'] as const
-export type BotGrantLevel = (typeof BOT_GRANT_LEVELS)[number]
+import {
+  BOT_GRANT_LEVELS,
+  BOT_SSH_GRANT_LEVELS,
+  isBotGrant,
+  isBotGrantLevel,
+  isBotSshGrantLevel,
+  type BotGrantLevel,
+  type BotSshGrantLevel,
+} from './bot-grant-schema'
+
+export {
+  BOT_GRANT_LEVELS,
+  BOT_SSH_GRANT_LEVELS,
+  isBotGrant,
+  isBotGrantLevel,
+  isBotSshGrantLevel,
+  type BotGrantLevel,
+  type BotSshGrantLevel,
+}
 
 /**
  * The two ways a project, folder or computer is granted: Read (look, search, answer; change
@@ -499,10 +522,6 @@ export function botAccessOfLevel(level: BotGrantLevel): BotAccess {
 export function botLevelOfAccess(access: BotAccess): BotGrantLevel {
   return access === 'read' ? 'read' : 'full'
 }
-
-/** How far a Bot may go on a granted Kettu-managed SSH server. */
-export const BOT_SSH_GRANT_LEVELS = ['read', 'exec'] as const
-export type BotSshGrantLevel = (typeof BOT_SSH_GRANT_LEVELS)[number]
 
 export const BOT_MAX_GRANTS = 200
 
@@ -1602,6 +1621,8 @@ export interface BotHandoffView {
   reassignedTo?: BotReassignRef
   /** Set when this handoff was created by reassigning an earlier job. */
   reassignedFrom?: BotReassignRef
+  /** The chat of an external Bot the job was sent in. */
+  chatId?: string
 }
 
 /** The most characters of a hand-off's title. */
@@ -1761,6 +1782,8 @@ export interface BotChat {
   /** The level this chat runs at; absent uses the Bot's `chatLevel`. */
   level?: BotGrantLevel
   channel?: BotChatChannel
+  /** The conversation it is at the service, for an external Bot. */
+  external?: ExternalChatRef
 }
 
 export const BOT_CHAT_TITLE_CHARS = 120
@@ -2051,13 +2074,10 @@ function botScopeLevelOfGrant(level: BotGrantLevel): PermissionScope['level'] {
 }
 
 /**
- * 解析未启动 Bot 对话输入框中应展示的原生权限模式值，使其与后端 `createBotMainSession` 的实际启动模式完全一致，
- * 避免首条消息发出后权限胶囊发生跳变：
- * 1. 用户在空输入框手动选择的 `explicitMode`（受外部群聊上限约束）优先级最高；
- * 2. 个人对话且未显式固定 `chat.level` / `bot.chatLevel` 时，继承「设置 › 智能体」中的 `agentStartMode`
- *    （若为分级 Harness 的满权限模式但当前宿主禁用了完全访问选项，则与后端一致安全收口为最高非满权限模式）；
- * 3. 其余场景按 `botChatLevel(bot, chat)` 与后端 `configureBotLevel` / `botChatLevelPlan` 对齐映射；
- * 4. 均未命中时回退至 `fallbackValue`。
+ * Match createBotMainSession before the first message. Prefer the user's choice within the
+ * channel ceiling, then the agent's start mode for personal chats with no fixed level.
+ * Respect the host's full access setting. Use the chat level or the agent's reported fallback
+ * when no explicit or inherited mode applies.
  */
 export function resolveBotEmptyPermissionMode(params: {
   agentId: AgentId
@@ -2087,7 +2107,7 @@ export function resolveBotEmptyPermissionMode(params: {
       choices: choices.map((choice) => ({ value: choice.value, name: choice.value })),
     },
   ]
-  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value))
+  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value, agentId))
 
   // 1. 用户在空输入框手动选择的原生权限模式（外部群聊仍受入口上限约束）。
   const trimmedExplicit = typeof explicitMode === 'string' ? explicitMode.trim() : ''
@@ -2111,7 +2131,7 @@ export function resolveBotEmptyPermissionMode(params: {
       if (hasChoice(normalizedStart)) {
         return normalizedStart
       }
-      if (ranked && isFullAccessMode(normalizedStart) && !offersFullAccess) {
+      if (ranked && isFullAccessMode(normalizedStart, agentId) && !offersFullAccess) {
         const clamped = resolveWorkflowStepPermission({
           policy: { source: 'explicit', level: 'full-access' },
           targetAgentId: agentId,
@@ -2123,10 +2143,13 @@ export function resolveBotEmptyPermissionMode(params: {
     }
   }
 
+  // yuyu: Kimi has no ranked start mode. Show what it reported until the user picks one.
+  if (harness === 'kimi') return fallbackValue
+
   // 3. 回退到 Bot 对话级别，与后端 configureBotLevel / botChatLevelPlan 完全对齐。
   const level = botChatLevel(bot, chat)
   if (level === 'full') {
-    const full = findChoice((value) => isFullAccessMode(value))
+    const full = findChoice((value) => isFullAccessMode(value, agentId))
     if (full) return full
     if (ranked) {
       const clamped = resolveWorkflowStepPermission({
@@ -2232,6 +2255,7 @@ export function parseBotChat(raw: unknown): BotChat | null {
     typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
   const channel = o.kind === 'channel' ? parseBotChatChannel(o.channel) : null
   if (o.kind === 'channel' && !channel) return null
+  const external = parseExternalChatRef(o.external)
   const createdAt = time(o.createdAt)
   return {
     id: o.id,
@@ -2244,6 +2268,7 @@ export function parseBotChat(raw: unknown): BotChat | null {
     updatedAt: Math.max(createdAt, time(o.updatedAt)),
     ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
     ...(channel ? { channel } : {}),
+    ...(external ? { external } : {}),
   }
 }
 
@@ -2316,6 +2341,8 @@ export interface Bot extends BotToolFields {
   avatar: BotAvatar
   /** Harness / Agent driving the Bot's isolated main conversation. */
   agentId: AgentId
+  /** The account at another service whose assistant answers instead of an agent. */
+  external?: ExternalBotAccount
   model: string | null
   effort: string | null
   /** What the Bot may touch: projects, folders, whole computers and SSH servers, each at a level. */
@@ -2371,9 +2398,14 @@ export interface Bot extends BotToolFields {
 
 /** Full Bot view sent to clients, combining bot.json, ROLE.md and live aggregate counts. */
 export interface BotView extends Bot {
+  damagedMove?: string
+  pendingMove?: { moveId: string; hostId: string; hostName: string; at: number; movedTo?: string }
+  /** For an external Bot, how its account does. */
+  externalState?: ExternalBotState
   roleMarkdown: string
   /** ROLE.md 磁盘内容的 SHA-256 十六进制哈希，供客户端与工具写回时进行冲突保护。 */
   roleHash?: string
+  roleProposal?: { id: string; markdown: string }
   /** Computers and projects derived from `grants` for clients that still read the host list. */
   authorizedHosts: BotAuthorizedHost[]
   /** Always 'ask': a missing grant shows a card. */
@@ -2623,6 +2655,17 @@ export function countsTowardBotDailyLimit(
   return request.startedAt !== null || !BOT_TERMINAL_STATUSES.has(request.status)
 }
 
+/** Whether work is paused after a plan usage limit with automatic continuation scheduled. */
+export function isBotRequestWaitingLimit(
+  request: Pick<BotRequest, 'status' | 'continuesAt'>,
+): boolean {
+  return (
+    request.status === 'running' &&
+    typeof request.continuesAt === 'number' &&
+    Number.isFinite(request.continuesAt)
+  )
+}
+
 /**
  * Whether work stopped in line for the user to start or cancel, since the record of the work it
  * waits for did not read. It keeps its place, and goes on by itself once that record reads again.
@@ -2640,12 +2683,14 @@ export function isHeldInLine(
 /**
  * Whether work holds one of its Bot's concurrent slots: it runs, or waits for the user's answer
  * without having given its slot up yet (work that did is `approval_timeout` or queued again).
+ * Work paused waiting for a plan usage limit to reset gives up its slot until it continues.
  */
 export function holdsBotSlot(
-  request: Pick<BotRequest, 'status' | 'errorCode' | 'escalatedEntryId'>,
+  request: Pick<BotRequest, 'status' | 'continuesAt' | 'errorCode' | 'escalatedEntryId'>,
 ): boolean {
   return (
-    request.status === 'running' || (request.status === 'waiting_user' && !isHeldInLine(request))
+    (request.status === 'running' && !isBotRequestWaitingLimit(request)) ||
+    (request.status === 'waiting_user' && !isHeldInLine(request))
   )
 }
 
@@ -2802,18 +2847,16 @@ export interface BotRequest extends ErrorTemplate {
   permissionMode?: WorkflowPermissionMode | null
   /** Level the work session runs at: the lower of its grant and its entry's ceiling. */
   level?: BotGrantLevel
-  /**
-   * Set when a turn that someone else set off sent this work: the highest level what comes of it
-   * may get, both the work it starts and what its reports lead to. Only the host uses it.
-   */
+  /** Host-only ceiling on work and reports from a turn someone else set off. */
   turnCeiling?: BotGrantLevel
-  /**
-   * The same for what its reports lead to alone, since such a turn wrote to it on another computer,
-   * whose reports do not say whose turn they are about. It only ever goes down.
-   */
+  /** Reports from a remote session do not identify the turn. This ceiling only goes down. */
   reportCeiling?: BotGrantLevel
   /** A paired computer has not acknowledged stopping this revoked run yet. */
   pendingRoutineStop?: true
+  /** The cancelled session's turn on the runner's clock, until the runner confirms the stop. */
+  pendingRemoteStop?: { resumedAt: number; turnEndedAt: number | null }
+  /** Dispatch went out but the runner has not yet confirmed which session it created. */
+  remoteDispatchPending?: true
   /** True when the user allowed this target just this once from a card. */
   once?: true
   /** Optional explicit permission mode passed from `start_session(mode: ...)` after clamping. */
@@ -2843,10 +2886,7 @@ export interface BotRequest extends ErrorTemplate {
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
   sessionId: string | null
-  /**
-   * Previously bound remote session IDs replaced by an explicit retry/restart so startup and
-   * waiting-host reconciliation never re-adopt an abandoned remote attempt after a restart.
-   */
+  /** Replaced remote sessions that startup and reconnect must never adopt again. */
   ignoredRemoteSessionIds?: string[]
   status: BotRequestStatus
   /** Latest outcome summary or completion snippet. */
@@ -2879,6 +2919,8 @@ export interface BotRequest extends ErrorTemplate {
   releasedAt?: number
   /** When its computer went away while it worked, until that is settled on reconnect. */
   cutAt?: number
+  /** When its work session plans to continue after a plan usage limit resets; set while waiting. */
+  continuesAt?: number
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
   reconnectedAt?: number
   /** How many times in a row its computer cut it off before it got any further. */
@@ -3109,6 +3151,13 @@ export function compareBotQueue(
   b: Pick<BotRequest, 'createdAt' | 'queueAt'>,
 ): number {
   return botQueueKey(a) - botQueueKey(b)
+}
+
+/** Whether `request` failed, still counts as the result of its task, and was not seen yet. */
+export function isUnseenBotFailure(
+  request: Pick<BotRequest, 'status' | 'failureSeen' | 'supersededBy'>,
+): boolean {
+  return request.status === 'failed' && request.failureSeen === false && !request.supersededBy
 }
 
 /** The task a request belongs to: its first attempt's id. */
@@ -3437,10 +3486,12 @@ export type BotWorkRetryParams =
   | { sessionId: string; action: 'prepare' | 'rollback'; attempt: string }
   | { sessionId: string; action: 'confirm' | 'start'; attempt: string; level: BotGrantLevel }
 
+type BotWorkOwner = { botId: string; requestId: string }
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
-  | { kind: 'list_targets' }
+  | { kind: 'list_targets'; detail?: 'hosts' | 'projects' }
   | { kind: 'account_context' }
   | {
       kind: 'dispatch_session'
@@ -3499,7 +3550,13 @@ export type BotRemoteCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string; ifUnused?: true }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
-  | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }
+  | {
+      kind: 'stop_session'
+      hostId: string
+      sessionId: string
+      routineAccessRevoked?: true
+      guard?: (BotWorkOwner & BotRequest['pendingRemoteStop']) | 'checked'
+    }
   /** Answers the latest turn's text, `EMPTY_TURN` when it gave nothing, else null. */
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
   | { kind: 'read_session_artifacts'; hostId: string; sessionId: string }
@@ -3525,7 +3582,7 @@ export type BotRemoteCall =
       from?: FromSession
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
-  | { kind: 'session_state'; hostId: string; sessionId: string }
+  | { kind: 'session_state'; hostId: string; sessionId: string; owner?: BotWorkOwner }
   | {
       kind: 'find_request_session'
       hostId: string
@@ -3533,15 +3590,13 @@ export type BotRemoteCall =
       requestId: string
       excludeSessionIds?: string[]
     }
+  | BotPresenceCall
   | { kind: 'count_bot_requests'; hostId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | { kind: 'confirm_full_access'; hostId: string; sessionId: string; id: string; holds: boolean }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
-/**
- * What the Bot's home computer asks of a work session's delivery on another computer: the change
- * it reported, the user's answer on its card, or removing its worktree.
- */
+/** A remote delivery, the user's decision about it, or cleanup of its worktree. */
 export type BotWorkDeliveryOp =
   | { op: 'read' }
   | { op: 'sync'; delivery: BotDelivery }
@@ -3550,10 +3605,15 @@ export type BotWorkDeliveryOp =
       why: 'merged' | 'discarded'
       /** When the turn to clean up after ended, by the other computer's clock; older hosts ignore it. */
       turnEndedAt?: number
-      /** Says in the session why the worktree stays. */
-      explain?: true
+      fresh?: true // Read current remote refs before a manual merge.
+      explain?: true // Tell the session why the worktree stays.
       /** With `discarded`: what the user was shown; without it, work that would be lost stays. */
       expected?: WorktreeInspection
+    }
+  | {
+      /** Non-destructive check for a worktree already removed externally with merged/deleted branch. */
+      op: 'recheck_gone'
+      turnEndedAt?: number
     }
 
 /** What a work session on another computer answers about its delivery. */
@@ -3602,8 +3662,12 @@ export type BotRemoteAnswer =
       /** The original RPC code when the bridge reports a business error as failed. */
       remoteCode?: PortErrorCode
       data?: unknown
+      /** No answer came because macOS paused the app that holds the connections. */
+      paused?: true
       /** The computer was not connected, so the call never left this one. */
       unsent?: true
+      /** The local pairing list is ready and no longer contains this computer. */
+      unpaired?: true
     }
 
 /**
@@ -3686,8 +3750,11 @@ export type BotRemoteEvent =
       workPending?: boolean
       /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
       lastTurnEndedAt?: number | null
+      lastTurnId?: string
       /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      /** Planned automatic continuation time (ms) when `lastTurnReason === 'limit'`. */
+      lastTurnContinuesAt?: number | null
       /** Persisted host-restart interruption marker on the session, when unresolved. */
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
@@ -3721,7 +3788,11 @@ export interface BotWorkSessionState extends BotWorker {
   permissionCount: number
   error: string | null
   lastTurnEndedAt: number | null
+  lastTurnId?: string
+  deliveryAt?: number
+  resumedAt?: number
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
+  lastTurnContinuesAt?: number | null
   workPending: boolean
   archivedAt?: number | null
   pinnedAt?: number | null
@@ -3734,8 +3805,7 @@ export interface BotWorkSessionState extends BotWorker {
   outsideOnly?: true
   /** What comes from outside runs there at its own level, whatever the session's mode is. */
   outsideTurns?: true
-  /** Webhook calls the session took but never ran, by delivery id. */
-  droppedCalls?: string[]
+  droppedCalls?: string[] // Webhook calls the session took but never ran, by delivery id.
 }
 
 /** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */
@@ -3749,12 +3819,32 @@ export interface BotRemoteRequestSessionMatch {
   deliveryAt?: number | null
 }
 
-/** A file of a Bot's folder or memory carried to its new home computer. */
+/** A file, symlink or empty folder of a Bot's workspace or memory carried to its new home. */
 export interface BotMoveFile {
   /** Relative path with `/` separators. */
   path: string
-  /** Contents in base64. */
+  /** Entry kind; omitted means a regular file for compatibility with older hosts. */
+  kind?: 'file' | 'symlink' | 'dir'
+  /** Contents in base64 (empty string for symlinks and empty directories). */
   data: string
+  /** POSIX permission bits for regular files (e.g. `0o755`); omitted on older hosts. */
+  mode?: number
+  /** Raw symlink target when `kind === 'symlink'`. */
+  linkTarget?: string
+}
+
+export {
+  BOT_MOVE_VERIFIED_SINCE,
+  hostSupportsVerifiedBotMove,
+  type BotMoveAvatarFile,
+  type BotMoveEntryCheck,
+  type BotMoveVerification,
+  type BotMoveWithdrawal,
+} from './bot-move'
+
+/** Result of `bots.moveIn`: the moved Bot's view plus disk verification of its transferred files. */
+export type BotMoveInResult = BotView & {
+  moveVerification?: BotMoveVerification
 }
 
 /** Most bytes of files a Bot takes when it moves, which fit one message to the other computer. */
@@ -3769,7 +3859,9 @@ export interface BotMoveBundle {
   toHostId: string
   bot: Bot
   roleMarkdown: string
-  avatar: { fileName: string; data: string } | null
+  avatar: BotMoveAvatarFile | null
+  /** Every file the Bot's avatar uses (state images, rig JSON and rig assets). */
+  avatarFiles?: BotMoveAvatarFile[]
   memory: BotMoveFile[]
   workspace: BotMoveFile[]
   requests: BotRequest[]
@@ -4074,86 +4166,6 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
     )
   }
   return false
-}
-
-export function isBotGrantLevel(value: unknown): value is BotGrantLevel {
-  return (BOT_GRANT_LEVELS as readonly unknown[]).includes(value)
-}
-
-export function isBotSshGrantLevel(value: unknown): value is BotSshGrantLevel {
-  return (BOT_SSH_GRANT_LEVELS as readonly unknown[]).includes(value)
-}
-
-const GRANT_KEYS: Record<BotGrant['kind'], ReadonlySet<string>> = {
-  project: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
-  folder: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
-  computer: new Set(['kind', 'hostId', 'hostName', 'level']),
-  ssh: new Set(['kind', 'serverId', 'name', 'level']),
-  mcp_tool: new Set(['kind', 'server', 'tool', 'grantedAt']),
-}
-
-/** Valid concrete MCP server or tool identifier: non-empty, no whitespace, wildcards, or control characters. */
-const BOT_MCP_IDENTIFIER_RE = /^[^\s*?,;]+$/
-
-function isValidBotMcpIdentifier(value: string): boolean {
-  if (!BOT_MCP_IDENTIFIER_RE.test(value)) return false
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return false
-  }
-  return true
-}
-
-/** Whether a value is a well-formed grant with no unknown keys. */
-export function isBotGrant(value: unknown): value is BotGrant {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const o = value as Record<string, unknown>
-  if (
-    o.kind !== 'project' &&
-    o.kind !== 'folder' &&
-    o.kind !== 'computer' &&
-    o.kind !== 'ssh' &&
-    o.kind !== 'mcp_tool'
-  ) {
-    return false
-  }
-  if (!Object.keys(o).every((key) => GRANT_KEYS[o.kind as BotGrant['kind']].has(key))) return false
-  const optionalText = (v: unknown) => v === undefined || (typeof v === 'string' && v.length <= 200)
-  if (o.kind === 'mcp_tool') {
-    if (typeof o.server !== 'string' || typeof o.tool !== 'string') return false
-    const server = o.server.trim()
-    const tool = o.tool.trim()
-    return (
-      server.length > 0 &&
-      server.length <= 128 &&
-      isValidBotMcpIdentifier(server) &&
-      tool.length > 0 &&
-      tool.length <= 256 &&
-      isValidBotMcpIdentifier(tool) &&
-      (o.grantedAt === undefined ||
-        (typeof o.grantedAt === 'number' && Number.isFinite(o.grantedAt) && o.grantedAt >= 0))
-    )
-  }
-  if (o.kind === 'ssh') {
-    return (
-      typeof o.serverId === 'string' &&
-      o.serverId.trim().length > 0 &&
-      o.serverId.length <= 200 &&
-      optionalText(o.name) &&
-      isBotSshGrantLevel(o.level)
-    )
-  }
-  const hostOk =
-    o.hostId === null ||
-    (typeof o.hostId === 'string' && o.hostId.trim().length > 0 && o.hostId.length <= 200)
-  if (!hostOk || !optionalText(o.hostName) || !isBotGrantLevel(o.level)) return false
-  if (o.kind === 'computer') return true
-  return (
-    typeof o.path === 'string' &&
-    o.path.trim().length > 0 &&
-    o.path.length <= 4096 &&
-    optionalText(o.name)
-  )
 }
 
 /** Default authorized host list for a brand new Bot: local Home Host only (all registered projects). */

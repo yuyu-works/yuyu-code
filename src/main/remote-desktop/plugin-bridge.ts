@@ -28,6 +28,7 @@ import {
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
   type RemoteDesktopDisplay,
+  type RemoteDesktopModifier,
   type RemoteDesktopHostToPluginControl,
   type RemoteDesktopPermissionKind,
   type RemoteDesktopPermissions,
@@ -53,6 +54,7 @@ const READY_TIMEOUT_MS = 10_000
 const STDIO_RPC_TIMEOUT_MS = 10_000
 const SOCKET_CONNECT_TIMEOUT_MS = 5_000
 const QUIT_WAIT_MS = 1_000
+const COVER_QUIT_WAIT_MS = 12_000
 /** A program that hangs must not keep the rest from being closed. */
 const RELEASE_WAIT_MS = 1_000
 const CONTROL_INIT_WINDOW = 262_144
@@ -71,6 +73,7 @@ export interface RemoteDesktopPluginState {
 
 /** Active viewer streams (`rd/control` + `rd/video`) opened into the native plugin. */
 export interface RemoteDesktopPluginViewerStreams {
+  cancelPendingInput?(): void
   sendControl(message: RemoteDesktopHostToPluginControl): Promise<void>
   onControl(listener: (message: RemoteDesktopPluginToHostControl) => void): () => void
   /** Receives raw binary chunks from the plugin's `rd/video` stream (24-byte-header packets). */
@@ -79,8 +82,48 @@ export interface RemoteDesktopPluginViewerStreams {
   close(): Promise<void>
 }
 
+export type CoverRequest =
+  | { on: false }
+  | {
+      on: true
+      image?: string
+      clock?: { date: string; time: string }
+      hint?: string
+      passRects?: { x: number; y: number; width: number; height: number }[]
+      passKeys?: { code: string; modifiers: RemoteDesktopModifier[] }[]
+      lockIfHostGone: boolean
+    }
+
+export type CoverState = { ok: boolean; displays: number[]; inputBlocked: boolean }
+export type CoverResult = CoverState & { imageFailed: boolean }
+
+export interface ScreenCover {
+  ended?: 'stop' | 'exit' | 'withdrawn'
+  set(request: CoverRequest): Promise<CoverResult>
+  /** Stop only the process that owns this channel if input cannot be released. */
+  terminate(): void
+  /** Null when the program exits or withdraws cover support. */
+  onState(listener: (state: CoverState | null) => void): () => void
+  onLocalInput(listener: (kind: 'move' | 'press') => void): () => void
+}
+
+function coverState(msg: Record<string, unknown>): CoverState | null {
+  const { ok, displays, inputBlocked, imageFailed } = msg
+  if (
+    typeof ok !== 'boolean' ||
+    typeof inputBlocked !== 'boolean' ||
+    !Array.isArray(displays) ||
+    !displays.every(Number.isSafeInteger) ||
+    (imageFailed !== undefined && typeof imageFailed !== 'boolean')
+  )
+    return null
+  return { ok, displays, inputBlocked }
+}
+
 /** Minimal interface implemented by both the real local plugin bridge and unit-test mocks. */
 export interface RemoteDesktopPluginBridge {
+  /** Local to this program instance. Never include it in viewer capabilities. */
+  readonly cover?: ScreenCover | undefined
   readonly runState: NativePluginRunState
   readonly state: RemoteDesktopPluginState
   onStateChange(listener: (state: RemoteDesktopPluginState) => void): () => void
@@ -351,6 +394,8 @@ class StdioLineSplitter {
 }
 
 interface PendingStdioRequest {
+  type: string
+  coverOn?: boolean
   resolve(message: Record<string, unknown>): void
   reject(error: Error): void
   timer: ReturnType<typeof setTimeout>
@@ -373,6 +418,10 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   private binding: NativePluginSocketBinding | null = null
   private starting: Promise<RemoteDesktopPluginState> | null = null
   private startedBinary: string | null = null
+  private currentCover?: ScreenCover
+  private covered = false
+  private lastCoverUpdate = 0
+  private readonly picturePaths = new Set<string>()
   private nextRequestId = 1
   private nextLocalStreamId = 1
   private readonly pendingStdio = new Map<number, PendingStdioRequest>()
@@ -417,6 +466,60 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       })
       this.ownsBus = true
     }
+  }
+
+  get cover(): ScreenCover | undefined {
+    return this.currentCover
+  }
+
+  private enableCover(): void {
+    const owner = this.proc
+    const channel: ScreenCover = {
+      terminate: () => {
+        if (owner && this.proc === owner && (!this.currentCover || this.currentCover === channel))
+          owner.kill('SIGKILL')
+      },
+      set: async (request) => {
+        if (this.currentCover !== channel) throw new Error('Screen cover unavailable')
+        if (request.on && request.image) {
+          this.picturePaths.add(request.image)
+          this.picturePaths.add(JSON.stringify(request.image).slice(1, -1))
+        }
+        const reply = await this.sendStdioRequest('rd.cover', request)
+        const state = coverState(reply)
+        if (!state || typeof reply.imageFailed !== 'boolean') throw new Error('Invalid cover reply')
+        return { ...state, imageFailed: reply.imageFailed }
+      },
+      onState: (listener) => {
+        this.events.on('coverState', listener)
+        return () => {
+          this.events.off('coverState', listener)
+        }
+      },
+      onLocalInput: (listener) => {
+        this.events.on('localInput', listener)
+        return () => {
+          this.events.off('localInput', listener)
+        }
+      },
+    }
+    this.currentCover = channel
+  }
+
+  private clearCover(reason: NonNullable<ScreenCover['ended']>): void {
+    if (reason !== 'withdrawn') this.covered = false
+    if (!this.currentCover) return
+    this.currentCover.ended = reason
+    this.currentCover = undefined
+    for (const [id, pending] of this.pendingStdio) {
+      if (pending.type !== 'rd.cover') continue
+      clearTimeout(pending.timer)
+      this.pendingStdio.delete(id)
+      pending.reject(new Error('Screen cover unavailable'))
+    }
+    this.events.emit('coverState', null)
+    this.events.removeAllListeners('coverState')
+    this.events.removeAllListeners('localInput')
   }
 
   get runState(): NativePluginRunState {
@@ -593,8 +696,16 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       void controlStream.cancel(error).catch(() => {})
       notifyClose(error)
     })
+    // A helper timeout ends both streams, but each END only half-closes its stream.
+    // Either can arrive first. During a local close, video END acknowledges the key releases below.
+    for (const stream of [controlStream, videoStream]) {
+      stream.onEnd(() => {
+        if (!leaving) void stream.cancel().catch(() => {})
+      })
+    }
 
     return {
+      cancelPendingInput: () => macInput?.cancelPendingInput(),
       async sendControl(message: RemoteDesktopHostToPluginControl): Promise<void> {
         if (closed || leaving) return
         if (message.type === 'input') entered = true
@@ -671,6 +782,8 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     const proc = this.proc
     this.proc = null
     this.startedBinary = null
+    const wait = this.covered ? COVER_QUIT_WAIT_MS : this.quitWaitMs
+    this.clearCover('stop')
     this.rejectAllPending(new Error('Remote Desktop helper stopped'))
 
     if (proc && !this.exitedProcs.has(proc)) {
@@ -689,7 +802,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         const timer = setTimeout(() => {
           proc.kill('SIGKILL')
           done()
-        }, this.quitWaitMs)
+        }, wait)
         timer.unref?.()
         this.stoppingProc = proc
         this.stoppingResolve = done
@@ -707,6 +820,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       await Promise.resolve(binding.dispose()).catch(() => {})
     }
     this.stopping = false
+    this.resetState()
     this.setRunState({ state: 'off' })
   }
 
@@ -725,6 +839,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       await this.stop()
     }
 
+    this.resetState()
     this.setRunState({ state: 'starting' })
     const socketPath = allocateNativePluginDataSocketPath({
       platform: this.platform,
@@ -758,10 +873,12 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       await Promise.resolve(binding.dispose()).catch(() => {})
       this.binding = null
       const detail = error instanceof Error ? error.message : String(error)
+      this.resetState()
       this.setRunState({ state: 'failed', reason: 'missing', detail })
       throw new PortRequestError({ code: 'unavailable', message: detail })
     }
 
+    this.picturePaths.clear()
     this.proc = child
     this.startedBinary = binaryPath
 
@@ -796,11 +913,18 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       }
     })
 
-    const splitter = new StdioLineSplitter((line) => this.handleStdoutLine(line))
+    const splitter = new StdioLineSplitter((line) => {
+      if (this.proc === child) this.handleStdoutLine(line)
+    })
     child.onStdout((chunk) => splitter.push(chunk))
+    // A path may span chunks or appear again after a replacement.
+    const stderr = new StdioLineSplitter((line) => {
+      let text = line.trim()
+      for (const path of this.picturePaths) text = text.replaceAll(path, '[picture]')
+      if (text) this.log.warn(`[remote-desktop] ${text}`)
+    })
     child.onStderr((text) => {
-      const trimmed = text.trim()
-      if (trimmed) this.log.warn(`[remote-desktop] ${trimmed}`)
+      if (this.proc === child) stderr.push(Buffer.from(text))
     })
     child.onExit((code, signal) => {
       this.exitedProcs.add(child)
@@ -808,6 +932,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         this.stoppingResolve?.()
       }
       if (this.proc !== child) return
+      stderr.push(Buffer.from('\n'))
       this.proc = null
       this.startedBinary = null
       const currentBinding = this.binding
@@ -822,7 +947,9 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       if (this.readyReject) {
         this.readyReject(exitError)
       }
+      this.clearCover('exit')
       this.rejectAllPending(exitError)
+      this.resetState()
       if (!this.stopping) {
         this.setRunState({
           state: 'failed',
@@ -846,10 +973,14 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
     try {
       const state = await readyPromise
+      // A helper can exit after rd.ready but before this continuation. Keep the cleared state.
+      if (this.proc !== child) return this.state
       this.setRunState({ state: 'running' })
       return state
     } catch (error) {
-      await this.stop().catch(() => {})
+      if (this.proc === child) {
+        await this.stop().catch(() => {})
+      }
       throw error
     }
   }
@@ -862,6 +993,9 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
     const msg = parsed.message
     if (msg.type === 'rd.ready') {
+      if (Array.isArray(msg.capabilities) && msg.capabilities.includes('screen.cover')) {
+        if (!this.currentCover) this.enableCover()
+      } else this.clearCover('withdrawn')
       // Only `rd.ready` names them. A plugin without the field has none, whatever ran before it.
       this.applyStateFields(msg, knownRemoteDesktopCapabilities(msg.capabilities))
       this.readyResolve?.(this.state)
@@ -871,12 +1005,28 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       this.applyStateFields(msg)
       return
     }
-    if (
-      (msg.type === 'rd.probe.result' || msg.type === 'rd.requestPermission.result') &&
-      typeof msg.id === 'number'
-    ) {
+    if (msg.type === 'rd.cover.state' && this.currentCover) {
+      const state = coverState(msg)
+      if (state) this.events.emit('coverState', state)
+      return
+    }
+    if (msg.type === 'rd.localInput' && this.currentCover) {
+      if (msg.kind === 'move' || msg.kind === 'press') this.events.emit('localInput', msg.kind)
+      return
+    }
+    if (typeof msg.id === 'number') {
       const pending = this.pendingStdio.get(msg.id)
-      if (!pending) return
+      if (!pending || msg.type !== pending.type + '.result') return
+      if (pending.type === 'rd.cover') {
+        const state = coverState(msg)
+        if (!state || typeof msg.imageFailed !== 'boolean') return
+        // A preview release can overtake the first reply. Keep the last command's outcome.
+        if (msg.id > this.lastCoverUpdate) {
+          this.lastCoverUpdate = msg.id
+          if (!pending.coverOn && !state.inputBlocked && !state.displays.length)
+            this.covered = false
+        }
+      }
       clearTimeout(pending.timer)
       this.pendingStdio.delete(msg.id)
       pending.resolve(msg)
@@ -931,7 +1081,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   }
 
   private sendStdioRequest(
-    type: 'rd.probe' | 'rd.requestPermission',
+    type: 'rd.probe' | 'rd.requestPermission' | 'rd.cover',
     payload: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const proc = this.proc
@@ -957,9 +1107,20 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         )
       }, this.rpcTimeoutMs)
       timer.unref?.()
-      this.pendingStdio.set(id, { resolve, reject, timer })
+      this.pendingStdio.set(id, {
+        type,
+        resolve,
+        reject,
+        timer,
+        ...(type === 'rd.cover' ? { coverOn: payload.on === true } : {}),
+      })
       try {
         proc.write(`${JSON.stringify({ type, id, ...payload })}\n`)
+        // The helper can already be blocking input before it replies, even on a timeout.
+        if (type === 'rd.cover' && payload.on && this.proc === proc && id > this.lastCoverUpdate) {
+          this.lastCoverUpdate = id
+          this.covered = true
+        }
       } catch (error) {
         clearTimeout(timer)
         this.pendingStdio.delete(id)
@@ -1069,6 +1230,22 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       this.pendingStdio.delete(id)
       pending.reject(error)
     }
+  }
+
+  private resetState(): void {
+    const empty = emptyPluginState()
+    if (
+      this._state.version === null &&
+      !this._state.hardwareEncoder &&
+      !this._state.permissions.screenRecording &&
+      !this._state.permissions.accessibility &&
+      this._state.displays.length === 0 &&
+      this._state.capabilities.length === 0
+    ) {
+      return
+    }
+    this._state = empty
+    this.events.emit('state', this.state)
   }
 
   private setRunState(next: NativePluginRunState): void {

@@ -17,24 +17,48 @@ struct StatsView: View {
       if model.isImporting { UsageReadingRow(model: model) }
       if let board, !(model.isImporting && model.neverCounted) {
         if board.empty {
-          empty
-        } else {
           Group {
-            UsageFigureGrid(board: board, metric: model.metric) { model.choose(metric: $0) }
-            UsageTrendCard(
-              board: board, names: names, rangeText: rangeText(board), currencies: board.currencies,
-              currency: board.currency,
-              onChooseCurrency: { model.choose(currency: $0) })
-            UsageBreakdownCard(
-              board: board, names: names, group: Binding(get: { model.group }, set: { model.group = $0 }), drill: drill)
-            UsageActivityCard(board: board)
-            if let hours = board.hours {
-              UsageHoursCard(hours: hours, board: board, rangeText: periodText(board))
-            }
+            if model.behind { Text(verbatim: rangeText(board)).font(Typography.facts) }
+            empty
           }
           .opacity(model.behind ? 0.5 : 1)
+          .disabled(model.behind)
+        } else {
+          Group {
+            UsageFigureGrid(board: board, metric: model.metric, previousRange: model.behind ? rangeText(board) : nil) {
+              model.choose(metric: $0)
+            }
+            if board.needsHours {
+              if model.loading && (board.readingHours || model.showingSaved || board.isPreview) {
+                Text("Reading…").foregroundStyle(Palette.ink3)
+              } else if hosts.contains(where: \.state.isConnected) {
+                HStack {
+                  Text("By hour").foregroundStyle(Palette.ink3)
+                  UsageAction(title: Text("Try again")) { model.load() }
+                }
+              } else {
+                Text("Not known for this range while the computer is offline.").foregroundStyle(Palette.ink3)
+              }
+            } else if !board.isPreview {
+              UsageTrendCard(
+                board: board, names: names, rangeText: rangeText(board), currencies: board.currencies,
+                currency: board.currency,
+                onChooseCurrency: { model.choose(currency: $0) })
+            }
+            if !board.isPreview {
+              UsageBreakdownCard(
+                board: board, names: names, group: Binding(get: { model.group }, set: { model.group = $0 }),
+                drill: drill)
+            }
+            if !board.isPreview { UsageActivityCard(board: board) }
+            if !board.isPreview, let hours = board.hours {
+              UsageHoursCard(hours: hours, board: board, rangeText: periodText(board))
+            }
+            UsageEndNote(text: Text(verbatim: note(board)))
+          }
+          .disabled(model.behind)
+          .opacity(model.behind ? 0.5 : 1)
           .animation(.easeOut(duration: 0.15), value: model.behind)
-          UsageEndNote(text: Text(verbatim: note(board)))
         }
       } else if model.error == nil, hosts.contains(where: \.mayAnswer) {
         UsageWaiting()
@@ -88,6 +112,10 @@ struct StatsView: View {
 
   /// The dates the trend covers.
   private func rangeText(_ board: UsageBoard) -> String {
+    if model.behind {
+      if let span = board.ask.span { return UsageWindowNote.text(span) }
+      return UsageWords.span(board.range, board.calendar)
+    }
     // The note above says a window's hours; the days are enough here.
     if let window = model.window {
       let (from, to) = (UsageFormat.date(window.span.from), UsageFormat.date(window.span.to))
@@ -104,6 +132,7 @@ struct StatsView: View {
 
   /// The range by name: "Last 30 days".
   private func periodText(_ board: UsageBoard) -> String {
+    if model.behind { return rangeText(board) }
     if let window = model.window { return window.name }
     switch board.ask.range {
     case .days(1) where board.current: return String(localized: "Today")
@@ -138,6 +167,12 @@ struct StatsView: View {
     if !model.missing.isEmpty {
       parts.append(String(localized: "Not counted, because offline: \(model.missing.formatted(.list(type: .and)))."))
     }
+    if !model.waiting.isEmpty {
+      parts.append(model.waiting.formatted(.list(type: .and)) + " · " + String(localized: "Reading…"))
+    }
+    if !model.failed.isEmpty {
+      parts.append(model.failed.formatted(.list(type: .and)) + " · " + String(localized: "Couldn’t read usage"))
+    }
     let zone = board.calendar.calendar.timeZone
     if let name = zone.localizedName(for: .generic, locale: .current) {
       parts.append(String(localized: "Times in \(name)."))
@@ -152,7 +187,7 @@ extension UsageFocus {
     UsageFocus(
       agentId: id,
       tier: hosts.lazy.flatMap(\.agents).first { $0.id == id }?.account?.planTier, card: nil,
-      places: Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, [id]) }))
+      places: Dictionary(hosts.map { ($0.id, [id]) }, uniquingKeysWith: { first, _ in first }))
   }
 
   /// The agents signed in to one account.
@@ -264,13 +299,13 @@ struct UsageTools: View {
             .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .padding(.trailing, -12)
-        .disabled(model.board?.empty != false)
-        .opacity(model.board?.empty != false ? 0.35 : 1)
+        .disabled(!model.canExport)
+        .opacity(model.canExport ? 1 : 0.35)
         .accessibilityLabel(Text("Export"))
         .accessibilityIdentifier("usage-export")
       }
       .buttonStyle(.plain)
-      if let window = model.window { UsageWindowNote(window: window) }
+      if let window = model.window, !model.behind { UsageWindowNote(window: window) }
       if model.modelFilter != nil || model.projectFilter != nil { drills }
     }
     .padding(.bottom, 4)
@@ -419,6 +454,7 @@ struct UsageWrap: Layout {
 struct UsageFigureGrid: View {
   let board: UsageBoard
   let metric: UsageMetric
+  let previousRange: String?
   let choose: (UsageMetric) -> Void
   @Environment(\.dynamicTypeSize) private var typeSize
   @ScaledMetric(relativeTo: .title2) private var savedHeight: CGFloat = 24
@@ -503,12 +539,13 @@ struct UsageFigureGrid: View {
     let requests = board.figures[.requests]?.value ?? 0
     switch metric {
     case .tokens:
-      let each = Text.figure(UsageFormat.figure(tokens / units))
+      if let previousRange { return Text(verbatim: previousRange) }
+      let each = Text.figure(UsageFormat.tokenFigure(tokens / units))
       return board.hourly
         ? Text("\(each) an hour") : Text("\(each) a day · \(board.activeDays)/\(board.dayCount) days")
     case .requests:
       let each = Text.figure(UsageFormat.figure(requests / units))
-      let size = Text.figure(UsageFormat.figure(requests > 0 ? tokens / requests : 0))
+      let size = Text.figure(UsageFormat.tokenFigure(requests > 0 ? tokens / requests : 0))
       return board.hourly ? Text("\(each) an hour · \(size) each") : Text("\(each) a day · \(size) each")
     case .cost:
       let priced = board.allParts.pricedCurrencies
@@ -563,10 +600,10 @@ struct UsageFigureGrid: View {
       UsageMixBar(values: kinds.map(Double.init)).padding(.top, 7)
       HStack(spacing: 4) {
         dot(0)
-        Text("\(Text.figure(UsageFormat.figure(Double(parts.cacheRead)))) read")
+        Text("\(Text.figure(UsageFormat.tokenFigure(Double(parts.cacheRead)))) read")
         if parts.cacheWrite > 0 {
           dot(1).padding(.leading, 5)
-          Text("\(Text.figure(UsageFormat.figure(Double(parts.cacheWrite)))) write")
+          Text("\(Text.figure(UsageFormat.tokenFigure(Double(parts.cacheWrite)))) write")
         }
       }
       .modifier(FigureLine())
@@ -706,7 +743,7 @@ struct UsageImporting: View {
 
   private var title: some View {
     HStack(spacing: 9) {
-      DotMatrix(phase: .read, size: dotSize)
+      DotMatrix(phase: .read, size: dotSize, tint: Palette.ink3)
       Text("Reading the agents’ logs", tableName: "Yuyu")
         .font(Typography.scaled(15, .medium, relativeTo: .subheadline)).tracking(-0.22)
         .foregroundStyle(Palette.ink)

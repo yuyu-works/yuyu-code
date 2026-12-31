@@ -115,40 +115,41 @@ extension AppModel {
       let initialNodes = initialHosts.flatMap(\.homeTree)
       let initialBotWaiting = waitingBotMainSessions(on: initialHosts)
       let initialNeeds = NeedItem.items(initialNodes.filter(\.needsYou), botWaiting: initialBotWaiting, asks: asks)
-      // Fetch details for all waiting sessions (capped at 12) rather than only the first 4 widget
-      // rows so the Live Activity always has `requestId`, `actions`, and `quickOptions`.
-      var sources: [AskSource] = []
-      var seenSessions: Set<SessionRef> = []
-      if let focused = focusedSession,
-        let focusedHost = initialHosts.first(where: { $0.id == focused.hostId }),
-        let summary = focusedHost.summaries[focused.sessionId],
-        summary.archivedAt == nil && summary.prepared == nil && summary.origin != .botWork
-          && summary.permissionCount > 0
-      {
-        seenSessions.insert(focused)
-        sources.append(AskSource(host: focusedHost, sessionId: summary.id, changedAt: summary.updatedAt))
+      // Fetch details for the newest waiting sessions across connected hosts (capped at 12) rather
+      // than only the first 4 widget rows so offline hosts take no slots and the Live Activity
+      // always has `requestId`, `actions`, and `quickOptions`.
+      func candidate(for host: HostModel, _ summary: SessionSummary) -> AskSourcePicker.Candidate<SessionRef> {
+        AskSourcePicker.Candidate(
+          ref: SessionRef(hostId: host.id, sessionId: summary.id),
+          hostId: host.id,
+          sessionId: summary.id,
+          changedAt: summary.updatedAt,
+          sortAt: host.clock.local(summary.updatedAt),
+          connected: host.state.isConnected)
       }
-      for host in initialHosts {
-        let waitingSessions = host.summaries.values
+      let focusedCandidate: AskSourcePicker.Candidate<SessionRef>? = focusedSession.flatMap { focused in
+        guard let focusedHost = initialHosts.first(where: { $0.id == focused.hostId }),
+          let summary = focusedHost.summaries[focused.sessionId],
+          summary.archivedAt == nil && summary.prepared == nil && summary.origin != .botWork
+            && summary.permissionCount > 0
+        else { return nil }
+        return candidate(for: focusedHost, summary)
+      }
+      let waitingCandidates = initialHosts.flatMap { host in
+        host.summaries.values
           .filter { $0.archivedAt == nil && $0.prepared == nil && $0.origin != .botWork && $0.permissionCount > 0 }
-          .sorted { $0.updatedAt > $1.updatedAt }
-        for summary in waitingSessions {
-          let ref = SessionRef(hostId: host.id, sessionId: summary.id)
-          if seenSessions.insert(ref).inserted {
-            sources.append(AskSource(host: host, sessionId: summary.id, changedAt: summary.updatedAt))
-          }
-          if sources.count >= 12 { break }
-        }
-        if sources.count >= 12 { break }
+          .map { candidate(for: host, $0) }
       }
-      if sources.count < 12 {
-        for item in initialNeeds.prefix(SessionsSnapshot.shown) {
-          guard case .session(let summary) = item.kind else { continue }
-          let ref = SessionRef(hostId: item.host.id, sessionId: summary.id)
-          if seenSessions.insert(ref).inserted {
-            sources.append(AskSource(host: item.host, sessionId: summary.id, changedAt: summary.updatedAt))
-          }
-        }
+      let fallbackCandidates = initialNeeds.prefix(SessionsSnapshot.shown).compactMap {
+        item -> AskSourcePicker.Candidate<SessionRef>? in
+        guard case .session(let summary) = item.kind else { return nil }
+        return candidate(for: item.host, summary)
+      }
+      let hostsById = Dictionary(initialHosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+      let sources = AskSourcePicker.pick(
+        focused: focusedCandidate, waiting: waitingCandidates, fallback: fallbackCandidates
+      ).compactMap { picked in
+        hostsById[picked.hostId].map { AskSource(host: $0, sessionId: picked.sessionId, changedAt: picked.changedAt) }
       }
       await asks.refresh(sources)
       let loadedHosts = hosts.filter { !$0.wasRemoved && $0.loaded }
@@ -389,10 +390,8 @@ extension AppModel {
     let bot = resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider)
     let chat = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id) : nil
     let sessionTitle: String? =
-      if let channelTitle = chat?.channel?.chatTitle, !channelTitle.isEmpty {
-        channelTitle
-      } else if let title = chat?.title, !title.isEmpty {
-        title
+      if let chat {
+        chat.resolvedTitle(summaryTitle: summary.title, isDefault: false)
       } else if let title = summary.title, !title.isEmpty {
         title
       } else {
@@ -449,7 +448,7 @@ extension AppModel {
       info: HostInfo,
       lists: (
         projects: [Project], sessions: [ShareChoices.Session], agents: [ShareChoices.Agent],
-        bots: [ShareChoices.Bot]?
+        bots: [ShareChoices.Bot]?, projectAgents: [String: String], noProject: NoProject?
       )?,
       offline: Bool
     )]
@@ -457,7 +456,8 @@ extension AppModel {
     hosts.filter { !$0.wasRemoved }.map { host in
       let offline = host.state.isComputerOffline(reach: host.reach)
       guard host.loaded else { return (host.info, nil, offline) }
-      let sessions = host.visibleSessions.map {
+      let visible = host.visibleSessions
+      let sessions = visible.map {
         ShareChoices.Session(hostId: host.id, summary: $0, projectName: host.projectName($0.projectPath))
       }
       // Only publish or clear Bots once live host features are observed; offline cold-launch hosts
@@ -482,7 +482,13 @@ extension AppModel {
       } else {
         shareBots = nil
       }
-      return (host.info, (host.projects, sessions, ShareChoices.Agent.offered(host.agents), shareBots), offline)
+      let agents = host.agents.filter { host.hostSettings?.disabledAgents.contains($0.id) != true }
+      let offered = ShareChoices.Agent.offered(agents, defaultAgent: host.hostSettings?.sessionDefault(in: agents))
+      return (
+        host.info,
+        (host.projects, sessions, offered, shareBots, ShareChoices.projectAgents(from: visible), host.noProject),
+        offline
+      )
     }
   }
 }
@@ -504,7 +510,8 @@ extension SessionsSnapshot.Row {
     case .session(let summary):
       self.init(
         hostId: item.host.id, itemId: summary.id, title: titleOverride ?? item.title, agentId: summary.agentId,
-        waits: true, since: item.askedAt, hostName: hostName, platform: platform, signingHostId: signingHostId,
+        waits: true, since: item.host.clock.local(item.askedAt), hostName: hostName, platform: platform,
+        signingHostId: signingHostId,
         isBot: isBot, botName: botName)
       place(summary, on: item.host, faceKey: faceKey)
       if let ask = asks.ask(item.host, summary.id, entryId: item.entryId) {
@@ -516,14 +523,16 @@ extension SessionsSnapshot.Row {
       let step = task.steps.first { $0.state == .needsYou }
       self.init(
         hostId: item.host.id, itemId: task.id, isTask: true, title: task.title, steps: task.steps.map(\.state),
-        waits: true, line: step.map { String(localized: "\($0.name) is waiting for you") }, since: item.askedAt,
+        waits: true, line: step.map { String(localized: "\($0.name) is waiting for you") },
+        since: item.host.clock.local(item.askedAt),
         hostName: hostName, platform: platform)
       projectPath = task.projectPath
       projectName = item.host.projectName(task.projectPath)
       projectIsRepo = item.host.isRepository(task.projectPath)
     case .run(let need):
       self.init(
-        hostId: item.host.id, itemId: need.sessionId, title: item.title, waits: true, since: item.askedAt,
+        hostId: item.host.id, itemId: need.sessionId, title: item.title, waits: true,
+        since: item.host.clock.local(item.askedAt),
         hostName: hostName, platform: platform)
     }
   }
@@ -555,6 +564,7 @@ extension SessionsSnapshot.Row {
       ask = words.ask
       line = words.line
       isCommand = tool.toolKind == .execute
+      isFile = [.edit, .delete, .move, .read, .fetch].contains(tool.toolKind) ? true : nil
       caution = words.caution
       destructive = words.destructive ? true : nil
       guard
@@ -651,7 +661,7 @@ struct RequestSummary {
 
   init(_ tool: ToolEntry, folder: String?) {
     let subject = AskedSubject(tool, folder: folder)
-    line = subject.line
+    line = subject.externalLine
     switch tool.toolKind {
     case .execute: ask = subject.shownAgentTitle.map { String(localized: "The agent says: \($0)") }
     case .edit: ask = String(localized: "Change a file")
@@ -661,6 +671,7 @@ struct RequestSummary {
     case .fetch: ask = String(localized: "Open a web page")
     default: ask = subject.shownAgentTitle
     }
+    if subject.commandPreview != nil { ask = nil }
     destructive = tool.effectivePermissionRisk == .destructive || tool.toolKind == .delete
     if destructive {
       caution = String(localized: "This can't be undone")

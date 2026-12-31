@@ -23,7 +23,7 @@ class UsageTypesTest {
         val c = b.copy(id = "codex~3", limitsError = null, credentialExpired = true,
             subscription = AgentStatus.Subscription(exact.copy(checkedAt = 8.0)))
         val hosts = listOf(HostPlanSnapshot("one", listOf(a)), HostPlanSnapshot("two", listOf(b, c)))
-        val combined = summarizePlanLimitSources(hosts, subscriptions = true).single()
+        val combined = summarizePlanLimitSources(hosts).single()
         assertEquals(3, combined.hostAgentRefs.size)
         assertEquals("one", combined.primaryHostId)
         assertEquals(200.0, combined.readAt)
@@ -34,6 +34,9 @@ class UsageTypesTest {
         assertEquals(PlanAttention.STOPPED, combined.status.attention(LocalDate.parse("2027-01-01")))
         assertEquals(setOf("two" to b.id), combined.status.errors.keys)
         assertTrue(combined.limits.isEmpty())
+        assertEquals(a.limits, combined.status.lastStoppedLimits)
+        assertNull(summarizePlanLimitSources(hosts, "one", subscriptions = true).single().status.lastStoppedLimits)
+        assertNull(summarizePlanLimitSources(hosts, subscriptions = false).single().status.lastStoppedLimits)
         assertEquals(a.limits, summarizePlanLimitSources(hosts, "one", subscriptions = true).single().limits)
         assertEquals(a.limits, summarizePlanLimitSources(hosts, subscriptions = false).single().limits)
         val estimate = AgentStatus.Subscription(user.copy(source = "estimated"), renews = true)

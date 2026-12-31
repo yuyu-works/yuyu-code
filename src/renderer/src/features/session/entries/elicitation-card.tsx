@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import {
   ArrowDown01Icon,
   Calendar03Icon,
@@ -9,6 +9,7 @@ import {
 import type { TFunction } from 'i18next'
 import { getDomain } from 'tldts'
 import { useTranslation } from 'react-i18next'
+import { restoreFormCardDraft } from '@shared/card-drafts'
 import {
   createImeCompositionGuard,
   shouldBlurFieldOnEscape,
@@ -16,6 +17,7 @@ import {
 } from '@shared/ime-guard'
 import { markHidden } from '@shared/hidden-text'
 import type { FormField, FormValues, PendingElicitation, ToolEntry } from '@shared/thread'
+import { displayServerName } from '@shared/yuyu/tool-labels'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
@@ -28,9 +30,11 @@ import { Input } from '@renderer/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Switch } from '@renderer/components/ui/switch'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { currentLocale } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { SettingSelect } from '@renderer/features/settings/controls'
+import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { openLinkIn } from '../open-link'
 import { respondToPermission, respondWithValues } from './helpers'
 import { hasMarkedHidden, hasMarkedHiddenLines, markHiddenLines } from './approval-text'
@@ -362,11 +366,25 @@ function FormCard({
   respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
+  const server = displayServerName(request.server, currentLocale())
   const permission = entry.permission!
-  const [draft, setDraft] = useState(() => startValues(request.fields))
+  const targetSessionId = respondSessionId ?? sessionId
+  const [draft, setDraft] = useState(() =>
+    restoreFormCardDraft(
+      readCardDraft(targetSessionId, permission.requestId),
+      request.fields,
+      startValues(request.fields),
+    ),
+  )
+  const touchedRef = useRef(false)
+  const submittedRef = useRef(false)
+  useEffect(() => {
+    if (!touchedRef.current || submittedRef.current) return
+    writeCardDraft(targetSessionId, permission.requestId, { kind: 'form', values: draft })
+  }, [targetSessionId, permission.requestId, draft])
+  useEffect(() => () => flushDraft(targetSessionId), [targetSessionId])
   const [tried, setTried] = useState(false)
   const [formIme] = useState(createImeCompositionGuard)
-  const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const body = useRef<HTMLDivElement>(null)
   const busy = away || answering !== null
@@ -382,18 +400,32 @@ function FormCard({
     const sent = await send('submit', () =>
       respondWithValues(targetSessionId, permission.requestId, toValues(request.fields, draft)),
     )
-    if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
+    if (sent) {
+      submittedRef.current = true
+      clearCardDraft(targetSessionId, permission.requestId)
+      if (focused) emitAppEvent({ kind: 'focus-composer' })
+    }
   }
 
   const declineIt = () => {
     if (!decline || busy) return
     void send(decline.id, () =>
       respondToPermission(targetSessionId, permission.requestId, decline.id),
-    )
+    ).then((sent) => {
+      if (sent) {
+        submittedRef.current = true
+        clearCardDraft(targetSessionId, permission.requestId)
+      }
+    })
   }
 
   return (
-    <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={ref}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <div
           ref={body}
@@ -405,7 +437,7 @@ function FormCard({
         >
           <ApprovalCard
             className="ks-plan"
-            title={markHidden(request.server)}
+            title={markHidden(server)}
             description={t('elicitation.inAgent', { agent: agentName })}
             icon={<Icon icon={Plug01Icon} size={15} />}
             label={t('question.asksYou')}
@@ -458,7 +490,10 @@ function FormCard({
                             value={draft[field.key]}
                             disabled={busy}
                             invalid={!!shown}
-                            onChange={(value) => setDraft((d) => ({ ...d, [field.key]: value }))}
+                            onChange={(value) => {
+                              touchedRef.current = true
+                              setDraft((d) => ({ ...d, [field.key]: value }))
+                            }}
                           />
                           {field.description && (
                             <span className="ks-form__hint">
@@ -472,7 +507,7 @@ function FormCard({
                   })}
                 </div>
                 <span className="ks-plan__label">
-                  {t('elicitation.sentTo', { server: markHidden(request.server) })}
+                  {t('elicitation.sentTo', { server: markHidden(server) })}
                 </span>
               </div>
             }
@@ -506,6 +541,7 @@ function LinkCard({
   respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
+  const server = displayServerName(request.server, currentLocale())
   const permission = entry.permission!
   const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
@@ -524,11 +560,16 @@ function LinkCard({
   }
 
   return (
-    <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={ref}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <ApprovalCard
           className="ks-plan"
-          title={markHidden(request.server)}
+          title={markHidden(server)}
           description={t('elicitation.inAgent', { agent: agentName })}
           icon={<Icon icon={Plug01Icon} size={15} />}
           label={t('question.asksYou')}
@@ -617,7 +658,7 @@ export function ElicitationSettled({ sessionId, entry }: { sessionId: string; en
         <div className="ks-answered__head ks-answered__head--alone">
           <Icon icon={Plug01Icon} size={16} />
           <span className="ks-answered__title" data-search-body="">
-            {asked.server}
+            {displayServerName(asked.server, currentLocale())}
           </span>
           <span className="ks-answered__device">· {state}</span>
           {finishing && <Spinner aria-hidden className="size-3.5 shrink-0" />}

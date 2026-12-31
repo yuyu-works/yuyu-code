@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 
@@ -40,5 +41,54 @@ class HostClockTest {
     @Test
     fun `a session that is not live tells nothing and keeps what is known`() {
         assertEquals(60_000L, clockOffsetAfter(60_000L, snapshot(null, "closed"), 1_060_000L, 1_060_100L))
+    }
+
+    // What counts down to a time the computer set, with this phone five minutes ahead of it, five
+    // behind, and right.
+    private val now = 1_790_000_000_000L
+    private val differences = listOf(300_000L, -300_000L, 0L)
+
+    private fun request(ahead: Long, remainingMs: String?): DiscoveryConfirm {
+        val hostNow = now - ahead
+        val left = if (remainingMs == null) "" else ""","remainingMs":$remainingMs"""
+        val asked = """{"state":"confirm","device":{"name":"Sam's iPad","model":"iPad Pro","kind":"ios",""" +
+            """"platform":"iPadOS 26.1","known":false},"code":"482915","startedAt":$hostNow,""" +
+            """"expiresAt":${hostNow + 300_000L},"deviceConfirmed":false$left}"""
+        return DiscoveryConfirm.fromJson(YuyuJson.parseToJsonElement(asked))!!
+    }
+
+    @Test
+    fun `a device to confirm ends when the computer ends it`() {
+        for (ahead in differences) {
+            // Just asked, then heard again with a minute left.
+            assertEquals(now + 300_000.0, request(ahead, "300000").endsAt(now))
+            assertEquals(now + 60_000.0, request(ahead, "60000").endsAt(now))
+            assertEquals(now.toDouble(), request(ahead, "0").endsAt(now))
+            // Never longer than a request lasts.
+            assertEquals(now + 300_000.0, request(ahead, "900000").endsAt(now))
+        }
+    }
+
+    @Test
+    fun `an older computer's request ends by the computer's time`() {
+        for (ahead in differences) {
+            for (unsaid in listOf(null, "null", "\"300000\"", "-1")) {
+                val confirm = request(ahead, unsaid)
+                assertNull(confirm.remainingMs)
+                assertEquals(now - ahead + 300_000.0, confirm.endsAt(now))
+            }
+        }
+    }
+
+    @Test
+    fun `the prompt cache ends when the computer says`() {
+        for (ahead in differences) {
+            val hostNow = now - ahead
+            val expiry = KnownPromptCacheExpiry(hostNow - 180_000L, 300_000L, hostNow + 120_000L, false)
+                .onPhoneClock(ahead)
+            assertEquals(120_000L, expiry.remainingMs(now))
+            assertEquals(PromptCachePhase.WARM, expiry.phaseAt(now))
+            assertEquals(PromptCachePhase.EXPIRED, expiry.phaseAt(now + 120_000L))
+        }
     }
 }

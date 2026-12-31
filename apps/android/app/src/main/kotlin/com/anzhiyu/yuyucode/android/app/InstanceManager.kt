@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
 import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentStorage
+import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
 import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineTextDrafts
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetchResult
@@ -44,6 +45,7 @@ import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.client.PictureStore
+import com.anzhiyu.yuyucode.android.ui.usage.UsageSessionCacheStore
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
 import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
@@ -56,6 +58,7 @@ import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.teams.ServerTeams
+import com.anzhiyu.yuyucode.kit.teams.TeamDirectory
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +103,7 @@ class InstanceScope internal constructor(
     val pictures: PictureStore,
     val drafts: DraftStore,
     internal val newSessionDrafts: NewSessionDrafts,
+    internal val fileEditorDrafts: FileEditorDraftStore,
     val pendingBotShares: PendingBotShareStore,
     val siteIcons: SiteIconStore,
     val accountAvatars: AccountAvatarStore,
@@ -111,6 +115,16 @@ class InstanceScope internal constructor(
     val teams: ServerTeams?,
     private val pinnedClient: OkHttpClient?,
 ) {
+    private fun usageFiles() = deviceCache.usageFiles((account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id)
+
+    internal var usageCache by mutableStateOf(UsageSessionCacheStore(files = usageFiles()))
+        private set
+
+    internal fun resetUsage(removed: String? = null) {
+        usageCache = if (removed == null) UsageSessionCacheStore(files = usageFiles())
+            else usageCache.withoutHost(removed, usageFiles())
+    }
+
     internal var routineDrafts by mutableStateOf(RoutineTextDrafts())
 
     internal fun clearRoutineDrafts() {
@@ -119,8 +133,13 @@ class InstanceScope internal constructor(
     }
 
     /** Reads and shows this server's teams until it is cancelled. */
-    suspend fun followTeams() {
-        teams?.follow(ServerTeams.Line(account, accountFetcher))
+    suspend fun followTeams(refresh: (suspend (TeamDirectory) -> Unit)? = null) {
+        val line = ServerTeams.Line(account, accountFetcher)
+        if (refresh == null) {
+            teams?.follow(line)
+        } else {
+            teams?.follow(line, refresh)
+        }
     }
 
     /** Drops the company server's idle connections, which a change of network leaves dead. */
@@ -151,6 +170,7 @@ class InstanceScope internal constructor(
         runCatching { regions.setActive(false) }
         runCatching { regions.setForeground(false) }
         runCatching { siteIcons.clear() }
+        if (instance.isSelfHosted && !keepSignIn) deviceCache.clearUsage()
         runCatching { account.clearInMemoryForSwitch(keepSignIn, onSignedOut) }
     }
 }
@@ -165,6 +185,7 @@ private class ServerStores(
     val pictures: PictureStore,
     val drafts: DraftStore,
     val newSessionDrafts: NewSessionDrafts,
+    val fileEditorDrafts: FileEditorDraftStore,
     val pendingBotShares: PendingBotShareStore,
     /** The sign-in to a company server, whose refresh token must never be used by two at once. */
     val companySession: CompanySession?,
@@ -175,6 +196,7 @@ private class ServerStores(
         pictures.stopWriting()
         drafts.stopWriting()
         newSessionDrafts.store.stopWriting()
+        fileEditorDrafts.clearAll()
         pendingBotShares.close()
         companySession?.close()
     }
@@ -308,6 +330,7 @@ class InstanceManager(
                 secrets = vaultFactory.teamStoreFor(layout),
                 model = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
                 nowMs = nowMs,
+                elapsedMs = SystemClock::elapsedRealtime,
                 log = log,
             )
         }
@@ -341,6 +364,7 @@ class InstanceManager(
                     sharingLimit = { InstanceStorageLayout.allPicturesDirs(context.cacheDir) },
                 ),
                 drafts = DraftStore(layout.draftsDir),
+                fileEditorDrafts = FileEditorDraftStore(File(layout.noBackupRoot, "file_editor_drafts")),
                 newSessionDrafts = NewSessionDraftStore(layout.newSessionDraftsDir).let { store ->
                     NewSessionDrafts(
                         store = store,
@@ -533,6 +557,7 @@ class InstanceManager(
             pictures = stores.pictures,
             drafts = stores.drafts,
             newSessionDrafts = stores.newSessionDrafts,
+            fileEditorDrafts = stores.fileEditorDrafts,
             pendingBotShares = stores.pendingBotShares,
             siteIcons = siteIcons,
             accountAvatars = accountAvatars,

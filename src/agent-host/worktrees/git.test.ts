@@ -20,6 +20,7 @@ import type { Platform } from '@shared/platform'
 import { createExec, type Exec, type ExecResult } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import { worktreeUnsettled, type WorktreeGit } from './api'
+import { isWorktreeExternallyGone } from './held-work'
 import { createWorktreeGit, parseDotGitPointer, resolveGitPath, verifyWorktreeDotGit } from './git'
 import { WorktreeManager } from './manager'
 
@@ -1217,6 +1218,7 @@ describe('createWorktreeGit', () => {
       try {
         const state = await worktrees.inspect(project, record)
         expect(state).toMatchObject({ exists: false, merged: true, outOfReach: true })
+        expect(isWorktreeExternallyGone(state)).toBe(false)
         expect(worktreeUnsettled(state)).toBe('unknown')
         expect(worktreeUnsettled(state, true)).toBe('unknown')
         for (const expected of [seen, state]) {
@@ -1997,6 +1999,55 @@ describe('createWorktreeGit', () => {
   })
 
   describe('resolveLinkedWorktree', () => {
+    it('retries a main repository listing failure without assuming registration', async () => {
+      const folder = path.join(dir, 'verify-main')
+      git(project, 'worktree', 'add', '--detach', folder, 'HEAD')
+      let attempts = 0
+      let timeouts = 1
+      let registered = true
+      const lookup = createWorktreeGit({
+        exec: async (cmd, args, opts) => {
+          if (opts.cwd === project && args[0] === 'worktree' && args[1] === 'list') {
+            attempts++
+            if (timeouts-- > 0) {
+              return {
+                code: null,
+                stdout: '',
+                stderr: '',
+                failure: 'timeout',
+                message: 'timed out',
+              }
+            }
+            if (!registered) {
+              const result = await exec(cmd, args, opts)
+              return { ...result, stdout: '' }
+            }
+          }
+          return exec(cmd, args, opts)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+      await expect(lookup.resolveLinkedWorktree(folder)).resolves.toMatchObject({
+        kind: 'linked_worktree',
+        mainRepoPath: project,
+      })
+      expect(attempts).toBe(2)
+      timeouts = 3
+      await expect(lookup.resolveLinkedWorktree(folder)).rejects.toMatchObject({
+        code: 'git_error',
+        message: expect.stringContaining('git worktree list'),
+      })
+      expect(attempts).toBe(4)
+      timeouts = 0
+      registered = false
+      await expect(lookup.resolveLinkedWorktree(folder)).resolves.toMatchObject({
+        kind: 'invalid',
+        reason: expect.stringContaining('not registered'),
+      })
+      expect(attempts).toBe(5)
+    })
+
     it('resolves a real linked worktree, its subdir, and detached HEAD via Git metadata', async () => {
       const wtDir = path.join(dir, 'external-wt')
       git(project, 'worktree', 'add', '-b', 'feat/handover', wtDir)
@@ -2501,6 +2552,66 @@ describe('createWorktreeGit', () => {
       await chmod(hookPath, 0o755)
       return hookPath
     }
+
+    it.each(['single', 'multi'])(
+      'keeps a submodule commit made by a failing hook during %s-repo creation',
+      async (kind) => {
+        const workspace = path.join(dir, `hook-${kind}-project`)
+        const repo = path.join(workspace, 'app')
+        const other = path.join(workspace, 'tools', 'other')
+        const source = path.join(dir, `hook-${kind}-source`)
+        const several = kind === 'multi'
+        for (const folder of several ? [other, repo, source] : [repo, source]) {
+          await mkdir(folder, { recursive: true })
+          git(folder, 'init', '-q', '-b', 'main')
+          await commit(folder, 'a.txt', 'base\n')
+        }
+        git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'part')
+        git(repo, 'commit', '-q', '-m', 'add part')
+        await writePostCheckoutHook(
+          repo,
+          `#!/bin/sh
+set -e
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+git -c protocol.file.allow=always submodule update --init -- part
+git -C part switch -q -c local
+echo private >part/a.txt
+git -C part commit -qam private
+git -C part rev-parse --absolute-git-dir HEAD >"$(git rev-parse --git-common-dir)/hook-commit"
+exit 1
+`,
+        )
+        const branch = 'hook-work'
+        const failed = await worktrees
+          .create({
+            ...base,
+            branch,
+            text: 'hook work',
+            projectPath: several ? workspace : repo,
+            ...(several ? { projectRepositories: [other, repo] } : {}),
+          })
+          .catch((error: unknown) => error)
+        const proof = await readFile(path.join(repo, '.git', 'hook-commit'), 'utf8')
+        const [gitDir, oid] = proof.trim().split(/\r?\n/)
+        expect(oid).toMatch(/^[0-9a-f]{40,64}$/)
+        expect(await isThere(gitDir!)).toBe(true)
+        expect(git(gitDir!, '--git-dir=.', '--work-tree=.', 'cat-file', '-t', oid!).trim()).toBe(
+          'commit',
+        )
+        for (const original of several ? [other, repo] : [repo]) {
+          const listed = git(original, 'worktree', 'list', '--porcelain')
+          expect(listed).toContain(`branch refs/heads/${branch}\n`)
+          const folder = listed.split('worktree ').at(-1)!.split('\n')[0]!
+          expect(await isThere(path.join(folder, 'a.txt'))).toBe(true)
+          if (original === repo) {
+            expect(failed).toMatchObject({
+              message: expect.stringContaining(path.normalize(folder)),
+            })
+          }
+        }
+      },
+      15_000,
+    )
 
     it('rolls back worktree registration and new branch when post-checkout fails in single-repo create, then retries with the original branch name', async () => {
       const repoDir = path.join(dir, 'hook-single-repo')

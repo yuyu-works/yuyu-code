@@ -27,7 +27,7 @@ import type {
 } from './ThreadRequestModels';
 import { asksForAccess } from '../yuyu/AskedAccess';
 import { wordedText } from '../yuyu/HostMessage';
-import { approvalToolTitle } from '../yuyu/YuyuBrand';
+import { approvalToolTitle, yuyuApprovalScriptTitle } from '../yuyu/YuyuBrand';
 
 export function decisionEntryOf(entry: ThreadEntry | undefined): DecisionEntry | undefined {
   if (entry === undefined) return undefined;
@@ -234,9 +234,17 @@ export function isBatchSafePermission(request: OpenRequest, isBotWork: boolean =
   if (req.kind !== 'permission') return false;
   const perm = req.entry?.permission;
   if (perm === undefined || perm.plan !== undefined || perm.elicitation !== undefined) return false;
-  // A row of the list shows one line, so only a request that fits it whole is answered from there.
-  if (permissionRiskOf(perm) !== 'safe' || asksForAccess(perm) || !permissionFitsLine(perm)) return false;
+  // Only the batch list can wrap a longer command without cutting it.
+  if (permissionRiskOf(perm) !== 'safe' || asksForAccess(perm) || !permissionFitsLine(perm, '', 'batch')) return false;
   return batchAllowOnceOption(perm) !== undefined && batchDenyOption(perm) !== undefined;
+}
+
+/** From this step of the text size on, a line that wraps needs the room of the button beside it. */
+const LARGE_TEXT_INDEX: number = 4;
+
+/** Whether "Reply instead" stands below the buttons of a session rather than beside the line above them. */
+export function replyStandsBelow(requests: number, expires: boolean, lineWraps: boolean, textSizeIndex: number): boolean {
+  return requests > 1 || expires || (lineWraps && textSizeIndex >= LARGE_TEXT_INDEX);
 }
 
 export function relativeDisplayPath(path: string, folder?: string): string {
@@ -252,7 +260,10 @@ export function relativeDisplayPath(path: string, folder?: string): string {
 }
 
 export function permissionTitle(permission: PermissionRequest, shown: string): string {
-  return approvalToolTitle(permission, shown) ?? wordedText(permission.titleMessage, permission.title, shown);
+  const label = approvalToolTitle(permission, shown);
+  if (label !== undefined) return label;
+  const title = wordedText(permission.titleMessage, permission.title, shown);
+  return permission.toolKind === 'other' ? yuyuApprovalScriptTitle(title, shown.startsWith('zh')) : title;
 }
 
 export function permissionSubject(permission: PermissionRequest, folder: string, shown: string): string {
@@ -328,6 +339,15 @@ export function requestVerdict(request: PermissionRequest): RequestVerdict {
   if (kind === 'reject_once' || kind === 'reject_always') return 'denied';
   if (kind === 'withdrawn') return 'withdrawn';
   return 'unknown';
+}
+
+/** The options in the agent's order, except that one that rejects for good never comes before one that rejects once. */
+export function rejectOnceFirst(options: PermissionOption[]): PermissionOption[] {
+  const rejects = options.filter((opt: PermissionOption): boolean => !permissionAllows(opt.kind));
+  const ordered = rejects.filter((opt: PermissionOption): boolean => opt.kind !== 'reject_always')
+    .concat(rejects.filter((opt: PermissionOption): boolean => opt.kind === 'reject_always'));
+  let next = 0;
+  return options.map((opt: PermissionOption): PermissionOption => permissionAllows(opt.kind) ? opt : ordered[next++]);
 }
 
 export function isBypassModeOption(option: PermissionOption): boolean {
@@ -792,7 +812,10 @@ export function dockOpenRequests(
   return waitingOpenRequests(entries, suggestions).filter((req: OpenRequest): boolean => !req.answeredInline);
 }
 
-/** Filters session dock requests, hiding locally dismissed extension approvals and restricted bot_work asks. */
+/**
+ * Filters session dock requests, hiding locally dismissed extension approvals, restricted bot_work asks and
+ * suggested workflows, which their card in the conversation answers so that the composer stays.
+ */
 export function filterSessionDockRequests(
   requests: ReadonlyArray<OpenRequest>,
   dismissedExtensionIds: ReadonlyArray<string>,
@@ -807,6 +830,7 @@ export function filterSessionDockRequests(
     if (restrictBotWork && isBotWorkHostRestrictedRequest(req.kind)) {
       continue;
     }
+    if (req.kind === 'suggestion') continue;
     out.push(req);
   }
   return out;

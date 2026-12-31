@@ -259,20 +259,20 @@ const PASSED_ON_IN = [
   'host.ts sendFromTool',
   'host.ts sendMessage',
   'host.ts sessions.botSend',
-  'host.ts sessions.queue',
   'host.ts sessions.toolSend',
   'sessions.ts adopt',
   'sessions.ts deliverCrossHostReport',
+  'sessions.ts deliverReport',
   'sessions.ts deliverWorkflowReport',
   'sessions.ts drainInterSessionSync',
   'sessions.ts followAgentTurn',
   'sessions.ts queue',
-  'sessions.ts reportTurn',
   'sessions.ts sendPrompt',
   'sessions.ts startBotTurn',
   'sessions.ts startFirst',
   'sessions.ts startTurn',
   'sessions.ts switchAgentFromTool',
+  'sessions/idle-reports.ts sendOne',
 ]
 
 /** The files that hand sessions their messages, and the calls that do. */
@@ -285,6 +285,7 @@ const FILES = [
   'host/terminal-runs.ts',
   'sessions.ts',
   'sessions/decision-cards.ts',
+  'sessions/idle-reports.ts',
   'sessions/genui-cards.ts',
   'sessions/running-turns.ts',
   'sessions/work-origins.ts',
@@ -342,7 +343,9 @@ function feedOf(node: ts.CallExpression): string | undefined {
   const own =
     (manager === 'this' && fileName === 'sessions.ts') ||
     (manager === 'host' &&
-      (fileName === 'sessions/decision-cards.ts' || fileName === 'sessions/genui-cards.ts'))
+      (fileName === 'sessions/decision-cards.ts' ||
+        fileName === 'sessions/genui-cards.ts' ||
+        fileName === 'sessions/idle-reports.ts'))
   return (own || manager === 'sessions') && FEEDS.includes(name.text) ? name.text : undefined
 }
 

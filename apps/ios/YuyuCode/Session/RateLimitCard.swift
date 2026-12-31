@@ -52,7 +52,7 @@ struct RateLimitCard: View {
     case "seven_day", "7d", "weekly": String(localized: "Weekly")
     case "monthly": String(localized: "Monthly")
     case "quota": String(localized: "Usage")
-    default: resolved.label
+    default: PlanLimit.localizedLengthWindowName(window: resolved.window, label: resolved.label) ?? resolved.label
     }
   }
 
@@ -62,7 +62,11 @@ struct RateLimitCard: View {
     case "seven_day", "7d", "weekly": String(localized: "Weekly limit")
     case "monthly": String(localized: "Monthly limit")
     case "quota": String(localized: "Usage limit")
-    default: String(localized: "\(resolved.label) limit")
+    default:
+      String(
+        localized:
+          "\(PlanLimit.localizedLengthWindowName(window: resolved.window, label: resolved.label) ?? resolved.label) limit"
+      )
     }
   }
 
@@ -211,8 +215,13 @@ struct RateLimitCard: View {
         }
 
         if let backup {
+          let failure = model.retryTarget
           Button {
-            model.retry(switchingTo: backup.agentId, options: backup.options, official: true)
+            guard failure == model.retryTarget else {
+              model.resync()
+              return
+            }
+            model.retry(failure, switchingTo: backup.agentId, options: backup.options, official: true)
           } label: {
             Label {
               Text("Retry with \(backup.name)")

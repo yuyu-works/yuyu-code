@@ -1,6 +1,7 @@
 // The work session another computer says it already has for a request.
 
 import type { BotRemoteRequestSessionMatch, BotWorkSessionState } from '@shared/bots'
+import { plannedLimitContinueAt } from './work-state'
 
 export function parseRemoteRequestMatch(
   raw: unknown,
@@ -14,13 +15,17 @@ export function parseRemoteRequestMatch(
     record.state && typeof record.state === 'object'
       ? (record.state as Partial<BotWorkSessionState>)
       : null
+  const continuesAt = plannedLimitContinueAt(rawState)
   const state: BotWorkSessionState = {
     status: typeof rawState?.status === 'string' ? rawState.status : 'running',
     permissionCount: typeof rawState?.permissionCount === 'number' ? rawState.permissionCount : 0,
     error: typeof rawState?.error === 'string' ? rawState.error : null,
     lastTurnEndedAt:
       typeof rawState?.lastTurnEndedAt === 'number' ? rawState.lastTurnEndedAt : null,
+    ...(typeof rawState?.resumedAt === 'number' ? { resumedAt: rawState.resumedAt } : {}),
+    ...(typeof rawState?.lastTurnId === 'string' ? { lastTurnId: rawState.lastTurnId } : {}),
     ...(rawState?.lastTurnReason !== undefined ? { lastTurnReason: rawState.lastTurnReason } : {}),
+    ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
     workPending: rawState?.workPending === true,
     ...(rawState?.archivedAt !== undefined ? { archivedAt: rawState.archivedAt } : {}),
     ...(rawState?.pinnedAt !== undefined ? { pinnedAt: rawState.pinnedAt } : {}),

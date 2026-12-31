@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// Sends the answers to one session's requests, wherever they are answered: the session's dock or
 /// a card on Home. An answer that allows waits for Face ID first when the user asked for it. One to
@@ -9,6 +9,7 @@ import SwiftUI
 struct RequestAnswerer {
   let host: HostModel
   let sessionId: String
+  var botWorkLink: BotWorkLinkApproval?
   /// Optional fallback target used when an older host rejects direct `bot_work` approval with `restricted`.
   var fallbackHost: HostModel? = nil
   var fallbackSessionId: String? = nil
@@ -47,6 +48,15 @@ struct RequestAnswerer {
     self.currentRequest = currentRequest
   }
 
+  /// Bind a card or dock to the content it showed, even when the host reuses the same entry id.
+  private var reviewed: OpenRequest?
+
+  func reviewing(_ request: OpenRequest) -> Self {
+    var copy = self
+    copy.reviewed = request
+    return copy
+  }
+
   func currentKey(for request: OpenRequest) -> String {
     guard let currentRequest else { return request.scrollKey }
     return currentRequest(request.id)?.scrollKey ?? ""
@@ -62,12 +72,26 @@ struct RequestAnswerer {
     switch check {
     case .request(let requestId): return isOpenRequest?(requestId) ?? true
     case .entry(let openId):
+      if let reviewed {
+        guard reviewed.id == openId, currentRequest?(openId) == reviewed else { return false }
+        switch reviewed {
+        case .sshAccess, .sshExec, .sshRollout:
+          guard reviewed.canApproveSSH(at: host.clock.hostMs()) else { return false }
+        default: break
+        }
+      }
       if let currentRequest {
         guard let entry = currentRequest(openId) else { return false }
         if case .botTargetAccess(let target) = entry { return !target.unregisterProjectOnly }
       }
       return true
-    case .permission(let tool): return currentKey(for: .permission(tool)) == tool.permissionReviewKey
+    case .permission(let tool):
+      // yuyu: URL requests are stored as MCP asks. Review the same permission, including its URL.
+      if case .url = tool.permission?.elicitation {
+        guard case .mcpAsk(let current) = currentRequest?(tool.id) else { return false }
+        return current.permissionReviewKey == tool.permissionReviewKey
+      }
+      return currentKey(for: .permission(tool)) == tool.permissionReviewKey
     case nil: return true
     }
   }
@@ -77,11 +101,15 @@ struct RequestAnswerer {
     _ call: @escaping (HostClient, String) async throws -> Void
   ) {
     Task { @MainActor in
+      @MainActor func requestChanged() {
+        failed(String(localized: "This request changed. Review it and confirm again.", table: "Yuyu"))
+      }
       if allows || choosesFullAccess {
-        if case .permission = check, !isStillOpen(check) { return }
-        guard await AppLock.mayAuthorize(allows: allows, choosesFullAccess: choosesFullAccess),
-          isStillOpen(check)
-        else { return }
+        if !isStillOpen(check) { return requestChanged() }
+        guard host.app?.lock.locked != true else { return }
+        guard await AppLock.mayAuthorize(allows: allows, choosesFullAccess: choosesFullAccess) else { return }
+        guard isStillOpen(check) else { return requestChanged() }
+        guard host.app?.lock.locked != true, host.state.isConnected, !host.wasRemoved else { return }
       }
       sent()
       do {
@@ -91,7 +119,12 @@ struct RequestAnswerer {
         gone()
       } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
         if let fallbackHost, let fallbackSessionId {
-          if case .permission = check, !isStillOpen(check) { return }
+          if case .permission = check, !isStillOpen(check) { return requestChanged() }
+          if allows || choosesFullAccess {
+            guard isStillOpen(check), host.app?.lock.locked != true, !fallbackHost.wasRemoved,
+              fallbackHost.state.isConnected, host.app?.pairedBotHomeHost(fallbackHost.id) === fallbackHost
+            else { return }
+          }
           do {
             try await call(fallbackHost.client, fallbackSessionId)
             return
@@ -133,7 +166,9 @@ struct RequestAnswerer {
   }
 
   func form(_ requestId: String, values: [String: FormValue]) {
-    send(allows: true, check: .request(requestId)) { try await $0.respondWithValues($1, requestId: requestId, values: values) }
+    send(allows: true, check: .request(requestId)) {
+      try await $0.respondWithValues($1, requestId: requestId, values: values)
+    }
   }
 
   func settings(_ entryId: String, _ decision: SettingsChangeEntry.Decision) {
@@ -143,23 +178,33 @@ struct RequestAnswerer {
   }
 
   func surface(_ entryId: String, _ choice: SurfaceAccessEntry.Choice) {
-    send(allows: choice == .allow, check: .entry(entryId)) { try await $0.answerSurfaceAccess($1, entryId: entryId, choice: choice) }
+    send(allows: choice == .allow, check: .entry(entryId)) {
+      try await $0.answerSurfaceAccess($1, entryId: entryId, choice: choice)
+    }
   }
 
   func device(_ entryId: String, _ choice: DeviceAccessEntry.Choice) {
-    send(allows: choice != .deny, check: .entry(entryId)) { try await $0.answerDeviceAccess($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .deny, check: .entry(entryId)) {
+      try await $0.answerDeviceAccess($1, entryId: entryId, choice: choice)
+    }
   }
 
   func projectMcp(_ entryId: String, _ choice: ProjectMcpEntry.Choice) {
-    send(allows: choice != .skip, check: .entry(entryId)) { try await $0.answerProjectMcp($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .skip, check: .entry(entryId)) {
+      try await $0.answerProjectMcp($1, entryId: entryId, choice: choice)
+    }
   }
 
   func mcpChange(_ entryId: String, _ decision: McpChangeEntry.Decision) {
-    send(allows: decision == .confirm, check: .entry(entryId)) { try await $0.answerMcpChange($1, entryId: entryId, decision: decision) }
+    send(allows: decision == .confirm, check: .entry(entryId)) {
+      try await $0.answerMcpChange($1, entryId: entryId, decision: decision)
+    }
   }
 
   func extensionChange(_ entryId: String, _ decision: ExtensionChangeEntry.Decision) {
-    send(allows: decision == .confirm, check: .entry(entryId)) { try await $0.answerExtensionChange($1, entryId: entryId, decision: decision) }
+    send(allows: decision == .confirm, check: .entry(entryId)) {
+      try await $0.answerExtensionChange($1, entryId: entryId, decision: decision)
+    }
   }
 
   func botChange(
@@ -228,6 +273,12 @@ struct RequestAnswerer {
     }
   }
 
+  func deferPublish(_ entryId: String) {
+    send(allows: false) {
+      try await $0.answerPublish($1, entryId: entryId, decision: .later, visibility: nil, notes: nil, handle: nil)
+    }
+  }
+
   func routineChange(_ entryId: String, decision: RoutineChangeEntry.Decision, grantsFullAccess: Bool = false) {
     send(
       allows: decision == .confirm, choosesFullAccess: decision == .confirm && grantsFullAccess,
@@ -238,11 +289,15 @@ struct RequestAnswerer {
   }
 
   func projectHooks(_ entryId: String, _ choice: ProjectHooksEntry.Choice) {
-    send(allows: choice != .skip, check: .entry(entryId)) { try await $0.answerProjectHooks($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .skip, check: .entry(entryId)) {
+      try await $0.answerProjectHooks($1, entryId: entryId, choice: choice)
+    }
   }
 
   func memory(_ entryId: String, remember: Bool) {
-    send(allows: false) { try await $0.answerMemory($1, entryId: entryId, remember: remember) }
+    send(allows: remember, check: .entry(entryId)) {
+      try await $0.answerMemory($1, entryId: entryId, remember: remember)
+    }
   }
 
   func control(_ entryId: String, _ outcome: ControlAskEntry.Answer) {
@@ -250,11 +305,15 @@ struct RequestAnswerer {
   }
 
   func app(_ entryId: String, _ choice: HostRequestEntry.AppChoice) {
-    send(allows: choice != .deny, check: .entry(entryId)) { try await $0.answerComputerApp($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .deny, check: .entry(entryId)) {
+      try await $0.answerComputerApp($1, entryId: entryId, choice: choice)
+    }
   }
 
   func site(_ entryId: String, _ choice: HostRequestEntry.SiteChoice) {
-    send(allows: choice != .deny, check: .entry(entryId)) { try await $0.answerBrowserOrigin($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .deny, check: .entry(entryId)) {
+      try await $0.answerBrowserOrigin($1, entryId: entryId, choice: choice)
+    }
   }
 
   func declineSetup(_ entryId: String) {
@@ -437,5 +496,233 @@ final class RequestDrafts {
   func planMode(_ tool: ToolEntry) -> PendingPermission.Option? {
     let modes = Self.buildModes(tool)
     return modes.first { $0.id == planModes[tool.id] } ?? modes.first { $0.preferred == true } ?? modes.first
+  }
+}
+
+// MARK: - URL approvals
+
+/// The dock and the thread share one approval. An entry can become an answered row
+/// before the original RPC has returned, or be replaced with a different request.
+@Observable
+final class ElicitationLinks {
+  private var links: [String: ElicitationLinkApproval] = [:]
+
+  func matching(_ tool: ToolEntry) -> ElicitationLinkApproval? {
+    guard let link = links[tool.id], link.tool.permissionReviewKey == tool.permissionReviewKey else { return nil }
+    return link
+  }
+
+  func approval(for tool: ToolEntry, page: URL?) -> ElicitationLinkApproval {
+    if let link = matching(tool) { return link }
+    let link = ElicitationLinkApproval(tool: tool, page: page)
+    links[tool.id] = link
+    return link
+  }
+
+  // A patch can show an answer even when its RPC receipt is still missing.
+  func attemptedLink(for entryId: String) -> ElicitationLinkApproval? {
+    guard let link = links[entryId], link.askedToOpen else { return nil }
+    return link
+  }
+}
+
+@Observable
+final class ElicitationLinkApproval {
+  let tool: ToolEntry
+  let page: URL?
+  fileprivate var askedToOpen = false
+  let wait = LinkAnswerWait()
+  var opened = false
+  fileprivate var accountId: String?
+  fileprivate weak var workHost: HostModel?
+  // Recheck the recipient that actually received the answer, including a restricted fallback.
+  fileprivate weak var recipient: HostModel?
+  fileprivate var sessionId: String?
+  fileprivate var route: BotWorkLinkApproval?
+
+  init(tool: ToolEntry, page: URL?) {
+    self.tool = tool
+    self.page = page
+  }
+
+  func canReopen(_ answered: ToolEntry, in model: SessionModel) -> Bool {
+    guard let app = model.host.app, !app.lock.locked, app.account.signedInId.value == accountId,
+      model.host === workHost, app.pairedBotHomeHost(model.host.id) === model.host,
+      let recipient, app.pairedBotHomeHost(recipient.id) === recipient,
+      case .tool(let current) = model.thread?.byId[tool.id],
+      page == answered.elicitation?.url.flatMap(ElicitationSite.web)
+    else { return false }
+    return wait.canReopen(tool, answer: answered) && wait.canReopen(tool, answer: current)
+  }
+}
+
+extension RequestAnswerer {
+  private enum LinkReply {
+    case send(String), alreadyAllowed, gone
+  }
+
+  private func linkReply(
+    _ link: ElicitationLinkApproval, on target: HostModel, session: String, route: BotWorkLinkApproval?,
+    option: PendingPermission.Option, attempt: UUID
+  ) async throws -> LinkReply {
+    let tool = link.tool
+    if let route, route.isChat(target, sessionId: session) {
+      if let id = try await route.requestId(for: tool, on: target, sessionId: session) { return .send(id) }
+      guard link.wait.current(attempt), link.sessionId != nil else { return .gone }
+      if link.wait.allowed { return .alreadyAllowed }
+      let own = try await route.ownAnswer(for: tool, on: target, sessionId: session)
+      return own ? .alreadyAllowed : .gone
+    }
+    guard let permission = tool.permission else { return .gone }
+    guard link.sessionId != nil else { return .send(permission.requestId) }
+    let pending = try await target.client.requests(session)
+    guard link.wait.current(attempt) else { return .gone }
+    if let entry = pending.entries.lazy.map({ ThreadEntry(json: $0) }).first(where: { $0.id == tool.id }) {
+      guard case .mcpAsk(let live) = OpenRequest(entry), live.permissionReviewKey == tool.permissionReviewKey
+      else { return .gone }
+      return .send(permission.requestId)
+    }
+    if link.wait.allowed { return .alreadyAllowed }
+    // Absence is not an acknowledgment. After a lost reply require this device's recorded answer.
+    let entry = ThreadEntry(json: try await target.client.entry(session, entryId: tool.id))
+    guard entry.id == tool.id, let device = target.app?.deviceId, !device.isEmpty else { return .gone }
+    let answered: ToolEntry
+    switch entry {
+    case .tool(let item):
+      guard case .url(let server, _, let url) = permission.elicitation,
+        item.elicitation?.url == url, item.elicitation?.server == server
+      else { return .gone }
+      answered = item
+    case .botWorkRequest(let card): answered = card.syntheticToolEntry
+    default: return .gone
+    }
+    guard case .answered(let id, let kind, let details) = answered.permissionResult,
+      id == option.id, kind.allows, details?.device?.id == device
+    else { return .gone }
+    return .alreadyAllowed
+  }
+
+  func answerLink(
+    _ link: ElicitationLinkApproval, open: Bool, workHost: HostModel, openPage: @escaping @MainActor () -> Void
+  ) {
+    let tool = link.tool
+    guard !open || link.page != nil, open || !link.wait.allowed,
+      let option = tool.permission?.options.first(where: { $0.kind.allows == open })
+    else { return }
+    let wait = link.wait
+    let accountId = workHost.app?.account.signedInId.value
+    guard !link.askedToOpen || link.accountId == accountId else { return }
+    let route = link.route ?? botWorkLink
+    var target = link.recipient ?? host
+    var session = link.sessionId ?? sessionId
+    let workGeneration = workHost.welcomeGeneration
+    var generation = target.welcomeGeneration
+    let noReply = String(localized: "The computer hasn’t replied. The link didn’t open.")
+    guard
+      let attempt = wait.begin(
+        connected: {
+          workHost.app?.account.signedInId.value == accountId
+            && workHost.state.isConnected && !workHost.wasRemoved && workHost.welcomeGeneration == workGeneration
+            && target.state.isConnected && !target.wasRemoved && target.welcomeGeneration == generation
+        }, expired: { failed(noReply) })
+    else { return }
+
+    Task { @MainActor in
+      defer { wait.finish(attempt) }
+      @MainActor func changed() {
+        if let route, route.isChat(target, sessionId: session) {
+          route.openChat()
+        } else {
+          failed(String(localized: "This request changed. Review it and confirm again.", table: "Yuyu"))
+        }
+      }
+      guard wait.current(attempt), host.app?.lock.locked != true else { return }
+      guard link.sessionId == nil || link.recipient != nil else { return changed() }
+      var needsAuthorization = open || option.choosesFullAccess
+      @MainActor func authorize() async -> Bool {
+        guard isStillOpen(.permission(tool)) else {
+          changed()
+          return false
+        }
+        if needsAuthorization {
+          let authorized = await AppLock.mayAuthorize(allows: open, choosesFullAccess: option.choosesFullAccess)
+          guard wait.current(attempt), authorized, !Task.isCancelled, target.app?.lock.locked != true else {
+            return false
+          }
+          needsAuthorization = false
+        }
+        return true
+      }
+      // On a retry the computer may already have recorded our answer. Only a new
+      // approval needs authentication, and only a fresh tap can open the link.
+      if link.sessionId == nil {
+        guard await authorize() else { return }
+      }
+      wait.startDeadline(attempt)
+      while wait.current(attempt), !Task.isCancelled, target.app?.lock.locked != true {
+        do {
+          let reply = try await linkReply(
+            link, on: target, session: session, route: route, option: option, attempt: attempt)
+          guard wait.current(attempt), !Task.isCancelled, target.app?.lock.locked != true else { return }
+          switch reply {
+          case .gone:
+            target.requestsMayDiffer(session)
+            return changed()
+          case .alreadyAllowed:
+            guard open else { return changed() }
+          case .send(let requestId):
+            if needsAuthorization {
+              guard await authorize() else { return }
+              // Authentication can outlive the forwarded request. Check its ID again.
+              if route?.isChat(target, sessionId: session) == true { continue }
+            }
+            guard isStillOpen(.permission(tool)) else { return changed() }
+            if open { link.askedToOpen = true }
+            link.accountId = accountId
+            link.workHost = workHost
+            link.recipient = target
+            link.sessionId = session
+            link.route = route
+            sent()
+            try await target.client.respondToPermission(session, requestId: requestId, optionId: option.id)
+          }
+          guard wait.finish(attempt, allowed: open), open, !Task.isCancelled,
+            target.app?.lock.locked != true, workHost.app?.lock.locked != true,
+            currentRequest?(tool.id) == nil || isStillOpen(.permission(tool))
+          else { return }
+          openPage()
+          return
+        } catch {
+          guard wait.current(attempt), !Task.isCancelled else { return }
+          if let failure = error as? HostRequestError {
+            if BotWorkApprovalRouting.shouldFallback(from: failure) {
+              guard target === host, session == sessionId, let fallbackHost, let fallbackSessionId,
+                fallbackHost !== host || fallbackSessionId != sessionId,
+                let route, route.isChat(fallbackHost, sessionId: fallbackSessionId),
+                host.app?.pairedBotHomeHost(fallbackHost.id) === fallbackHost
+              else {
+                if let route { route.openChat() } else { onRestricted?() }
+                return
+              }
+              target = fallbackHost
+              session = fallbackSessionId
+              generation = target.welcomeGeneration
+              continue
+            }
+            if failure.answeredAlready || failure.code == "not_found" {
+              target.requestsMayDiffer(session)
+              return changed()
+            }
+          }
+          if error is BotWorkLinkApproval.Mismatch { return changed() }
+          if PendingSend.mayHaveArrived(error) || (error as? HostRequestError)?.failureDisplay == .offline {
+            failed(noReply)
+          } else {
+            failed(target.words(for: error) ?? noReply)
+          }
+          return
+        }
+      }
+    }
   }
 }
