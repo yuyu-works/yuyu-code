@@ -1955,7 +1955,9 @@ it.each(['before', 'after'])(
     const canvas = container.querySelector('canvas')!
     if (when === 'after') {
       fireEvent.click(canvas)
-      expect(button('Request control')).toBeTruthy()
+      const request = button('Request control')
+      act(() => request.focus())
+      expect(document.activeElement).toBe(request)
     }
     patch({ notice: { code: 'permission_lost', message: '' } })
     const tag = container.querySelector('.k-rd-tag')!
@@ -1966,6 +1968,8 @@ it.each(['before', 'after'])(
     expect(tag.textContent).toBe('Read-only')
     expect(toggle).not.toHaveBeenCalled()
     patch({ notice: null })
+    expect(tag.textContent).toBe('Read-only')
+    expect(button('Read-only').getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(canvas)
     await act(async () => {
       fireEvent.click(button('Request control'))
