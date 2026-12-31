@@ -335,6 +335,25 @@ test('older and offline computers use saved conversations and do not offer missi
   page.aboutToDisappear();
 });
 
+test('agent aliases find renamed instances and open the matching computer setting', async () => {
+  const chosen = [];
+  const { page } = show(data(), {
+    store: { hostAgentsByHost: { a: [
+      { id: 'custom', harnessId: 'trae', name: 'Ocean' },
+      { id: 'doubao~two', name: 'River' },
+      { id: 'codex', name: 'Third' },
+    ] } },
+    onHostSettings: (...args) => chosen.push(args),
+  });
+  await settle();
+  type(page, '字节');
+  assert.deepEqual(rows(page.display, 'settings').map(row => row.agentId), ['custom', 'doubao~two']);
+  type(page, 'ByteDance ocean');
+  press(page, 'Ocean');
+  assert.deepEqual(chosen, [['a', 'agents', 'custom']]);
+  page.aboutToDisappear();
+});
+
 test('host settings forward the matching agent, language changes and disabled terminal stay local', async () => {
   const chosen = [];
   const { page, store } = show(data(), {
