@@ -32,7 +32,7 @@ import { maskCommand } from '@shared/command-preview'
 import { displayActivityText } from '@shared/yuyu/tool-labels'
 import { currentLocale, translate, type HostMessage } from './i18n'
 import { limitActivityOwner, type ActivitySession } from './sessions/limit-windows'
-import { WORKING } from './workflow/views'
+import { needsTold, WORKING } from './workflow/views'
 
 /** 失败状态在实时活动中的展示窗口（15 分钟）。 */
 export const HOST_ACTIVITY_ERROR_WINDOW_MS = 15 * 60_000
@@ -674,6 +674,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         ...(taskProjectPath ? { projectPath: taskProjectPath } : {}),
         status: 'running',
         error: true,
+        ...(needsTold(task.needs) ? { told: true as const } : {}),
         ...(steps ? { steps } : {}),
         ...(errPlan ? { done: errPlan.done, total: errPlan.total } : {}),
         ...(errBody.body ? { line: cutText(errBody.body, MAX_FOLLOW_LINE_CHARS) } : {}),
@@ -780,6 +781,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       ...(taskProjectPath ? { projectPath: taskProjectPath } : {}),
       status: 'running',
       ...(hasHumanOrBlockedWait ? { needsYou: true as const } : {}),
+      ...(needsTold(task.needs) ? { told: true as const } : {}),
       ...(steps ? { steps } : {}),
       ...(plan ? { done: plan.done, total: plan.total } : {}),
       ...(taskLine ? { line: cutText(taskLine, MAX_FOLLOW_LINE_CHARS) } : {}),
@@ -959,6 +961,11 @@ export class LiveActivityReport {
   private waiting = new Map<string, number>()
   /** By session whose tasks are over, that turn's end and when they ended. */
   private over = new Map<string, { turnEndedAt: number; at: number }>()
+
+  /** A task can resume before the debounced snapshot, leaving no visible change to withdraw it. */
+  taskNeedsYou(): void {
+    this.lastJson = ''
+  }
 
   /** The snapshot now, or null when it says what the last one did. */
   next(input: Omit<HostActivitySnapshotInput, 'backgroundEndedAt'>): HostActivitySnapshot | null {
