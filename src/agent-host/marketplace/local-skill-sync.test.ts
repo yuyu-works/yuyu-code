@@ -162,7 +162,7 @@ describe('a local skill updated by another computer', () => {
     expect(await stateOf(service)).toEqual({ state: 'same' })
   })
 
-  it.each(['check', 'update'])(
+  it.each(['check', 'update', 'reload'])(
     'remembers an offline source on the first %s after it returns',
     async (first) => {
       const service = makeService()
@@ -172,6 +172,7 @@ describe('a local skill updated by another computer', () => {
       expect(await stateOf(service)).toEqual({ state: 'missing' })
       await rename(folder + '-away', folder)
       const next = makeService()
+      if (first === 'reload') await next.reloadSkill(kept[0]!.id, save)
       if (first === 'check') expect(await stateOf(next)).toEqual({ state: 'same' })
       expect(await syncOne(next)).toMatchObject({ status: 'same' })
       expect(await read(next)).toContain('From another computer.')
@@ -189,7 +190,7 @@ describe('a local skill updated by another computer', () => {
       kept = [await service.add({ kind: 'local', path: folder })]
       await rename(drive, drive + '-away')
       await receive(service)
-      expect.soft(await stateOf(service)).toEqual({ state: 'missing' })
+      expect(await stateOf(service)).toBeUndefined()
       if (relative.includes('/')) await service.reloadSkill(kept[0]!.id, save)
       await rename(drive + '-away', drive)
 
@@ -214,7 +215,7 @@ describe('a local skill updated by another computer', () => {
       await rename(drive, drive + '-away')
       await writeFile(drive, 'placeholder')
       await receive(service, 'Peer.', [{ relativePath: 'notes.txt', content: 'Only here' }])
-      expect.soft(await stateOf(service)).toEqual({ state: 'missing' })
+      expect(await stateOf(service)).toBeUndefined()
       await service.reloadSkill(kept[0]!.id, save)
       await rm(drive)
       await rename(drive + '-away', drive)
@@ -222,7 +223,6 @@ describe('a local skill updated by another computer', () => {
       expect.soft(await syncOne(next)).toMatchObject({ status: 'same' })
       expect.soft(await read(next)).toContain('Peer.')
       expect(await read(next, 'notes.txt')).toBe('Only here')
-      expect(kept[0]).toMatchObject({ originKind: 'folder' })
     },
   )
 
@@ -398,7 +398,6 @@ describe('comparing a skill with its local source', () => {
         ...base,
         id: 'local:zip',
         name: 'zip',
-        originKind: 'archive',
         origin: path.join(root, 'gone.zip', 'zip'),
       },
       { ...base, id: 'local:own', name: 'own', origin: service.managedSkillDir(base) },

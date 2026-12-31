@@ -285,7 +285,6 @@ export async function applySyncedCustomSkillUpserts(params: {
         description: applied.description,
         source: 'local',
         origin: kept?.name === applied.name ? kept.origin : applied.managedDir,
-        ...(kept?.name === applied.name && kept.originKind ? { originKind: kept.originKind } : {}),
         version: null,
         agents: applied.agents === 'all' ? 'all' : [...applied.agents],
         on: applied.on,

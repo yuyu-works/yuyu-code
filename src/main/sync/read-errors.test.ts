@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeSyncItemId } from '@shared/config-sync'
 import type { HostSyncSnapshot, SyncUnavailableItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
@@ -15,7 +15,6 @@ import {
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
-import { answerSettingsCall } from '../settings-call'
 import { InMemorySyncKeyStore } from './crypto'
 import {
   DesktopLocalSyncAdapter,
@@ -94,11 +93,6 @@ async function makeDevice(
     platform: process.platform === 'win32' ? 'win32' : ('darwin' as Platform),
     home: dataDir,
     settings: () => settings.get().marketplace.skills,
-    rememberOrigin: (id, origin, originKind) =>
-      answerSettingsCall(
-        { kind: 'skillOrigin', id, origin, originKind },
-        { settings, desktop: true, facts: () => ({}) },
-      ),
     agents: () => [],
     configFolder: () => null,
     codexSkills: () => Promise.resolve(null),
@@ -335,7 +329,7 @@ describe('custom skills sync read error isolation (#12438)', () => {
   }
 
   it.each(['alpha.zip', 'kit.ZIP/alpha'])(
-    'keeps the folder type when the first phone put omits it (%s)',
+    'keeps the peer version after a phone imports an offline folder (%s)',
     async (relative) => {
       const { a, b, settle, restartA } = await makePair()
       const path = join(a.dataDir, relative)
@@ -344,10 +338,11 @@ describe('custom skills sync read error isolation (#12438)', () => {
       await mkdir(path, { recursive: true })
       await writeFile(join(path, 'SKILL.md'), main)
       const phone = await a.skills.add({ kind: 'local', path })
-      delete phone.originKind
-      a.settings.update({ marketplace: { skillsEdit: { put: [phone] } } })
+      const marketplace = relative.includes('/')
+        ? { skills: [phone] }
+        : { skillsEdit: { put: [phone] } }
+      a.settings.update({ marketplace })
       await a.settings.flush()
-      expect.soft(a.settings.get().marketplace.skills[0]?.originKind).toBe('folder')
       await settle()
       await rename(drive, drive + '-away')
       await writeFile(drive, 'placeholder')
@@ -370,28 +365,6 @@ describe('custom skills sync read error isolation (#12438)', () => {
     },
   )
 
-  it.each(['restart', 'explicit', 'different path'])(
-    'limits the remembered origin to the first matching registration (%s)',
-    async (mode) => {
-      const { a, restartA } = await makePair()
-      const path = join(a.dataDir, 'alpha.zip')
-      await mkdir(path)
-      await writeFile(join(path, 'SKILL.md'), '---\nname: alpha\ndescription: Alpha.\n---\nOne.\n')
-      const entry = await a.skills.add({ kind: 'local', path })
-      const { settings } = mode === 'restart' ? await restartA() : a
-      delete entry.originKind
-      const put = (skill: typeof entry) =>
-        settings.update({ marketplace: { skillsEdit: { put: [skill] } } }).marketplace.skills[0]
-      if (mode === 'explicit') {
-        expect(put({ ...entry, originKind: 'archive' })?.originKind).toBe('archive')
-        settings.update({ marketplace: { skillsEdit: { remove: [entry.id] } } })
-      }
-      if (mode === 'different path') entry.origin += '-other'
-      expect(put(entry)?.originKind).toBeUndefined()
-      await settings.flush()
-    },
-  )
-
   it('keeps a local skill linked to its source across a pull and a restore', async () => {
     const { a, b, settle } = await makePair()
     const own = await seedCustomSkill(a)
@@ -404,11 +377,9 @@ describe('custom skills sync read error isolation (#12438)', () => {
     const local = () => a.settings.get().marketplace.skills.find((entry) => entry.id === own.id)
     expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
     expect(local()?.origin).toBe(own.origin)
-    expect(local()?.originKind).toBe('folder')
     await a.manager.rollback(backupCreated!.id)
     expect(await readFile(notes, 'utf8')).toBe('keep me')
     expect(local()?.origin).toBe(own.origin)
-    expect(local()?.originKind).toBe('folder')
   })
 
   it.each(['edited', 'unchanged'])(
@@ -490,6 +461,53 @@ describe('custom skills sync read error isolation (#12438)', () => {
     expect((await b.manager.sync()).status).toBe('ok')
     return { ...pair, folder, peerFolder, own }
   }
+
+  it('keeps a choice open when only an older remote version matches', async () => {
+    const { a, b, folder, peerFolder } = await incomingNotes()
+    const main = join(folder, 'SKILL.md')
+    const initial = await readFile(main, 'utf8')
+    await writeFile(main, initial.replace('Initial body.', 'Draft.'))
+    await a.manager.sync()
+    const [first] = await a.manager.listConflicts()
+    await writeFile(main, initial)
+    await writeFile(join(folder, 'notes.md'), 'updated elsewhere')
+    await writeFile(join(peerFolder, 'notes.md'), 'a newer remote draft')
+    await b.manager.sync()
+    await a.manager.sync()
+    const [latest] = await a.manager.listConflicts()
+    expect.soft(latest?.id).toBe(first!.id)
+    expect.soft(JSON.stringify(latest?.remoteValue ?? null)).toContain('a newer remote draft')
+    expect(await readFile(join(folder, 'notes.md'), 'utf8')).toBe('updated elsewhere')
+  })
+
+  it('keeps a new draft saved while the remote choice waits to read locally', async () => {
+    const { a, folder } = await incomingNotes()
+    const main = join(folder, 'SKILL.md')
+    const initial = await readFile(main, 'utf8')
+    await writeFile(main, initial.replace('Initial body.', 'First draft.'))
+    await a.manager.sync()
+    const [first] = await a.manager.listConflicts()
+    const latest = initial.replace('Initial body.', 'Second draft.')
+    const read = a.adapter.readLocalInput.bind(a.adapter)
+    let changed = false
+    a.adapter.readLocalInput = async (...args) => {
+      if (!changed) {
+        changed = true
+        await writeFile(main, latest)
+      }
+      return read(...args)
+    }
+    const apply = vi.spyOn(a.adapter, 'applyRemoteChanges')
+    const held = await a.manager.resolveConflict(first!.id, 'remote')
+    expect(changed).toBe(true)
+    expect.soft(apply).not.toHaveBeenCalled()
+    expect.soft(held.resolved).toBe(false)
+    expect.soft(held.localChecksum).not.toBe(first!.localChecksum)
+    expect.soft(JSON.stringify(held.localValue)).toContain('Second draft.')
+    expect(await readFile(main, 'utf8')).toBe(latest)
+    expect((await a.manager.resolveConflict(held.id, 'remote')).resolved).toBe(true)
+    expect(await readFile(main, 'utf8')).toBe(initial)
+  })
 
   it('ignores a queued skill choice made before the latest save', async () => {
     const { a, restartA, settle, folder, own } = await incomingNotes()
@@ -577,66 +595,6 @@ describe('custom skills sync read error isolation (#12438)', () => {
         expect(await readFile(join(dir, 'notes.md'), 'utf8')).toBe(
           choice === 'local' ? 'keep me' : 'updated elsewhere',
         )
-      }
-    },
-  )
-
-  it.each(['equal', 'different'])(
-    'checks a skill again after a missed read of the chosen version (%s)',
-    async (mode) => {
-      const { a, restartA, settle, folder, peerFolder, own, vault } = await incomingNotes()
-      const main = join(folder, 'SKILL.md')
-      const notes = join(folder, 'notes.md')
-      const initial = await readFile(main, 'utf8')
-      const latest = mode === 'equal' ? initial : initial.replace('Initial body.', 'Second draft.')
-      await writeFile(main, initial.replace('Initial body.', 'First draft.'))
-      await a.manager.sync()
-      const [first] = await a.manager.listConflicts()
-      const service = a.skills as unknown as {
-        readSource(skill: typeof own): Promise<unknown>
-        readCustomSkillFiles(dir: string): Promise<unknown>
-      }
-      const source = service.readSource.bind(service)
-      const read = service.readCustomSkillFiles.bind(service)
-      let missed = false
-      service.readSource = async (skill) => {
-        service.readSource = source
-        await writeFile(main, latest)
-        await writeFile(notes, await readFile(join(peerFolder, 'notes.md')))
-        // Verification sees the concurrent save. Only the read after undo is unavailable.
-        service.readCustomSkillFiles = async (dir) => {
-          if (dir !== folder) return read(dir)
-          service.readCustomSkillFiles = read
-          missed = true
-          return 'read_failed'
-        }
-        return source(skill)
-      }
-      const held = await a.manager.resolveConflict(first!.id, 'remote')
-      expect(missed).toBe(true)
-      expect(held.resolved).toBe(false)
-      const revision = () => vaultEntry(vault, 'skills', first!.itemId)?.revision
-      const before = revision()
-      expect(before).toBeDefined()
-      const next = await restartA()
-      const apply = next.adapter.applyRemoteChanges.bind(next.adapter)
-      let writes = 0
-      next.adapter.applyRemoteChanges = (batch, restored) => {
-        writes += batch.upserts.filter((item) => item.domain === 'skills').length
-        return apply(batch, restored)
-      }
-      await next.manager.sync()
-      expect.soft(await next.manager.listConflicts()).toHaveLength(mode === 'equal' ? 0 : 1)
-      await settle(next)
-      expect(await next.manager.listConflicts()).toHaveLength(mode === 'equal' ? 0 : 1)
-      expect(writes).toBe(0)
-      expect(revision()).toBe(before)
-      expect(await readFile(main, 'utf8')).toBe(latest)
-      expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
-      if (mode === 'equal') {
-        await writeFile(notes, 'another change')
-        await settle(next)
-        expect(await readFile(join(peerFolder, 'notes.md'), 'utf8')).toBe('another change')
       }
     },
   )
@@ -745,7 +703,6 @@ describe('custom skills sync read error isolation (#12438)', () => {
       { relativePath: 'SKILL.md', content: await readFile(join(origin, 'SKILL.md'), 'utf8') },
     ]
     expect(portable.skills[`custom:${id}`]).toMatchObject({ files })
-    expect(portable.skills[`custom:${id}`]).not.toHaveProperty('originKind')
     await settle()
     expect((await b.readHostSnapshot()).customSkills[0]!.files).toEqual(files)
     expect(await state()).toEqual({ state: 'same' })

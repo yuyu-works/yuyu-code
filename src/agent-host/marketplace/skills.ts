@@ -121,8 +121,8 @@ import {
   type RepositoryCopy,
   type SkillsCatalogFile,
 } from './skill-catalog-file'
-import { checkingName, recoverSkillFolders, SkillHistory, writeSyncedFiles } from './skill-folders'
-import { matchesSyncedSource, readText, saveSourceDigest, sourceState } from './skill-source'
+import { recoverSkillFolders, writeSyncedFiles } from './skill-folders'
+import { matchesSyncedSource, readText, saveDigest, readDigest, sourceState } from './skill-source'
 import {
   SkillDownloads,
   copyFolder,
@@ -465,7 +465,6 @@ export function opencodeEnv(env: Env, roots: readonly string[], log?: LogFn): En
 }
 
 export interface SkillsDeps {
-  rememberOrigin?(id: string, origin: string, kind: 'folder' | 'archive'): Promise<unknown>
   /** The settings could not be read, so what they do not name is not gone. */
   settingsUnread?(): boolean
   userDataPath: string
@@ -597,7 +596,6 @@ export class MarketSkillsService {
   private readonly unrestored = new Map<string, UnrestoredChange>()
   /** The archives whose skills are being added, unpacked. */
   private readonly copies: SkillCopies
-  private readonly history: SkillHistory
 
   constructor(private readonly deps: SkillsDeps) {
     this.copies = new SkillCopies(path.join(this.root, 'unpacked'), deps.log)
@@ -608,7 +606,6 @@ export class MarketSkillsService {
       space: deps.space,
     })
     this.now = deps.now ?? Date.now
-    this.history = new SkillHistory(this.store, this.held, this.now)
     this.rollbackFile = skillRollbacksFile(deps.userDataPath, deps.log)
   }
 
@@ -841,45 +838,46 @@ export class MarketSkillsService {
     id: string,
     name: string,
     files: SkillFiles,
-    expectedSkillDigest?: string,
+    expected?: string,
   ): Promise<string> {
     const current = this.deps.settings().find((skill) => skill.id === id)
-    if (expectedSkillDigest && !current) throw new Error('local_change')
+    if (expected && !current) throw new Error('local_change')
     const folderName = keptFolder(current ?? { id })
     await mkdir(this.store, { recursive: true })
+    const partial = path.join(await realpath(this.store), `${PARTIAL}${randomUUID()}`)
     const target = path.join(this.store, folderName)
-    await this.history.swap(folderName, async (partial, aside) => {
+    const aside = replacedPath(target)
+    try {
       await writeSyncedFiles(path.join(partial, name), files)
-      const previous =
-        expectedSkillDigest && current ? this.managedSkillDir(current) : path.join(target, name)
+      const previous = expected && current ? this.managedSkillDir(current) : path.join(target, name)
       await keepUnsyncedFiles(previous, path.join(partial, name))
       if (current?.name === name && current.source === 'local') {
-        const state = await sourceState(this.store, current).catch(() => 'unreadable')
+        const state = await sourceState(this.store, current, true).catch(() => 'unreadable')
         if (state !== 'none') {
           const source = state === 'there' ? await this.readSource(current).catch(() => null) : null
-          await saveSourceDigest(partial, source?.digest ?? 'pending')
+          await saveDigest(partial, source?.digest ?? 'pending')
         }
       }
       const moves: FolderMove[] = []
-      if (expectedSkillDigest && current) {
-        // A rename can itself be waiting for a file handle. Check the copy it actually moved.
-        moves.push({
-          from: target,
-          to: aside,
-          after: async () => {
-            const latest = await this.readCustomSkillFiles(path.join(aside, current.name))
-            if (!Array.isArray(latest)) throw new Error('read_failed')
-            if (customSkillFilesDigest(latest) !== expectedSkillDigest)
-              throw new Error('local_change')
-          },
-        })
+      if (expected && current) {
+        const check = async (root: string) => {
+          const latest = await this.readCustomSkillFiles(path.join(root, current.name))
+          if (!Array.isArray(latest)) throw new Error('read_failed')
+          if (customSkillFilesDigest(latest) !== expected) throw new Error('local_change')
+        }
+        // A rename can wait for a file handle while an editor saves a new draft.
+        await check(target)
+        moves.push({ from: target, to: aside, after: () => check(aside) })
       } else if (await lstat(target).catch(() => null)) {
         moves.push({ from: target, to: aside })
       }
       moves.push({ from: partial, to: target })
       await this.moveFolders(id, name, moves, async () => {})
-      return moves.length > 1
-    })
+    } catch (error) {
+      await rm(partial, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
+    await rm(aside, RM_ASIDE).catch(() => {})
     return folderName
   }
 
@@ -892,9 +890,8 @@ export class MarketSkillsService {
       const entries = await readdir(this.store).catch(() => [])
       const own = (name: string) => name === folderName || name.startsWith(`${folderName}-`)
       // The old copies go first, so that none is put back for a skill that is gone.
-      const hadHistory = await this.history.remove(folderName)
       const folders = [
-        ...entries.filter((name) => own(checkingName(name) ?? replacedName(name) ?? '')),
+        ...entries.filter((name) => own(replacedName(name) ?? '')),
         ...entries.filter(own),
       ]
       for (const name of folders) {
@@ -903,7 +900,7 @@ export class MarketSkillsService {
       }
       for (const folder of this.unrestored.get(localId)?.folders ?? []) this.held.delete(folder)
       this.unrestored.delete(localId)
-      return hadHistory || folders.length > 0
+      return folders.length > 0
     })
   }
 
@@ -1191,6 +1188,8 @@ export class MarketSkillsService {
     if (state === 'there') {
       return this.changeSkill(id, async () => {
         const read = await this.readSource(current)
+        const saved = await readDigest(this.managedSkillDir(current))
+        if (saved === 'pending' && (await this.matches(current, read, true))) return current
         return this.replaceCopy(current, read, save)
       })
     }
@@ -1232,7 +1231,13 @@ export class MarketSkillsService {
       await this.changeSkill(id, async () => save?.(reloaded))
       return reloaded
     }
-    await this.keep(current.id, reloaded.name, finalFiles, { save: () => save?.(reloaded) })
+    // Reloading the managed files must carry the baseline across the folder swap.
+    const write: WriteSkill = async (to) => {
+      await writeFiles(to, finalFiles)
+      const digest = current.source === 'local' && (await readDigest(folder))
+      if (digest) await saveDigest(path.dirname(to), digest)
+    }
+    await this.keep(current.id, reloaded.name, write, { save: () => save?.(reloaded) })
     return reloaded
   }
 
@@ -1278,7 +1283,7 @@ export class MarketSkillsService {
     try {
       const state = await sourceState(this.store, skill)
       if (state === 'none') return null
-      if (state !== 'there') return { state: 'missing' }
+      if (state === 'missing') return { state: 'missing' }
       const source = await this.readSource(skill)
       return { state: (await this.matches(skill, source)) ? 'same' : 'changed' }
     } catch (error) {
@@ -1432,7 +1437,6 @@ export class MarketSkillsService {
         description: incoming.description,
         source: 'local',
         origin,
-        originKind: copy ? 'archive' : 'folder',
         version: null,
         agents: params.agents ?? existing.agents,
         on: true,
@@ -1460,7 +1464,6 @@ export class MarketSkillsService {
       description: incoming.description,
       source: 'local',
       origin,
-      originKind: copy ? 'archive' : 'folder',
       version: null,
       agents: params.agents ?? 'all',
       on: true,
@@ -2026,7 +2029,6 @@ export class MarketSkillsService {
     const settle = async (): Promise<void> => {
       const kept = this.deps.settings().map((skill) => ({ ...skill, dir: keptFolder(skill) }))
       const { entries } = await this.loadRollbacks()
-      await this.history.recover(new Set(kept.map((skill) => skill.dir)))
       await recoverSkillFolders(this.store, this.rollbackStore, kept, entries)
     }
     return (this.recovering ??= settle().catch((error: unknown) => {
@@ -2149,11 +2151,6 @@ export class MarketSkillsService {
       }
       for (const name of prunable(folders, kept, now)) {
         if (held.has(name) || this.held.has(path.join(this.store, name))) continue
-        if (checkingName(name)) {
-          const previous = path.join(this.store, name, 'previous')
-          if (await lstat(previous).catch((e: NodeJS.ErrnoException) => e.code !== 'ENOENT'))
-            continue
-        }
         // The copy before of a skill that is still there, which the next start settles.
         const of = replacedName(name)
         if (of !== null && (kept.has(of) || held.has(of))) continue
@@ -2165,7 +2162,6 @@ export class MarketSkillsService {
           .filter((name) => kept.has(name) && !name.startsWith(PARTIAL)),
       )
       await this.pruneRollbacks()
-      await this.history.prune()
       for (const agentId of this.deps.agents()) {
         if (harnessOf(agentId) === 'claude-code') await this.writeClaudePlugins(agentId)
       }
@@ -2542,8 +2538,6 @@ export class MarketSkillsService {
     const id = `local:${randomUUID()}`
     await this.keep(id, name, filesNamed(files, info, name))
     if (copy) await this.copies.installed(copy)
-    const originKind = copy ? 'archive' : 'folder'
-    await this.deps.rememberOrigin?.(id, origin, originKind)
     return {
       id,
       name,
@@ -2551,7 +2545,6 @@ export class MarketSkillsService {
       description: info.description,
       source: 'local',
       origin,
-      originKind,
       version: null,
       agents: 'all',
       on: true,

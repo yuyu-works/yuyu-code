@@ -13,6 +13,22 @@ interface SkillRead {
   gaps: Pick<SyncGaps, 'has'>
 }
 
+/** A save while the choice waited in the queue may not have reached the conflict yet. */
+export function refreshSkillChoice(
+  conflict: SyncConflictCopy,
+  local: SkillRead,
+  now: () => number,
+): boolean {
+  if (conflict.domain !== 'skills' || !conflict.itemId.startsWith('custom:')) return false
+  const here = local.exported.skills[conflict.itemId]
+  const checksum = here ? computeSyncChecksum(here) : 'deleted'
+  if (checksum === conflict.localChecksum) return false
+  conflict.localValue = structuredClone(here ?? null)
+  conflict.localChecksum = checksum
+  conflict.localUpdatedAt = now()
+  return true
+}
+
 /** Keep the original conflict and its remote version if applying a choice failed. */
 export async function keepSkillChoiceOpen(
   conflict: SyncConflictCopy,
@@ -28,19 +44,13 @@ export async function keepSkillChoiceOpen(
   if (!failed) return false
   const after = await read()
   if (after.gaps.has('skills', itemId)) return true
-  const here = after.exported.skills[itemId]
-  const checksum = here ? computeSyncChecksum(here) : 'deleted'
+  refreshSkillChoice(conflict, after, now)
   const wanted = batch.upserts.find((item) => item.domain === domain && item.itemId === itemId)
-  if (wanted && checksum === computeSyncChecksum(wanted.value)) {
+  if (wanted && conflict.localChecksum === computeSyncChecksum(wanted.value)) {
     // The same edit landed independently. Do not schedule a stale write for the next sync.
     failed.status = 'applied'
     delete failed.reason
     return false
-  }
-  if (checksum !== conflict.localChecksum) {
-    conflict.localValue = structuredClone(here ?? null)
-    conflict.localChecksum = checksum
-    conflict.localUpdatedAt = now()
   }
   return true
 }

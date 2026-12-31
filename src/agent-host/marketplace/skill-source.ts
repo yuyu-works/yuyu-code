@@ -13,10 +13,11 @@ const SOURCE_DIGEST = '.local-source'
 /** An archive, or a folder inside one, that a skill was added from. */
 const ARCHIVE_ORIGIN = /\.zip(?:[\\/]|$)/i
 
-/** Only known folders override the original archive-path rule when offline. */
+// A pull needs a baseline for any external path. The UI still skips unavailable archives.
 export async function sourceState(
   store: string,
   skill: MarketSkill,
+  pulling = false,
 ): Promise<'none' | 'there' | 'missing'> {
   if (skill.source !== 'local') return 'none'
   const inStore = path.relative(store, path.resolve(skill.origin))
@@ -27,11 +28,10 @@ export async function sourceState(
     const { code } = error as NodeJS.ErrnoException
     if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
   }
-  if (skill.originKind === 'folder') return 'missing'
-  return ARCHIVE_ORIGIN.test(skill.origin) ? 'none' : 'missing'
+  return !pulling && ARCHIVE_ORIGIN.test(skill.origin) ? 'none' : 'missing'
 }
 
-export function saveSourceDigest(root: string, digest: string): Promise<void> {
+export function saveDigest(root: string, digest: string): Promise<void> {
   return writeFileAtomic(path.join(root, SOURCE_DIGEST), digest, 0o600)
 }
 
@@ -56,12 +56,7 @@ export async function readText(file: string): Promise<string | null> {
   }
 }
 
-/** Only a missing record calls for the original comparison with the installed files or copy. */
-export async function matchesSyncedSource(
-  folder: string,
-  digest: string,
-  locked: boolean,
-): Promise<boolean | 'pending' | null> {
+export async function readDigest(folder: string): Promise<string | null> {
   const root = path.dirname(folder)
   const file = path.join(root, SOURCE_DIGEST)
   const info = await lstat(file).catch(missing)
@@ -70,6 +65,18 @@ export async function matchesSyncedSource(
   if (saved !== 'pending' && !/^[0-9a-f]{64}$/.test(saved)) {
     throw new Error(t('artifacts.officeUnreadable', { path: SOURCE_DIGEST }))
   }
+  return saved
+}
+
+/** Only a missing record calls for the original comparison with the installed files or copy. */
+export async function matchesSyncedSource(
+  folder: string,
+  digest: string,
+  locked: boolean,
+): Promise<boolean | 'pending' | null> {
+  const root = path.dirname(folder)
+  const saved = await readDigest(folder)
+  if (!saved) return null
   if (saved === 'pending' && !locked) return 'pending'
 
   // Only a wholly removed folder can be rebuilt. A damaged copy can still hold newer files.
@@ -81,6 +88,6 @@ export async function matchesSyncedSource(
   }
   if (saved !== 'pending') return saved === digest
   // Record the first successful read after an offline pull inside the folder change queue.
-  await saveSourceDigest(root, digest)
+  await saveDigest(root, digest)
   return true
 }

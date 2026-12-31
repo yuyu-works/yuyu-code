@@ -76,7 +76,7 @@ const stored = (skill: MarketSkill, file = 'SKILL.md') =>
   readFile(path.join(service.managedSkillDir(skill), file), 'utf8')
 
 describe('skills in a .zip', () => {
-  it.each(['single', 'nested', 'legacy'])(
+  it.each(['single', 'nested'])(
     'keeps reload available after removing a real archive (%s)',
     async (kind) => {
       const archive = await zip(
@@ -87,7 +87,6 @@ describe('skills in a .zip', () => {
       )
       const [item] = (await service.inspectLocal(archive)).items
       const skill = await service.add({ kind: 'local', path: item!.localPath! })
-      if (kind === 'legacy') delete skill.originKind
       kept.push(skill)
       await rm(archive)
       const file = path.join(service.managedSkillDir(skill), 'SKILL.md')
@@ -105,7 +104,11 @@ describe('skills in a .zip', () => {
       })
       expect((await service.localSources()).sources).toEqual({})
       expect(await stored(skill)).toContain('From peer')
-      if (kind !== 'legacy') expect(skill).toMatchObject({ originKind: 'archive' })
+      await writeFile(file, md('edited', 'From peer'))
+      await service.reloadSkill(skill.id)
+      expect(await stored(skill)).toContain(`name: ${skill.name}\n`)
+      expect(await stored(skill)).toContain('From peer')
+      expect((await service.localSources()).sources).toEqual({})
     },
   )
 

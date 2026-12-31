@@ -333,8 +333,6 @@ export interface MarketSkill {
   source: 'catalog' | 'github' | 'local' | 'kettu' | 'plugin'
   // The repository URL, the folder it was copied from, @<publisher>/<slug>, or the plugin's name
   origin: string
-  // Local import metadata. Older installations have only the path.
-  originKind?: 'folder' | 'archive'
   version: string | null // the commit or the listing's version it was copied at; null for a folder
   agents: 'all' | AgentId[]
   on: boolean
