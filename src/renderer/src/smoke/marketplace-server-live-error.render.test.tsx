@@ -341,8 +341,11 @@ it('shares an offline insight read only for the same computer and server', async
   await act(async () => pending.resolve([insight]))
   expect(first.result.current).toEqual(insight)
   expect(second.result.current).toEqual(insight)
+  const next = Promise.withResolvers<McpServerInsight[]>()
+  request.mockReturnValue(next.promise)
   await act(async () => {
     await vi.advanceTimersByTimeAsync(5_000)
   })
   expect(request).toHaveBeenCalledTimes(4)
+  await act(async () => next.resolve([insight]))
 })
