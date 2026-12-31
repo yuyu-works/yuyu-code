@@ -90,6 +90,9 @@ final class RemoteDesktopCanvasUIView: UIView {
   private let stage = UIView()
   private let videoContainer = UIView()
   private let fallbackImageView = UIImageView()
+  private let canvasID = UUID()
+  private var pendingPicture: UUID?
+  private var presentation: CADisplayLink?
   private let cursorPin = RemoteDesktopCursorOverlayView()
 
   private var touchMode: RemoteDesktopTouchMode = .trackpad
@@ -145,7 +148,6 @@ final class RemoteDesktopCanvasUIView: UIView {
     videoContainer.backgroundColor = .black
     videoContainer.clipsToBounds = true
     stream.decoder.layer.videoGravity = .resizeAspect
-    videoContainer.layer.addSublayer(stream.decoder.layer)
 
     fallbackImageView.contentMode = .scaleAspectFit
     fallbackImageView.isHidden = true
@@ -178,13 +180,45 @@ final class RemoteDesktopCanvasUIView: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
+      videoContainer.layer.insertSublayer(stream.decoder.layer, at: 0)
+      stream.attachCanvas(canvasID) { [weak self] ticket in self?.waitForPresentation(ticket) }
       stream.onStopScrollGlide = { [weak self] in self?.stopScrollGlide() }
       stream.onSettleTap = { [weak self] in self?.settleTap() }
     } else {
-      stream.onStopScrollGlide = nil
-      stream.onSettleTap = nil
+      stream.detachCanvas(canvasID)
+      presentation?.invalidate()
+      presentation = nil
+      pendingPicture = nil
       surfaceGesture.tearDown()
     }
+  }
+
+  // Decoding can finish while the window is between canvases. Wait for the actual
+  // layer (or the current JPEG in the image view) on a display refresh.
+  private func waitForPresentation(_ ticket: UUID) {
+    pendingPicture = ticket
+    guard presentation == nil else { return }
+    let link = CADisplayLink(target: self, selector: #selector(checkPresentation(_:)))
+    presentation = link
+    link.add(to: .main, forMode: .common)
+  }
+
+  @objc private func checkPresentation(_ link: CADisplayLink) {
+    if let ticket = pendingPicture, ticket == stream.shortcutSurface.ticket, window != nil {
+      guard hasPicture, !videoContainer.isHidden, !videoContainer.bounds.isEmpty else { return }
+      if stream.usingJpegFallback {
+        guard let image = stream.fallbackImage, fallbackImageView.image === image, !fallbackImageView.isHidden
+        else { return }
+      } else {
+        let layer = stream.decoder.layer
+        guard layer.superlayer === videoContainer.layer, layer.isReadyForDisplay, fallbackImageView.isHidden
+        else { return }
+      }
+      stream.presented(ticket, on: canvasID)
+    }
+    link.invalidate()
+    presentation = nil
+    pendingPicture = nil
   }
 
   @objc private func stopScrollGlide() {

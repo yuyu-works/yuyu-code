@@ -1,3 +1,48 @@
+import Foundation
+
+/// The host can keep streaming while a window replaces its local video surface.
+/// Take a ticket before decoding and confirm it only after the canvas displays the result.
+public struct RemoteDesktopShortcutSurface: Sendable {
+  private var canvas: UUID?
+  private var foreground = false
+  public private(set) var ticket: UUID?
+  public private(set) var ready = false
+
+  public init() {}
+
+  public mutating func attach(_ id: UUID) {
+    canvas = id
+    invalidate()
+  }
+
+  public mutating func detach(_ id: UUID) -> Bool {
+    guard canvas == id else { return false }
+    canvas = nil
+    invalidate()
+    return true
+  }
+
+  public mutating func setForeground(_ active: Bool) {
+    guard foreground != active else { return }
+    foreground = active
+    invalidate()
+  }
+
+  public mutating func invalidate() {
+    ready = false
+    ticket = foreground && canvas != nil ? UUID() : nil
+  }
+
+  public func canSkipDisplay(_ job: RemoteDesktopFrameGate.Job) -> Bool {
+    ready && job.dropStaleDisplay
+  }
+
+  public mutating func presented(_ frame: UUID?, on id: UUID) {
+    guard let frame, ticket == frame, canvas == id else { return }
+    ready = true
+  }
+}
+
 /// The strip and the editor's test button must agree about whether the current viewer can send.
 public struct RemoteDesktopShortcutInput: Sendable {
   private let allowed: Bool

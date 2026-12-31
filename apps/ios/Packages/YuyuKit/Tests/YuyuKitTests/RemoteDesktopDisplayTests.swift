@@ -179,6 +179,68 @@ import Testing
   }
 
   @Test(arguments: [true, false])
+  func shortcutsNeedTheCurrentCanvasAfterDisplayLoss(rpc: Bool) throws {
+    var display = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    var surface = RemoteDesktopShortcutSurface()
+    let first = UUID()
+    let second = UUID()
+    let ready = try binary("session.ready", index: 0, id: 1)
+    let paste = try #require(RemoteDesktopShortcut(id: "paste"))
+    func check(_ allowed: Bool) {
+      let input = RemoteDesktopShortcutInput(
+        canControl: display.allowsShortcuts && surface.ready, connection: .connected, foreground: true, session: nil)
+      var events: [RemoteDesktopInputEvent] = []
+      var pastes = 0
+      let tapped = input.send(paste, isMac: true, paste: { pastes += 1; return true }) { events.append($0) }
+      let tried = input.send(.init(code: "KeyK")) { events.append($0) }
+      #expect(input.visible(typing: false, dictating: false, panelOpen: false) == allowed)
+      #expect(tapped == allowed && tried == allowed && pastes == (allowed ? 1 : 0))
+      #expect(events.count == (allowed ? 2 : 0))
+    }
+    _ = display.receive(ready, foreground: true)
+    surface.setForeground(true)
+    surface.attach(first)
+    let firstTicket = surface.ticket
+    let initial = gate.receive(try frame(0, rpc: rpc), display: display, showingJPEG: false)
+    try #require(initial?.step == .jpeg)
+    display.rendered()
+    surface.presented(firstTicket, on: first)
+    check(true)
+    let detached = surface.detach(first)
+    #expect(detached)
+    check(false)
+    surface.attach(second)
+    surface.presented(firstTicket, on: second)
+    surface.presented(firstTicket, on: first)
+    check(false)
+    let secondTicket = surface.ticket
+    let replacement = gate.receive(try frame(0, rpc: rpc), display: display, showingJPEG: true)
+    try #require(replacement?.step == .jpeg)
+    check(false)
+    surface.presented(secondTicket, on: second)
+    check(true)
+    _ = try notice(.noActiveDisplay, rpc: rpc, screen: &display)
+    surface.invalidate()
+    gate.lost()
+    check(false)
+    _ = try notice(.screenLocked, rpc: rpc, screen: &display)
+    _ = try notice(.screenUnlocked, rpc: rpc, screen: &display)
+    check(false)
+    _ = display.receive(ready, foreground: true)
+    check(false)
+    let current = gate.receive(try frame(0, rpc: rpc), display: display, showingJPEG: true)
+    try #require(current?.step == .jpeg)
+    check(false)
+    display.rendered()
+    surface.presented(secondTicket, on: second)
+    check(false)
+    let fresh = surface.ticket
+    surface.presented(fresh, on: second)
+    check(true)
+  }
+
+  @Test(arguments: [true, false])
   func lockSurvivesTheBannerAndFurtherPictures(rpc: Bool) throws {
     var display = RemoteDesktopDisplaySwitch()
     var gate = RemoteDesktopFrameGate()
@@ -302,7 +364,8 @@ import Testing
       screen.rendered()
       #expect(!screen.needsPicture && screen.unavailable == nil)
       let locked = try notice(.screenLocked, rpc: false, screen: &screen)
-      #expect(!locked.releaseInput && !screen.needsPicture && !screen.canWake(hasControl: true, foreground: true))
+      #expect(locked.releaseInput && !screen.allowsShortcuts && !screen.needsPicture)
+      #expect(!screen.canWake(hasControl: true, foreground: true))
       _ = try notice(code, rpc: true, screen: &screen)
       #expect(screen.canWake(hasControl: true, foreground: true))
     }

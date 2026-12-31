@@ -77,9 +77,37 @@ final class RemoteDesktopStream {
   let host: HostModel
   private(set) var shortcuts: RemoteDesktopShortcutStore
 
+  private(set) var shortcutSurface = RemoteDesktopShortcutSurface()
+  @ObservationIgnored private var showShortcutFrame: ((UUID) -> Void)?
+
+  private var shortcutsHavePicture: Bool {
+    #if DEBUG
+      if RemoteDesktopGallery.isOn { return true }
+    #endif
+    return shortcutSurface.ready
+  }
+
+  func attachCanvas(_ id: UUID, onFrame: @escaping (UUID) -> Void) {
+    shortcutSurface.attach(id)
+    showShortcutFrame = onFrame
+    if foreground && hasRenderedFrame { requestKeyframeRecovery() }
+  }
+
+  func detachCanvas(_ id: UUID) {
+    guard shortcutSurface.detach(id) else { return }
+    showShortcutFrame = nil
+    onStopScrollGlide = nil
+    onSettleTap = nil
+  }
+
+  func presented(_ ticket: UUID, on canvas: UUID) {
+    shortcutSurface.presented(ticket, on: canvas)
+  }
+
   var shortcutInput: RemoteDesktopShortcutInput {
     RemoteDesktopShortcutInput(
-      canControl: hasControl && displaySwitch.allowsShortcuts && phase == .live && !isAskingHost && shortcuts.isCurrent,
+      canControl: hasControl && displaySwitch.allowsShortcuts && shortcutsHavePicture
+        && phase == .live && !isAskingHost && shortcuts.isCurrent,
       connection: connectionState, foreground: foreground, session: binarySession)
   }
   @ObservationIgnored let decoder = DeviceDecoder()
@@ -590,7 +618,10 @@ final class RemoteDesktopStream {
   /// Pauses video and releases P2P / Data Lane sockets when the app goes to the background, then
   /// reconnects automatically with a fresh keyframe upon returning from it.
   func setSceneActive(_ active: Bool, foreground: Bool) {
+    let returning = !self.foreground && foreground
     self.foreground = foreground
+    shortcutSurface.setForeground(foreground)
+    if returning && sceneActive && hasRenderedFrame { requestKeyframeRecovery() }
     sound?.setWindowActive(foreground)
     guard sceneActive != active else { return }
     sceneActive = active
@@ -1642,7 +1673,7 @@ final class RemoteDesktopStream {
     }
 
     let frame = packet.asFrame(viewerId: viewerId ?? "")
-    receiveFrame(frame, generation: gen, binaryMode: true, atUs: recvAtUs)
+    receiveFrame(frame, generation: gen, binaryMode: true, atUs: recvAtUs, surface: shortcutSurface.ticket)
   }
 
   /// Ends the stream. One whose connection went is opened again; `show` has the user see how it
@@ -1734,6 +1765,7 @@ final class RemoteDesktopStream {
     usingLegacyRpc = true
     self.routeKind = routeKind
     openBuffer.reset()
+    let openingSurface = shortcutSurface.ticket
 
     let desiredMode = claim.mode
     let desiredQuality = quality
@@ -1781,8 +1813,9 @@ final class RemoteDesktopStream {
           _ = try? await self.client.pause(viewerId: result.viewerId, paused: true)
         }
         for event in self.openBuffer.resolve(viewerId: result.viewerId) {
-          self.apply(event)
+          self.apply(event, surface: openingSurface)
         }
+        if openingSurface != self.shortcutSurface.ticket { self.requestKeyframeRecovery() }
       } catch is CancellationError {
       } catch {
         guard self.generation == gen else { return }
@@ -1837,6 +1870,7 @@ final class RemoteDesktopStream {
     case .event(let json):
       // On binary sessions, video/control events arrive over `rd/control` & `rd/video`; ignore
       // legacy `remoteDesktop.frame` events so frames are never double-decoded.
+      let surface = shortcutSurface.ticket
       let event = await Task.detached(priority: .userInitiated) {
         try? RemoteDesktopEvent(json: json)
       }.value
@@ -1849,14 +1883,14 @@ final class RemoteDesktopStream {
         }
         return
       }
-      if let event = openBuffer.push(event) { apply(event) }
+      if let event = openBuffer.push(event) { apply(event, surface: surface) }
 
     case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .answered, .resync, .waiting:
       break
     }
   }
 
-  private func apply(_ event: RemoteDesktopEvent) {
+  private func apply(_ event: RemoteDesktopEvent, surface: UUID?) {
     switch event {
     case .status(let status):
       displaySwitch.offer(status.displays)
@@ -1870,7 +1904,7 @@ final class RemoteDesktopStream {
         wireBytes: RemoteDesktopBinaryConstants.videoHeaderBytes + frame.data.count,
         at: .now
       )
-      receiveFrame(frame, generation: generation, binaryMode: false, atUs: Self.monotonicMicros())
+      receiveFrame(frame, generation: generation, binaryMode: false, atUs: Self.monotonicMicros(), surface: surface)
 
     case .cursor(let eventViewerId, let nextCursor):
       guard eventViewerId == viewerId else { return }
@@ -1912,7 +1946,9 @@ final class RemoteDesktopStream {
 
   // MARK: - Decode & Latest-Frame Rendering
 
-  private func receiveFrame(_ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool, atUs: Int64) {
+  private func receiveFrame(
+    _ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool, atUs: Int64, surface: UUID?
+  ) {
     guard let job = gate.receive(frame, display: displaySwitch, showingJPEG: usingJpegFallback, atUs: atUs) else {
       // Binary receipt was already recorded. A stale picture still needs its legacy acknowledgement.
       if !binaryMode {
@@ -1970,7 +2006,7 @@ final class RemoteDesktopStream {
           self.fallbackImage = image
           self.usingJpegFallback = true
           self.codec = .jpeg
-          self.pictureCame()
+          self.pictureCame(surface: surface)
           self.updateAverageDecodeMs(decodeMs)
           let pixelSize = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
           if pixelSize.width > 0, pixelSize.height > 0, self.pictureSize != pixelSize {
@@ -1996,7 +2032,7 @@ final class RemoteDesktopStream {
 
     case .decode:
       let startedAt = ContinuousClock.now
-      decoder.decode(frame.data, dropStaleDisplay: job.dropStaleDisplay) { [weak self] outcome in
+      decoder.decode(frame.data, dropStaleDisplay: shortcutSurface.canSkipDisplay(job)) { [weak self] outcome in
         guard let self, self.generation == gen else { return }
         guard self.displaySwitch.accepts(job) else {
           if binaryMode { self.flushBinaryReceiveAcks() }
@@ -2007,7 +2043,7 @@ final class RemoteDesktopStream {
         case .shown(let size):
           self.pictureShown()
           self.updateAverageDecodeMs(decodeMs)
-          self.pictureCame()
+          self.pictureCame(surface: surface)
           if self.usingJpegFallback {
             self.usingJpegFallback = false
             self.fallbackImage = nil
@@ -2034,7 +2070,10 @@ final class RemoteDesktopStream {
   }
 
   /// The first picture of a stream takes the place of what was on screen.
-  private func pictureCame() {
+  private func pictureCame(surface: UUID?) {
+    if let surface, shortcutSurface.ticket == surface, !shortcutSurface.ready {
+      showShortcutFrame?(surface)
+    }
     guard displaySwitch.needsPicture else { return }
     let first = !displaySwitch.gotPicture
     displaySwitch.rendered()
@@ -2204,6 +2243,7 @@ final class RemoteDesktopStream {
     privacy.reconnecting()
     countsClicks = false
     displaySwitch.reset()
+    shortcutSurface.invalidate()
     pendingJpegDecodes = 0
     lastRecovery = nil
     decoder.reset()
@@ -2332,6 +2372,7 @@ final class RemoteDesktopStream {
   private func resumeLegacyPicture() {
     firstFrameWatchdog.close()
     displaySwitch.interrupted()
+    shortcutSurface.invalidate()
     gate.lost()
     pendingJpegDecodes = 0
     phase = openingPhase
@@ -2352,6 +2393,7 @@ final class RemoteDesktopStream {
   }
 
   private func clearDisplayPicture() {
+    shortcutSurface.invalidate()
     firstFrameWatchdog.close()
     fallbackImage = nil
     usingJpegFallback = false
@@ -2374,6 +2416,7 @@ final class RemoteDesktopStream {
     if let readyViewer { viewerId = readyViewer }
     if update.clearPicture { clearDisplayPicture() }
     if update.lostPicture {
+      shortcutSurface.invalidate()
       // Repeated notices invalidate pending frames without extending a wake already in progress.
       if update.releaseInput { firstFrameWatchdog.close() }
       gate.lost()
