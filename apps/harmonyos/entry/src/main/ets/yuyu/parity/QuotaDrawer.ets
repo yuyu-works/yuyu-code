@@ -9,7 +9,6 @@ import type { SaveSubscription } from '../../state/UsageSubscriptions';
 import type { UsageLimitsCard } from '../../state/UsageLimitsModel';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
-import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import { quotaArc } from './QuotaBoard';
 import type { QuotaItem, RingArc } from './QuotaBoard';
 import { QuotaRings } from './QuotaCard';
@@ -120,9 +119,9 @@ export struct QuotaDrawer {
                 .fontColor(this.color(this.item.primary.level));
             } else {
               Text() {
-                Span(String(this.item.primary.percent)).fontSize(this.font(46)).letterSpacing(usageTracking(46));
+                Span(String(this.item.primary.percent)).fontSize(this.font(46));
                 Span('%').fontSize(this.font(24));
-              }.fontFamily(usageNumberFont()).fontColor(this.color(this.item.primary.level));
+              }.fontColor(this.color(this.item.primary.level));
             }
             Text(this.item.primary.name).fontSize(this.font(15)).fontColor(this.palette.ink3)
               .margin({ left: 7, bottom: 6 });
@@ -161,12 +160,12 @@ export struct QuotaDrawer {
           Text(this.exact && arc.at ? this.when(arc.at) : arc.reset)
             .fontSize(this.font(14)).fontColor(this.palette.ink3).flexShrink(1).textAlign(TextAlign.End);
           Text(arc.usedUp ? this.t('Used up', '已用完') : arc.percent + '%').fontSize(this.font(16))
-            .fontFamily(arc.usedUp ? 'sans-serif' : usageNumberFont()).fontWeight(600).textAlign(TextAlign.End)
+            .fontWeight(600).textAlign(TextAlign.End)
             .constraintSize({ minWidth: 54 }).fontColor(this.color(arc.level));
         }.width('100%').constraintSize({ minHeight: 50 }).padding({ top: 7, bottom: 7 })
           .accessibilityGroup(true).accessibilityDescription(arc.reset + ' ' + this.when(arc.at));
       }, (arc: RingArc, i: number): string => i + JSON.stringify(arc) + this.language + this.dark);
-    }.width('100%').padding({ left: 16, right: 16 }).backgroundColor(usageStyle(this.dark).card).borderRadius(20)
+    }.width('100%').padding({ left: 16, right: 16 }).backgroundColor(this.palette.card).borderRadius(20)
       .opacity(this.failed() ? 0.42 : 1).margin({ bottom: 12 }).onClick((): void => { this.exact = !this.exact; });
   }
 
@@ -206,7 +205,7 @@ export struct QuotaDrawer {
           Text(usageWords(this.language).failed).fontSize(this.font(13)).fontColor(this.color(2)).margin({ bottom: 10 });
         }
       }
-    }.width('100%').padding({ left: 16, right: 16 }).backgroundColor(usageStyle(this.dark).card).borderRadius(20);
+    }.width('100%').padding({ left: 16, right: 16 }).backgroundColor(this.palette.card).borderRadius(20);
   }
 
   build() {
@@ -228,7 +227,7 @@ export struct QuotaDrawer {
             .margin({ top: 12 });
         }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, bottom: 36 });
       }.width('100%').layoutWeight(1).align(Alignment.Top);
-    }.width('100%').height('100%').backgroundColor(usageStyle(this.dark).desk)
+    }.width('100%').height('100%').backgroundColor(this.palette.desk)
       .borderRadius({ topLeft: 32, topRight: 32 }).clip(true);
   }
 }

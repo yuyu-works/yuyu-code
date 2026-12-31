@@ -3,7 +3,6 @@ import test from 'node:test';
 import { parseHostModelProvider } from '../main/ets/state/ProvidersProtocol.ts';
 import { emptyParts } from '../main/ets/state/UsageTypes.ts';
 import { ProviderBoard } from '../main/ets/yuyu/parity/ProviderBoard.ts';
-import { quotaHeading } from '../main/ets/yuyu/parity/QuotaBoard.ts';
 import { usageWords } from '../main/ets/yuyu/parity/YuyuUsageText.ts';
 
 function board(copies, language = 'en') {
@@ -101,11 +100,9 @@ test('a loading copy uses the known currency regardless of order and never repla
 });
 
 test('English counts agree with singular subjects and Chinese labels stay unchanged', () => {
-  const heading = h => quotaHeading(h, 0, 'en', false);
-  assert.equal(heading({ kind: 'need', count: 1 }), '1 needs attention');
-  assert.equal(heading({ kind: 'need', login: 1 }), '1 needs sign-in');
-  assert.equal(heading({ kind: 'accounts', count: 1 }), '1 account');
-  assert.equal(heading({ kind: 'need', login: 2 }), '2 need sign-in');
+  assert.equal(usageWords('en').needsAttention(1), '1 account needs attention');
+  assert.equal(usageWords('en').needsAttention(2), '2 accounts need attention');
+  assert.equal(usageWords('en').accounts(1), '1 account');
   assert.equal(usageWords('en').search(1), 'Search 1 account');
   assert.equal(usageWords('en').requests(1), '1 request');
   assert.equal(usageWords('zh-CN').search(1), '搜 1 个账号');

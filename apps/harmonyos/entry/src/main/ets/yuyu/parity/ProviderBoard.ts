@@ -1,11 +1,10 @@
 import type { AgentProvidersConfig, HostModelProvider } from '../../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import { emptyParts } from '../../state/UsageTypes';
 import type { UsageHost, UsagePage } from '../../state/UsageTypes';
-import { addUsageParts, usageDayTotals } from '../../components/UsageStats';
+import { addUsageParts, usageCurrencies, usageDayTotals } from '../../components/UsageStats';
 import { UsageFormat, usageText } from '../../components/UsageFormat';
-import { balancePage, money } from './UsageBalances';
+import { balancePage, balanceSums, currencyRank, money } from './UsageBalances';
 import type { BalancePage, Reading, UsageProvider } from './UsageBalances';
-import { usageAmounts } from './UsageCharts';
 
 export interface ProviderRow {
   id: string;
@@ -40,10 +39,11 @@ function recent(page: UsagePage | null, days: number, codes: string[], language:
   const total = emptyParts();
   for (const day of period) addUsageParts(total, day.parts);
   const average = codes.length > 0;
-  const amounts = usageAmounts(total).filter(c => !average || codes.includes(c.currency));
+  const amounts = usageCurrencies(total).filter(c => c.cost !== null && (!average || codes.includes(c.currency)))
+    .sort((a, b) => currencyRank(a.currency) - currencyRank(b.currency));
   result.total = amounts.map(c => balanceAmount((c.cost ?? 0) / (average ? days : 1), c.currency, language)).join(' + ');
   if (!average && amounts.length === 1) {
-    result.daily = period.map(day => usageAmounts(day.parts).find(c => c.currency === amounts[0].currency)?.cost ?? 0);
+    result.daily = period.map(day => usageCurrencies(day.parts).find(c => c.currency === amounts[0].currency)?.cost ?? 0);
   }
   return result;
 }
@@ -92,6 +92,8 @@ export class ProviderBoard {
   cards: ProviderRow[] = [];
   none: ProviderRow[] = [];
   page: BalancePage = balancePage([]);
+  total: string = '';
+  summary: string = '';
   heading: string = '';
   amounts: string[] = [];
   note: string = '';
@@ -169,6 +171,13 @@ export class ProviderBoard {
     this.page = balancePage(sources, totals);
     this.cards = this.page.order.cards.map(id => rows.get(id)!);
     this.none = this.page.order.none.map(id => rows.get(id)!);
+    const values = balanceSums(totals, false);
+    const sums = values.length ? values : balanceSums(totals, true);
+    this.total = sums.map(row => balanceAmount(row.amount, row.currency, language)).join(' + ');
+    const count = this.cards.length + this.none.length;
+    this.summary = t(count === 1 ? '1 model provider' : count + ' model providers', count + ' 家模型服务商');
+    const needs = this.page.needs;
+    if (needs) this.summary += ' · ' + t(needs === 1 ? '1 needs attention' : needs + ' need attention', needs + ' 家要处理');
     const title = this.page.title;
     const notes: string[] = [];
     switch (title.kind) {

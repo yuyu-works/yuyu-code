@@ -1546,24 +1546,6 @@ test('a disk total without agent details cannot represent a selected agent', asy
   assert.equal(filtered.stats, 'reading');
 });
 
-test('model and project picks update both usage summaries without re-reading quota', async t => {
-  const f = route(t, 'a');
-  await settle();
-  for (const filter of [{ kind: 'model', value: 'test-model' }, { kind: 'project', value: '' }, null]) {
-    const start = f.calls.length;
-    f.props().onDimension(filter);
-    await settle();
-    const requests = f.calls.slice(start);
-    const summaries = requests.filter(([, method]) => method === 'usage.summary');
-    assert.ok(summaries.length >= 2);
-    for (const [, , params] of summaries) {
-      assert.equal(params.model, filter?.kind === 'model' ? filter.value : undefined);
-      assert.equal(params.project, filter?.kind === 'project' ? filter.value : undefined);
-    }
-    assert.ok(!requests.some(([, method]) => method === 'agents.list'));
-  }
-});
-
 test('explicit balance reads are deduplicated and a stale provider cannot trigger another read', async t => {
   const calls = [];
   const item = { host: 'a', key: 'p1', preset: 'test', reader: 'custom', online: true };

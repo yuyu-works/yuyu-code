@@ -186,52 +186,6 @@ export function fit(counts: number[], box: GridBounds): CellSize | null {
   return null;
 }
 
-export interface Heading {
-  kind: string;
-  count?: number;
-  stopped?: number;
-  login?: number;
-  soon?: number;
-  failed?: number;
-  reading?: number;
-  percent?: number;
-  at?: number | null;
-}
-
-export interface AccountTitle { big: Heading; small: Heading | null; }
-
-export function title(list: Account[], left: boolean = false): AccountTitle {
-  const c = count(list);
-  const usable: Heading = { kind: 'usable', count: c.ok + c.early };
-  const failed = list.filter(a => !a.attention && a.state === 'failed').length;
-  const reading = list.filter(a => a.state === 'reading' && kindOf(a) === 'blank').length;
-  const unread: Heading = { kind: 'unread', failed, reading };
-  const n = (kind: string): number => list.filter(a => a.attention === kind).length;
-  if (!list.length) return { big: { kind: 'none' }, small: null };
-  if (c.blank === list.length) return { big: { kind: reading ? 'reading' : 'failed' },
-    small: failed && reading ? unread : { kind: 'accounts', count: list.length } };
-  if (c.need) return { big: { kind: 'need', count: c.need },
-    small: { kind: 'need', stopped: n('stopped'), login: n('login'), soon: n('soon') } };
-  if (c.used) {
-    const next = list.filter(a => kindOf(a) === 'used').reduce((t, a) => Math.min(t, backAt(a)), Infinity);
-    const at = Number.isFinite(next) ? next : null;
-    if (c.used === list.length) return { big: { kind: 'allUsed' }, small: at ? { kind: 'back', at } : null };
-    return { big: usable, small: { kind: 'used', count: c.used, at } };
-  }
-  const early = list.map(outAt).filter(value => Number.isFinite(value));
-  if (early.length) return { big: usable, small: { kind: 'early', count: early.length,
-    at: early.reduce((t, value) => Math.min(t, value), Infinity) } };
-  if (failed || reading) return { big: usable, small: unread };
-  const candidates: WindowFact[] = [];
-  for (const a of list) {
-    const window = fullest(a);
-    if (!a.attention && window) candidates.push(window);
-  }
-  const w = tightest(candidates);
-  return { big: c.early ? usable : { kind: 'fine' },
-    small: w ? { kind: 'tightest', percent: left ? 100 - w.percent : w.percent, at: w.resetsAt ?? null } : null };
-}
-
 export interface Ring { window: string; label: string; percent: number; }
 export interface Rings { show: Ring[]; more: number; }
 export interface QuotaLine { kind: string; window: string | null; at: number | null; }
@@ -310,20 +264,4 @@ export function dueRows(list: Account[]): number[] {
   const rows = [0, 0, 0, 0, 0, 0];
   for (const a of list) rows[dueSlot(a)]++;
   return rows;
-}
-
-export interface UsageSeries { key: string; color: number; agents: string[]; }
-
-export function series(seen: string[]): UsageSeries[] {
-  const free = seen.includes('gemini') || seen.includes('antigravity') ? [4] : [3, 4];
-  const rows: UsageSeries[] = [];
-  for (const id of seen) {
-    const google = id === 'gemini' || id === 'antigravity';
-    const color = id === 'codex' ? 1 : id === 'claude-code' ? 2 : google ? 3 : free.shift() ?? 0;
-    const key = google ? 'google' : id === 'claude-code' ? 'claude' : color === 0 ? 'other' : id;
-    const row = rows.find(r => r.key === key);
-    if (row) row.agents.push(id);
-    else rows.push({ key, color, agents: [id] });
-  }
-  return rows.sort((x, y) => Number(!x.color) - Number(!y.color));
 }

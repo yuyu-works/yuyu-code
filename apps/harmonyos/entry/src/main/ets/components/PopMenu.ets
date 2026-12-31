@@ -29,7 +29,6 @@ export class PopEntry {
   value: string = '';
   /** The value in the attention orange. */
   warm: boolean = false;
-  disclosure: boolean = false;
   on: boolean = false;
   danger: boolean = false;
   disabled: boolean = false;
@@ -83,11 +82,6 @@ export class PopEntry {
   checked(on: boolean): PopEntry {
     this.on = on;
     return this;
-  }
-
-  opens(value: string): PopEntry {
-    this.disclosure = true;
-    return this.says(value);
   }
 
   says(value: string, warm: boolean = false): PopEntry {
@@ -402,7 +396,7 @@ export struct PopMenu {
         } else if (entry.icon.length > 0) {
           Row() {
             YuyuIcon({
-              icon: entry.icon, iconSize: entry.disclosure ? 19 : 17, tint: entry.danger ? this.colors().danger : this.colors().ink2,
+              icon: entry.icon, iconSize: 17, tint: entry.danger ? this.colors().danger : this.colors().ink2,
             })
               .accessibilityLevel('no-hide-descendants');
           }
@@ -417,7 +411,7 @@ export struct PopMenu {
           .layoutWeight(1);
         if (entry.value.length > 0) {
           Text(entry.value)
-            .fontSize(scaledFont(entry.disclosure ? 13.5 : TypeSize.detail, this.textSizeIndex))
+            .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
             .fontColor(entry.warm ? this.colors().att : this.colors().ink3)
             .wordBreak(WordBreak.BREAK_WORD)
             .constraintSize({ maxWidth: '40%' })
@@ -427,8 +421,8 @@ export struct PopMenu {
           YuyuIcon({ icon: 'check', iconSize: 17, tint: entry.danger ? this.colors().danger : this.colors().ink })
             .accessibilityLevel('no-hide-descendants');
         }
-        if (entry.disclosure || entry.more !== undefined) {
-          YuyuIcon({ icon: 'chevron-right', iconSize: entry.disclosure ? 14 : 12, tint: this.colors().faint })
+        if (entry.more !== undefined) {
+          YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.colors().faint })
             .accessibilityLevel('no-hide-descendants');
         }
       }
@@ -605,7 +599,7 @@ export struct PopMenu {
         textContent: entry.value, fontSize: `${detail}fp`, maxLines: 1,
       }).width as number) + 18;
       const marks = (entry.icon.length > 0 || entry.platform !== undefined ? 30 : 0) + (entry.on ? 27 : 0) +
-        (entry.disclosure || entry.more !== undefined ? 24 : 0);
+        (entry.more !== undefined ? 22 : 0);
       widest = Math.max(widest, name + value + marks + 20 + 2 * MenuSize.padding + 10);
     }
     if (this.anchor) return Math.min(widest, 320);

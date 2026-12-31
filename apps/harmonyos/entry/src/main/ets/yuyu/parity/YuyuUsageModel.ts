@@ -118,7 +118,7 @@ export function emptyUsageBoard(): UsageBoard {
 
 // Account identity, the chosen reading and its places all come from the limits feed.
 export function usageBoard(input: UsageInput, hostId: string, agent: string, now: number,
-  metric: UsageMetric = 'tokens', language: string = 'en'): UsageBoard {
+  metric: UsageMetric = 'tokens', language: string = 'en', previous?: UsageBoard): UsageBoard {
   const board = emptyUsageBoard();
   let total = 0;
   let reported = false;
@@ -145,11 +145,11 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
     return board;
   }
   // A DevEco credit balance belongs to a signed-in agent and still opens its account.
-  board.accounts = input.limits.cards.filter(card => !!card.signInLabel || !usageLimitsBalanceOnly(card));
-  board.balances = input.limits.cards.filter(card => !card.signInLabel && usageLimitsBalanceOnly(card));
+  board.accounts = previous?.accounts ?? input.limits.cards.filter(card => !!card.signInLabel || !usageLimitsBalanceOnly(card));
+  board.balances = previous?.balances ?? input.limits.cards.filter(card => !card.signInLabel && usageLimitsBalanceOnly(card));
   board.external = input.limits.external ?? [];
   board.unreported = input.limits.unreported;
-  board.fullest = usageLimitsFullest(board.accounts, now);
+  board.fullest = previous ? previous.fullest : usageLimitsFullest(board.accounts, now);
   const cards = input.limits.cards;
   if (cards.some(card => card.state === 'ready') || board.external.some(card => card.state === 'ready')) {
     board.quota = 'ready';

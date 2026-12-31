@@ -1,7 +1,6 @@
 import { AgentMark } from '../../components/AgentMark';
 import { usageLimitsText } from '../../state/UsageLimitsFormat';
 import type { ThemePalette } from '../../theme/Palette';
-import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import { scaledFont } from '../../theme/Typography';
 import { usageStyle } from './UsageStyle';
 import { QuotaBoard } from './QuotaBoard';
@@ -170,34 +169,9 @@ export struct QuotaMap {
           Span(this.held()?.note ?? '').fontWeight(600).fontColor(this.statusColor());
         }.fontSize(this.font(14)).lineHeight(this.font(19)).letterSpacing(-0.15)
           .maxLines(this.headingLines()).textOverflow({ overflow: TextOverflow.Ellipsis });
-      } else {
-        Text(this.snapshot().big).fontColor(this.palette.ink).fontSize(this.font(26)).fontWeight(600)
-          .fontFamily(usageNumberFont()).letterSpacing(usageTracking(this.font(26))).lineHeight(this.font(34));
-        Text(this.snapshot().small).fontColor(this.palette.ink3).fontSize(this.font(14))
-          .lineHeight(this.font(19)).letterSpacing(-0.15).maxLines(this.headingLines());
       }
     }.width('100%').height(this.font(34) + 2 + this.headingLines() * this.font(19))
       .alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Start).margin({ bottom: 8 });
-  }
-
-  @Builder
-  private Legend() {
-    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween }) {
-      Row({ space: 3 }) {
-        Text(this.t('Less', '用得少')).fontSize(this.font(11.5)).fontColor(this.palette.ink3);
-        ForEach(usageStyle(this.dark).shades, (alpha: number) => {
-          Row().width(10).height(10).borderRadius(3).backgroundColor(usageStyle(this.dark).rings[0]).opacity(alpha);
-        });
-        Text(this.t('More', '多')).fontSize(this.font(11.5)).fontColor(this.palette.ink3);
-      }
-      ForEach([this.t('Low', '快用完'), this.t('Used up', '用完了'), this.t('Action', '要处理')], (name: string, i: number) => {
-        Row({ space: 4 }) {
-          Row().width(10).height(10).backgroundColor(i === 2 ? Color.Transparent : usageStyle(this.dark).rings[i + 1])
-            .border({ width: i === 2 ? 1.5 : 0, color: usageStyle(this.dark).rings[2] }).borderRadius(3);
-          Text(name).fontSize(this.font(11.5)).fontColor(this.palette.ink3);
-        }
-      });
-    }.width('100%').margin({ top: 7 });
   }
 
   private average(band: MapBand): string {
@@ -215,7 +189,7 @@ export struct QuotaMap {
       Text(band.row.agent ?? this.t('Other (' + band.row.kinds + ')', '其他 ' + band.row.kinds + ' 种'))
         .fontSize(this.font(14.5)).fontColor(this.palette.ink).fontWeight(600)
         .letterSpacing(-0.25).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
-      Text(String(band.row.count)).fontFamily(usageNumberFont()).letterSpacing(usageTracking(this.font(14)))
+      Text(String(band.row.count))
         .fontSize(this.font(14)).fontColor(this.palette.faint);
       Blank();
       Text(this.average(band)).fontColor(this.palette.ink3).fontSize(this.font(12.5)).maxLines(1);
@@ -224,7 +198,6 @@ export struct QuotaMap {
 
   build() {
     Column() {
-      this.Heading();
       Stack({ alignContent: Alignment.TopStart }) {
         Canvas(this.context).width('100%').height(this.snapshot().height)
           .onReady((): void => { this.ready = true; this.draw(); }).onSizeChange((): void => this.draw())
@@ -233,6 +206,11 @@ export struct QuotaMap {
           this.Band(band);
         }, (b: MapBand): string => JSON.stringify([b.row.agent, b.top, b.row.average, b.row.count, b.row.kinds, b.row.ids[0]]));
         if (this.held()) {
+          Column() { this.Heading(); }
+            .width('100%').backgroundColor(this.dark ? this.palette.card : this.palette.desk)
+            .position({ x: 0, y: this.heldY < this.snapshot().height / 2 ?
+              Math.max(0, this.snapshot().height - this.font(34) - this.headingLines() * this.font(19) - 10) : 0 })
+            .hitTestBehavior(HitTestMode.None);
           // Keep the outline outside the canvas so it can extend past the first and last columns.
           Row().width(this.snapshot().size + 8).height(this.snapshot().size + 8)
             .position({ x: this.heldX - 4, y: this.heldY - 4 })
@@ -241,8 +219,7 @@ export struct QuotaMap {
         }
       }.width('100%').height(this.snapshot().height)
         .onSizeChange((_old, area): void => { this.contentWidth = Number(area.width); });
-      this.Legend();
-    }.width('100%').padding({ left: 18, right: 18, top: 16, bottom: 18 }).alignItems(HorizontalAlign.Start)
-      .borderRadius(22).backgroundColor(usageStyle(this.dark).card).border({ width: 0.5, color: usageStyle(this.dark).border });
+    }.width('100%').padding({ left: 18, right: 18, top: 10, bottom: 10 }).alignItems(HorizontalAlign.Start)
+      .borderRadius(20).backgroundColor(this.dark ? this.palette.card : this.palette.desk);
   }
 }

@@ -63,14 +63,12 @@ export class UsageWords {
     return this === zh ? (hidden ? '显示账号名' : '隐藏账号名') : (hidden ? 'Show account names' : 'Hide account names');
   }
 
-  tabHint(): string { return this === zh ? '，标签页，共 2 个' : ', tab, 2 tabs'; }
   balance(): string { return this === zh ? '余额' : 'Balance'; }
-  account(): string { return this === zh ? '账号' : 'Account'; }
-  source(): string { return this === zh ? '来源' : 'Source'; }
-  allAccounts(): string { return this === zh ? '所有账号' : 'All accounts'; }
+  accounts(n: number): string { return this === zh ? n + ' 个账号' : n + (n === 1 ? ' account' : ' accounts'); }
+  needsAttention(n: number): string {
+    return this === zh ? n + ' 个账号要你处理' : this.accounts(n) + (n === 1 ? ' needs attention' : ' need attention');
+  }
   search(n: number): string { return this === zh ? '搜 ' + n + ' 个账号' : 'Search ' + n + (n === 1 ? ' account' : ' accounts'); }
-  recentlyViewed(): string { return this === zh ? '最近看过' : 'Recently viewed'; }
-  recent(): string { return this === zh ? '刚刚' : 'Just now'; }
 
   requests(count: number): string { return count + (this === zh ? ' 次请求' : count === 1 ? ' request' : ' requests'); }
 

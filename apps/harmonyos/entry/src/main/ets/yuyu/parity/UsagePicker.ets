@@ -85,10 +85,6 @@ export struct UsagePicker {
   @Prop @Watch('fit') step: number = 2;
   @Prop @Watch('fit') points: number = 14;
   @Prop heightVp: number = 38;
-  @Prop tabs: boolean = false;
-  @Prop stacked: boolean = false;
-  @Prop badge: number = 0;
-  @Prop tabHint: string = '';
   onPick: (index: number) => void = () => {};
   @State private span: number = 0;
   @State private track: number = 0;
@@ -96,7 +92,6 @@ export struct UsagePicker {
   @State private pressed: boolean = false;
   private scroll: Scroller = new Scroller();
   private startX: number = 0;
-  private startY: number = 0;
   private dragging: boolean = false;
 
   private measure(label: string, size: number): number {
@@ -143,11 +138,10 @@ export struct UsagePicker {
     if (event.type === TouchType.Down) {
       this.pressed = true;
       this.startX = point.x;
-      this.startY = point.y;
       this.dragging = false;
-    } else if (this.pressed && (this.dragging || Math.abs(this.stacked ? point.y - this.startY : point.x - this.startX) > 8)) {
+    } else if (this.pressed && (this.dragging || Math.abs(point.x - this.startX) > 8)) {
       this.dragging = true;
-      const ratio = this.stacked ? point.y / this.heightVp : point.x / this.span * this.labels.length;
+      const ratio = point.x / this.span * this.labels.length;
       this.pick(Math.floor(ratio));
     }
   }
@@ -155,36 +149,31 @@ export struct UsagePicker {
   @Builder
   private Track() {
     Stack({ alignContent: Alignment.TopStart }) {
-      UsageHighlight({ index: this.index, columns: this.stacked ? 1 : this.labels.length,
-        cellWidth: Math.max(0, (this.counts.length ? this.track : this.span) - 4) / (this.stacked ? 1 : this.labels.length),
-        cellHeight: this.heightVp - 4, radius: this.tabs ? 11 : 9, reduceMotion: this.reduceMotion,
-        fill: this.tabs ? usageStyle(this.dark).thumb : usageStyle(this.dark).smallThumb });
-      Flex({ direction: this.stacked ? FlexDirection.Column : FlexDirection.Row }) {
+      UsageHighlight({ index: this.index, columns: this.labels.length,
+        cellWidth: Math.max(0, (this.counts.length ? this.track : this.span) - 4) / this.labels.length,
+        cellHeight: this.heightVp - 4, radius: 9, reduceMotion: this.reduceMotion,
+        fill: usageStyle(this.dark).smallThumb });
+      Flex({ direction: FlexDirection.Row }) {
         ForEach(this.labels, (label: string, i: number) => {
           Row({ space: this.counts.length ? 4 : 3 }) {
             Text(label).fontSize(scaledFont(this.points - (this.compact ? 0.5 : 0), this.step)).maxLines(1)
               .minFontSize(this.counts.length ? scaledFont(this.points - (this.compact ? 0.5 : 0), this.step) : 9)
               .maxFontSize(scaledFont(this.points - (this.compact ? 0.5 : 0), this.step)).flexShrink(1)
-              .fontWeight(i === this.index || this.tabs ? FontWeight.Medium : FontWeight.Normal)
+              .fontWeight(i === this.index ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(i === this.index ? this.palette.ink : this.palette.ink2);
             if (this.counts.length) {
               Text(String(this.counts[i] ?? 0)).fontSize(scaledFont(this.compact ? 12 : 12.5, this.step))
                 .fontWeight(FontWeight.Medium).fontColor(this.palette.ink3).maxLines(1);
             }
-            if (i === 1 && this.badge > 0) {
-              Text(String(this.badge)).fontSize(11).fontColor(this.palette.dangerStrong)
-                .padding({ left: 4, right: 4 }).borderRadius(7).backgroundColor(this.palette.dangerTint);
-            }
-          }.width(this.stacked ? '100%' : 100 / this.labels.length + '%')
+          }.width(100 / this.labels.length + '%')
           .height(this.heightVp - 4).justifyContent(FlexAlign.Center)
           .accessibilityGroup(true).accessibilitySelected(this.index === i)
-          .accessibilityText(label + this.tabHint + (this.counts.length ? ' ' + this.counts[i] :
-            i === 1 && this.badge ? ' ' + this.badge : ''))
+          .accessibilityText(label + ' ' + this.counts[i])
           .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.pick(i));
         }, (label: string, i: number): string => i + label);
-      }.width('100%').height((this.heightVp - 4) * (this.stacked ? this.labels.length : 1));
-    }.width(this.counts.length && this.track > 0 ? this.track : '100%').padding(2).borderRadius(this.tabs ? 13 : 11)
-      .backgroundColor(this.tabs ? usageStyle(this.dark).rail : usageStyle(this.dark).smallRail)
+      }.width('100%').height((this.heightVp - 4));
+    }.width(this.counts.length && this.track > 0 ? this.track : '100%').padding(2).borderRadius(11)
+      .backgroundColor(usageStyle(this.dark).smallRail)
       .scale({ x: this.pressed && !this.reduceMotion ? 0.965 : 1, y: this.pressed && !this.reduceMotion ? 0.965 : 1 })
       .onSizeChange((_old, area): void => {
         if (this.counts.length) this.reveal();

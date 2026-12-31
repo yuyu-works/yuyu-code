@@ -180,9 +180,6 @@ export function load(path, parts = {}, stored = {}) {
   const missing = names.filter((name) => !(name in parts) && !(name in globalThis));
   const scope = { minTouchRegion, ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
   if (/\/(UsageLimits(AccountPage|ResetSheet|Section)|YuyuUsage(Actions|Page))\.ets$/.test(path)) Object.assign(scope, usageNames);
-  if (path === 'pages/Index.ets' && !scope.registerUsageNumbers) {
-    scope.registerUsageNumbers = load('theme/UsageNumbers.ets', { $rawfile: parts.$rawfile }).registerUsageNumbers;
-  }
   if (code.includes('showAppAlert(') && !declared.includes('showAppAlert') && !scope.showAppAlert) {
     const securityLock = parts.securityLock?.snapshot ? parts.securityLock : { snapshot: () => ({ locked: false }) };
     const backSteps = parts.backSteps ?? { notifyCover() {} };

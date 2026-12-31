@@ -1,6 +1,4 @@
-import { ProviderBoard, balanceAmount } from '../main/ets/yuyu/parity/ProviderBoard.ts';
-import { secondTab } from '../main/ets/yuyu/parity/UsageBalances.ts';
-import { QuotaBoard } from '../main/ets/yuyu/parity/QuotaBoard.ts';
+import { usagePage } from './usage-page-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -352,9 +350,7 @@ test('Usage on this account opens statistics for the current matching profiles w
   listing.resolve(profiles);
   await new Promise(setImmediate);
   textOn(shell);
-  const { YuyuUsagePage } = load('yuyu/parity/YuyuUsagePage.ets', { ...usage, ...subscriptions, ...format, ...pages(), ...load('yuyu/parity/QuotaDrawer.ets', pages()), ProviderBoard, balanceAmount, secondTab, QuotaBoard, ...load('yuyu/parity/UsageRows.ets'), Scroller: class {},
-    PersistentStorage: { persistProp() {} }, setInterval: () => 0, clearInterval() {} });
-  const stats = open(YuyuUsagePage, child);
+  const stats = open(usagePage(), child);
   assert.equal(stats.stats, true);
   assert.equal(stats.board.today, 10);
   assert.deepEqual(stats.board.page.summary.agents, [host.agentId, 'claude-code~second']);

@@ -67,11 +67,6 @@ function safeFloatAdd(a: number, b: number): number {
   return Number.isFinite(next) ? next : left;
 }
 
-export function usageCacheRate(parts: TokenParts): number | null {
-  const input = parts.input + parts.cacheRead + parts.cacheWrite;
-  return input > 0 ? parts.cacheRead / input : null;
-}
-
 export function usageCurrencies(parts: TokenParts): UsageCurrency[] {
   if (parts.currencies !== undefined) return parts.currencies;
   if (!partsTotal(parts) && parts.cost === null && !parts.cacheSaved) return [];

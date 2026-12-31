@@ -4,7 +4,6 @@ import { YuyuIcon } from '../../components/YuyuIcon';
 import { usageText } from '../../components/UsageFormat';
 import { usageLimitsDuration } from '../../state/UsageLimitsFormat';
 import type { ThemePalette } from '../../theme/Palette';
-import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import { scaledFont } from '../../theme/Typography';
 import { usageStyle } from './UsageStyle';
 import { QuotaRings } from './QuotaCard';
@@ -112,7 +111,7 @@ export struct ProviderCards {
     Row({ space: 3 }) {
       Text(label).fontSize(this.font(keyLimit && !this.narrow() ? 14 : 12.5)).fontColor(this.palette.ink3);
       Text(value).fontSize(this.font(this.narrow() ? 12.5 : 14))
-        .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(this.font(this.narrow() ? 12.5 : 14)))
+        .fontWeight(600)
         .fontColor(keyLimit ? this.palette.ink : this.palette.ink2).textAlign(TextAlign.End).layoutWeight(1);
     }.width('100%').constraintSize({ minHeight: this.font(keyLimit ? 20 : 16) });
   }
@@ -148,8 +147,7 @@ export struct ProviderCards {
     } else {
       Column() {
         Text(this.amount(item, item.read.kind === 'failed' ? item.read.old : item.read.amount))
-          .fontFamily(usageNumberFont()).fontWeight(600).fontSize(this.font(this.narrow() ? 24 : 27)).lineHeight(this.font(30))
-          .letterSpacing(usageTracking(this.font(this.narrow() ? 24 : 27)))
+          .fontWeight(600).fontSize(this.font(this.narrow() ? 24 : 27)).lineHeight(this.font(30))
           .fontColor(item.read.kind === 'out' ? usageStyle(this.dark).danger : this.palette.ink);
         if (item.read.kind === 'out') {
           Text(this.t('Used up. Messages will fail.', '用完了，发消息会失败'))
@@ -231,33 +229,9 @@ export struct ProviderCards {
           this.Action(item);
         }.justifyContent(FlexAlign.SpaceBetween).alignItems(HorizontalAlign.Start)
           .padding({ left: this.narrow() ? 12 : 14, right: this.narrow() ? 12 : 14, top: 13, bottom: 13 })
-          .width(this.cardWidth()).backgroundColor(usageStyle(this.dark).card).borderRadius(18)
-          .border({ width: 0.5, color: usageStyle(this.dark).border })
-          .shadow({ radius: 3, color: usageStyle(this.dark).shadow, offsetY: 1 });
+          .width(this.cardWidth()).backgroundColor(this.dark ? this.palette.card : this.palette.desk).borderRadius(20);
       }, (item: ProviderRow): string => this.language + JSON.stringify(item));
     }.width('100%');
-  }
-
-  @Builder
-  private Header() {
-    Column({ space: 2 }) {
-      if (this.board.amounts.length) {
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.End, space: { main: LengthMetrics.vp(7) } }) {
-          ForEach(this.board.amounts, (value: string, index: number) => {
-            Text(index ? '+ ' + value : value).fontFamily(usageNumberFont()).fontWeight(600)
-              .fontSize(this.font(index ? 19 : 27)).letterSpacing(usageTracking(this.font(index ? 19 : 27)))
-              .fontColor(index ? this.palette.ink2 : this.palette.ink).lineHeight(this.font(index ? 27 : 34))
-              .margin({ bottom: index ? 2 : 0 });
-          }, (value: string, index: number): string => index + '/' + value);
-        }.width('100%');
-      } else {
-        Text(this.board.heading).fontSize(this.font(28)).fontWeight(600).letterSpacing(-0.9)
-          .lineHeight(this.font(34)).fontColor(this.palette.ink);
-      }
-      if (this.board.note) {
-        Text(this.board.note).fontColor(this.palette.ink3).fontSize(this.font(14)).lineHeight(this.font(19));
-      }
-    }.alignItems(HorizontalAlign.Start).padding({ left: 4, right: 4, top: 10, bottom: 16 }).width('100%');
   }
 
   @Builder
@@ -268,8 +242,8 @@ export struct ProviderCards {
           Column() {
             Text(this.t('Estimated spend in 30 days', '最近 30 天约花了'))
               .fontSize(this.font(14)).lineHeight(this.font(19)).fontColor(this.palette.ink3);
-            Text(this.board.month).fontFamily(usageNumberFont()).fontWeight(600).fontSize(this.font(30))
-              .letterSpacing(usageTracking(this.font(30))).lineHeight(this.font(34)).fontColor(this.palette.ink);
+            Text(this.board.month).fontWeight(600).fontSize(this.font(30))
+              .lineHeight(this.font(34)).fontColor(this.palette.ink);
           }.alignItems(HorizontalAlign.Start).flexShrink(1);
           if (this.board.monthCosts.length) {
             Row({ space: this.narrow() ? 1.5 : 2.5 }) {
@@ -287,9 +261,7 @@ export struct ProviderCards {
         Text(this.t('View usage', '看用量统计')).fontColor(usageStyle(this.dark).blue).fontSize(this.font(15)).layoutWeight(1);
         YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: usageStyle(this.dark).blue });
       }.width('100%').padding({ left: 18, right: 18 }).constraintSize({ minHeight: 46 });
-    }.width('100%').borderRadius(20).backgroundColor(usageStyle(this.dark).card)
-      .border({ width: 0.5, color: usageStyle(this.dark).border })
-      .shadow({ radius: 3, color: usageStyle(this.dark).shadow, offsetY: 1 })
+    }.width('100%').borderRadius(20).backgroundColor(this.dark ? this.palette.card : this.palette.desk)
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.onStats);
   }
 
@@ -320,18 +292,13 @@ export struct ProviderCards {
             .onClick((): void => { if (item.preset) this.onWebsite(item); else this.onEdit(item); });
         }.width('100%').padding({ top: 6, bottom: 6 }).constraintSize({ minHeight: 52 });
       }, (item: ProviderRow, index: number): string => index + '/' + JSON.stringify(item));
-    }.padding({ left: 16, right: 16 }).width('100%').backgroundColor(usageStyle(this.dark).card).borderRadius(20)
-      .border({ width: 0.5, color: usageStyle(this.dark).border })
-      .shadow({ radius: 3, color: usageStyle(this.dark).shadow, offsetY: 1 });
+    }.padding({ left: 16, right: 16 }).width('100%').backgroundColor(this.dark ? this.palette.card : this.palette.desk).borderRadius(20);
   }
 
   build() {
     Column() {
-      if (!this.mixed && this.board.heading) {
-        this.Header();
-        if (this.board.page.title.kind === 'metered') {
-          this.Spend();
-        }
+      if (!this.mixed && this.board.page.title.kind === 'metered') {
+        this.Spend();
       }
       if (this.board.cards.length) {
         this.Cards();

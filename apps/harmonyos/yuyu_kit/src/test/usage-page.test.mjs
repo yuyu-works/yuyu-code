@@ -14,7 +14,6 @@ const readers = {
     return { kind, cell: rules.cell(account), rings: rules.rings(account), line: rules.line(account),
       back: kind === 'used' && Number.isFinite(at) ? at : null };
   },
-  titles: row => rules.title(row.accounts, row.left),
   orders: row => ({ ids: rules.order(row.accounts).map(item => item.id), count: rules.count(row.accounts) }),
   agents: row => rules.agents(row.accounts, row.max),
   steps: row => rules.step(row.percent),
@@ -25,8 +24,17 @@ const readers = {
   balances: row => money(row.provider),
   balancePages: row => balancePage(row.providers),
   secondTab: row => secondTab(row.plans, row.providers, row.last),
-  colors: row => rules.series(row.seen),
 };
+
+for (const [i, { accounts, want }] of data.titles.entries()) {
+  test('quota tile count ' + i, () => {
+    const counts = rules.count(accounts);
+    assert.equal(counts.need, want.big.kind === 'need' ? want.big.count : 0);
+    if (want.big.kind === 'usable') assert.equal(counts.ok + counts.early, want.big.count);
+    if (want.small?.kind === 'used') assert.equal(counts.used, want.small.count);
+    if (want.small?.kind === 'accounts') assert.equal(accounts.length, want.small.count);
+  });
+}
 
 for (const [group, read] of Object.entries(readers)) {
   for (const [index, row] of data[group].entries()) {

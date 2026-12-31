@@ -3,7 +3,6 @@ import { subscriptionWebsite } from '../../components/UsageSubscriptionRow';
 import { usageLimitsText } from '../../state/UsageLimitsFormat';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
-import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import type { QuotaItem, RingArc } from './QuotaBoard';
 import { usageStyle } from './UsageStyle';
 
@@ -144,8 +143,8 @@ export struct QuotaCard {
       Row({ space: 2 }) {
         Text(arc.name).fontColor(this.large ? this.palette.ink : this.palette.ink3).fontSize(this.readingSize())
           .letterSpacing(this.narrow ? -0.2 : -0.1).layoutWeight(1);
-        Text(this.figure(arc)).fontSize(this.readingSize()).fontFamily(arc.usedUp ? 'sans-serif' : usageNumberFont())
-          .fontWeight(600).letterSpacing(arc.usedUp ? -0.2 : usageTracking(this.readingSize()))
+        Text(this.figure(arc)).fontSize(this.readingSize())
+          .fontWeight(600)
           .fontColor(arc.level === 2 ? usageStyle(this.dark).danger :
             arc.level === 1 ? usageStyle(this.dark).warning : this.palette.ink);
       }.width('100%').constraintSize({ minHeight: this.font(!this.large && this.narrow ? 18 : 20) });
@@ -264,8 +263,8 @@ export struct QuotaCard {
             Text(this.item.note).fontSize(this.font(15.5)).fontWeight(600).textAlign(TextAlign.End)
               .lineHeight(this.font(19)).fontColor(this.noteColor(this.palette.ink));
           } else {
-            Text(this.figure(this.item.primary!)).fontFamily(usageNumberFont()).fontSize(this.font(15.5))
-              .letterSpacing(usageTracking(this.font(15.5))).fontWeight(600).fontColor(this.noteColor(this.palette.ink));
+            Text(this.figure(this.item.primary!)).fontSize(this.font(15.5))
+              .fontWeight(600).fontColor(this.noteColor(this.palette.ink));
           }
           if (this.contextLine()) {
             Text(this.contextLine()).fontSize(this.font(12.5)).lineHeight(this.font(16))

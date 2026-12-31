@@ -4,8 +4,8 @@ import { subscriptionCopy } from '../../state/UsageSubscriptionText';
 import type { QuotaSort, SortableQuotaCard } from './QuotaRules';
 import { quotaMetrics, sortQuotaCards } from './QuotaRules';
 import { accountFacts, agents, backAt, cell, count, dueRows, dueSlot, fit, kindOf,
-  line, order, resetRows, resetSlot, rings, ringWindows, statusWindow, title } from './UsageAccounts';
-import type { Account, AgentRow, Heading, WindowFact } from './UsageAccounts';
+  line, order, resetRows, resetSlot, rings, ringWindows, statusWindow } from './UsageAccounts';
+import type { Account, AgentRow, WindowFact } from './UsageAccounts';
 import { accountFamily } from './UsageNames';
 
 export interface RingArc {
@@ -52,42 +52,6 @@ function time(at: number | null | undefined, now: number, lang: string, kind: st
   if (kind === 'back') return d ? usageLimitsText(lang, 'Back in ' + d, d + '后恢复') : usageLimitsText(lang, 'Used up', '用完了');
   if (kind === 'early') return usageLimitsText(lang, 'Runs out in ' + d, '预计' + d + '后用完');
   return d ? usageLimitsText(lang, 'Resets in ' + d, d + '后重置') : '';
-}
-
-export function quotaHeading(h: Heading | null, now: number, lang: string, left: boolean): string {
-  if (!h) return '';
-  const t = (en: string, zh: string): string => usageLimitsText(lang, en, zh);
-  const d = h.at ? delay(h.at, now, lang) : '';
-  const n = h.count ?? 0;
-  const rows: string[] = [];
-  switch (h.kind) {
-    case 'need':
-      if (n) return t(n === 1 ? '1 needs attention' : n + ' need attention', n + ' 个要你处理');
-      if (h.stopped) rows.push(t(h.stopped + ' stopped', h.stopped + ' 个停了'));
-      if (h.login) rows.push(t(h.login === 1 ? '1 needs sign-in' : h.login + ' need sign-in', h.login + ' 个要重新登录'));
-      if (h.soon) rows.push(t(h.soon + ' expiring soon', h.soon + ' 个快到期'));
-      break;
-    case 'unread':
-      if (h.failed) rows.push(t(h.failed + ' failed', h.failed + ' 个没读到'));
-      if (h.reading) rows.push(t(h.reading + ' loading', h.reading + ' 个正在读'));
-      break;
-    case 'accounts': return t(n === 1 ? '1 account' : n + ' accounts', n + ' 个账号');
-    case 'failed': return t('Could not read', '没读到');
-    case 'reading': return t('Reading…', '正在读');
-    case 'allUsed': return t('All used up', '都用完了');
-    case 'usable': return t(n + ' ready', n + ' 个能用');
-    case 'used': rows.push(t(n + ' used up', n + ' 个用完了'));
-      if (d) rows.push(t('one back in ' + d, d + '后恢复一个'));
-      break;
-    case 'back': return t('One back in ' + d, d + '后恢复一个');
-    case 'early': return t(n + ' running out, first in ' + d, n + ' 个会提前用完，最早' + d + '后');
-    case 'fine': return t('All on track', '都够用');
-    case 'tightest':
-      rows.push(t('Tightest at ' + h.percent + (left ? '% left' : '% used'), (left ? '最紧的剩余 ' : '最紧的用了 ') + h.percent + '%'));
-      if (h.at && h.at > now) rows.push(time(h.at, now, lang, 'reset'));
-      break;
-  }
-  return rows.join(t(', ', '，'));
 }
 
 export function quotaArc(w: WindowFact, name: string, left: boolean, now: number, lang: string): RingArc {
@@ -145,8 +109,6 @@ export interface Rollup { slot?: number; first?: boolean; last?: boolean; versio
 export class QuotaBoard {
   items: Map<string, QuotaItem> = new Map();
   ordered: Account[] = [];
-  big: string = '';
-  small: string = '';
   counts: number[] = [];
   bands: MapBand[] = [];
   cells: MapCell[] = [];
@@ -180,30 +142,22 @@ export class QuotaBoard {
       list.push(item.facts);
     }
     if (!this.changed && previous) {
-      this.big = previous.big;
-      this.small = previous.small;
       this.counts = previous.counts;
       this.ordered = previous.ordered;
       this.resets = previous.resets;
       this.dates = previous.dates;
       return;
     }
-    const header = title(list, left);
-    this.big = quotaHeading(header.big, now, lang, left);
-    this.small = quotaHeading(header.small, now, lang, left);
     const totals = count(list);
     this.counts = [list.length, totals.need, totals.used, totals.early, totals.ok];
+    this.ordered = list.length < 17 ? list : order(list);
     if (list.length < 17) return;
-    this.ordered = order(list);
     this.resets = resetRows(list, now).map(row => row.total);
     this.dates = dueRows(list);
-    this.big = quotaHeading({ kind: 'usable', count: totals.ok + totals.early }, now, lang, left);
-    this.small = [totals.used ? quotaHeading({ kind: 'used', count: totals.used }, now, lang, left) : '',
-      totals.need ? quotaHeading({ kind: 'need', count: totals.need }, now, lang, left) : ''].filter(s => s).join(usageLimitsText(lang, ', ', '，'));
   }
 
   list(sort: QuotaSort, ids: Map<string, string>, saved: string): Account[] {
-    if (sort === 'risk') return this.ordered;
+    if (sort === 'risk' && this.ordered.length >= 17) return this.ordered;
     const original = new Map<string, string>();
     if (sort === 'custom') ids.forEach((digest, key) => original.set(digest, key));
     const keys = saved.split('\n').map(digest => original.get(digest) ?? '');
