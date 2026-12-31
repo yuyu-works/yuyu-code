@@ -1,5 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { RENAMED_SERVER_SUFFIX } from '@shared/yuyu/renamed-server'
 import type { McpServer, SessionOptions } from '../connection'
 
 const reserved = new Set([
@@ -51,7 +52,9 @@ function invalidName(name: string): boolean {
 /** Rename only the ACP entry. The router, settings and notices still use the original server. */
 export function proferServerName(name: string, taken: ReadonlySet<string>): string {
   const clean = name.replace(/[^a-zA-Z0-9_-]|_{2,}/g, '-').slice(0, 256) || 'unnamed'
-  const base = invalidName(clean) ? clean.slice(0, 250) + '-kettu' : clean
+  const base = invalidName(clean)
+    ? clean.slice(0, 256 - RENAMED_SERVER_SUFFIX.length) + RENAMED_SERVER_SUFFIX
+    : clean
   const keys = new Set([...taken].map(toolPrefix))
   let candidate = base
   for (let n = 2; keys.has(toolPrefix(candidate)); n++) {

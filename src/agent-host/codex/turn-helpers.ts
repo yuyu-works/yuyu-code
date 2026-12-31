@@ -2,6 +2,7 @@
 
 import type { SideChatStep, TokenTotals } from '@shared/thread'
 import type { HistoryMessage, PromptBlock, PromptOptions, SessionOptions } from '../connection'
+import { SERVICE_NAME } from '../service-name'
 import type {
   JsonValue,
   SandboxMode,
@@ -113,7 +114,10 @@ export function sandboxMode(policy: SandboxPolicy): SandboxMode {
 }
 
 /** What a side question's read-only fork looked at, as the side chat lists it. */
-export function sideStep(item: ThreadItem): SideChatStep | null {
+export function sideStep(
+  item: ThreadItem,
+  kettuMcpName: string | null = null,
+): SideChatStep | null {
   switch (item.type) {
     case 'commandExecution': {
       const action = item.commandActions[0]
@@ -126,8 +130,10 @@ export function sideStep(item: ThreadItem): SideChatStep | null {
     }
     case 'webSearch':
       return { kind: 'search', title: item.query }
-    case 'mcpToolCall':
-      return { kind: 'other', title: `${item.server} ${item.tool}` }
+    case 'mcpToolCall': {
+      const server = item.server === kettuMcpName ? SERVICE_NAME : item.server
+      return { kind: 'other', title: `${server} ${item.tool}` }
+    }
     default:
       return null
   }

@@ -629,7 +629,7 @@ describe('sessions', () => {
     const { server, connection } = await connect()
     const kettuDb = {
       type: 'http' as const,
-      name: 'db-kettu',
+      name: 'db-yuyu',
       url: 'http://127.0.0.1:9/servers/db',
       headers: [],
       replaces: ['db'],
@@ -652,7 +652,7 @@ describe('sessions', () => {
       config: {
         projects: { '/project': { trust_level: 'trusted' } },
         mcp_servers: {
-          'db-kettu': { url: 'http://127.0.0.1:9/servers/db' },
+          'db-yuyu': { url: 'http://127.0.0.1:9/servers/db' },
           db: { enabled: false },
           shell: { enabled: false },
         },
@@ -1173,7 +1173,7 @@ describe('sessions', () => {
     const own: OwnServer[] = [
       { name: 'probe', endpoint: stdio('probe.js', 'own') },
       { name: 'remote', endpoint: { type: 'http', url: 'https://own.example.com/mcp' } },
-      { name: 'remote-kettu', endpoint: { type: 'http', url: 'https://else.example.com/mcp' } },
+      { name: 'remote-yuyu', endpoint: { type: 'http', url: 'https://else.example.com/mcp' } },
       { name: 'mydocs', endpoint: stdio('docs.js') },
     ]
     const servers = libraryServers(
@@ -1204,9 +1204,9 @@ describe('sessions', () => {
     // Only the copy of the same server is off; other servers of the same name stay.
     expect(entries.mydocs).toEqual({ enabled: false })
     for (const name of ['probe', 'remote']) expect(entries).not.toHaveProperty(name)
-    expect(entries).not.toHaveProperty('remote-kettu')
+    expect(entries).not.toHaveProperty('remote-yuyu')
     const live = Object.entries(entries).filter(([, entry]) => entry.enabled !== false)
-    expect(live.map(([name]) => name).sort()).toEqual(['docs', 'probe-kettu', 'remote-kettu-2'])
+    expect(live.map(([name]) => name).sort()).toEqual(['docs', 'probe-yuyu', 'remote-yuyu-2'])
     for (const [name, entry] of live) {
       expect(own.map((item) => item.name)).not.toContain(name)
       expect(entry.url).toMatch(/^http:\/\/127\.0\.0\.1:4567\//)
@@ -1247,7 +1247,7 @@ describe('sessions', () => {
     const mcpServers = [
       {
         type: 'http' as const,
-        name: 'magpie-kettu',
+        name: 'magpie-yuyu',
         url: 'http://127.0.0.1:4567/mcp/servers/magpie',
         headers: [],
         replaces: ['magpie'],
@@ -1268,12 +1268,12 @@ describe('sessions', () => {
         config: { mcp_servers: Record<string, Record<string, unknown>> }
       }
       expect(sent.config.mcp_servers).toEqual({
-        'magpie-kettu': {
+        'magpie-yuyu': {
           url: 'http://127.0.0.1:4567/mcp/servers/magpie',
           http_headers: {},
         },
         magpie: { command: 'npx', enabled: false },
-        'chrome-devtools-kettu': {
+        'chrome-devtools-yuyu': {
           url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
           http_headers: {},
         },
@@ -1327,7 +1327,7 @@ describe('sessions', () => {
       config: { mcp_servers: Record<string, Record<string, unknown>> }
     }
     expect(trusted.config.mcp_servers).toEqual({
-      'chrome-devtools-kettu': {
+      'chrome-devtools-yuyu': {
         url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
         http_headers: {},
       },
@@ -1391,7 +1391,7 @@ describe('sessions', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'shared-kettu',
+          name: 'shared-yuyu',
           url: 'http://127.0.0.1:4567/mcp/servers/shared',
           headers: [],
           replaces: ['shared'],
@@ -1402,7 +1402,7 @@ describe('sessions', () => {
       config: { mcp_servers: Record<string, Record<string, unknown>> }
     }
     expect(untrusted.config.mcp_servers).toEqual({
-      'shared-kettu': {
+      'shared-yuyu': {
         url: 'http://127.0.0.1:4567/mcp/servers/shared',
         http_headers: {},
       },
@@ -1421,7 +1421,7 @@ describe('sessions', () => {
       mcpServers: [
         {
           type: 'http',
-          name: 'shared-kettu',
+          name: 'shared-yuyu',
           url: 'http://127.0.0.1:4567/mcp/servers/shared',
           headers: [],
           replaces: ['shared'],
@@ -1432,7 +1432,7 @@ describe('sessions', () => {
       config: { mcp_servers: Record<string, Record<string, unknown>> }
     }
     expect(trusted.config.mcp_servers).toEqual({
-      'shared-kettu': {
+      'shared-yuyu': {
         url: 'http://127.0.0.1:4567/mcp/servers/shared',
         http_headers: {},
       },
@@ -1463,7 +1463,7 @@ describe('sessions', () => {
       config: { mcp_servers: Record<string, Record<string, unknown>> }
     }
     expect(fallback.config.mcp_servers).toEqual({
-      'chrome-devtools-kettu': {
+      'chrome-devtools-yuyu': {
         url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
         http_headers: {},
       },
@@ -1507,7 +1507,7 @@ describe('sessions', () => {
     expect(guarded.config.mcp_servers).toEqual({
       'kettu-kettu': { url: 'http://127.0.0.1:9/mcp', http_headers: {} },
       kettu: { command: 'npx', enabled: false },
-      'chrome_devtools-kettu': {
+      'chrome_devtools-yuyu': {
         url: 'http://127.0.0.1:4567/mcp/servers/chrome',
         http_headers: {},
       },
@@ -4136,7 +4136,9 @@ describe("an MCP server's request", () => {
 
   it("omits Codex's built-in prompt for Kettu's own MCP tools while keeping other servers' messages", async () => {
     const { server, connection } = await connect()
-    await connection.newSession('/project')
+    await connection.newSession('/project', {
+      mcpServers: [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] }],
+    })
     const t = threadTarget(() => ({ optionId: 'allow_once' }))
     connection.register('thread-1', t.target)
 
@@ -11556,8 +11558,8 @@ describe('autonomous turns and dynamic MCP approvals', () => {
       'dismiss',
     ])
 
-    // Dynamically renamed colliding server `linear-kettu` must NOT offer `allow_always`.
-    await server.request('mcpServer/elicitation/request', approvalFor('linear-kettu')).answer
+    // Dynamically renamed colliding server `linear-yuyu` must NOT offer `allow_always`.
+    await server.request('mcpServer/elicitation/request', approvalFor('linear-yuyu')).answer
     expect(t.requests[1]!.request.options.map((o) => o.id)).toEqual([
       'allow_once',
       'allow_session',
@@ -13215,6 +13217,169 @@ describe('thread/resume kettu MCP injection across release-and-restore cycles (#
 })
 
 describe('Codex built-in tool and MCP server display branding (#2227)', () => {
+  const mcpServers = [
+    { type: 'http' as const, name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] },
+  ]
+  const call = (server: string, tool: string) => ({
+    type: 'mcpToolCall',
+    id: server + '-' + tool,
+    server,
+    tool,
+    status: 'completed',
+    arguments: {},
+    error: null,
+    result: null,
+  })
+  const approval = (threadId: string, serverName: string) => ({
+    threadId,
+    turnId: 'turn-1',
+    serverName,
+    mode: 'form',
+    message: `Allow the ${serverName} MCP server to run tool "terminal_run"?`,
+    requestedSchema: { type: 'object', properties: {} },
+    _meta: {
+      codex_approval_kind: 'mcp_tool_call',
+      persist: ['session', 'always'],
+      tool_name: 'terminal_run',
+    },
+  })
+
+  it.each(['root', 'child'])('maps only the exact injected name in a %s thread', async (kind) => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project', {
+      mcpServers,
+      projectServers: ['kettu'],
+    })
+    const t = threadTarget(() => ({ optionId: 'allow_once' }))
+    let threadId = opened.sessionId
+    connection.register(threadId, (kind === 'root' ? t : threadTarget()).target)
+    if (kind === 'child') {
+      threadId = 'child-1'
+      server.notify('thread/started', {
+        thread: {
+          ...threadResponse(threadId).thread,
+          parentThreadId: opened.sessionId,
+          source: { subAgent: { thread_spawn: { parent_thread_id: opened.sessionId, depth: 1 } } },
+        },
+      })
+      connection.register(threadId, t.target)
+    }
+    const own = 'kettu-kettu'
+    const at = { threadId, turnId: 'turn-1' }
+    const report = { accepted: false, checks: [], next: { kind: 'retry' } }
+    for (const tool of ['set_plan', 'remember']) {
+      const item = call(own, tool)
+      server.notify('item/started', { ...at, item: { ...item, status: 'inProgress' } })
+      server.notify('item/completed', { ...at, item })
+    }
+    server.notify('item/completed', {
+      ...at,
+      item: { ...call(own, 'update_memory'), status: 'failed', error: { message: 'refused' } },
+    })
+    for (const name of [own, 'kettu']) {
+      server.notify('item/completed', {
+        ...at,
+        item: { ...call(name, 'report_step'), result: { content: [], structuredContent: report } },
+      })
+    }
+    server.notify('item/completed', { ...at, item: call('kettu', 'set_plan') })
+    await tick()
+    expect.soft(t.entry('t:kettu-kettu-set_plan')).toBeUndefined()
+    expect.soft(t.entry('t:kettu-kettu-remember')).toBeUndefined()
+    expect
+      .soft(t.entry('t:kettu-kettu-update_memory'))
+      .toMatchObject({ title: 'kettu: update_memory', status: 'failed' })
+    expect
+      .soft(t.entry('t:kettu-kettu-report_step'))
+      .toMatchObject({ title: 'kettu: report_step', structured: report })
+    expect.soft(t.entry('t:kettu-report_step')).not.toHaveProperty('structured')
+    expect.soft(t.entry('t:kettu-set_plan')).toMatchObject({ title: 'kettu: set_plan' })
+
+    const req = server.request('mcpServer/elicitation/request', approval(threadId, own))
+    await req.answer
+    expect
+      .soft(t.entry(`t:elicitation:${req.id}`))
+      .toMatchObject({ title: 'kettu: terminal_run', content: [] })
+    expect.soft(t.requests[0]!.request.mcpTool).toEqual({ server: 'kettu', tool: 'terminal_run' })
+    expect.soft(t.requests[0]!.request.options.map((o) => o.id)).not.toContain('allow_always')
+    const other = approval(threadId, 'kettu')
+    const ambiguous = server.request('mcpServer/elicitation/request', other)
+    await ambiguous.answer
+    expect.soft(t.requests[1]!.request.mcpTool).toBeNull()
+    expect
+      .soft(t.entry(`t:elicitation:${ambiguous.id}`))
+      .toMatchObject({ content: [{ markdown: other.message }] })
+    const warning = server.request('mcpServer/elicitation/request', {
+      ...approval(threadId, own),
+      message: other.message,
+    })
+    await warning.answer
+    expect(t.entry(`t:elicitation:${warning.id}`)).toMatchObject({
+      content: [{ markdown: other.message }],
+    })
+    connection.close()
+  })
+
+  it('keeps lookalikes verbatim in tool rows, approvals and /mcp with a numbered collision', async () => {
+    const { server, connection } = await connect()
+    const names = ['kettu-kettu', 'kettu-fork', 'linear-kettu']
+    const { sessionId } = await connection.newSession('/project', {
+      mcpServers,
+      projectServers: ['kettu', ...names],
+    })
+    const t = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register(sessionId, t.target)
+    for (const name of names) {
+      const item = call(name, 'set_plan')
+      server.notify('item/completed', { threadId: sessionId, turnId: 'turn-1', item })
+      const params = approval(sessionId, name)
+      const req = server.request('mcpServer/elicitation/request', params)
+      await req.answer
+      expect(t.entry('t:' + item.id)).toMatchObject({ title: name + ': set_plan' })
+      expect(t.entry(`t:elicitation:${req.id}`)).toMatchObject({
+        title: name + ': terminal_run',
+        content: [{ markdown: params.message }],
+      })
+      expect(t.requests.at(-1)!.request.mcpTool?.server).toBe(name)
+    }
+    const own = 'kettu-kettu-2'
+    server.mcpServers = [...names, own].map((name) => ({
+      name,
+      tools: {},
+      authStatus: 'unsupported',
+      runtimeStatus: 'connected',
+      toolsError: null,
+    }))
+    await connection.prompt(sessionId, [{ type: 'text', text: '/mcp' }])
+    const last = t.entries().at(-1)
+    const status = last?.kind === 'agent' ? last.markdown : ''
+    for (const name of names) expect(status).toContain('`' + name + '`')
+    expect(status).toContain('`Yuyu Code`')
+    expect(status).not.toContain(own)
+    connection.close()
+  })
+
+  it('uses the injected side fork server name for step titles', async () => {
+    const { server, connection } = await connect()
+    const { sessionId } = await connection.newSession('/project', { mcpServers })
+    const titles: string[] = []
+    const side = connection.sideQuestion(
+      sessionId,
+      { question: 'Next?', history: [], options: { mcpServers, projectServers: ['kettu'] } },
+      { text: () => {}, step: (step) => titles.push(step.title) },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 1)
+    const threadId = server.sent('turn/start')[0]!.threadId
+    for (const name of ['kettu-kettu', 'kettu-fork', 'linear-kettu']) {
+      server.notify('item/started', { threadId, turnId: 'turn-1', item: call(name, 'read') })
+    }
+    server.notify('turn/completed', { threadId, turn: turn('turn-1', 'completed') })
+    await side
+    expect(titles).toEqual(['kettu read', 'kettu-fork read', 'linear-kettu read'])
+    connection.close()
+  })
+
   it('keeps raw kettu sideStep titles across host locales and brands /mcp status names', () => {
     const prev = currentLocale()
     try {
@@ -13274,6 +13439,7 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
               toolsError: null,
             },
           ],
+          'kettu',
           new Map([['kettu', 'socket closed']]),
         )
         expect(status).toContain(`\`${appName}\`: `)

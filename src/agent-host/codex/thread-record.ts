@@ -73,6 +73,8 @@ export interface ThreadRecord {
   agentTurnId: string | null
   /** MCP server names injected dynamically via per-thread config (not in `config.toml`). */
   dynamicMcpServers: ReadonlySet<string>
+  /** The exact key of the built-in server injected into this thread, if any. */
+  kettuMcpName: string | null
   /** The latest token use Codex reported. */
   usage: ThreadTokenUsage | null
   /** Disk path to the thread's rollout file when reported by app-server. */
@@ -163,6 +165,7 @@ export function threadRecord(
     abandonedTurnIds: new Set(),
     agentTurnId: null,
     dynamicMcpServers: new Set(),
+    kettuMcpName: null,
     usage: null,
     rolloutPath: null,
     contextTracker: new CodexRolloutContextTracker(),

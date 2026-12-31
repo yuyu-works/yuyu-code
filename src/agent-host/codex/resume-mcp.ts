@@ -1,6 +1,7 @@
 // Codex per-thread MCP config construction and post-`thread/resume` verification/recovery for
 // Kettu's own MCP server (such as `report_step` in workflow steps) across release-and-restore cycles.
 
+import { RENAMED_SERVER_SUFFIX } from '@shared/yuyu/renamed-server'
 import type { McpServer, SessionOptions } from '../connection'
 import { raceAbort } from '../race-abort'
 import { SERVICE_NAME } from '../service-name'
@@ -121,14 +122,17 @@ export function sessionConfig(
     if (!entry) continue
     const base = server.name.replace(/\s+/g, '_')
     const taken = (candidate: string) => reserved.has(candidate) || used.has(candidate)
+    const own = server.name === SERVICE_NAME && kettuMcpName === null
     let name = base
     if (taken(name)) {
       if (configured?.enabled.has(base)) autoReplaced.push(base)
-      name = `${base}-kettu`
-      for (let n = 2; taken(name); n++) name = `${base}-kettu-${n}`
+      // Released clients still expect the built-in server under kettu-kettu(-N).
+      const renamed = base + (own ? '-kettu' : RENAMED_SERVER_SUFFIX)
+      name = renamed
+      for (let n = 2; taken(name); n++) name = `${renamed}-${n}`
     }
     used.add(name)
-    if (server.name === SERVICE_NAME && kettuMcpName === null) kettuMcpName = name
+    if (own) kettuMcpName = name
     entries.push([name, entry])
   }
   // Codex merges an entry into its own one of the same name, so its own copy is only turned off.

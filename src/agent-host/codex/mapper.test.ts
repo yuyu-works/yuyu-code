@@ -68,10 +68,14 @@ function run(
     entries: [],
     seq: 0,
   })
-  const mapper = new ThreadMapper({
-    ...(options.codexHome ? { codexHome: options.codexHome } : {}),
-    ...(options.cwd ? { cwd: options.cwd } : {}),
-  })
+  const mapper = new ThreadMapper(
+    {
+      ...(options.codexHome ? { codexHome: options.codexHome } : {}),
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+    },
+    undefined,
+    { kettuMcpName: () => 'kettu' },
+  )
   const scope = newTurnScope()
   const effects: MapperEffect[] = []
   const patches: Patch[] = []

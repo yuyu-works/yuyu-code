@@ -474,14 +474,14 @@ describe('libraryServers', () => {
       const own = [same('docs')]
       const names = (servers: MarketServer[], more = {}) =>
         give('pi', servers, { own, ...more }).list
-      const kettus = [['docs-kettu', 'docs']]
-      expect(names([limited])).toEqual(kettus)
-      expect(names([remote('docs')], { holds: () => true })).toEqual(kettus)
-      expect(names([remote('docs', { oauth: { flow: 'browser' } })])).toEqual(kettus)
+      const renamed = [['docs-yuyu', 'docs']]
+      expect(names([limited])).toEqual(renamed)
+      expect(names([remote('docs')], { holds: () => true })).toEqual(renamed)
+      expect(names([remote('docs', { oauth: { flow: 'browser' } })])).toEqual(renamed)
       const headers = [{ name: 'X-Team', value: 'a' }]
-      expect(names([remote('docs', { headers })])).toEqual(kettus)
+      expect(names([remote('docs', { headers })])).toEqual(renamed)
       const with_ = (values: Record<string, string>) => ({ own: [{ ...same('docs'), values }] })
-      expect(names([remote('docs', { headers })], with_({ 'x-team': 'b' }))).toEqual(kettus)
+      expect(names([remote('docs', { headers })], with_({ 'x-team': 'b' }))).toEqual(renamed)
       expect(names([remote('docs', { headers })], with_({ 'x-team': 'a' }))).toEqual([])
     })
 
@@ -494,7 +494,7 @@ describe('libraryServers', () => {
       }
       for (const agentId of ['codex', 'pi'] as const)
         expect(of(agentId), agentId).toEqual({
-          list: [['docs-kettu', 'docs', 'alias']],
+          list: [['docs-yuyu', 'docs', 'alias']],
           copies: [],
         })
       expect(of('claude-code')).toEqual({ list: [['docs', 'alias']], copies: [] })
@@ -508,14 +508,18 @@ describe('libraryServers', () => {
     it('stays beside another server of the same name', () => {
       for (const agentId of [...agents, 'cursor'] as AgentId[]) {
         const { list } = give(agentId, [remote('docs')], { own: [same('docs', 'other')] })
-        expect(list, agentId).toEqual([['docs-kettu']])
+        expect(list, agentId).toEqual([['docs-yuyu']])
+        const occupied = [same('docs', 'other'), same('docs-yuyu', 'third')]
+        expect(give(agentId, [remote('docs')], { own: occupied }).list, agentId).toEqual([
+          ['docs-yuyu-2'],
+        ])
       }
       // Pi counts names that differ in - and _ as one, and one that is off still has its name.
       expect(give('pi', [remote('my-docs')], { own: [same('my_docs', 'other')] }).list).toEqual([
-        ['my-docs-kettu'],
+        ['my-docs-yuyu'],
       ])
       expect(give('pi', [remote('docs')], { reservedNames: ['docs'] }).list).toEqual([
-        ['docs-kettu'],
+        ['docs-yuyu'],
       ])
     })
   })
@@ -527,7 +531,7 @@ it('hands Profer distinct legal names and the last environment value for each ke
     'docs',
     'Docs',
     'lark-mcp',
-    'lark-mcp-kettu',
+    'lark-mcp-yuyu',
     'bad__name!',
     'prototype',
     '1',
@@ -556,10 +560,10 @@ it('hands Profer distinct legal names and the last environment value for each ke
     'KETTU--2',
     'docs',
     'Docs-2',
-    'lark-mcp-kettu',
-    'lark-mcp-kettu-2',
+    'lark-mcp-yuyu',
+    'lark-mcp-yuyu-2',
     'bad-name-',
-    'prototype-kettu',
+    'prototype-yuyu',
     '1',
     '_1-2',
     '---',

@@ -627,7 +627,8 @@ export function elicitationApproval(
   ctx: MapperContext,
   approvalOptions?: ElicitationApprovalOptions,
 ): Approval | null {
-  const server = params.serverName
+  const own = params.serverName === mapper.kettuMcpName
+  const server = own ? SERVICE_NAME : params.serverName
   const toolCallId = `elicitation:${JSON.stringify(requestId)}`
   if (params.mode === 'url') {
     if (!isWebUrl(params.url)) return null
@@ -710,9 +711,9 @@ export function elicitationApproval(
   const defaultOwnPrompt =
     mcpToolApproval &&
     toolName !== null &&
-    server === SERVICE_NAME &&
+    own &&
     typeof message === 'string' &&
-    message.trim() === `Allow the ${SERVICE_NAME} MCP server to run tool "${toolName}"?`
+    message.trim() === `Allow the ${params.serverName} MCP server to run tool "${toolName}"?`
   const entryId = mapper.tool(ctx, out, toolCallId, {
     ...(mcpToolApproval && toolName
       ? // Without a key: a viewer gives Kettu's own tools the product's name by this title.
@@ -763,13 +764,17 @@ export function elicitationApproval(
       toolEntryId: entryId,
       output: out,
       options,
+      // A user's server can occupy the built-in key. Never infer a grant from its title.
       ...(mcpToolApproval && toolName
         ? {
-            mcpTool: {
-              server,
-              tool: toolName,
-              ...(mcpRawInput !== undefined ? { rawInput: mcpRawInput } : {}),
-            },
+            mcpTool:
+              !own && server.trim() === SERVICE_NAME
+                ? null
+                : {
+                    server,
+                    tool: toolName,
+                    ...(mcpRawInput !== undefined ? { rawInput: mcpRawInput } : {}),
+                  },
           }
         : {}),
     },
@@ -787,7 +792,7 @@ export function elicitationApproval(
       if (answer.optionId === 'allow_session') {
         return { action: 'accept', content: {}, _meta: { [PERSIST_KEY]: PERSIST_SESSION } }
       }
-      if (answer.optionId === 'allow_always') {
+      if (allowAlways && answer.optionId === 'allow_always') {
         return { action: 'accept', content: {}, _meta: { [PERSIST_KEY]: PERSIST_ALWAYS } }
       }
       if (answer.optionId === 'decline') {

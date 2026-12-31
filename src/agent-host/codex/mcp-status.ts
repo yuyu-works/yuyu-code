@@ -2,7 +2,7 @@
 // The format is adapted from codex-acp 2.2.2 (Apache-2.0, Copyright 2025 JetBrains s.r.o.):
 // https://github.com/agentclientprotocol/codex-acp
 
-import { displayServerName } from '@shared/yuyu/tool-labels'
+import { productName } from '@shared/yuyu/brand-text'
 import { currentLocale, t } from '../i18n'
 import type {
   McpServerConnectionStatus,
@@ -119,9 +119,14 @@ function detail(server: McpServerStatus, startupError: string | null): string | 
   return parts.length === 0 ? null : parts.join('; ')
 }
 
+export function mcpStatusName(name: string, kettuMcpName: string | null): string {
+  return inlineCode(name === kettuMcpName ? productName(currentLocale()) : name)
+}
+
 /** The servers by state, with the startup error of each that failed. */
 export function mcpStatusMessage(
   servers: readonly McpServerStatus[],
+  kettuMcpName: string | null,
   errors: ReadonlyMap<string, string> = new Map(),
 ): string {
   if (servers.length === 0) return t('codex.mcp.none')
@@ -138,19 +143,15 @@ export function mcpStatusMessage(
     const group = servers.filter((server) => statusOf(server) === status)
     if (group.length === 0) continue
     lines.push('', `**${label(status)}**`)
-    const locale = currentLocale()
     for (const server of group) {
-      const name = inlineCode(displayServerName(server.name, locale))
+      const name = mcpStatusName(server.name, kettuMcpName)
       const text = detail(server, errors.get(server.name) ?? null)
       lines.push(text === null ? `- ${name}` : `- ${name}: ${text}`)
     }
   }
   const disabled = servers.filter((server) => statusOf(server) === 'disabled')
   if (disabled.length > 0) {
-    const locale = currentLocale()
-    const names = disabled
-      .map((server) => inlineCode(displayServerName(server.name, locale)))
-      .join(', ')
+    const names = disabled.map((server) => mcpStatusName(server.name, kettuMcpName)).join(', ')
     lines.push('', t('codex.mcp.disabled', { names }))
   }
   if (servers.some((server) => RECONNECTABLE.has(statusOf(server)))) {

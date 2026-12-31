@@ -932,7 +932,7 @@ describe('the Claude Agent SDK driver', () => {
     const assertStartupOverride = (query: FakeQuery) => {
       expect(query.options.mcpServers).toBeUndefined()
       expect(query.calls.some((call) => call.method === 'setMcpServers')).toBe(false)
-      expect(Object.keys(query.mcpServers ?? {}).sort()).toEqual(['agent-tool', 'docs-kettu', 'gh'])
+      expect(Object.keys(query.mcpServers ?? {}).sort()).toEqual(['agent-tool', 'docs-yuyu', 'gh'])
       expect(query.mcpServers?.gh).toMatchObject({
         type: 'http',
         headers: { Authorization: 'Bearer router-secret' },

@@ -603,6 +603,8 @@ function isWritten(item: ThreadItem): item is WrittenItem {
 }
 
 export interface ThreadMapperHooks {
+  /** Look up the root at event time; Codex can identify a parent after its child starts. */
+  kettuMcpName?: () => string | null
   /** Whether `sessionId` is a direct child subagent of this thread. */
   isChildSubagent?: (sessionId: string) => boolean
   /** Whether this thread itself is a subagent thread. */
@@ -646,6 +648,10 @@ export class ThreadMapper {
     private readonly hooks: ThreadMapperHooks = {},
   ) {
     this.configContext = { ...configContext }
+  }
+
+  get kettuMcpName(): string | null {
+    return this.hooks.kettuMcpName?.() ?? null
   }
 
   /** Marks a child subagent thread as already having a title so later fallback items keep it. */
@@ -973,15 +979,18 @@ export class ThreadMapper {
       case 'mcpToolCall': {
         // The host wrote the plan, the report or the memory from the call itself, so the call
         // shows no row; a memory write that failed wrote nothing, so it shows as failed.
+        const own = item.server === this.kettuMcpName
+        const server = own ? SERVICE_NAME : item.server
         if (
-          isRowlessCall(item.server, item.tool) &&
-          !(done && item.status === 'failed' && isRowWhenFailed(item.server, item.tool))
+          own &&
+          isRowlessCall(server, item.tool) &&
+          !(done && item.status === 'failed' && isRowWhenFailed(server, item.tool))
         ) {
           break
         }
         const raw = rawInputText(item.arguments)
-        const own =
-          done && item.server === SERVICE_NAME
+        const structured =
+          done && own
             ? workflowToolStructured(
                 yuyuGatewayCallOf(`mcp__${SERVICE_NAME}__${item.tool}`, item.arguments)?.tool ??
                   item.tool,
@@ -989,12 +998,12 @@ export class ThreadMapper {
               )
             : undefined
         const entryId = this.tool(ctx, out, item.id, {
-          title: t('codex.tool.mcp', { server: item.server, tool: item.tool }),
+          title: t('codex.tool.mcp', { server, tool: item.tool }),
           toolKind: 'other',
           status: done ? toolStatus(item.status) : 'in_progress',
           ...(done ? { content: mcpContent(item) } : {}),
           ...(raw !== undefined ? { rawInput: raw } : {}),
-          ...(own ? { structured: own } : {}),
+          ...(structured ? { structured } : {}),
         })
         if (!ctx.replaying && isSleepMcpTool(item.server, item.tool)) {
           out.effects.push({ kind: 'interruptibleWait', id: entryId, active: !done })

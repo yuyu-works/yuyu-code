@@ -25,6 +25,7 @@ import type { McpCheck } from '@shared/mcp-discovery'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { RENAMED_SERVER_SUFFIX } from '@shared/yuyu/renamed-server'
 import {
   givenKeys,
   heldKeys,
@@ -642,7 +643,7 @@ export function libraryServers(
       ![...others, ...[...projectNames, ...libraryNames].map(key)].includes(key(bare))
     let name = same?.name ?? (free ? bare : server.name)
     // Another server of that name is the agent's own, and both stay.
-    if (!same && others.has(key(name))) name = `${name}-kettu`
+    if (!same && others.has(key(name))) name += RENAMED_SERVER_SUFFIX
     if (profer) {
       name = proferServerName(name, new Set([...used, ...others]))
     } else {

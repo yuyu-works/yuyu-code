@@ -189,6 +189,12 @@ describe('codex resume-mcp helpers (#11236)', () => {
       ownPlugins: new Set(),
     })
     expect(renamed.kettuMcpName).toBe('kettu-kettu')
+    const numbered = sessionConfig('/project', {
+      mcpServers: [kettu, { ...kettu, name: 'docs' }, { ...kettu, name: 'linear' }],
+      projectServers: ['kettu', 'kettu-kettu', 'docs', 'docs-yuyu', 'linear'],
+    })
+    expect(numbered.kettuMcpName).toBe('kettu-kettu-2')
+    expect([...numbered.dynamicMcpServers]).toEqual(['kettu-kettu-2', 'docs-yuyu-2', 'linear-yuyu'])
     expect(sessionConfig('/project', {}).kettuMcpName).toBeNull()
   })
 

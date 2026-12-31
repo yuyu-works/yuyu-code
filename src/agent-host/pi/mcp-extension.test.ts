@@ -31,7 +31,7 @@ it('gives such an extension no settings it does not know', () => {
 
 it("leaves out the tools of Pi's own servers that Kettu's stand in for", () => {
   expect(piLeftOut([server('docs')])).toEqual([])
-  expect(piLeftOut([server('docs-kettu', ['docs', 'my-docs'])])).toEqual([
+  expect(piLeftOut([server('docs-yuyu', ['docs', 'my-docs'])])).toEqual([
     '--exclude-tools',
     'mcp__docs__*,mcp__my_docs__*',
   ])

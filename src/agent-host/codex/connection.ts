@@ -10,7 +10,6 @@ import { template } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { displayServerName } from '@shared/yuyu/tool-labels'
 import type { ConfigOption, PermissionOption, TokenTotals } from '@shared/thread'
 import {
   programFailure,
@@ -56,7 +55,7 @@ import {
 import { recheckLaunchCwd } from '../mapped-paths'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
-import { currentLocale, named, t } from '../i18n'
+import { named, t } from '../i18n'
 import { collectPaginatedItems } from '../mcp-router/pagination'
 import {
   stripSuggestionMarker,
@@ -186,10 +185,10 @@ import {
 } from './mapper'
 import {
   errorDetail,
-  inlineCode,
   MCP_STATUS_PAGINATION,
   McpStartup,
   mcpStatusMessage,
+  mcpStatusName,
   reconnectMessage,
   type StartupResult,
 } from './mcp-status'
@@ -1362,6 +1361,7 @@ export class CodexConnection implements AgentConnection {
     record.launchCwd = launchCwd !== cwd ? launchCwd : undefined
     record.opened = { cwd, options }
     record.dynamicMcpServers = built.dynamicMcpServers
+    record.kettuMcpName = built.kettuMcpName
     record.configuredReasoningSummary = built.configuredReasoningSummary === true
     record.defaultModeRequestUserInput = built.defaultModeRequestUserInput !== false
     this.windows.opened(record.id, built.window)
@@ -1530,6 +1530,7 @@ export class CodexConnection implements AgentConnection {
       record.contextTracker = seen.contextTracker
       record.calibratedContextTokens = seen.calibratedContextTokens
       record.dynamicMcpServers = seen.dynamicMcpServers
+      record.kettuMcpName = seen.kettuMcpName
       record.modelWithoutMetadata = seen.modelWithoutMetadata // yuyu
       record.pendingChildTurnEffects = seen.pendingChildTurnEffects
       record.sentSubagentNotifications = seen.sentSubagentNotifications
@@ -2752,7 +2753,7 @@ export class CodexConnection implements AgentConnection {
         if (cleaned !== '') done.push(cleaned)
         events.text(answer())
       } else if (method === 'item/started' && p.item) {
-        const step = sideStep(p.item)
+        const step = sideStep(p.item, record.kettuMcpName)
         if (step) events.step(step)
       }
     })
@@ -3154,6 +3155,7 @@ export class CodexConnection implements AgentConnection {
 
   private makeMapper(threadId: string, configContext: CodexConfigWarningContext): ThreadMapper {
     return new ThreadMapper(configContext, (childId) => this.subagentTitles.has(childId), {
+      kettuMcpName: () => this.threads.get(this.rootThreadId(threadId))?.kettuMcpName ?? null,
       isChildSubagent: (childId) => this.parents.get(childId) === threadId,
       isSubagentThread: () =>
         this.parents.has(threadId) ||
@@ -3258,6 +3260,7 @@ export class CodexConnection implements AgentConnection {
     })
     if (from) {
       record.dynamicMcpServers = from.dynamicMcpServers
+      record.kettuMcpName = from.kettuMcpName
       record.customProvider = from.customProvider
       record.modelProvider = from.modelProvider
       record.followConfigPolicy = from.followConfigPolicy
@@ -5701,11 +5704,16 @@ export class CodexConnection implements AgentConnection {
     signal: AbortSignal,
   ): Promise<string | null> {
     const args = rest.split(/\s+/).filter((arg) => arg !== '')
-    if (args.length === 0) return mcpStatusMessage((await this.mcpServers(record.id)).servers)
+    if (args.length === 0) return this.mcpSummary(record)
     if (args.length === 1 && args[0]!.toLowerCase() === 'reconnect') {
       return this.mcpReconnect(record, signal)
     }
     return t('codex.mcp.arguments')
+  }
+
+  private async mcpSummary(record: ThreadRecord): Promise<string> {
+    const list = await this.mcpServers(record.id)
+    return mcpStatusMessage(list.servers, list.live ? record.mapper.kettuMcpName : null)
   }
 
   /** The MCP servers as the thread runs them; Codex's configured ones for a thread it lacks. */
@@ -5752,7 +5760,7 @@ export class CodexConnection implements AgentConnection {
     } catch (error) {
       if (this.isClosed) throw error
       const notes = [t('codex.mcp.reloadFailed', { error: errorDetail((error as Error).message) })]
-      return reconnectMessage(notes, mcpStatusMessage((await this.mcpServers(record.id)).servers))
+      return reconnectMessage(notes, await this.mcpSummary(record))
     }
     const notes = [t('codex.mcp.reloaded')]
     let list = await this.mcpServers(record.id)
@@ -5774,10 +5782,11 @@ export class CodexConnection implements AgentConnection {
     for (const failure of startup?.failed ?? []) {
       if (failure.reauthenticate) signIn.add(failure.server)
     }
+    const kettuMcpName = list.live ? record.mapper.kettuMcpName : null
     for (const name of signIn) {
       notes.push(
         t('codex.mcp.signInUnsupported', {
-          name: inlineCode(displayServerName(name, currentLocale())),
+          name: mcpStatusName(name, kettuMcpName),
         }),
       )
     }
@@ -5785,7 +5794,7 @@ export class CodexConnection implements AgentConnection {
     const errors = new Map(
       (startup?.failed ?? []).map((failure) => [failure.server, failure.error]),
     )
-    return reconnectMessage(notes, mcpStatusMessage(list.servers, errors))
+    return reconnectMessage(notes, mcpStatusMessage(list.servers, kettuMcpName, errors))
   }
 
   // Hidden sessions: ephemeral threads, which app-server never writes to disk.

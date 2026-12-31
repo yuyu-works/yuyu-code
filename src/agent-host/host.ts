@@ -9165,7 +9165,7 @@ export class AgentHost {
       out.push({
         serverId: id,
         ...(project ? { project: true as const, changes } : {}),
-        // The library's name, though the agent may know it by another, such as with -kettu.
+        // The library's name, though the agent may know it by another, such as with -yuyu.
         name: server.name,
         title: server.title,
         site: server.spec.type === 'http' ? server.spec.url : null,

@@ -229,7 +229,7 @@ it.each(['resume', 'load'] as const)(
         for (const key of [
           'enable-kettu',
           'enable-docs-api',
-          'enable-lark-mcp-kettu',
+          'enable-lark-mcp-yuyu',
           'enable-docs--api-2',
           'directory',
         ]) {
@@ -277,7 +277,7 @@ it.each(['resume', 'load'] as const)(
       expect(log).toContain('session/' + mode)
       expect(
         log.split(
-          '["enable-kettu","enable-docs-api","enable-lark-mcp-kettu","enable-docs--api-2","directory"]',
+          '["enable-kettu","enable-docs-api","enable-lark-mcp-yuyu","enable-docs--api-2","directory"]',
         ).length - 1,
       ).toBe(2)
     } finally {
