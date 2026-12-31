@@ -3,6 +3,7 @@ import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { Live } from './live'
 import { managedRun } from './routine-access'
+import { removedWhileStarting } from './start-cancelled'
 
 export type RunRemoval = ReturnType<RunRemovals['begin']>
 
@@ -128,6 +129,39 @@ export class RunRemovals {
     return removal
   }
 
+  /** Drops what a run or a session it started was allowed to do unasked, besides its mode. */
+  dropGivenAccess(record: SessionRecord): void {
+    delete record.permissionPolicy
+    delete record.sessionAlwaysAllow
+    delete record.modeChosen
+    const live = this.live.get(record.id)
+    if (!live) return
+    live.routineScope = null
+    live.routineMode = null
+    live.routineReadRoots = []
+    live.startedMode = null
+    live.taskPermission = null
+    live.sessionAlwaysAllow = false
+  }
+
+  /** A prepared agent keeps its opening promise even after it is ready. */
+  async quiet(id: string, configQueues: ReadonlyMap<string, Promise<void>>): Promise<void> {
+    await this.live.get(id)?.prepared?.opening.catch(() => {})
+    // Another change may have joined while we waited for a connection or config write.
+    for (;;) {
+      const live = this.live.get(id)
+      const coming = configQueues.get(id) ?? live?.opening ?? live?.attaching
+      if (!coming) return
+      await coming.catch(() => {})
+    }
+  }
+
+  beforeChild(parentId?: string, starter?: string): Promise<void> | undefined {
+    // A tool carries a captured permission scope. Only manual starts can wait and inherit anew.
+    if (starter && this.find(starter)) throw removedWhileStarting()
+    if (parentId) return this.beforeWrite(parentId)
+  }
+
   /** A closed session may not have told us which option sets its mode yet. */
   beforeMode(id: string, optionId: string, live?: Live): Promise<void> | undefined {
     if (!this.find(id)) return
@@ -219,7 +253,8 @@ export function startedBelow(
   liveSessions: Iterable<Live>,
 ): string[] {
   const records = new Map(stored)
-  for (const live of liveSessions) if (!live.prepared) records.set(live.id, live.record)
+  // Adoption reuses the prepared agent, including its inherited mode.
+  for (const live of liveSessions) records.set(live.id, live.record)
   const found = new Set([runId])
   for (const id of found) {
     const left = records.get(id)?.leftSubSessions

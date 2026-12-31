@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { all } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, textNodes } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { TeamDigitEntry } from '../main/ets/yuyu/YuyuTeamDigits.ts';
 import { teamStep } from '../main/ets/yuyu/YuyuTeamFlow.ts';
 import { Pages } from './team-pages.mjs';
@@ -107,4 +107,26 @@ test('a digit group can receive focus again after its layout goes to zero', () =
   layout(second);
   pages.pass(0);
   assert.deepEqual(requested, ['team-digits-0', 'team-digits-1', 'team-digits-1']);
+});
+
+test('a mounted invite drops the loading message and follows the current approval step', () => {
+  const page = new Pages().open('TeamStepPage', {
+    view: teamStep({ id: 'invite-loading', title: 'Invite', wait: 'Reading the invite…' }),
+  });
+  // ArkUI retains builder arguments when the same page presents the next step.
+  const copy = page.Copy.bind(page);
+  const mounted = [];
+  let index = 0;
+  page.Copy = (value) => copy(mounted[index++] ??= value);
+  const labels = () => {
+    index = 0;
+    return textNodes(page).map((node) => node.text);
+  };
+  assert.ok(labels().includes('Reading the invite…'));
+  page.view = teamStep({ id: 'invite-preview', title: 'Team', text: 'Review the team details' });
+  assert.ok(!labels().includes('Reading the invite…'));
+  assert.ok(labels().includes('Review the team details'));
+  page.view = teamStep({ id: 'waiting', title: 'Approval', remark: '47 hours left' });
+  assert.ok(!labels().includes('Review the team details'));
+  assert.ok(labels().includes('47 hours left'));
 });

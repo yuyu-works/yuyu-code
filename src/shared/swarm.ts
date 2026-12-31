@@ -1370,6 +1370,10 @@ export function swarmBoardMessageInvolvesMember(
   return to.includes('all') && message.from !== memberId
 }
 
+export function swarmMemberKey(name: string): string {
+  return name.trim().toLowerCase()
+}
+
 /**
  * Counts active working members and pending approval ("needs you") members with the exact same
  * semantics used by the lanes header and the top-bar chip.
@@ -1392,7 +1396,7 @@ export function countSwarmActivity(
 
   const approvalMembers = new Set<string>()
   for (const approval of pendingApprovals) {
-    const key = approval.memberName.trim().toLowerCase()
+    const key = swarmMemberKey(approval.memberName)
     if (key) approvalMembers.add(key)
   }
 
@@ -1400,7 +1404,7 @@ export function countSwarmActivity(
   let workingCount = 0
   let matchedApprovals = 0
   for (const member of snapshot.members) {
-    const key = member.name.trim().toLowerCase()
+    const key = swarmMemberKey(member.name)
     if (approvalMembers.has(key)) {
       matchedApprovals++
       continue
@@ -1462,7 +1466,7 @@ export function deriveSwarmLanes(
 
   const approvalsByMember = new Map<string, SwarmPendingApproval[]>()
   for (const approval of pendingApprovals) {
-    const key = approval.memberName.trim().toLowerCase()
+    const key = swarmMemberKey(approval.memberName)
     if (!key) continue
     const list = approvalsByMember.get(key) ?? []
     list.push(approval)
@@ -1476,7 +1480,7 @@ export function deriveSwarmLanes(
   const visibleMembers: SwarmMember[] = []
   const seenKeys = new Set<string>()
   for (const member of snapshot.members) {
-    const key = member.name.trim().toLowerCase()
+    const key = swarmMemberKey(member.name)
     if (!key || seenKeys.has(key)) continue
     if (member.state === 'killed' && !speakers.has(key) && !approvalsByMember.has(key)) {
       continue
@@ -1524,7 +1528,7 @@ export function deriveSwarmLanes(
   let needsYouCount = 0
 
   for (const member of visibleMembers) {
-    const memberKey = member.name.trim().toLowerCase()
+    const memberKey = swarmMemberKey(member.name)
     const ownPosts = timedPosts.filter((tp) => tp.agentKey === memberKey)
     const turnStartedAt = options?.memberTurnStartedAt?.[memberKey]
 

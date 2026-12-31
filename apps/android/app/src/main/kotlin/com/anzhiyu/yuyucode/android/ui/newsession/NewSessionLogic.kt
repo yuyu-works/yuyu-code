@@ -227,7 +227,6 @@ internal fun newSessionSubmitStop(
     hostId: String,
     selectedHostId: String?,
     expectedHostId: String?,
-    agentUserSelected: Boolean,
     accountChoice: SessionAccountChoice?,
     expectedChoice: SessionAccountChoice?,
     effectiveAgentId: String?,
@@ -236,7 +235,7 @@ internal fun newSessionSubmitStop(
 ): NewSessionSubmitStop? = when {
     !isOnline -> NewSessionSubmitStop.Offline
     state.connectionEpoch != expectedEpoch -> NewSessionSubmitStop.ConnectionChanged
-    selectedHostId != expectedHostId || (agentUserSelected && expectedHostId != hostId) ||
+    selectedHostId != expectedHostId || expectedHostId != hostId ||
         accountChoice !== expectedChoice || effectiveAgentId != expectedAgentId ||
         !submission.matches(state) -> NewSessionSubmitStop.SelectionChanged
     else -> null

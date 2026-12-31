@@ -2,6 +2,25 @@ package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.coroutines.CancellationException
 
+enum class SendBackCheck { READY, MOVED, CHANGED }
+
+// The RPC addresses a step, not a round. Notes elsewhere in the task can change updatedAt.
+fun TaskView.checkSendBack(expected: TaskNeed.Stuck, fresh: TaskView): SendBackCheck {
+    fun TaskView.matches() = needs.filterIsInstance<TaskNeed.Stuck>().filter { it.stepId == expected.stepId }
+    if (id != fresh.id || summary.workflowId != fresh.summary.workflowId ||
+        workflowHash != fresh.workflowHash || workflow != fresh.workflow ||
+        expected.reason != StuckReason.SEND_BACK_LIMIT || matches().singleOrNull() != expected
+    ) return SendBackCheck.CHANGED
+    val waiting = fresh.matches()
+    if (fresh.status != TaskStatus.RUNNING || waiting.isEmpty()) return SendBackCheck.MOVED
+    val current = waiting.singleOrNull() ?: return SendBackCheck.CHANGED
+    if (current.roundId != expected.roundId) return SendBackCheck.MOVED
+    if (current != expected || fresh.rounds.singleOrNull { it.id == expected.roundId }?.stepId != expected.stepId) {
+        return SendBackCheck.CHANGED
+    }
+    return SendBackCheck.READY
+}
+
 /**
  * A sidebar step row under a workflow task, preserving distinct historical round sessions after
  * retries or send-backs (mirrors Desktop `src/shared/workflow-step-rows.ts`).

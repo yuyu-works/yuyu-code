@@ -1710,8 +1710,6 @@ data class TaskView(
     val hasSourceRecord: Boolean = true,
     /** The agent the user locked every step to, when they did. */
     val lockedPick: StepPick? = null,
-    val stepOverrides: Map<String, StepPick> = emptyMap(),
-    val unreadableRecordCount: Int = 0,
 ) {
     val id: String get() = summary.id
     val title: String get() = summary.title
@@ -1734,7 +1732,6 @@ private object TaskViewSerializer : KSerializer<TaskView> {
         merged["workflow"] = ModelJson.encodeToJsonElement(value.workflow)
         merged["workflowHash"] = kotlinx.serialization.json.JsonPrimitive(value.workflowHash)
         merged["pins"] = ModelJson.encodeToJsonElement(value.pins)
-        if (value.stepOverrides.isNotEmpty()) merged["stepOverrides"] = ModelJson.encodeToJsonElement(value.stepOverrides)
         merged["notes"] = ModelJson.encodeToJsonElement(value.notes)
         merged["rounds"] = ModelJson.encodeToJsonElement(value.rounds)
         merged["waiting"] = ModelJson.encodeToJsonElement(value.waiting)
@@ -1749,27 +1746,9 @@ private object TaskViewSerializer : KSerializer<TaskView> {
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject
             ?: throw SerializationException("TaskView 必须是 JSON 对象")
         val summary = ModelJson.decodeFromJsonElement<TaskSummary>(obj)
-        var unreadable = 0
-        fun picks(key: String): Map<String, StepPick> {
-            val raw = obj[key]?.takeUnless { it is JsonNull } ?: return emptyMap()
-            val valid = decodeLenientStepPickMap(raw)
-            unreadable += ((raw as? JsonObject)?.size ?: 1) - valid.size
-            return valid
+        val deliverables = (obj["deliverables"] as? JsonArray)?.mapNotNull {
+            runCatching { ModelJson.decodeFromJsonElement<TaskDeliveryEntry.Deliverable>(it) }.getOrNull()
         }
-        fun <T> records(key: String, decode: (JsonElement) -> T): List<T>? {
-            val raw = obj[key]?.takeUnless { it is JsonNull } ?: return null
-            if (raw !is JsonArray) throw SerializationException("Invalid task record list: $key")
-            return raw.mapNotNull { element ->
-                try {
-                    decode(element)
-                } catch (_: IllegalArgumentException) {
-                    unreadable++
-                    null
-                }
-            }
-        }
-        val needs = records("needs") { ModelJson.decodeFromJsonElement<TaskNeed>(it) }.orEmpty()
-        unreadable += needs.count { it == TaskNeed.Unknown }
         return TaskView(
             summary = summary,
             text = obj.str("text") ?: "",
@@ -1779,25 +1758,30 @@ private object TaskViewSerializer : KSerializer<TaskView> {
                 obj["workflow"] ?: throw SerializationException("TaskView 缺少 workflow"),
             ),
             workflowHash = obj.str("workflowHash") ?: "",
-            pins = picks("pins"),
-            stepOverrides = picks("stepOverrides"),
-            notes = records("notes") { ModelJson.decodeFromJsonElement<TaskNote>(it) }.orEmpty(),
+            pins = obj["pins"]?.takeIf { it !is JsonNull }
+                ?.let(::decodeLenientStepPickMap) ?: emptyMap(),
+            notes = obj["notes"]?.takeIf { it !is JsonNull }
+                ?.let { ModelJson.decodeFromJsonElement<List<TaskNote>>(it) } ?: emptyList(),
             rounds = obj["rounds"]?.takeIf { it !is JsonNull }
                 ?.let { ModelJson.decodeFromJsonElement<List<RoundView>>(it) } ?: emptyList(),
-            waiting = records("waiting") { ModelJson.decodeFromJsonElement<WaitingView>(it) }.orEmpty(),
-            arrows = records("arrows") { ModelJson.decodeFromJsonElement<ArrowView>(it) }.orEmpty(),
-            needs = needs,
+            waiting = obj["waiting"]?.takeIf { it !is JsonNull }
+                ?.let { ModelJson.decodeFromJsonElement<List<WaitingView>>(it) } ?: emptyList(),
+            arrows = obj["arrows"]?.takeIf { it !is JsonNull }
+                ?.let { ModelJson.decodeFromJsonElement<List<ArrowView>>(it) } ?: emptyList(),
+            needs = obj["needs"]?.takeIf { it !is JsonNull }
+                ?.let { ModelJson.decodeFromJsonElement<List<TaskNeed>>(it) } ?: emptyList(),
             from = obj["from"]?.takeIf { it !is JsonNull }
                 ?.let { ModelJson.decodeFromJsonElement<TaskFrom>(it) },
             circuitBreaker = obj["circuitBreaker"]?.takeIf { it !is JsonNull }
                 ?.let { runCatching { ModelJson.decodeFromJsonElement<TaskCircuitBreaker>(it) }.getOrNull() },
-            deliverables = records("deliverables") { ModelJson.decodeFromJsonElement<TaskDeliveryEntry.Deliverable>(it) },
+            deliverables = deliverables,
             hasSourceRecord = "from" in obj,
             lockedPick = (obj["stepModel"] as? JsonObject)?.takeIf { it.str("mode") == "locked" }
                 ?.get("pick")?.takeIf { it !is JsonNull }
                 ?.let { runCatching { ModelJson.decodeFromJsonElement<StepPick>(it) }.getOrNull() },
-            keptWorktrees = records("keptWorktrees") { ModelJson.decodeFromJsonElement<TaskKeptWorktree>(it) },
-            unreadableRecordCount = unreadable,
+            keptWorktrees = (obj["keptWorktrees"] as? JsonArray)?.mapNotNull {
+                runCatching { ModelJson.decodeFromJsonElement<TaskKeptWorktree>(it) }.getOrNull()
+            },
         )
     }
 }

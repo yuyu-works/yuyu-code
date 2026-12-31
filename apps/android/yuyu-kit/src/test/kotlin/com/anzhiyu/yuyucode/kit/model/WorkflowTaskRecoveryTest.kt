@@ -102,6 +102,39 @@ class WorkflowTaskRecoveryTest {
     )
 
     @Test
+    fun sendBackIgnoresUnrelatedNotesButRechecksTheWaitingRound() {
+        val need = TaskNeed.Stuck("backend", "r2", StuckReason.SEND_BACK_LIMIT)
+        val round = RoundView("r2", "backend", 2)
+        val shown = sampleView(sampleSummary(), listOf(round), listOf(need))
+        val noted = shown.copy(
+            summary = shown.summary.copy(updatedAt = 4_000.0),
+            notes = listOf(TaskNote(4_000.0, "FYI")),
+        )
+        assertEquals(SendBackCheck.READY, shown.checkSendBack(need, noted))
+        for (edited in listOf(round.copy(generatedTitle = "New title"), round.copy(note = "FYI"))) {
+            assertEquals(SendBackCheck.READY, shown.checkSendBack(need, shown.copy(rounds = listOf(edited))))
+        }
+        for (moved in listOf(
+            noted.copy(needs = emptyList()),
+            noted.copy(needs = listOf(need.copy(roundId = "r3"))),
+            noted.copy(summary = noted.summary.copy(status = TaskStatus.DONE)),
+        )) {
+            assertEquals(SendBackCheck.MOVED, shown.checkSendBack(need, moved))
+        }
+        for (changed in listOf(
+            noted.copy(summary = noted.summary.copy(id = "another")),
+            noted.copy(workflowHash = "hash-2"),
+            noted.copy(workflow = shown.workflow.copy(name = "Other")),
+            noted.copy(needs = listOf(need, need)),
+            noted.copy(needs = listOf(need.copy(reason = StuckReason.NO_REPORT))),
+            noted.copy(rounds = emptyList()),
+            noted.copy(rounds = listOf(round.copy(stepId = "other"))),
+        )) {
+            assertEquals(SendBackCheck.CHANGED, shown.checkSendBack(need, changed))
+        }
+    }
+
+    @Test
     fun `buildWorkflowStepRows preserves distinct historical round sessions and single-session steps`() {
         val task = sampleSummary(
             steps = listOf(

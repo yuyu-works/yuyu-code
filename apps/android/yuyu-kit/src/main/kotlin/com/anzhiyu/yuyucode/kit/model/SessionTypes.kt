@@ -1192,6 +1192,7 @@ data class SessionSummary(
     val stillRunning: StillRunning? = null,
     val activity: SessionActivity? = null,
     val autoArchived: SessionAutoArchived? = null,
+    val manualUnread: Boolean? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath
@@ -1213,6 +1214,8 @@ data class SessionSummary(
 
     /** 是否处于未读状态。 */
     val isUnread: Boolean get() = attention == SessionAttention.UNREAD
+    /** A pending approval can take priority over the manual mark in the list. */
+    val hasUnreadMark: Boolean get() = manualUnread == true || isUnread
 
     /** True when this session was interrupted by a host restart, update, or crash and can be resumed. */
     val isInterrupted: Boolean get() = interrupted != null

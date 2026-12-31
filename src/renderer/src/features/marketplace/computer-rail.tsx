@@ -222,7 +222,7 @@ function RailRemoveDialog({ target, onClose }: { target: RemovalTarget; onClose:
           const result = await removeWorkflow(targetScope, removal)
           toast(
             result === 'remaining'
-              ? t('workflow.remove.remaining')
+              ? t('workflow.remove.remaining', { name: itemName })
               : t('toast.uninstalled', { name: itemName }),
             undefined,
             { tone: 'success' },
