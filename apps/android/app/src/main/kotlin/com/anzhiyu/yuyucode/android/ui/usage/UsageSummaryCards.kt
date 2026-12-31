@@ -75,10 +75,14 @@ internal fun UsageSummaryCards(
                 StatisticsSummary(days, today, loading, selected, width - 28.dp)
             }
             SummaryCard(modifier, quota, YuyuIcon.Usage.takeIf { icons },
-                if (providers == null) words("Plan quota", "套餐额度") else words("Balance", "余额"),
+                when {
+                    providers == null -> words("Plan quota", "套餐额度")
+                    providers.keyQuota -> words("Key quota", "密钥额度")
+                    else -> words("Balance", "余额")
+                },
                 if (providers == null) visible else 0, 40.dp,
                 { if (!quota) { haptics.segmentTick(); onSelect(true) } }) { selected ->
-                if (providers != null) BalanceSummary(providers, width - 28.dp)
+                if (providers != null) BalanceSummary(providers, width - 28.dp, rememberUsageReadClock(now))
                 else QuotaSummary(title, preview.take(visible), count, selected, now, left, width - 28.dp)
             }
         }
@@ -197,7 +201,7 @@ private fun ColumnScope.StatisticsSummary(
 }
 
 @Composable
-private fun BalanceSummary(providers: UsageProviders, width: Dp) {
+private fun BalanceSummary(providers: UsageProviders, width: Dp, clock: UsageReadClock) {
     val text = providers.headline()
     val ink = Palette.colors.ink
     val amount = buildAnnotatedString {
@@ -212,7 +216,7 @@ private fun BalanceSummary(providers: UsageProviders, width: Dp) {
     BasicText(amount, modifier = Modifier.fillMaxWidth().heightIn(min = 34.dp),
         style = usageLabel(23).copy(color = ink), maxLines = lines,
         autoSize = TextAutoSize.StepBased(minFontSize = 13.sp, maxFontSize = 23.sp))
-    UsageCaption(usageFigures(providers.subtitle()), Modifier.padding(top = 4.dp))
+    UsageCaption(usageFigures(providers.subtitle(clock)), Modifier.padding(top = 4.dp))
 }
 
 private fun AccountRow.ringLabel(left: Boolean): String {

@@ -63,6 +63,7 @@ data class BalancePage(
     val title: BalanceTitle, val needs: Int, val order: BalanceOrder,
     // The card shows totals alongside alerts, even when the alert takes precedence in the title.
     @kotlinx.serialization.Transient val totals: List<CurrencySum> = title.sums,
+    @kotlinx.serialization.Transient val keyTotals: Boolean = title.kind == "keys",
 )
 
 fun currencyRank(code: String) = when (code) {
@@ -88,7 +89,7 @@ internal fun balancePage(providers: Map<String, UsageMoney>, readings: List<Usag
         val amounts = linkedMapOf<String, Double>()
         for (m in readings) {
             val currency = m.currency ?: continue
-            val amount = if (keys) m.left else m.amount ?: m.old
+            val amount = if (keys) m.left else m.amount
             if (amount != null && amount > 0) amounts[currency] = (amounts[currency] ?: 0.0) + amount
         }
         return amounts.map { CurrencySum(it.key, floor(it.value * 100 + .5) / 100) }
@@ -105,7 +106,7 @@ internal fun balancePage(providers: Map<String, UsageMoney>, readings: List<Usag
         count("unread") > 0 -> BalanceTitle("reading", failed)
         else -> BalanceTitle(if (entries.isEmpty()) "none" else "metered", failed)
     }
-    return BalancePage(title, out + key, order, cash.ifEmpty { quotas })
+    return BalancePage(title, out + key, order, cash.ifEmpty { quotas }, keyTotals = quotas.isNotEmpty())
 }
 
 fun secondUsageTab(plans: Int?, providers: Int, last: String = "quota") = when {

@@ -6505,7 +6505,7 @@
    }
   },
   {
-   "name": "只有没读到的：旧数照样加进去",
+   "name": "部分余额没读到：旧数不计入合计",
    "providers": [
     {
      "id": "deepseek",
@@ -6536,7 +6536,7 @@
      "sums": [
       {
        "currency": "CNY",
-       "amount": 109.55
+       "amount": 86.4
       }
      ],
      "failed": 1
