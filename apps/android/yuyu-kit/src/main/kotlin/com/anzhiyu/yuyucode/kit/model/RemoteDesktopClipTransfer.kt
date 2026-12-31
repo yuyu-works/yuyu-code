@@ -30,6 +30,7 @@ internal class RemoteDesktopClipTransfer(
         var bytes: ByteArray? = null
         var offset = 0
         var offered = stamp == null
+        var paste = false
         var requested = false
         var delivery: MuxStream.Frame? = null
         var tail: MuxStream.Frame? = null
@@ -44,7 +45,6 @@ internal class RemoteDesktopClipTransfer(
     private var reader: Job? = null
     private var item: Item? = null
     private var next = 0L
-    private var focus = 0L
     // A cancelled platform encoder or cache write may still be unwinding.
     private val storage = Mutex()
 
@@ -74,7 +74,18 @@ internal class RemoteDesktopClipTransfer(
         if (event is RemoteDesktopInputEvent.Text ||
             event is RemoteDesktopInputEvent.Key && event.action != RemoteDesktopKeyAction.UP ||
             event is RemoteDesktopInputEvent.MouseButton && event.action != RemoteDesktopMouseAction.UP
-        ) focus++
+        ) loseFocus()
+    }
+
+    fun loseFocus() {
+        val turn = item?.takeIf { it.paste } ?: return
+        turn.paste = false
+        // After the offer, only a new ID can change its paste bit. Retain the same encoded image.
+        // Once the final bytes have gone to the transport the host owns the focus check.
+        if (!turn.offered || turn.tail?.submittingTail == true) return
+        val bytes = turn.bytes ?: return
+        if (!active()) return cancel()
+        paste(checkNotNull(turn.stamp), { bytes }, {}, allowPaste = false)
     }
 
     private fun start(id: Long, stamp: Long?): Item {
@@ -103,13 +114,18 @@ internal class RemoteDesktopClipTransfer(
 
     fun pending(stamp: Long) = item?.stamp == stamp
 
-    fun paste(stamp: Long, load: suspend () -> ByteArray?, onUnavailable: () -> Unit): Boolean {
+    fun paste(
+        stamp: Long,
+        load: suspend () -> ByteArray?,
+        onUnavailable: () -> Unit,
+        allowPaste: Boolean = true,
+    ): Boolean {
         val link = path?.takeUnless { it.isClosed } ?: return false
         if (!active()) return false
         cancel()
-        val before = focus
         next = (next + 1) and 0xffffffffL
         val turn = start(next, stamp)
+        turn.paste = allowPaste
         turn.work = scope.launch {
             try {
                 if (!link.awaitReady() || !current(link, turn)) return@launch
@@ -123,16 +139,20 @@ internal class RemoteDesktopClipTransfer(
                     null
                 }
                 if (bytes == null) {
-                    if (current(link, turn) && before == focus && phone.stamp == stamp) onUnavailable()
+                    if (current(link, turn) && turn.paste && phone.stamp == stamp) onUnavailable()
                     return@launch
                 }
                 if (bytes.size > CLIP_MAX_BYTES) throw ClipImageTooLarge()
                 val info = withContext(Dispatchers.Default) { clipHeader(bytes) } ?: return@launch
                 if (!info.valid) throw ClipImageTooLarge()
-                if (!current(link, turn) || phone.stamp != stamp) return@launch
+                if (!current(link, turn)) return@launch
+                // A backgrounded session is already stopped above. An unfocused window can still
+                // be active but unable to see the original copy, which can only be stored now.
+                val currentStamp = phone.stamp
+                if (currentStamp != stamp && (turn.paste || currentStamp != null || phone.revision != null)) return@launch
                 if (!link.target(turn.id) || !current(link, turn)) return@launch
                 turn.bytes = bytes
-                turn.offered = send(link, turn, ClipFrame.offer(turn.id, info, bytes.size, before == focus))
+                turn.offered = send(link, turn, ClipFrame.offer(turn.id, info, bytes.size, turn.paste))
             } catch (_: ClipImageTooLarge) {
                 if (current(link, turn)) say(Notice.IMAGE_LARGE)
             } finally {

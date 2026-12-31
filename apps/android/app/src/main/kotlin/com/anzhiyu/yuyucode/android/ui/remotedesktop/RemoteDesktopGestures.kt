@@ -500,6 +500,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                             aimTap()
                             act(taps.tap(downPosition / density, time))
                         }
+                        if (taps.deadline != null) input.onDeferredClick()
                     }
                     break
                 }

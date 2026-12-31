@@ -192,10 +192,11 @@ class RemoteDesktopClipEntryTest {
         return data
     }
 
-    private suspend fun expect(clip: MuxStream, kind: Int, id: Int) {
+    private suspend fun expect(clip: MuxStream, kind: Int, id: Int): ByteBuffer {
         val data = ByteBuffer.wrap(receive(clip))
         assertEquals(kind, data.get(1).toInt())
         assertEquals(id, data.getInt(4))
+        return data
     }
 
     private suspend fun hostFrame(clip: MuxStream, kind: Int, id: Int) {
@@ -320,6 +321,28 @@ class RemoteDesktopClipEntryTest {
         assertEquals(RemoteDesktopViewerToHostControl.Input(click).toJson(), nextControl())
         loading!!.complete(Unit)
         expect(clip, 1, 1)
+    }
+
+    @Test
+    fun returningWindowFocusCannotRestoreThePendingPaste() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        loading = CompletableDeferred()
+        physical()
+        until { opens == 1 }
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        controller.clipboardAccess.onWindowFocusChanged(true)
+        loading!!.complete(Unit)
+        assertEquals(0, expect(clip, 1, 1).getShort(2).toInt())
+        assertEquals("clipboard.target", nextControl().str("type"))
+        controller.cancelImage()
+        expect(clip, 4, 1)
+        panel()
+        assertEquals(1, expect(clip, 1, 2).getShort(2).toInt())
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        controller.clipboardAccess.onWindowFocusChanged(true)
+        expect(clip, 4, 2)
+        assertEquals(0, expect(clip, 1, 3).getShort(2).toInt())
+        assertEquals(2, opens)
     }
 
     @Test

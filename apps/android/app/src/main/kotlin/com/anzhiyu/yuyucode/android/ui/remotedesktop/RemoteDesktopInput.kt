@@ -32,6 +32,9 @@ internal class RemoteDesktopInput(
 ) {
     enum class Source { PICTURE, KEY }
 
+    /** A tap can change the paste target even while waiting for the second tap. */
+    var onDeferredClick: () -> Unit = {}
+
     /** Presses of the left key in a row, which all go with the modifiers of the first one. */
     private class Presses(
         val count: Int,
@@ -167,6 +170,7 @@ internal class RemoteDesktopInput(
         when {
             liftedAt == null -> settle()
             first == null -> {
+                onDeferredClick()
                 clicked = modifiers
                 settleAfter(DOUBLE_PRESS_MS)
             }

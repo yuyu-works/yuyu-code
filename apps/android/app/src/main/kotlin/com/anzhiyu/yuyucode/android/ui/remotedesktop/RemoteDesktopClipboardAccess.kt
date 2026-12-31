@@ -1,11 +1,33 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import android.view.View
+import android.view.ViewTreeObserver
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 
-internal class RemoteDesktopClipboardAccess(private val interrupt: () -> Unit) {
+internal class RemoteDesktopClipboardAccess(
+    val loseFocus: () -> Unit,
+    private val interrupt: () -> Unit,
+) : ViewTreeObserver.OnWindowFocusChangeListener {
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) loseFocus()
+    }
+
+    @Composable
+    fun WatchFocus(view: View) {
+        DisposableEffect(view, this) {
+            val observer = view.viewTreeObserver
+            observer.addOnWindowFocusChangeListener(this@RemoteDesktopClipboardAccess)
+            onDispose {
+                if (observer.isAlive) observer.removeOnWindowFocusChangeListener(this@RemoteDesktopClipboardAccess)
+            }
+        }
+    }
+
     var viewOnly by mutableStateOf(false)
         private set
 

@@ -147,6 +147,7 @@ class RemoteDesktopClipboardShare(
     }
     fun imageStatus(message: RemoteDesktopHostToViewerControl.ClipboardImage) { images?.status(message) }
     fun noteInput(event: RemoteDesktopInputEvent) { images?.noteInput(event) }
+    fun loseFocus() { images?.loseFocus() }
     fun cancelImage() { images?.cancel() }
 
     fun interrupt() {

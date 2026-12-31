@@ -244,6 +244,7 @@ fun RemoteDesktopScreen(
         )
     }
     WatchDesktopSound(sound, app.lock, controller.clipboardAccess)
+    controller.clipboardAccess.WatchFocus(view)
     val session by controller.uiState.collectAsState()
     val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
 
@@ -254,7 +255,9 @@ fun RemoteDesktopScreen(
     val latestCanControl = rememberUpdatedState(canControl)
     val latestIsMac = rememberUpdatedState(isMacHost)
     val input = remember(controller) {
-        RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendInput)
+        RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendInput).apply {
+            onDeferredClick = controller.clipboardAccess.loseFocus
+        }
     }
     // It slows down like the lists of this device. That goes by dp, so it takes no density.
     val scroll = remember(controller) { RemoteDesktopScroll(SplineBasedFloatDecayAnimationSpec(Density(1f))) }

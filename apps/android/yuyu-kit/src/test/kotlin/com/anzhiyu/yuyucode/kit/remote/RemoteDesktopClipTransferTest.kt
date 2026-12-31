@@ -21,6 +21,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardShare
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControlDecoder
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
@@ -239,6 +240,8 @@ class RemoteDesktopClipTransferTest {
             RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK),
             RemoteDesktopInputEvent.Key("KeyA"), RemoteDesktopInputEvent.Text("input"),
             RemoteDesktopInputEvent.MouseMove(0.5, 0.5),
+            RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.UP),
+            RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.UP),
         )
         for ((index, event) in events.withIndex()) {
             val gate = CompletableDeferred<ByteArray>()
@@ -252,7 +255,7 @@ class RemoteDesktopClipTransferTest {
             gate.complete(png)
             val frame = next(ClipFrame.OFFER, id)
             assertEquals(JsonPrimitive("clipboard.target"), controlMessage()["type"])
-            assertEquals(event is RemoteDesktopInputEvent.MouseMove, frame.paste)
+            assertEquals(index >= 3, frame.paste)
             clip.write(ClipFrame(ClipFrame.WANT, id).encode())
             next(ClipFrame.CONTENT, id)
             receipt(id, if (frame.paste) "pasted" else "stored")
@@ -486,6 +489,32 @@ class RemoteDesktopClipTransferTest {
         while (notices.isEmpty()) delay(1)
         assertEquals(listOf(RemoteDesktopClipboardShare.Notice.IMAGE_STORED), notices)
         assertFalse(share.paste())
+    }
+
+    @Test
+    fun clickDuringBlockedContentReplacesOnlyThePasteOffer() = exercise {
+        startSingleFrame()
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { if (waiting.complete(Unit)) release.await() }
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+        waiting.await()
+        share.noteInput(RemoteDesktopInputEvent.MouseMove(0.5, 0.5))
+        share.noteInput(RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.UP))
+        share.noteInput(RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.UP))
+        assertTrue(clip.events.tryReceive().isFailure)
+        share.noteInput(RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.DOWN))
+        share.loseFocus()
+        next(ClipFrame.CANCEL, 1)
+        release.complete(Unit)
+        assertEquals(jsonObj("type" to "clipboard.target", "id" to 2), controlMessage())
+        assertFalse(next(ClipFrame.OFFER, 2).paste)
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode() + ClipFrame(ClipFrame.WANT, 2).encode())
+        assertArrayEquals(png, next(ClipFrame.CONTENT, 2).data)
+        receipt(2, "stored")
+        assertFalse(share.paste())
+        assertEquals(1, reads)
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.IMAGE_STORED), notices)
     }
 
     @Test

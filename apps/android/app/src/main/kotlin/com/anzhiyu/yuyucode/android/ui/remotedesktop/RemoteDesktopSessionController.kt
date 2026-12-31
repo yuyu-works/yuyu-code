@@ -247,7 +247,7 @@ internal class RemoteDesktopSessionController(
         )
     }
 
-    val clipboardAccess = RemoteDesktopClipboardAccess { clipboard?.interrupt() }
+    val clipboardAccess = RemoteDesktopClipboardAccess({ clipboard?.loseFocus() }) { clipboard?.interrupt() }
 
     private var lastKeyframeReqAtMs: Long? = null
     private var pictureGeneration: Long = 0L
