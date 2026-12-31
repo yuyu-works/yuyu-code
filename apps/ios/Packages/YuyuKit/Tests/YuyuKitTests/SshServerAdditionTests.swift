@@ -22,6 +22,7 @@ struct SshServerAdditionTests {
     var methods: [String] { calls.map(\.method) }
     var result: JSONValue = ["status": "unreachable"]
     var lostReply = false
+    var skipTrust = false
     var rejected: Set<String> = []
     var server: JSONValue?
     var interrupt: (() -> Void)?
@@ -46,7 +47,13 @@ struct SshServerAdditionTests {
         if lostReply { throw HostRequestError(code: "timeout", message: "") }
         return .object(row)
       case "sshVault.deleteCredential": return ["servers": [], "credentials": []]
-      case "sshVault.get", "sshVault.trustHostKeys":
+      case "sshVault.trustHostKeys":
+        if !skipTrust, case .array(let entries)? = params["entries"], var row = server?.objectValue {
+          row["hostKey"] = entries.first
+          server = .object(row)
+        }
+        fallthrough
+      case "sshVault.get":
         return ["servers": .array([server].compactMap { $0 }), "credentials": [["id": "c"]]]
       default:
         Issue.record("Unexpected request")
@@ -67,7 +74,12 @@ struct SshServerAdditionTests {
     let add = vault.start()
     vault.result = reply(status)
     await add.connect(server, credential: typed)?.value
-    if status == .newFingerprint { add.refuse() } else { #expect(add.phase == .refused(status)) }
+    if status == .newFingerprint {
+      add.refuse()
+      #expect(add.phase == .form)
+    } else {
+      #expect(add.phase == .refused(status))
+    }
     await add.cancel()?.value
     #expect(vault.methods == [probe])
   }
@@ -79,7 +91,12 @@ struct SshServerAdditionTests {
     let add = vault.start()
     var input = server
     if saved { input.credentialId = "existing" }
-    await add.connect(input, credential: saved ? nil : typed)?.value
+    let first = add.connect(input, credential: saved ? nil : typed)
+    input.host = "other"
+    input.port = 2222
+    await first?.value
+    #expect(vault.server?["host"] == "target")
+    #expect(vault.server?["port"] == 22)
     #expect(vault.methods == (saved ? [probe, save, trust] : [probe, login, save, trust]))
     let params = vault.calls.first?.params
     let expected: JSONValue = saved
@@ -157,10 +174,12 @@ struct SshServerAdditionTests {
 
   @Test func keepFinishesSavingAfterClose() async {
     let vault = Vault()
-    let add = vault.start()
+    var closed = false
+    let add = SshServerAddition(client: HostClient(channel: vault)) { _, dismissed in closed = dismissed }
     await add.connect(server, credential: typed)?.value
     vault.interrupt = { _ = add.cancel() }
     await add.keep()?.value
+    #expect(closed)
     #expect(vault.methods == [probe, login, save])
     #expect(add.phase == .saved)
   }
@@ -190,14 +209,15 @@ struct SshServerAdditionTests {
   }
 
   @Test func unknownSaveAndFailedTrustNeverRemoveLogin() async {
-    for failure in ["sshVault.get", trust] {
+    for failure in ["sshVault.get", trust, "skipped"] {
       let vault = Vault()
       vault.result = reply(.verified)
       vault.lostReply = true
+      vault.skipTrust = failure == "skipped"
       vault.rejected = [failure]
       let add = vault.start()
       await add.connect(server, credential: typed)?.value
-      #expect(add.phase == (failure == trust ? .trustFailed : .unconfirmed))
+      #expect(add.phase == (failure == "sshVault.get" ? .unconfirmed : .trustFailed))
       #expect(!vault.methods.contains(remove))
     }
   }

@@ -1974,6 +1974,39 @@
         }
       }
     },
+    "Check SSH servers and sign-ins on %@. The save wasn’t confirmed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没收到保存确认，请检查 %@ 上的 SSH 服务器和登录凭据。"
+          }
+        }
+      }
+    },
+    "The server wasn’t saved. The sign-in may still be on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器没存成，登录凭据可能还留在 %@ 上。"
+          }
+        }
+      }
+    },
+    "Server saved on %@. Check its fingerprint before connecting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器已保存到 %@。连接前请核对指纹。"
+          }
+        }
+      }
+    },
     "Couldn’t save on %@.": {
       "extractionState": "manual",
       "localizations": {

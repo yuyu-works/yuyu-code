@@ -18,13 +18,19 @@ public final class SshServerAddition {
   private typealias Draft = (server: SshServerUpsertInput, credential: SshCredentialUpsertInput?)
   private let client: HostClient
   private let existing: Set<String>
+  private let finished: @MainActor (Phase, Bool) -> Void
+  private var dismissed = false
   private var draft: Draft?
   private var requestID: String?
   private var trusted: SshHostKey?
   public private(set) var phase = Phase.form
 
-  public init(client: HostClient, snapshot: SshVaultFullSnapshot = .empty) {
+  public init(
+    client: HostClient, snapshot: SshVaultFullSnapshot = .empty,
+    finished: @escaping @MainActor (Phase, Bool) -> Void = { _, _ in }
+  ) {
     self.client = client
+    self.finished = finished
     existing = Set(snapshot.servers.map(\.id) + snapshot.credentials.map(\.id))
   }
 
@@ -78,7 +84,10 @@ public final class SshServerAddition {
 
   @discardableResult
   public func cancel() -> Task<Void, Never>? {
-    guard phase != .saving else { return nil }
+    if phase == .saving {
+      dismissed = true
+      return nil
+    }
     draft = nil
     trusted = nil
     phase = .form
@@ -95,7 +104,7 @@ public final class SshServerAddition {
       login = ["kind": "saved", "credentialId": .string(saved)]
     } else {
       login = draft.credential?.json.objectValue ?? [:]
-      login["name"] = nil
+      login.removeValue(forKey: "name")
       login["kind"] = "typed"
     }
     var params: JSONObject = [
@@ -136,7 +145,10 @@ public final class SshServerAddition {
   }
 
   private func save(_ draft: Draft, key: SshHostKey?) async {
-    defer { self.draft = nil }
+    defer {
+      self.draft = nil
+      finished(phase, dismissed)
+    }
     var input = draft.server
     var created: SshCredentialMeta?
     if let credential = draft.credential {
@@ -165,10 +177,14 @@ public final class SshServerAddition {
       return
     }
     if let key {
-      let entry = SshTrustHostKeyEntry(serverId: server.id, algorithm: key.algorithm, fingerprint: key.fingerprint)
-      do {
-        _ = try await client.trustSshHostKeys([entry])
-      } catch {
+      // A recovered server may already have a key. Never replace it to finish an add.
+      var stored = server.hostKey
+      if stored == nil {
+        let entry = SshTrustHostKeyEntry(serverId: server.id, algorithm: key.algorithm, fingerprint: key.fingerprint)
+        let after = try? await client.trustSshHostKeys([entry])
+        stored = after?.activeServers.first { $0.id == server.id }?.hostKey
+      }
+      guard stored?.algorithm == key.algorithm, stored?.fingerprint == key.fingerprint else {
         phase = .trustFailed
         return
       }
