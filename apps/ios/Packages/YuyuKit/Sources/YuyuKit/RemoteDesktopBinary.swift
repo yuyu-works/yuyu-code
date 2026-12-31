@@ -12,6 +12,7 @@ public enum RemoteDesktopBinaryConstants {
   public static let controlChannel = "rd/control"
   public static let videoChannel = "rd/video"
   public static let audioChannel = "rd/audio"
+  static let clipChannel = "rd/clip"
 
   public static let controlInitWindow = 262_144
   public static let videoInitWindow = 1_048_576
@@ -963,10 +964,16 @@ public final class RemoteDesktopBinarySession: Sendable {
     params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
     ownsLane: Bool = false
   ) -> RemoteDesktopBinarySession {
+    let path = RDViewerDial.Path(way: lane.routeKind.way, viewerId: generateViewerId(), lane: lane)
+    return attach(path: path, params: params, ownsLane: ownsLane)
+  }
+
+  static func attach(
+    path: RDViewerDial.Path, params: RemoteDesktopBinaryOpenParams, ownsLane: Bool
+  ) -> RemoteDesktopBinarySession {
     let session = RemoteDesktopBinarySession(log: { $0.write() })
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
-      let path = RDViewerDial.Path(way: lane.routeKind.way, viewerId: generateViewerId(), lane: lane)
       do {
         try await session.open(on: path, ownsLane: ownsLane, params: params)
       } catch let closing as Closing {
@@ -1017,7 +1024,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       viewer.path.viewerId == id, viewer.images, viewer.clip == nil
     else { throw CancellationError() }
     let stream = try await viewer.path.lane.openStream(
-      target: .plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: "rd/clip"),
+      target: .plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.clipChannel),
       initWindow: 32_768, meta: ["viewerId": .string(id), "v": 1])
     let accepted = state.withLock { state in
       guard !Task.isCancelled, !state.closed, !state.receivedServerClose, state.viewer?.path.viewerId == id,

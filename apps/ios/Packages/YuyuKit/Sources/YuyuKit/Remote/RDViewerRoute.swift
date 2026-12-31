@@ -133,8 +133,8 @@ final class RDStreamScope: Sendable {
       pluginId == RemoteDesktopBinaryConstants.pluginId
     else { return false }
     return count.withLock { opened in
-      // The same viewer may start and stop listening without opening another desktop.
-      if channel == RemoteDesktopBinaryConstants.audioChannel {
+      // Neither optional stream advances the required control/video sequence.
+      if channel == RemoteDesktopBinaryConstants.audioChannel || channel == RemoteDesktopBinaryConstants.clipChannel {
         return opened == 2 && meta?.count == 2 && meta?["v"] == .int(1)
       }
       guard

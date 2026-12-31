@@ -58,6 +58,7 @@ private let png = Data(
   var video: MuxStream?
   var audio: MuxStream?
   var clip: MuxStream?
+  var audioFirst = false
   var refuse = false
   var delay = false
   var pending: MuxIncomingRequest?
@@ -84,7 +85,15 @@ private let png = Data(
     lane = ClientDataLane(
       transport: device, channel: NoiseChannel(ciphers: ciphers.device), routeKind: route,
       welcomeVersion: 1, welcomeFeatures: [dataLaneFeature])
-    session = RemoteDesktopBinarySession.attach(lane: lane, params: .init(clipboard: true))
+    if route == .rdRelay {
+      let id = RemoteDesktopBinarySession.generateViewerId()
+      lane.restrictDesktop(to: id)
+      let node = RDNode(id: "desk", name: "Desk", origin: "https://node.test", pin: "", generation: 1, maxStreams: 4)
+      session = .attach(
+        path: .init(way: .node, viewerId: id, lane: lane, node: node), params: .init(clipboard: true), ownsLane: true)
+    } else {
+      session = .attach(lane: lane, params: .init(clipboard: true))
+    }
     Task { [weak self] in
       var incoming = NoiseChannel(ciphers: ciphers.host)
       let transport = NoiseStreamMuxTransport(transport: computer, channel: incoming)
@@ -164,6 +173,9 @@ private let png = Data(
     Task { [weak self, session] in
       for await event in session.events {
         guard let self else { return }
+        if audioFirst, case .control(.sessionReady) = event, let id = viewer.stringValue {
+          do { _ = try await session.openAudio(for: id) } catch { Issue.record(error) }
+        }
         phone.receive(event, from: session)
         switch event {
         case .phase(.live, _): live = true
@@ -232,6 +244,53 @@ private let png = Data(
 }
 
 @MainActor @Suite struct RemoteDesktopImageClipboardTests {
+  @Test func dedicatedClipRequiresItsViewerAndBothDesktopStreams() {
+    let scope = RDStreamScope(viewerId: "desk")
+    let window = RDStreamScope(viewerId: "desk", purpose: .computerLive)
+    let plugin = RemoteDesktopBinaryConstants.pluginId
+    let clip = LaneTarget.plugin(pluginId: plugin, channel: "rd/clip")
+    let meta: JSONObject = ["viewerId": "desk", "v": 1]
+    #expect(!window.take(clip, meta: meta))
+    #expect(window.take(.core(service: .computerLive), meta: meta))
+    #expect(!window.take(clip, meta: meta))
+    for name in ["rd/control", "rd/video"] {
+      #expect(!scope.take(clip, meta: meta))
+      #expect(scope.take(.plugin(pluginId: plugin, channel: name), meta: ["viewerId": "desk"]))
+    }
+    #expect(!scope.take(.plugin(pluginId: "other", channel: "rd/clip"), meta: meta))
+    #expect(!scope.take(clip, meta: ["viewerId": "other", "v": 1]))
+    #expect(!scope.take(clip, meta: ["viewerId": "desk"]))
+    #expect(!scope.take(clip, meta: ["viewerId": "desk", "v": 2]))
+    #expect(!scope.take(clip, meta: ["viewerId": "desk", "v": 1, "extra": true]))
+    #expect(scope.take(clip, meta: meta))
+  }
+
+  @Test(arguments: [true, false])
+  func switchingToANodeSharesImagesInEitherAudioOrder(audioFirst: Bool) async throws {
+    let direct = try ClipDesktop()
+    defer { direct.close() }
+    try await direct.open()
+    let host = try ClipDesktop(board: direct.board, using: direct.phone, route: .rdRelay)
+    defer { host.close() }
+    host.audioFirst = audioFirst
+    try await host.open()
+    #expect(host.viewer != direct.viewer && host.session.routeKind == .rdRelay)
+    if !audioFirst { _ = try await host.session.openAudio(for: #require(host.viewer.stringValue)) }
+    let optional = audioFirst ? ["rd/audio", "rd/clip"] : ["rd/clip", "rd/audio"]
+    #expect(host.channels == ["rd/control", "rd/video"] + optional)
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    try await host.send(.init(.want, id))
+    try await eventually { host.frames.last?.kind == .content }
+    #expect(host.frames.last?.data == png)
+    try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(id)])
+    try await host.sendImage(3)
+    try await eventually { host.board.written == ["public.png"] }
+    #expect(host.board.image == png && host.audio?.isClosed == false)
+    try await host.exchange()
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [
