@@ -77,18 +77,30 @@ class RemoteDesktopClipTransferTest {
     private var load: suspend () -> ByteArray? = { png }
     private var text = ""
     private var sensitive = false
+    private var readable = true
+    private var empty = false
+    private var cacheFiles: RemoteDesktopImageFiles? = null
+    private var beforePublish: () -> Unit = {}
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
+        override val revision get() = if (readable) RemoteDesktopPhoneClipboard.Revision(stamp.takeUnless { empty }) else null
         override fun read() = RemoteDesktopPhoneClipboard.Held(text, sensitive) { reads++; load() }
         override fun write(text: String) = true
         override suspend fun writeImage(image: ClipImage, bytes: ByteArray, current: () -> Boolean): Long? {
             writes++
             withContext(NonCancellable) { storing?.await() }
             stored = true
-            if (!current()) return null
-            received = bytes
-            stamp++
-            return stamp
+            fun publish(): Boolean {
+                received = bytes
+                empty = false
+                stamp++
+                return true
+            }
+            val ok = cacheFiles?.write(image, bytes, {
+                beforePublish()
+                current()
+            }) { publish() } ?: (current() && publish())
+            return stamp.takeIf { ok }
         }
     }
 
@@ -246,6 +258,59 @@ class RemoteDesktopClipTransferTest {
         assertFalse(share.paste())
         assertEquals(0, reads)
         assertTrue(notices.isEmpty())
+    }
+
+    @Test
+    fun localChangesDuringDownloadKeepNewCopiesAndClears() = exercise {
+        for ((index, change) in listOf("words", "image", "clear", "private", "unreadable").withIndex()) {
+            val id = 10L + index
+            offer(id)
+            clip.write(ClipFrame(ClipFrame.CONTENT, id, 0, png.copyOf(20)).encode())
+            phone.stamp++
+            empty = change == "clear"
+            sensitive = change == "private"
+            readable = change != "unreadable"
+            text = if (change == "words") "local" else ""
+            clip.write(ClipFrame(ClipFrame.CONTENT, id, 20, png.copyOfRange(20, png.size)).encode())
+            next(ClipFrame.CANCEL, id)
+            assertNull(received, change)
+            assertEquals(0, writes, change)
+        }
+        clip.write(ClipFrame.offer(20, image, png.size, false).encode())
+        next(ClipFrame.CANCEL, 20)
+        readable = true
+        empty = true
+        offer(21)
+        clip.write(ClipFrame(ClipFrame.CONTENT, 21, 0, png).encode())
+        while (received == null) delay(1)
+        assertArrayEquals(png, received)
+    }
+
+    @Test
+    fun localChangeAfterStagingDiscardsOnlyTheLateFile(@TempDir cache: File) = exercise {
+        val files = RemoteDesktopImageFiles(cache)
+        cacheFiles = files
+        val directory = File(cache, "rd-clipboard")
+        assertTrue(files.write(image, png, { true }) { true })
+        val previous = directory.listFiles()!!.single()
+        offer(30)
+        beforePublish = {
+            assertEquals(2, directory.listFiles()!!.size)
+            phone.stamp++
+        }
+        clip.write(ClipFrame(ClipFrame.CONTENT, 30, 0, png).encode())
+        next(ClipFrame.CANCEL, 30)
+        assertNull(received)
+        assertEquals(listOf(previous), directory.listFiles()!!.toList())
+        assertTrue(share.paste())
+        next(ClipFrame.OFFER, 1)
+        share.cancelImage()
+        next(ClipFrame.CANCEL, 1)
+        beforePublish = {}
+        offer(31)
+        clip.write(ClipFrame(ClipFrame.CONTENT, 31, 0, png).encode())
+        while (received == null || previous.exists()) delay(1)
+        assertArrayEquals(png, received)
     }
 
     @Test

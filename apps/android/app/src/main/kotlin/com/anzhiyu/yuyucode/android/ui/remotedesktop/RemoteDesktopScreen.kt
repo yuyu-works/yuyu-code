@@ -88,6 +88,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -186,6 +187,7 @@ fun RemoteDesktopScreen(
     val scope = rememberCoroutineScope()
     val haptics = rememberYuyuHaptics()
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
 
@@ -239,7 +241,7 @@ fun RemoteDesktopScreen(
                     Log.i("RemoteDesktop", line)
                 }
             },
-            phoneClipboard = AndroidPhoneClipboard(context.applicationContext),
+            phoneClipboard = AndroidPhoneClipboard(context.applicationContext, view::hasWindowFocus),
         )
     }
     val session by controller.uiState.collectAsState()

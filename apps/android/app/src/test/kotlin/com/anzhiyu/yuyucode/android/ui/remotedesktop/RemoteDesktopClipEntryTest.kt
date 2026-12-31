@@ -48,6 +48,7 @@ class RemoteDesktopClipEntryTest {
     private var opens = 0
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
+        override val revision get() = RemoteDesktopPhoneClipboard.Revision(stamp)
         override fun pasteStamp(images: Boolean) = stamp.takeIf { images || text.isNotEmpty() }
         override fun read(): RemoteDesktopPhoneClipboard.Held {
             reads++

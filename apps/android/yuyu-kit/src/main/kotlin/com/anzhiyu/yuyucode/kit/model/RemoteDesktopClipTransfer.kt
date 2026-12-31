@@ -26,6 +26,7 @@ internal class RemoteDesktopClipTransfer(
 ) {
     private class Item(val id: Long, val stamp: Long?) {
         var image: ClipImage? = null
+        var localRevision: RemoteDesktopPhoneClipboard.Revision? = null
         var bytes: ByteArray? = null
         var offset = 0
         var offered = stamp == null
@@ -156,7 +157,13 @@ internal class RemoteDesktopClipTransfer(
                 if (frame.value > CLIP_MAX_BYTES) say(Notice.IMAGE_LARGE)
                 return
             }
+            val revision = phone.revision
+            if (revision == null) {
+                link.send(ClipFrame(ClipFrame.CANCEL, frame.id))
+                return
+            }
             val turn = start(frame.id, null)
+            turn.localRevision = revision
             turn.image = image
             val data = try {
                 storage.withLock {
@@ -197,12 +204,14 @@ internal class RemoteDesktopClipTransfer(
 
     private suspend fun publish(link: RemoteDesktopClipPath, turn: Item, bytes: ByteArray) {
         val image = turn.image ?: return
+        val revision = turn.localRevision ?: return
+        fun canPublish() = current(link, turn) && phone.revision == revision
         val written = try {
             storage.withLock {
-                if (withContext(Dispatchers.Default) { clipHeader(bytes) } != image || !current(link, turn)) {
+                if (withContext(Dispatchers.Default) { clipHeader(bytes) } != image || !canPublish()) {
                     return@withLock null
                 }
-                phone.writeImage(image, bytes) { current(link, turn) }
+                phone.writeImage(image, bytes, ::canPublish)
             }
         } catch (cancel: CancellationException) {
             throw cancel

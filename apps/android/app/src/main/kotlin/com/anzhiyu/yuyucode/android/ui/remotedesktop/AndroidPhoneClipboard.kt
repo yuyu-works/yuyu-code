@@ -11,11 +11,26 @@ import com.anzhiyu.yuyucode.kit.model.ClipImage
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopImageFiles
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 
-internal class AndroidPhoneClipboard(private val context: Context) : RemoteDesktopPhoneClipboard {
+internal class AndroidPhoneClipboard(
+    private val context: Context,
+    private val focused: () -> Boolean,
+) : RemoteDesktopPhoneClipboard {
     private val manager = context.getSystemService(ClipboardManager::class.java)
     private val files = RemoteDesktopImageFiles(context.cacheDir)
 
     override val stamp: Long? get() = pasteStamp(images = true)
+
+    override val revision: RemoteDesktopPhoneClipboard.Revision?
+        get() = runCatching {
+            // Android can report no clipboard to an unfocused window even when it holds a copy.
+            val clipboard = manager?.takeIf { focused() } ?: return null
+            val description = clipboard.primaryClipDescription
+            when {
+                description != null -> description.timestamp.takeIf { it > 0 }?.let { RemoteDesktopPhoneClipboard.Revision(it) }
+                !clipboard.hasPrimaryClip() && focused() -> RemoteDesktopPhoneClipboard.Revision(null)
+                else -> null
+            }
+        }.getOrNull()
 
     override fun pasteStamp(images: Boolean): Long? = runCatching {
         manager?.primaryClipDescription?.takeIf {
@@ -48,7 +63,9 @@ internal class AndroidPhoneClipboard(private val context: Context) : RemoteDeskt
         files.write(image, bytes, current) { file ->
             val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
             val description = ClipDescription(null, arrayOf(image.mime))
-            clipboard.setPrimaryClip(ClipData(description, ClipData.Item(uri)))
+            val clip = ClipData(description, ClipData.Item(uri))
+            if (!current()) return@write false
+            clipboard.setPrimaryClip(clip)
             written = stamp
             true
         }

@@ -79,6 +79,12 @@ interface RemoteDesktopPhoneClipboard {
     /** Changes with every new thing copied; null without text or an image. No access to the content. */
     val stamp: Long?
 
+    /** Raw metadata for all types, including private copies. A null timestamp means an empty board. */
+    data class Revision(val timestamp: Long?)
+
+    /** Null when access cannot be confirmed. Never read the content to determine a revision. */
+    val revision: Revision? get() = null
+
     /** A text-only host should not cause a system clipboard read for an image. */
     fun pasteStamp(images: Boolean): Long? = stamp
 
