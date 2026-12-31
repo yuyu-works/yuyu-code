@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -442,6 +443,62 @@ class RemoteDesktopPictureTest {
             assertEquals(listOf(text), direct.inputs())
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun `legacy recovery falls back to pause and resume only while the viewer is still waiting`() = runTest {
+        for (ending in listOf("waiting", "closed", "rendered")) {
+            val reply = CompletableDeferred<Unit>()
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+                .handle("remoteDesktop.requestKeyframe") { _, _ ->
+                    reply.await()
+                    error("Unsupported keyframe request")
+                }
+            val h = createHarness(useBinaryTransport = false, channel = channel)
+            try {
+                h.controller.start()
+                runCurrent()
+                channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", "no_active_display")
+                })
+                runCurrent()
+                advanceTimeBy(2_000)
+                h.controller.dismissNotice()
+                assertEquals(0, channel.count("remoteDesktop.requestKeyframe"))
+                channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.displays")
+                    put("viewerId", "rpc")
+                    put("activeDisplayIndex", 0)
+                    put("displays", buildJsonArray {
+                        add(buildJsonObject {
+                            put("index", 0)
+                            put("id", 1)
+                        })
+                    })
+                })
+                runCurrent()
+                assertEquals(1, channel.count("remoteDesktop.requestKeyframe"))
+                if (ending == "closed") h.controller.closeAndRelease()
+                if (ending == "rendered") {
+                    legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
+                    legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
+                    assertTrue(h.controller.uiState.value.hasCurrentPicture)
+                }
+                reply.complete(Unit)
+                runCurrent()
+                val expected = if (ending == "waiting") listOf("rpc" to true, "rpc" to false) else emptyList()
+                assertEquals(expected, channel.pauseCalls.toList(), ending)
+                h.controller.closeAndRelease()
+                advanceTimeBy(30_000)
+                runCurrent()
+                assertEquals(1, channel.count("remoteDesktop.requestKeyframe"))
+            } finally {
+                h.tearDown()
+            }
         }
     }
 

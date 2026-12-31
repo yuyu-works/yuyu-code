@@ -1516,21 +1516,27 @@ internal class RemoteDesktopSessionController(
         }
         val vid = _uiState.value.viewerId ?: return
         if (usingLegacyRpc) {
+            val gen = generation
+            val display = displayGeneration
+            val first = _uiState.value.needsFirstFrame
+            fun currentViewer() = !stopped && usingLegacyRpc && generation == gen && _uiState.value.viewerId == vid
+            fun stillNeeded() = currentViewer() && !pausedByLifecycle && displayGeneration == display &&
+                (if (first) _uiState.value.needsFirstFrame else _uiState.value.canRequestPicture)
             scope.launch {
-                runCatching { host.remoteDesktop.requestKeyframe(vid) }.onFailure { err ->
-                    if (err is HostRpcException && err.isOfficialRelayRestricted) {
+                if (!stillNeeded()) return@launch
+                val failure = runCatching { host.remoteDesktop.requestKeyframe(vid) }.exceptionOrNull() ?: return@launch
+                if (failure is HostRpcException && failure.isOfficialRelayRestricted) {
+                    if (currentViewer()) enterRestricted(failure)
+                    return@launch
+                }
+                // A late error from an older host must not pause a new display or a recovered stream.
+                if (!stillNeeded()) return@launch
+                runCatching {
+                    host.remoteDesktop.pause(vid, true)
+                    if (currentViewer() && !pausedByLifecycle) host.remoteDesktop.pause(vid, false)
+                }.onFailure { err ->
+                    if (currentViewer() && err is HostRpcException && err.isOfficialRelayRestricted) {
                         enterRestricted(err)
-                        return@onFailure
-                    }
-                    runCatching {
-                        host.remoteDesktop.pause(vid, true)
-                        if (_uiState.value.viewerId == vid) {
-                            host.remoteDesktop.pause(vid, false)
-                        }
-                    }.onFailure { fallbackErr ->
-                        if (fallbackErr is HostRpcException && fallbackErr.isOfficialRelayRestricted) {
-                            enterRestricted(fallbackErr)
-                        }
                     }
                 }
             }
