@@ -28,6 +28,7 @@ import { RoutineScopeRows, RoutineTimeLimitRow, RoutineWhereRows } from '../comp
 import type { RoutineWhereSelection } from '../components/RoutineForm';
 import { ScheduleEditor } from '../components/ScheduleEditor';
 import { TurnDots } from '../components/TurnDots';
+import { resolvedRoutineRunAgent } from '../yuyu/parity/YuyuRoutineSettings';
 import { zoneOffset } from '../yuyu/parity/YuyuRoutineTimeSheet';
 
 @Component
@@ -57,9 +58,10 @@ export struct NewRoutinePage {
   @State timeLimitMinutes: number = 60;
   @State saving: boolean = false;
   @State errorText: string = '';
+  @State agentChanged: boolean = false;
+  @State botAgentPending: boolean = false;
   private copiedDraft?: RoutineDraft;
   private copiedHostId?: string;
-  private agentChanged: boolean = false;
   private scopeChanged: boolean = false;
 
   aboutToAppear(): void {
@@ -74,6 +76,7 @@ export struct NewRoutinePage {
     const hostAgents = this.store.hostAgentsByHost[this.hostId] ?? [];
     const defaultAgent = hostAgents.length > 0 ? hostAgents[0].id : 'claude-code';
 
+    this.botAgentPending = false;
     if (this.duplicateFrom !== undefined) {
       const src = this.duplicateFrom;
       const copyDraft = buildDuplicateRoutineDraft(src, this.lang === 'zh-CN' ? '副本' : 'copy');
@@ -82,8 +85,17 @@ export struct NewRoutinePage {
       this.name = copyDraft.name;
       this.prompt = copyDraft.prompt;
       this.projectPath = copyDraft.projectPath;
-      this.agentId = copyDraft.agentId.length > 0 ? copyDraft.agentId : defaultAgent;
-      this.options = copyDraft.options.slice();
+      const followsBot = copyDraft.botId !== undefined && copyDraft.botId.length > 0 &&
+        copyDraft.inheritBotAgent === true;
+      const run = followsBot ? resolvedRoutineRunAgent(this.store, src) : undefined;
+      if (run !== undefined) {
+        this.agentId = run.agentId.length > 0 ? run.agentId : defaultAgent;
+        this.options = run.options.slice();
+      } else {
+        this.agentId = copyDraft.agentId.length > 0 ? copyDraft.agentId : defaultAgent;
+        this.options = copyDraft.options.slice();
+        this.botAgentPending = followsBot;
+      }
       this.schedule = copyDraft.schedule;
       this.scope = { level: copyDraft.scope.level, web: copyDraft.scope.web };
       this.timeLimitMinutes = copyDraft.timeLimitMinutes;
@@ -96,6 +108,11 @@ export struct NewRoutinePage {
     } else {
       this.agentId = defaultAgent;
     }
+  }
+
+  /** True while copying a Bot-following routine on its original computer before the Bot has loaded. */
+  private awaitingBotAgent(): boolean {
+    return this.botAgentPending && !this.agentChanged && this.hostId === this.copiedHostId;
   }
 
   /** The clock the routine will run by: a copy keeps the zone it was given, others go by the computer. */
@@ -274,6 +291,7 @@ export struct NewRoutinePage {
               projectPath: this.projectPath,
               agentId: this.agentId,
               options: this.options,
+              botAgentPending: this.awaitingBotAgent(),
               palette: this.palette,
               lang: this.lang,
               onChange: (sel: RoutineWhereSelection): void => {

@@ -140,6 +140,7 @@ export struct RoutineWhereRows {
   @Prop projectPath: string | null = null;
   @Prop agentId: string = '';
   @Prop options: RoutineOption[] = [];
+  @Prop botAgentPending: boolean = false;
   @Prop @Watch('onDisabledChanged') disabled: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -412,7 +413,7 @@ export struct RoutineWhereRows {
           .fontSize(14)
           .fontColor(this.palette.ink);
         Column().layoutWeight(1);
-        Text(this.store.agentDisplayName(this.hostId, this.agentId))
+        Text(this.botAgentPending ? 'Bot' : this.store.agentDisplayName(this.hostId, this.agentId))
           .fontSize(14)
           .fontColor(this.palette.ink2)
           .maxLines(1);
@@ -434,10 +435,10 @@ export struct RoutineWhereRows {
               Row({ space: 10 }) {
                 Text(ag.name)
                   .fontSize(13.5)
-                  .fontWeight(ag.id === this.agentId ? 600 : 400)
-                  .fontColor(ag.id === this.agentId ? this.palette.control : this.palette.ink)
+                  .fontWeight(!this.botAgentPending && ag.id === this.agentId ? 600 : 400)
+                  .fontColor(!this.botAgentPending && ag.id === this.agentId ? this.palette.control : this.palette.ink)
                   .layoutWeight(1);
-                if (ag.id === this.agentId) {
+                if (!this.botAgentPending && ag.id === this.agentId) {
                   YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
                 }
               }
@@ -456,7 +457,7 @@ export struct RoutineWhereRows {
       }
 
       // Model row (when agent exposes model choices)
-      if (this.modelConfig() !== undefined) {
+      if (!this.botAgentPending && this.modelConfig() !== undefined) {
         Divider().color(this.palette.lineSubtle).margin({ left: 40 });
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'sliders', iconSize: 16, tint: this.palette.ink3 });
@@ -486,7 +487,7 @@ export struct RoutineWhereRows {
       }
 
       // Effort row (automatically hidden when active model is in noLevels!)
-      if (this.effortConfig() !== undefined) {
+      if (!this.botAgentPending && this.effortConfig() !== undefined) {
         Divider().color(this.palette.lineSubtle).margin({ left: 40 });
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'brain', iconSize: 16, tint: this.palette.ink3 });
