@@ -25,8 +25,10 @@ data class DesktopMouseArea(
 
     // The keyboard both shifts the fitted picture and shortens the visible window.
     internal fun bounded(view: TrackpadViewportState): TrackpadViewportState {
-        if (view.zoom <= 1f || height <= 0f || clearBottom <= clearTop) return view
+        if (view.zoom <= 1f || width <= 0f || height <= 0f || clearBottom <= clearTop) return view
         val bounds = view.area.copy(
+            left = (clearLeft - left) / width,
+            right = (clearRight - left) / width,
             top = (clearTop - top) / height,
             bottom = (clearBottom - top) / height,
             exactVerticalBounds = true,

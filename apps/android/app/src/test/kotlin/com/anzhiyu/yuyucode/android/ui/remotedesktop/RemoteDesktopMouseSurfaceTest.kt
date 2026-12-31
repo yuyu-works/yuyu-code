@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -259,6 +260,35 @@ class RemoteDesktopMouseSurfaceTest {
         assertEquals(listOf(DOWN, UP), edges.map { it.action })
         assertTrue(edges.last().x == null && edges.last().y == null)
         assertEquals(0.75f, view.cursorX, 0.0001f)
+    }
+
+    @Test
+    fun replacingTheToolbarReleasesItsFormerStripButNotTheKeyboardRow() = scene {
+        val window = RemoteDesktopLayoutInput(400f, 300f, Rect(0f, 0f, 400f, 300f), insetRight = 8f)
+        val layout = remoteDesktopLayout(window)
+        assertTrue(layout.sideways)
+        fun place(toolbar: Boolean) {
+            val clear = layout.mouseClear(window, toolbar, if (toolbar) 0f else 100f)
+            area.value = DesktopMouseArea(0f, 0f, 400f, 300f, clear.left, clear.top, clear.right, clear.bottom)
+            idle()
+        }
+        fun click(x: Float, y: Float) {
+            dispatch(MotionEvent.ACTION_DOWN, x, MotionEvent.BUTTON_PRIMARY, y = y)
+            dispatch(MotionEvent.ACTION_UP, x, y = y)
+        }
+        place(true)
+        click(380f, 150f)
+        assertTrue(sent.filterIsInstance<MouseButton>().isEmpty())
+        place(false)
+        click(380f, 150f)
+        click(394f, 150f)
+        click(380f, 202f)
+        place(true)
+        click(380f, 150f)
+        val buttons = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP), buttons.map { it.action })
+        assertEquals(0.95, requireNotNull(buttons.first().x), 0.0001)
+        assertEquals(0.5, requireNotNull(buttons.first().y), 0.0001)
     }
 
     @Test

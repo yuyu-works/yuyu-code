@@ -449,8 +449,8 @@ fun RemoteDesktopScreen(
         }
         SideEffect {
             val fitted = layout.viewportArea
-            // The mouse owns the vertical limits until touch takes over again.
-            val area = if (input.mouse.pointing) viewport.area.copy(left = fitted.left, right = fitted.right) else fitted
+            // The mouse owns the visible limits until touch takes over again.
+            val area = if (input.mouse.pointing && viewport.zoom > 1f) viewport.area else fitted
             if (viewport.area != area) {
                 viewport = viewport.copy(area = area).withRemoteCursor(
                     x = viewport.cursorX,
@@ -491,13 +491,13 @@ fun RemoteDesktopScreen(
         SideEffect { lastShift[0] = shift }
         val videoRect = fittedRect.copy(top = fittedRect.top - shift)
         val latestVideoRect = rememberUpdatedState(videoRect)
+        val clear = layout.mouseClear(placement, toolbarVisible = !keyboardOpen, covered = covered)
         val mouse = rememberDesktopMouse(
             input, scroll,
             area = DesktopMouseArea(
                 videoRect.left / density.density, videoRect.top / density.density,
                 videoRect.width / density.density, videoRect.height / density.density,
-                layout.clear.left, layout.clear.top, layout.clear.right,
-                minOf(layout.clear.bottom, maxHeight.value - covered), session.activeDisplay, isMacHost,
+                clear.left, clear.top, clear.right, clear.bottom, session.activeDisplay, isMacHost,
             ),
             enabled = canControl && !panelOpen && !voiceShown,
             wake = if (session.canWake(localTouchLocked) && !panelOpen && !voiceShown) {

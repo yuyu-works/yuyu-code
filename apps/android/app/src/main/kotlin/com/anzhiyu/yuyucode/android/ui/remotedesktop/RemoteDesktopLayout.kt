@@ -90,6 +90,13 @@ internal data class RemoteDesktopLayout(
     /** The largest the Controls panel gets. */
     val panel: Rect,
 ) {
+    /** Only the visible toolbar or keyboard row obscures the desktop under the mouse. */
+    fun mouseClear(window: RemoteDesktopLayoutInput, toolbarVisible: Boolean, covered: Float): Rect {
+        val right = if (toolbarVisible) clear.right else window.width - window.insetRight
+        val bottom = if (toolbarVisible) clear.bottom else window.height
+        return Rect(clear.left, clear.top, right, min(bottom, window.height - covered))
+    }
+
     /** [clear] in the terms of a zoomed picture, which can bring each of its edges there. */
     val viewportArea: TrackpadViewportArea
         get() = if (picture.isEmpty) {
