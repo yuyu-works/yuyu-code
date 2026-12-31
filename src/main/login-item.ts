@@ -3,7 +3,7 @@
 import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, posix } from 'node:path'
-import { app } from 'electron'
+import { app, shell } from 'electron'
 import { closeBehavior } from '@shared/close-behavior'
 import type { LoginItemStatus } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
@@ -508,9 +508,16 @@ export class LoginItemManager {
 
 const defaultManager = new LoginItemManager()
 
-/** What Settings › General › Open at login says about the item right now. */
+/** The operating system's current login item state for Settings. */
 export function loginItemStatus(): Promise<LoginItemStatus> {
   return defaultManager.status()
+}
+
+/** Only macOS can leave the login item waiting for the user's approval. */
+export async function openLoginItems(): Promise<void> {
+  if (process.platform === 'darwin') {
+    await shell.openExternal('x-apple.systempreferences:com.apple.LoginItems-Settings.extension')
+  }
 }
 
 /** Applies a login-item setting to the OS and returns whether it succeeded and the real state. */

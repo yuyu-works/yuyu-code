@@ -717,7 +717,8 @@ describe('locale catalogs (en vs zh-CN)', () => {
       'settings:remote.remoteDesktop.privacy.description',
     ])
     const NON_APP_SETTINGS_PREFIXES = new Set([
-      // macOS System Settings › Privacy & Security paths, not Yuyu Code settings.
+      // macOS System Settings paths, not Yuyu Code settings.
+      'settings:remote.readiness.macPower',
       'host:plugins.program.macRefused',
       'marketplace:plugin.program.mac.both',
       'marketplace:plugin.program.mac.refuses',
