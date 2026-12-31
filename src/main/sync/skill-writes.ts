@@ -1,0 +1,66 @@
+// A failed folder replacement can leave the old skill, a new draft or the exact
+// version we meant to apply. Decide from a fresh read before recording a conflict.
+
+import type { SyncConflictCopy } from '@shared/config-sync'
+import type { SyncGaps } from './availability'
+import type { SyncApplyBatch, SyncApplyResult } from './manager'
+import { computeSyncChecksum, type CollectionItemRecord } from './merge'
+import { clearPendingApply, type PendingApply } from './pending-apply'
+import type { ExportedSyncItems } from './provider'
+
+interface SkillRead {
+  exported: Pick<ExportedSyncItems, 'skills'>
+  gaps: Pick<SyncGaps, 'has'>
+}
+
+/** Keep the original conflict and its remote version if applying a choice failed. */
+export async function keepSkillChoiceOpen(
+  conflict: SyncConflictCopy,
+  batch: SyncApplyBatch,
+  result: SyncApplyResult | void,
+  read: () => Promise<SkillRead>,
+  now: () => number,
+): Promise<boolean> {
+  const { domain, itemId } = conflict
+  const failed = result?.upserts?.find(
+    (item) => item.domain === domain && item.itemId === itemId && item.status !== 'applied',
+  )
+  if (!failed) return false
+  const after = await read()
+  if (after.gaps.has('skills', itemId)) return true
+  const here = after.exported.skills[itemId]
+  const checksum = here ? computeSyncChecksum(here) : 'deleted'
+  const wanted = batch.upserts.find((item) => item.domain === domain && item.itemId === itemId)
+  if (wanted && checksum === computeSyncChecksum(wanted.value)) {
+    // The same edit landed independently. Do not schedule a stale write for the next sync.
+    failed.status = 'applied'
+    delete failed.reason
+    return false
+  }
+  if (checksum !== conflict.localChecksum) {
+    conflict.localValue = structuredClone(here ?? null)
+    conflict.localChecksum = checksum
+    conflict.localUpdatedAt = now()
+  }
+  return true
+}
+
+/** Called only after a reported local change and a successful read of this item. */
+export function settleSkillChange(
+  entry: PendingApply & { record: CollectionItemRecord },
+  before: SkillRead,
+  after: SkillRead,
+): 'done' | 'retry' | 'conflict' {
+  const { domain, itemId, deleted, checksum } = entry.record
+  const original = before.exported.skills[itemId]
+  if (domain !== 'skills' || deleted || original?.kind !== 'custom') return 'conflict'
+  const latest = after.exported.skills[itemId]
+  if (!latest) return 'conflict'
+  const here = computeSyncChecksum(latest)
+  if (here === checksum) {
+    clearPendingApply(entry)
+    entry.record.baseChecksum = checksum
+    return 'done'
+  }
+  return here === computeSyncChecksum(original) ? 'retry' : 'conflict'
+}

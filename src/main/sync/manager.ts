@@ -55,6 +55,7 @@ import {
   type MarketKeyValues,
   type PluginVersionCheck,
 } from '../market-keys'
+import { keepSkillChoiceOpen, settleSkillChange } from './skill-writes'
 import { readJsonFile, UnreadFileError } from '../json-file'
 import { t } from '../i18n'
 import {
@@ -2501,7 +2502,8 @@ export class ConfigSyncManager {
           ? await this.applyLocally({
               ...batch,
               upserts: batch.upserts.map((item) =>
-                this.withSource(
+                this.withLocalContext(
+                  local,
                   this.withBeside(item, settled.get(itemKey(item.domain, item.itemId))),
                   source,
                   names,
@@ -2509,6 +2511,21 @@ export class ConfigSyncManager {
               ),
             })
           : undefined
+      if (
+        domain === 'skills' &&
+        local.exported.skills[itemId]?.kind === 'custom' &&
+        (await keepSkillChoiceOpen(
+          conflict,
+          batch,
+          applyResult,
+          () => this.readLocal(this.state),
+          this.now,
+        ))
+      ) {
+        delete conflict.pendingChoice
+        await this.saveState()
+        return this.publicConflictCopy(conflict)
+      }
       if (batch.expectedPluginSecrets && (batch.upserts.length || batch.deletes.length)) {
         const outcomes = batch.deletes.length ? applyResult?.deletes : applyResult?.upserts
         if (
@@ -4396,11 +4413,12 @@ export class ConfigSyncManager {
       expectedRunningSend: before.exported.settings['general.runningSend.choice'],
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]
-        const upsert = this.withSource(this.withBeside(item, entry), entry?.record.deviceId, names)
-        const skill = item.domain === 'skills' ? before.exported.skills[item.itemId] : undefined
-        return skill?.kind === 'custom'
-          ? { ...upsert, expectedSkillDigest: customSkillFilesDigest(skill.files) }
-          : upsert
+        return this.withLocalContext(
+          before,
+          this.withBeside(item, entry),
+          entry?.record.deviceId,
+          names,
+        )
       }),
     })
     const applied = this.recordApplyOutcomes(batch.upserts, result, state)
@@ -4445,8 +4463,11 @@ export class ConfigSyncManager {
       if (domain !== 'skills' && domain !== 'mcp') continue
       if (reason !== 'local_change' || after.gaps.has(domain, itemId)) continue
       const entry = state.items[itemKey(domain, itemId)]
-      const here = exportedItem(after.exported, domain, itemId)
-      if (entry) this.keepConcurrentChange(round, entry, here)
+      if (!entry) continue
+      const action = settleSkillChange(entry, before, after)
+      if (action === 'retry') round.rerun ||= 'folder'
+      if (action === 'conflict')
+        this.keepConcurrentChange(round, entry, exportedItem(after.exported, domain, itemId))
     }
     this.checkLanded(round, before, after, incoming, applied)
     return after
@@ -5072,12 +5093,17 @@ export class ConfigSyncManager {
     return (await this.options.deviceNames?.()) ?? new Map()
   }
 
-  /** A routine with the computer it comes from, which the host notes when it makes a copy. */
-  private withSource(
+  /** Pulls and explicit choices must check the version seen at the start of that write. */
+  private withLocalContext(
+    local: LocalRead,
     item: SyncUpsert,
     deviceId: string | null | undefined,
     names: ReadonlyMap<string, string>,
   ): SyncUpsert {
+    const skill = item.domain === 'skills' ? local.exported.skills[item.itemId] : undefined
+    if (skill?.kind === 'custom') {
+      return { ...item, expectedSkillDigest: customSkillFilesDigest(skill.files) }
+    }
     if (!isRoutineItem(item) || deviceId === this.options.deviceId) return item
     const known = deviceId && deviceId !== 'remote' ? deviceId : null
     const syncedFrom: RoutineSource = { deviceId: known, name: (known && names.get(known)) || null }

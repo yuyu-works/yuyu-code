@@ -866,7 +866,8 @@ export class MarketSkillsService {
           to: aside,
           after: async () => {
             const latest = await this.readCustomSkillFiles(path.join(aside, current.name))
-            if (!Array.isArray(latest) || customSkillFilesDigest(latest) !== expectedSkillDigest)
+            if (!Array.isArray(latest)) throw new Error('read_failed')
+            if (customSkillFilesDigest(latest) !== expectedSkillDigest)
               throw new Error('local_change')
           },
         })
