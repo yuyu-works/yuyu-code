@@ -34,7 +34,6 @@ import com.anzhiyu.yuyucode.kit.client.providerPresets
 import com.anzhiyu.yuyucode.kit.client.refreshProviderBalance
 import com.anzhiyu.yuyucode.kit.model.*
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.launch
 
 internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUiState>) {
@@ -44,23 +43,17 @@ internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUi
             config.bindings.map { it.providerId to agent }
         }.groupBy({ it.first }, { it.second })
         state.providers.map {
-            BalanceSource(host.id, state.name, it, users[it.id].orEmpty(), host.isOnline, state.failedBalanceReads[it.id])
+            BalanceSource(host.id, state.name, it, users[it.id].orEmpty(), host.isOnline)
         }
     })
     val rows = balances.rows
     val page = balances.page
-    val metered = !balances.hasSeparateBalances && page.title.kind == "metered"
     val lastRead = rows.values.mapNotNull { it.provider.balance?.fetchedAt?.takeIf { t -> t > 0 } }.maxOrNull()
 
-    private val last = rows.values.singleOrNull()?.takeIf { it.reading.old != null }
-    val keyQuota = page.keyTotals || last?.provider?.balance?.let {
-        it.scope == "key" || (it.scope == null && (it.limit ?: 0.0) > 0)
-    } == true
     private val total = page.totals.joinToString(" + ") { money(it.amount, it.currency) }
 
     fun headline(): String = total.ifEmpty {
-        if (last != null) money(last.reading.old, last.reading.currency)
-        else if (balances.hasSeparateBalances) words("Separate balances", "余额分开显示")
+        if (balances.hasSeparateBalances) words("Separate balances", "余额分开显示")
         else when (page.title.kind) {
             "need" -> words(CountForms.english("%lld {needs|need} attention", page.needs), "${page.needs} 家要处理")
             "metered" -> words("Pay as you go", "按用量付费")
@@ -70,11 +63,9 @@ internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUi
         }
     }
 
-    fun subtitle(clock: UsageReadClock): String {
+    fun subtitle(): String {
         if (rows.isEmpty()) return ""
-        if (last != null) return last.reading.previousReading(clock)
-        if (page.title.failed > 0) return words("Some balances couldn’t be updated", "部分余额没刷到")
-        if (keyQuota && page.needs == 0) return words("Available key quota", "密钥可用额度")
+        if (page.title.kind == "keys") return words("Available key quota", "密钥可用额度")
         if (balances.hasSeparateBalances) return words("Shared wallets excluded", "可能共用钱包的余额不合计")
         val count = words(CountForms.english("%lld {provider|providers}", rows.size), "${rows.size} 家模型服务商")
         if (page.needs == 0 || total.isEmpty()) return count
@@ -82,17 +73,14 @@ internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUi
         return "$count · $action"
     }
 
-    suspend fun refresh(app: AppModel, one: ProviderRow? = null): List<String> {
+    suspend fun refresh(app: AppModel, one: ProviderRow? = null) {
         val targets = (one?.let(::listOf) ?: rows.values).map { it.target }.filter {
             it.online && it.provider.balanceSpec != null && it.reading.kind != "unsupported"
         }
-        val failures = refreshBalances(targets, { row, failed ->
-            app.hostById(row.hostId)?.recordBalanceRefresh(row.provider.id, row.provider.balance?.fetchedAt ?: 0.0, failed)
-        }) { row ->
-            app.hostById(row.hostId)?.client?.refreshProviderBalance(row.provider.id)
+        refreshVisibleFirst(targets, { it.reading.priority < 3 }) { row ->
+            app.hostById(row.hostId)?.let { host -> runSuspendCatching { host.client.refreshProviderBalance(row.provider.id) } }
         }
         for (host in targets.map { it.hostId }.distinct()) app.hostById(host)?.refreshProviders()
-        return failures
     }
 }
 
@@ -248,9 +236,11 @@ private fun BalanceCard(
             "failed" -> UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     UsageCaption(words("Couldn’t read", "没读到"), color = colors.red)
-                    if (r.old != null) {
-                        val clock = rememberUsageReadClock(System.currentTimeMillis().toDouble())
-                        UsageCaption(r.previousReading(clock), size = 12)
+                    if (r.old != null) r.at?.takeIf { it > 0 }?.let { at ->
+                        val now = System.currentTimeMillis().toDouble()
+                        val hours = ((now - at) / 3_600_000).toInt()
+                        val age = if (hours in 1..23) words("${hours}h", "$hours 小时") else remaining(now, at)
+                        UsageCaption(words("$age ago", "${age}前的数"), size = 12)
                     }
                 }
                 UsagePill(words("Retry", "重试"), enabled = row.online, click = retry)
@@ -287,7 +277,7 @@ internal fun LazyListScope.balances(
             UsageHeading(words("Model providers", "模型服务商"), Modifier.weight(1f))
             UsageCaption(words("Pay as you go", "按用量付费"))
         }
-    } else if (data.metered && snapshot != null) {
+    } else if (data.page.title.kind == "metered" && snapshot != null) {
         item("metered-spend") { MeteredSpendCard(snapshot, showUsage) }
     }
     fun edit(row: ProviderRow) = navigate(AppRoute.ModelProviders(row.target.hostId, row.target.provider.id))
@@ -312,17 +302,14 @@ internal fun LazyListScope.balances(
                 val row = data.rows.getValue(key)
                 val tile = if (columns == 1) Modifier.weight(1f) else Modifier.weight(1f).fillMaxHeight()
                 BalanceCard(row, tile, { edit(row) }, { scope.launch { website(row, context) } },
-                    { scope.launch {
-                        val failures = data.refresh(app, row)
-                        if (failures.isNotEmpty()) app.showToast(balanceRefreshFailure(failures))
-                    } })
+                    { scope.launch { data.refresh(app, row) } })
             }
             if (keys.size < columns) Spacer(Modifier.weight((columns - keys.size).toFloat()))
         }
     }
     if (data.page.order.none.isNotEmpty()) {
         item("no-balance") {
-            val metered = data.metered
+            val metered = data.page.title.kind == "metered"
             UsageRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 UsageHeading(if (metered) words("Check on the website", "余额到官网看")
@@ -361,37 +348,11 @@ internal fun LazyListScope.balances(
         }
     }
     if (only) item("balance-note") {
-        UsageCaption(if (data.metered)
+        UsageCaption(if (data.page.title.kind == "metered")
             words("There’s no reset time. Check your provider’s website for the remaining balance.",
                 "没有重置时间。要看还剩多少，到服务商的官网查。")
         else words("No plan or reset time. Tap refresh to read the balances from your providers.",
             "按用量付费，没有套餐，也没有重置时间。余额由服务商给出，点右上角重新读。"),
             Modifier.padding(20.dp), 12)
     }
-}
-
-private fun UsageMoney.previousReading(clock: UsageReadClock): String {
-    val stamp = at?.takeIf { it.isFinite() && it > 0 }?.let(clock::stamp)
-    return if (stamp == null) words("Last reading", "上次读数") else words("Last read $stamp", "上次读数 $stamp")
-}
-
-internal fun balanceRefreshFailure(names: List<String>): String {
-    val providers = names.joinToString(words(", ", "、"))
-    return words("Couldn’t refresh balances for $providers", "没刷到${providers}的余额")
-}
-
-internal suspend fun refreshBalances(
-    targets: List<BalanceSource>,
-    record: (BalanceSource, Boolean) -> Unit = { _, _ -> },
-    read: suspend (BalanceSource) -> HostProviderBalance?,
-): List<String> {
-    val failures = ConcurrentHashMap.newKeySet<String>()
-    refreshVisibleFirst(targets, { it.reading.priority < 3 }) { row ->
-        val balance = runUsageRpc(UsagePageCoordinator.DEFAULT_SUMMARY_TIMEOUT_MS, "timeout") { read(row) }.getOrNull()
-        val failed = balance == null || !balance.error.isNullOrEmpty() ||
-            (balance.total == null && balance.unlimited != true)
-        if (failed) failures.add(row.key)
-        record(row, failed)
-    }
-    return targets.filter { it.key in failures }.map { it.provider.name }.distinct()
 }

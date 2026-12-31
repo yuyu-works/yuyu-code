@@ -523,9 +523,8 @@ fun UsageTabScreen(
         scope.launch {
             try {
                 coordinator.refreshUsage(online, pinnedAgent, plans.visible.toSet())
-                val failures = providers.refresh(app)
-                app.showToast(if (failures.isEmpty()) trU(isZh, "Usage synced", "已同步最新用量与限额")
-                    else balanceRefreshFailure(failures))
+                providers.refresh(app)
+                app.showToast(trU(isZh, "Usage synced", "已同步最新用量与限额"))
             } finally {
                 syncing = false
             }
@@ -560,7 +559,6 @@ fun UsageTabScreen(
         lastRead?.let {
             when {
                 !anyOnline -> readClock.lastRead(it, true)
-                quota && balanceOnly && providers.page.title.failed > 0 -> readClock.lastRead(it, false)
                 nowMs - it < 60_000 -> words("Just now", "刚刚")
                 else -> readClock.lastRead(it, false)
             }

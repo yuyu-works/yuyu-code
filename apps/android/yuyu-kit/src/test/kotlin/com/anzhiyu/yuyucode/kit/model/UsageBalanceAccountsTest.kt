@@ -22,33 +22,6 @@ class UsageBalanceAccountsTest {
     )
 
     @Test
-    fun keyTotalsStayLabelledWhenAnotherKeyNeedsAttention() {
-        val remaining = source("a", 1.0)
-        val empty = source("b", 2.0, amount = 0.0, suffix = "8765")
-        val result = usageBalances(listOf(remaining, empty).map {
-            it.copy(provider = it.provider.copy(balance = it.provider.balance?.copy(scope = "key")))
-        })
-        assertEquals("need", result.page.title.kind)
-        assertEquals(true, result.page.keyTotals)
-        assertEquals(1, result.contributingAccounts)
-        assertEquals(listOf(CurrencySum("USD", 10.0)), result.page.totals)
-    }
-
-    @Test
-    fun failedBalanceRetainsItsDateWithoutContributingToTotals() {
-        val result = usageBalances(listOf(source("a", 123.0, 19.0, error = "timeout")))
-        assertEquals(19.0, result.rows.values.single().reading.old)
-        assertEquals(123.0, result.rows.values.single().reading.at)
-        assertEquals("failed", result.page.title.kind)
-        assertEquals(emptyList<CurrencySum>(), result.page.totals)
-        assertEquals(0, result.contributingAccounts)
-        val partial = usageBalances(listOf(source("a", 123.0, 19.0, error = "timeout"),
-            source("b", 124.0, 10.0, preset = "other")))
-        assertEquals(1, partial.page.title.failed)
-        assertEquals(listOf(CurrencySum("USD", 10.0)), partial.page.totals)
-    }
-
-    @Test
     fun uncappedKeyIsNotWalletCash() {
         val balance = ModelJson.decodeFromString(HostProviderBalance.serializer(),
             """{"scope":"key","total":8,"currency":"USD","fetchedAt":2}""")

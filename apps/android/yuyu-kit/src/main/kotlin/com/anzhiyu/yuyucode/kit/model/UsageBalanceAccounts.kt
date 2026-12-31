@@ -8,16 +8,9 @@ data class BalanceSource(
     val provider: HostModelProvider,
     val users: List<String>,
     val online: Boolean,
-    val failedAt: Double? = null,
 ) {
     val key = "$hostId/${provider.id}"
-    // A failed RPC dates the displayed amount without demoting it behind older copies.
-    val reading = provider.balance.let { balance ->
-        if (failedAt == (balance?.fetchedAt ?: 0.0) && balance?.error.isNullOrEmpty()) {
-            UsageMoney("failed", old = balance?.total?.takeIf { it.isFinite() },
-                currency = balance?.currency, at = balance?.fetchedAt)
-        } else usageMoney(provider.isLocal, provider.balanceSpec?.reader, balance)
-    }
+    val reading = usageMoney(provider.isLocal, provider.balanceSpec?.reader, provider.balance)
 }
 
 data class ProviderRow(
@@ -120,7 +113,7 @@ fun usageBalances(sources: List<BalanceSource>): UsageBalances {
     }
     val page = balancePage(rows.mapValues { it.value.reading }, totals)
     val count = totals.count {
-        val amount = if (page.keyTotals) it.left else it.amount
+        val amount = if (page.title.kind == "keys") it.left else it.amount ?: it.old
         amount != null && amount > 0
     }
     return UsageBalances(rows, page, count, separate.isNotEmpty())

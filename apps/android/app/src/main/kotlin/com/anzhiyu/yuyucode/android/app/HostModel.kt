@@ -502,7 +502,6 @@ data class HostUiState(
     val agentOptions: List<AgentOptions> = emptyList(),
     /** Host model providers (`providers.list`), refreshed on connect and `providers.changed`. */
     val providers: List<HostModelProvider> = emptyList(),
-    val failedBalanceReads: Map<String, Double> = emptyMap(),
     /** Per-agent model provider bindings and defaults (`agentProviders.listAll`). */
     val agentProviders: Map<String, AgentProvidersConfig> = emptyMap(),
     /** Connection-scoped prepared session used by New Session to discover live model options. */
@@ -3732,16 +3731,6 @@ class HostModel(
         val protocol: ProviderProtocol,
         val mainModel: String,
     )
-
-    // A transport failure leaves the computer's cached reading unchanged on the next list.
-    internal fun recordBalanceRefresh(providerId: String, fetchedAt: Double, failed: Boolean) {
-        _state.update { state ->
-            val current = state.providers.firstOrNull { it.id == providerId } ?: return@update state
-            if ((current.balance?.fetchedAt ?: 0.0) != fetchedAt) return@update state
-            val failures = state.failedBalanceReads
-            state.copy(failedBalanceReads = if (failed) failures + (providerId to fetchedAt) else failures - providerId)
-        }
-    }
 
     /** Refreshes cached model providers from `providers.list`. */
     suspend fun refreshProviders() {
