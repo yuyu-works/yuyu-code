@@ -205,8 +205,13 @@ fun resetSlot(at: Double?, now: Double, zone: ZoneId = ZoneId.systemDefault()): 
 @Serializable
 data class ResetRow(val total: Int, val by: Map<String, Int>)
 
+fun <T> resetGroups(
+    list: List<T>, now: Double, zone: ZoneId = ZoneId.systemDefault(), account: (T) -> PageAccount,
+): Map<Int, List<T>> = list.filter { account(it).kind == "used" }
+    .groupByTo(sortedMapOf<Int, MutableList<T>>()) { resetSlot(account(it).backAt, now, zone) }
+
 fun resetRows(list: List<PageAccount>, now: Double, zone: ZoneId = ZoneId.systemDefault()): List<ResetRow> {
-    val slots = list.filter { it.kind == "used" }.groupBy { resetSlot(it.backAt, now, zone) }
+    val slots = resetGroups(list, now, zone) { it }
     return List(6) { slot ->
         val accounts = slots[slot].orEmpty()
         ResetRow(accounts.size, accounts.groupingBy { it.agent }.eachCount())
