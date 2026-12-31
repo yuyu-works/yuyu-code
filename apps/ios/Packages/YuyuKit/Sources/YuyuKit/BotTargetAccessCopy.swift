@@ -139,11 +139,19 @@ public enum BotTargetAccessCopy {
     }
   }
 
-  /// Permanent-allow button title distinguishing all four grant levels.
-  public static func permanentAllowTitle(for entry: BotTargetAccessEntry, level: BotGrantLevel) -> String {
+  /// The ordinary permanent action migrates a project, but only grants folder access on a folder card.
+  public static func permanentAllowTitle(
+    for entry: BotTargetAccessEntry, level: BotGrantLevel, preview: BotTargetGrantPreview? = nil
+  ) -> String {
     let bot = botNameLabel(entry.botName)
     let target = targetLabel(for: entry)
-    switch level {
+    let effective: BotGrantLevel
+    if let preview, preview.confirms(entry, level: level, register: false) {
+      effective = preview.level
+    } else {
+      effective = level
+    }
+    switch effective {
     case .read:
       return t("Always let \(bot) read \(target)")
     case .write:

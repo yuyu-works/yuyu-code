@@ -105,7 +105,6 @@ import {
   type TeamActionResult,
   type TeamConnection,
   type TeamDetailSnapshot,
-  type TeamDeviceKind,
   type TeamDeviceRecord,
   type TeamEnrollmentRequestView,
   type TeamErrorCode,
@@ -119,7 +118,6 @@ import {
   type TeamRestoreReport,
   type TeamRole,
   type TeamRolledBackItem,
-  type TeamSasChallengeView,
   type TeamScopeLockState,
   type TeamsApi,
   type TeamsSnapshot,
@@ -139,7 +137,17 @@ import {
 } from './project-backfill'
 import { openEnvelopes, readProjectKeys } from './envelope-pages'
 import { heldTeamEpochs, ownDeviceBatch } from './own-device-backfill'
-import { approvalError, readEnrollment } from './enrollment'
+import { noteRotations, removalChecklist } from './removal-checklist'
+import {
+  approvalError,
+  challengeStarted,
+  withoutRequest,
+  lockedChallenge,
+  mismatchedGroups,
+  inviteOf,
+  notePendingInvitees,
+  readEnrollment,
+} from './enrollment'
 import {
   TeamHttpClient,
   type TeamHttpError,
@@ -241,7 +249,16 @@ import {
   type PublishedRecords,
   type VersionPoint,
 } from './restored-records'
-import { pendingRestoration, sameMembership, unreadProject, withoutCodes } from './sync-detail'
+import {
+  deviceKindLabel,
+  removalOf,
+  removalNotice,
+  type Removal,
+  pendingRestoration,
+  sameMembership,
+  unreadProject,
+  withoutCodes,
+} from './sync-detail'
 import {
   activeScope,
   canSignFor,
@@ -494,21 +511,6 @@ function isConfirmedServerNotFound(err: TeamHttpError): boolean {
 /** A name as the server gives it. Shown to tell people apart, never to prove who someone is. */
 function nameIn(value: unknown): string | null {
   return (typeof value === 'string' && value.trim()) || null
-}
-
-function deviceKindLabel(kind: number): TeamDeviceKind {
-  switch (kind) {
-    case 1:
-      return 'computer'
-    case 2:
-      return 'phone'
-    case 3:
-      return 'team-recovery'
-    case 4:
-      return 'project-recovery'
-    default:
-      return 'company-recovery'
-  }
 }
 
 function receiptKeysOf(ctx: TeamTransportContext): Uint8Array[] {
@@ -781,25 +783,6 @@ function safetyChecks(
   })
 }
 
-/** The check that this computer has locked, from what it saved of it. */
-function lockedChallenge(pe: StoredPendingEnrollment): TeamSasChallengeView | null {
-  const { lockedApproverDeviceId, lockedApproverNonceB64, lockedCheck } = pe
-  const { lockedApproverSignB64, lockedApproverKemB64 } = pe
-  if (!lockedCheck || !lockedApproverDeviceId || !lockedApproverNonceB64) return null
-  if (!lockedApproverSignB64 || !lockedApproverKemB64) return null
-  return {
-    approverAccountId: lockedCheck.approverAccountId,
-    approverName: lockedCheck.approverName,
-    approverDeviceId: lockedApproverDeviceId,
-    approverFingerprint: fingerprint({
-      sign: fromBase64(lockedApproverSignB64),
-      kem: fromBase64(lockedApproverKemB64),
-    }),
-    nonceBase64: lockedApproverNonceB64,
-    expiresAt: lockedCheck.expiresAt,
-  }
-}
-
 /** The content of the newest version in force, or null when none is. */
 function newest<T>(read: (plain: Uint8Array) => T) {
   return (contents: Contents) => {
@@ -849,26 +832,6 @@ function applyLocks(detail: TeamDetailSnapshot, state: StoredTeamState): TeamDet
   }
 }
 
-/**
- * The open invite that a request came of, if it was one, and the project that the invite is for.
- * What this computer kept of a personal invite that it sent counts. Of any other invite there is
- * only the server's word, so whoever approves has to see the project first.
- */
-function inviteOf(
-  secrets: StoredTeamSecrets | null,
-  invites: readonly WireInviteRecord[],
-  { accountId, inviteId }: Pick<WireDeviceRequest, 'accountId' | 'inviteId'>,
-): { open: WireInviteRecord | undefined; projectId: string | null } {
-  const sent = inviteId ? secrets?.inviteSecrets[inviteId] : undefined
-  if (sent?.targetAccountId === accountId) {
-    return { open: undefined, projectId: sent.projectId ?? null }
-  }
-  const open = invites.find(
-    (row) => !row.accountId && (row.id === inviteId || row.claimedBy === accountId),
-  )
-  return { open, projectId: open?.projectId ?? null }
-}
-
 export class TeamManager {
   private readonly departures: DepartureCleanup
   private readonly syncs: TeamSyncs
@@ -877,6 +840,10 @@ export class TeamManager {
   /** Why the alarms that stand were raised, by team and project. */
   private readonly alarms = new Map<string, Set<string | undefined>>()
   private readonly details = new Map<string, TeamDetailSnapshot>()
+  private readonly observedChecks = new WeakMap<
+    TeamEnrollmentRequestView,
+    WireDeviceRequestDetail
+  >()
   private readonly awaitingSignIn = new Set<string>()
   private readonly deferredLists = new Set<string>()
   private teamLists = new Map<string, 'read' | 'failed'>()
@@ -2105,6 +2072,7 @@ export class TeamManager {
         () => null,
       )
       if (!this.isJoining(ctx, local, known)) {
+        if (localState.removedInfo && paused) return asSaved('partial')
         if (localState.removedInfo) return this.leaveTeam(ctx, teamId)
         const me = bytesToHex(uuidToBytes(ctx.accountId))
         const mayBeRemoved = Boolean(known?.owner && known.owner !== me)
@@ -2209,6 +2177,13 @@ export class TeamManager {
       }
       local.secrets = settled
     }
+    if (
+      localState.removedInfo?.deviceRevoked &&
+      !local.secrets?.pendingEnrollment &&
+      !local.secrets?.device
+    ) {
+      return asSaved('online')
+    }
     localState.removedInfo = null
     delete localState.leftVoluntarily
     delete localState.missingInRestoreAt
@@ -2233,8 +2208,14 @@ export class TeamManager {
     if (approval === 'refused') return asSaved('online')
     if (approval !== 'settled') return asSaved('partial', approval)
     if (local.secrets?.device) {
-      const own = replay.state.devices.get(bytesToHex(uuidToBytes(local.secrets.device.deviceId)))
-      if (own?.revoked) return this.leaveTeam(ctx, teamId)
+      const id = bytesToHex(uuidToBytes(local.secrets.device.deviceId))
+      const own = replay.state.devices.get(id)
+      if (own?.revoked)
+        return this.leaveTeam(
+          ctx,
+          teamId,
+          removalOf(replay.state, replay.verified, id, own.account),
+        )
       // The first read after recovery can still be behind the successful write.
       if (!own && local.secrets.recoveryRekeys) return asSaved('partial')
       if (!own && localState.lockState.level === 'none') {
@@ -2340,9 +2321,13 @@ export class TeamManager {
   }
 
   /** Forgets a team this account or computer is no longer in, except for the notice of it. */
-  private async leaveTeam(ctx: TeamTransportContext, teamId: string): Promise<SyncOutcome> {
+  private async leaveTeam(
+    ctx: TeamTransportContext,
+    teamId: string,
+    reason: Removal = 'member',
+  ): Promise<SyncOutcome> {
     this.passed.delete(teamId)
-    return { detail: this.removedDetail(ctx, teamId, await this.wipe(ctx, teamId, true)) }
+    return { detail: this.removedDetail(ctx, teamId, await this.wipe(ctx, teamId, reason)) }
   }
 
   /**
@@ -2768,6 +2753,8 @@ export class TeamManager {
     }
 
     const people = this.peopleOf(pass, memberRows, projects)
+    if (pass.secrets && memberRows && projectsRes.ok && !pass.restoring && !isLocked(localState))
+      await notePendingInvitees(http, pass.secrets, projects, people.members)
     const projectNames = new Map(projects.map((p) => [p.projectId, p.name]))
     if (
       secrets &&
@@ -2928,17 +2915,16 @@ export class TeamManager {
   private async wipe(
     { storageKey, accountId }: TeamAccountContext,
     teamId: string,
-    removed: boolean,
+    removed: Removal | false,
     stopped?: StoredTeamState,
   ): Promise<StoredTeamState> {
     const { userDataPath, wiped } = this.options
-    const notice = removed ? { byName: null, at: this.now(), keysCleared: true } : null
     const state = await wipeTeamSecretsAndCache(
       userDataPath,
       storageKey,
       accountId,
       teamId,
-      notice,
+      removalNotice(removed, this.now()),
       stopped,
     )
     wiped?.(teamId, teamDirPath(userDataPath, storageKey, accountId, teamId))
@@ -3444,10 +3430,10 @@ export class TeamManager {
           linkMacVerified = false
         }
       }
-      const check = await this.readOwnCheck(pass, secrets, row)
+      const { observed, ...check } = await this.readOwnCheck(pass, secrets, row)
       const account = bytesToHex(request.account)
       const theirs = teamDevices.filter((d) => d.kind <= 2 && d.account === account)
-      views.push({
+      const view: TeamEnrollmentRequestView = {
         requestId: row.requestId,
         accountId: row.accountId,
         accountName: names.get(row.accountId) ?? nameIn(row.displayName),
@@ -3463,7 +3449,9 @@ export class TeamManager {
         isAllDevicesLostReset: theirs.length > 0 && theirs.every((d) => d.revoked),
         ...check,
         expiresAt: row.expiresAt,
-      })
+      }
+      if (observed) this.observedChecks.set(view, observed)
+      views.push(view)
     }
     return views
   }
@@ -3474,7 +3462,10 @@ export class TeamManager {
     secrets: StoredTeamSecrets | null,
     row: WireDeviceRequest,
   ): Promise<
-    Pick<TeamEnrollmentRequestView, 'approverChallengeSent' | 'checkTimedOut' | 'revealed'>
+    Pick<TeamEnrollmentRequestView, 'approverChallengeSent' | 'checkTimedOut' | 'revealed'> & {
+      observed?: WireDeviceRequestDetail
+      checkExpiresAt?: string
+    }
   > {
     const { ctx, http, teamId, localState } = pass
     const own = secrets?.device
@@ -3515,6 +3506,8 @@ export class TeamManager {
       }
     }
     return {
+      checkExpiresAt: mine?.expiresAt,
+      observed: mine && !checkTimedOut && revealedNonce ? res.data : undefined,
       approverChallengeSent: Boolean(mine) || checkTimedOut,
       checkTimedOut,
       revealed: Boolean(revealedNonce),
@@ -4126,6 +4119,7 @@ export class TeamManager {
     }
     if (hasPassedAgain(pass, projectId)) delete localState.projectLockStates[projectId]
 
+    noteRotations(localState.postRemovalChecklists, projectId, team.verified, project.verified)
     const { state, effective: inForce } = project
     const memberHexes = [...state.members.keys()].filter((hex) => active(state, team.state, hex))
     const leads = memberHexes.filter((hex) => lead(state, team.state, hex))
@@ -4874,7 +4868,13 @@ export class TeamManager {
         ? { ok: false, code: 'sas_expired' }
         : mapHttpError(res)
     }
-    await this.syncTeam(ctx.instanceId, teamId)
+    const detail = this.details.get(teamId)
+    const updated =
+      detail &&
+      sameMembership(detail.summary, ctx) &&
+      challengeStarted(detail, read.wire, res.data.expiresAt)
+    if (updated) this.show(updated)
+    else await this.syncTeam(ctx.instanceId, teamId)
     return { ok: true, data: { expiresAt: res.data.expiresAt } }
   }
 
@@ -5043,20 +5043,39 @@ export class TeamManager {
    * - `own-sas` / `admin-sas`: requires all 3 groups of the commitment-reveal safety code (no skip!).
    * - Open-invite claimants are admitted via `POST T/invites/{id}/confirm` with optional project grant.
    */
-  async approveDeviceRequest(params: {
-    teamId: string
-    requestId: string
-    method: 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas'
-    projectId?: string | null
-    scannedQrPayload?: string
-    confirmedSafetyCodeGroups?: string[]
-  }): Promise<TeamActionResult<void>> {
+  async approveDeviceRequest(
+    params: Parameters<TeamsApi['approveDeviceRequest']>[0],
+  ): Promise<TeamActionResult<void>> {
     const team = await this.openToSign(params.teamId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
 
-    // Fetch exact device request detail directly (`GET T/devices/requests/{id}`).
-    const read = await this.readRequest(ctx, http, params.teamId, params.requestId)
+    if (params.method === 'own-sas' || params.method === 'admin-sas') {
+      const detail = this.details.get(params.teamId)
+      const view = detail?.enrollmentRequests.find((r) => r.requestId === params.requestId)
+      const observed = view && this.observedChecks.get(view)
+      if (
+        observed &&
+        detail &&
+        sameMembership(detail.summary, ctx) &&
+        mismatchedGroups(ctx, secrets, observed, params, this.now())
+      ) {
+        return { ok: false, code: 'sas_mismatch' }
+      }
+    }
+
+    const readForApproval = async () => {
+      const result = await this.readRequest(ctx, http, params.teamId, params.requestId)
+      if (!result.ok && result.code === 'request_expired') {
+        const detail = this.details.get(params.teamId)
+        if (detail && sameMembership(detail.summary, ctx)) {
+          const updated = withoutRequest(detail, params.requestId)
+          if (updated) this.show(updated)
+        }
+      }
+      return result
+    }
+    const read = await readForApproval()
     if (!read.ok) return read
     const { wire, request: parsedReq } = read
     const rawReqBody = fromBase64(wire.body)
@@ -5219,7 +5238,7 @@ export class TeamManager {
         })
         if (!res.ok) {
           if (res.fromServer && res.status === 409 && res.errorCode === 'team_conflict') {
-            const current = await this.readRequest(ctx, http, params.teamId, params.requestId)
+            const current = await readForApproval()
             if (!current.ok) return current
           }
           return mapDeviceError(res)
@@ -5499,38 +5518,13 @@ export class TeamManager {
         secrets,
       )
 
-      // Build Frame B6 post-removal checklist (external Git & model hosts must be revoked outside Yuyu Code).
-      const detail = this.details.get(params.teamId)
-      const memberName =
-        detail?.members.find((m) => m.accountId === params.accountId)?.displayName ?? null
-      const checklist: TeamPostRemovalChecklist = {
-        memberAccountId: params.accountId,
-        memberName,
-        removedAt: this.now(),
-        revokedDeviceCount: revokedCount,
-        rotatedProjects: (detail?.projects ?? [])
-          .filter((p) => p.members.some((m) => m.accountId === params.accountId))
-          .map((p) => ({
-            projectId: p.projectId,
-            projectName: p.name ?? p.code,
-            status: p.memberCount <= 1 ? 'empty-needs-recovery' : 'pending',
-            recipientCount: Math.max(0, p.memberCount - 1),
-          })),
-        externalItems: [
-          ...(ctx.allowedGitHosts ?? []).map((host, i) => ({
-            id: `git-${i}`,
-            kind: 'git' as const,
-            host,
-            markedDone: false,
-          })),
-          ...(ctx.allowedModelEndpoints ?? []).map((host, i) => ({
-            id: `model-${i}`,
-            kind: 'model' as const,
-            host,
-            markedDone: false,
-          })),
-        ],
-      }
+      const checklist = removalChecklist(
+        ctx,
+        this.details.get(params.teamId),
+        params.accountId,
+        revokedCount,
+        this.now(),
+      )
       localState.postRemovalChecklists = [
         checklist,
         ...localState.postRemovalChecklists.slice(0, 4),
@@ -5543,7 +5537,12 @@ export class TeamManager {
         localState,
       )
       await this.syncTeam(ctx.instanceId, params.teamId)
-      return { ok: true, data: checklist }
+      const updated = this.details
+        .get(params.teamId)
+        ?.postRemovalChecklists.find(
+          (c) => c.memberAccountId === params.accountId && c.removedAt === checklist.removedAt,
+        )
+      return { ok: true, data: updated ?? checklist }
     } catch (err) {
       return mapProtocolError(err)
     } finally {

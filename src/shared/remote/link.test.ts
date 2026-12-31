@@ -461,6 +461,22 @@ describe('HostLink stop settles pending work and cleans up (#11852)', () => {
     expect(events).toEqual([])
   })
 
+  it('marks requests made after the link stopped as unsent', async () => {
+    const key = await generateKeyPair()
+    const link = new HostLink({
+      dial: vi.fn(),
+      hostKey: key.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1', platform: 'linux' }),
+    })
+    link.stop()
+    await expect(link.request('routines.create', {})).rejects.toMatchObject({
+      code: 'host_restarted',
+      message: 'This browser no longer connects to the host',
+      data: 'not_sent',
+    })
+  })
+
   it('rejects queued requests and held terminal input on stop() while connecting', async () => {
     const hostKey = await generateKeyPair()
     const key = await generateKeyPair()
@@ -1768,6 +1784,39 @@ describe('main connection uploads', () => {
     for (let id = 2; id <= 7; id++) next.deliver({ type: 'response', id, result: id })
     await expect(Promise.all(results)).resolves.toEqual([1, 2, 3, 4, 5, 6, 7])
     old.link.stop()
+  })
+
+  it('marks only the unsent request when stopping during replay', async () => {
+    const old = await connect('p2p')
+    const sent = old.link.request('files.write', new Uint8Array(90_000))
+    await tick()
+    expect(old.sent).toContainEqual(expect.objectContaining({ method: 'files.write' }))
+
+    const next = makeFakeOpened()
+    const moved = old.link['move'](next.opened, {
+      key: 'relay',
+      relay: true,
+      routeKind: 'community-relay',
+      dial: async () => next.opened.transport,
+    })
+    const queued = old.link.request('files.write', new Uint8Array(90_000))
+    next.deliver({ ...makeWelcome(), protocol: 3, resumed: { request: 0 } })
+    await moved
+    await tick()
+    // Both requests now lack a current id, but only the second has never been sent.
+    expect(next.sentBytes).toHaveLength(1)
+    expect(next.sent).not.toContainEqual(expect.objectContaining({ method: 'files.write' }))
+    const results = Promise.allSettled([sent, queued])
+    old.link.stop()
+    const error = {
+      name: 'PortRequestError',
+      code: 'host_restarted',
+      message: 'The connection to the host was closed',
+    }
+    expect(await results).toEqual([
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: { ...error, data: 'not_sent' } },
+    ])
   })
 
   it('replays the whole upload once when P2P takes over during a wait', async () => {

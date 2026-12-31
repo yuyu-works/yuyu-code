@@ -146,6 +146,8 @@ class RemoteDesktopClipEntryTest {
         }
     }
 
+    private val displays = JsonArray(listOf(jsonObj("index" to 0, "id" to 42, "width" to 1920, "height" to 1080)))
+
     private fun desktop(
         images: Boolean = true,
         clicks: Boolean = false,
@@ -172,6 +174,7 @@ class RemoteDesktopClipEntryTest {
                 control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
                     "type" to "session.ready", "viewerId" to session.viewerId, "mode" to "control",
                     "codec" to "h264", "width" to 1920, "height" to 1080,
+                    "activeDisplayIndex" to 0, "displays" to displays,
                     "clipboard" to true, "capabilities" to JsonArray(capabilities),
                 )))
                 until { controller.uiState.value.sharesClipboard }
@@ -612,7 +615,7 @@ class RemoteDesktopClipEntryTest {
                 until { !controller.uiState.value.canControl }
                 assertTrue(controller.screenInput.finishPictureTap == null)
                 assertTrue(taps?.last == null)
-                change(JsonArray(listOf(jsonObj("index" to 0, "id" to 42, "width" to 1920, "height" to 1080))))
+                change(displays)
                 until { controller.uiState.value.activeDisplay?.id == 42L && !controller.uiState.value.hostWait.active }
                 for (kind in listOf(RemoteDesktopFrameKind.CONFIG, RemoteDesktopFrameKind.KEY)) {
                     val payload = if (kind == RemoteDesktopFrameKind.CONFIG) buildValidAvcC() else buildAvccAccessUnit(64)

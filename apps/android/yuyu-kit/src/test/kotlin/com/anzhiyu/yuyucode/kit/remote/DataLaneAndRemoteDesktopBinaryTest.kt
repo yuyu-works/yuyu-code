@@ -1078,6 +1078,7 @@ class DataLaneAndRemoteDesktopBinaryTest {
                 requests.receive().accept()
                 val live = sibling.events.receive() as RemoteDesktopBinaryInbound.PhaseChanged
                 assertEquals(RemoteDesktopBinaryInbound.Phase.LIVE, live.phase)
+                assertTrue(sibling.canSwitchNode)
                 first
             }
             val accepted = withTimeout(5_000L) {

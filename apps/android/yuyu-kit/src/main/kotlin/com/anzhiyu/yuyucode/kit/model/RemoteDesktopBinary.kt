@@ -1020,6 +1020,7 @@ class RemoteDesktopBinarySession internal constructor(
     private var ownsLane: Boolean = false
     private var controlStream: MuxStream? = null
     private var videoStream: MuxStream? = null
+    private var pairLive = false
     private var media: RemoteDesktopMediaPath? = null
 
     /** Called only for an actual presentation, never a skipped decoder output. */
@@ -1186,9 +1187,9 @@ class RemoteDesktopBinarySession internal constructor(
     val isClosed: Boolean
         get() = synchronized(lock) { _closed }
 
-    /** A stream can be waiting for the host's decision before the UI receives Asking. */
+    // The video child registers its stream for teardown before openPair resumes and publishes LIVE.
     val canSwitchNode: Boolean
-        get() = synchronized(lock) { !_closed && !deciding && videoStream != null }
+        get() = synchronized(lock) { pairLive && !_closed && !deciding }
 
     /** Queues a fire-and-forget `rd/control` message to be written in strict FIFO order. */
     fun send(message: RemoteDesktopViewerToHostControl) {
@@ -1464,8 +1465,11 @@ class RemoteDesktopBinarySession internal constructor(
                 }
             }
             params.trace?.step(RdDesktopTrace.Stage.VIDEO)
-            if (isClosed) return true
-            emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, route, path.rdNodeName))
+            synchronized(lock) {
+                if (_closed || deciding) return true
+                pairLive = true
+                emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, route, path.rdNodeName))
+            }
             registerJob(rdBinaryScope.launch { readVideoLoop(video, route) })
             return true
         } catch (cancel: CancellationException) {

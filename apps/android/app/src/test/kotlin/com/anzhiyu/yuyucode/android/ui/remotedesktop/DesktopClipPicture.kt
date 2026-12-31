@@ -1,10 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
-import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
-import androidx.activity.compose.setContent
 import androidx.compose.animation.core.FloatExponentialDecaySpec
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,11 +14,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.fragment.app.FragmentActivity
+import com.anzhiyu.yuyucode.android.testing.ActivityFrames
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
-import java.util.concurrent.TimeUnit
 import org.robolectric.Robolectric
-import org.robolectric.Shadows.shadowOf
 
 /** Dispatch touches to the picture with the same input object that forwards keys to the mux. */
 internal class DesktopClipPicture(
@@ -34,25 +31,26 @@ internal class DesktopClipPicture(
     private var origin = Offset.Zero
     private var view = TrackpadViewportState()
 
+    private val frames = ActivityFrames(activity) {
+        val scope = rememberCoroutineScope()
+        val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
+        Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
+            .pointerInput(input) {
+                detectRemoteDesktopGestures(
+                    scope, input, scroll, { mode }, { true }, { 2f },
+                    { view }, { view = it }, { VideoCanvasRect(0f, 0f, 200f, 200f) },
+                    { null }, { false }, { sticky().activeModifiers() },
+                    { used -> setSticky(sticky().consumeOneShot(used)) }, {}, {}, {},
+                )
+            })
+    }
+
     init {
-        activity.setContent {
-            val scope = rememberCoroutineScope()
-            val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
-            Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
-                .pointerInput(input) {
-                    detectRemoteDesktopGestures(
-                        scope, input, scroll, { mode }, { true }, { 2f },
-                        { view }, { view = it }, { VideoCanvasRect(0f, 0f, 200f, 200f) },
-                        { null }, { false }, { sticky().activeModifiers() },
-                        { used -> setSticky(sticky().consumeOneShot(used)) }, {}, {}, {},
-                    )
-                })
-        }
         advance(200)
         owner.windowFocusChanged(true)
     }
 
-    fun advance(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
+    fun advance(ms: Long) = frames.advance(ms)
 
     val cursorX get() = view.cursorX
     private var landed = 0L

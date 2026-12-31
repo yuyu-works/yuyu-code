@@ -100,7 +100,6 @@ import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CatalogSkill
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
-import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.CommunityListing
 import com.anzhiyu.yuyucode.kit.model.CommunityWorkflow
 import com.anzhiyu.yuyucode.kit.model.ConnectStart
@@ -179,7 +178,10 @@ internal sealed interface McpInstallFlowStage {
         val account: String?,
         val agentSummary: String,
         val tryPrompt: String,
-    ) : McpInstallFlowStage
+    ) : McpInstallFlowStage {
+        fun missingInputs(servers: List<MarketServer>, names: Map<String, List<String>>?): Boolean? =
+            servers.firstOrNull { it.id == serverId }?.missingRequiredInputs(names)
+    }
 }
 
 internal fun mcpReconnectStage(
@@ -279,7 +281,7 @@ private fun MarketItemContent(
     var confirmUrl by remember { mutableStateOf<String?>(null) }
 
     var installFlowStage by remember { mutableStateOf<McpInstallFlowStage?>(null) }
-    var bundlePlan by remember { mutableStateOf<Pair<CommunityItem, BundlePlan>?>(null) }
+    var bundlePlan by remember { mutableStateOf<BundlePlan?>(null) }
     var pluginPlan by remember { mutableStateOf<PluginPlan?>(null) }
     var snackbarState by remember { mutableStateOf<Pair<String, (() -> Unit)?>?>(null) }
     var showSkillAgentsSheet by remember { mutableStateOf<String?>(null) }
@@ -578,16 +580,13 @@ private fun MarketItemContent(
             }
             // Community MCP (bundle or server spec)
             itemKind == "community" && resolvedKindFilter == DiscoverKindFilter.Mcp -> {
-                val ci = communityItem ?: listed?.listing?.let {
-                    CommunityItem(id = it.id, handle = it.handle, slug = it.slug, name = it.name, kind = it.kind, description = it.description)
-                }
                 when {
-                    listed?.bundle != null && ci != null -> {
+                    listed?.bundle != null -> {
                         busy = true
                         scope.launch {
                             runCatching {
                                 val plan = activeHost.client.bundlePrepare(itemId)
-                                bundlePlan = ci to plan
+                                bundlePlan = plan
                             }.onFailure { error = it.message }
                             busy = false
                         }
@@ -1182,13 +1181,12 @@ private fun MarketItemContent(
     }
 
     // Bundle (.mcpb) form sheet
-    bundlePlan?.let { (ci, plan) ->
+    bundlePlan?.let { plan ->
         BundleConfigSheet(
             app = app,
             pageScope = scope,
             onKeysNeeded = { error = it },
             host = activeHost,
-            item = ci,
             plan = plan,
             currentServers = settings.mcp,
             onDismiss = {
@@ -1201,7 +1199,7 @@ private fun MarketItemContent(
             },
             onComplete = {
                 bundlePlan = null
-                app.showToast(YuyuStrings.tf("%@ installed", ci.name))
+                app.showToast(YuyuStrings.tf("%@ installed", plan.name))
                 scope.launch { reload() }
             },
         )
@@ -2491,6 +2489,7 @@ internal fun MarketMcpInstallFlowSheet(
                                         keyInputs.toMap(), onSettingsUpdated,
                                         isCurrent = { attempt.isCurrent && !app.lock.locked.value },
                                         onKeysNeeded = { onKeysNeeded(installKeysNotice(stage.title)) },
+                                        onKeysSaved = routes::savedKeys,
                                     ) {
                                         MarketServer(
                                             id = stage.serverId,
@@ -2866,6 +2865,8 @@ internal fun MarketMcpInstallFlowSheet(
                 }
 
                 is McpInstallFlowStage.Ready -> {
+                    val names = key(routes) { routes.keyNames.collectAsState().value }
+                    val missing = stage.missingInputs(currentServers, names)
                     MarketSheetHeader(title = YuyuStrings.t("Installed"), onClose = onDismiss)
                     Column(
                         modifier = Modifier
@@ -2885,7 +2886,11 @@ internal fun MarketMcpInstallFlowSheet(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = YuyuStrings.tf("%@ is ready", stage.title),
+                            text = when (missing) {
+                                null -> YuyuStrings.t("Not checked yet")
+                                true -> YuyuStrings.t("Needs keys")
+                                false -> YuyuStrings.tf("%@ is ready", stage.title)
+                            },
                             style = YuyuType.pageTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.Medium),
                             color = colors.ink,
                             textAlign = TextAlign.Center,
@@ -2904,7 +2909,7 @@ internal fun MarketMcpInstallFlowSheet(
                                 hostUi.name,
                             )
                         }
-                        Text(
+                        if (missing == false) Text(
                             text = bodyMsg,
                             style = YuyuType.body.copy(fontSize = 15.sp, lineHeight = 21.sp),
                             color = colors.ink2,
@@ -2912,7 +2917,7 @@ internal fun MarketMcpInstallFlowSheet(
                         )
                     }
 
-                    Column(
+                    if (missing == false) Column(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -2959,7 +2964,7 @@ internal fun MarketMcpInstallFlowSheet(
                             variant = MarketPillButtonVariant.Plain,
                             onClick = onDismiss,
                         )
-                        MarketPillButton(
+                        if (missing == false) MarketPillButton(
                             text = YuyuStrings.t("Try it in a new session"),
                             variant = MarketPillButtonVariant.Primary,
                             modifier = Modifier.weight(1f),

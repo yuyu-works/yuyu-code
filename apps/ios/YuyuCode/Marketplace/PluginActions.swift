@@ -307,7 +307,9 @@ extension MarketplaceModel {
 
   /// Looks for a newer version of one plugin, and applies a recorded safe update when host auto-update is off.
   @discardableResult
-  func checkPluginUpdate(_ plugin: InstalledYuyuPlugin, announce: Bool = true) async -> MarketUpdateOutcome {
+  func checkPluginUpdate(
+    _ plugin: InstalledYuyuPlugin, announce: Bool = true, batch: MarketFleet.Batch? = nil
+  ) async -> MarketUpdateOutcome {
     let key = Self.pluginBusy(plugin.id)
     guard !busy.contains(key) else { return .noUpdate }
     busy.insert(key)
@@ -321,21 +323,37 @@ extension MarketplaceModel {
     let outcome: Result<CheckResult, Error> =
       await runPluginSerial(plugin.id) {
         do {
+          guard batch?.current != false else { throw CancellationError() }
+          if batch != nil, let latest = self.kettuPlugins.plugin(plugin.id), latest.held != nil {
+            return .success(CheckResult(plugin: latest, outcome: .needsConfirmation))
+          }
           let found = try await client.checkPluginUpdates(id: plugin.id)
-          for item in found { self.kettuPlugins.keep(item) }
+          guard batch?.current != false else { throw CancellationError() }
+          if batch != nil, let latest = self.kettuPlugins.plugin(plugin.id), latest.held != nil {
+            return .success(CheckResult(plugin: latest, outcome: .needsConfirmation))
+          }
+          // A single-ID check returns a full list. Other rows may predate a pending refresh.
           let checked = found.first { $0.id == plugin.id }
+          if let checked { self.kettuPlugins.keep(checked) }
           let first = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: checked)
           guard first == .noUpdate, checked?.availableUpdate != nil else {
             return .success(CheckResult(plugin: checked, outcome: first))
           }
           do {
             // Apply only a safe update recorded by checkUpdates; never pass an approval token here.
+            guard batch?.current != false else { throw CancellationError() }
             let applied = try await client.applyPluginUpdate(id: plugin.id)
+            guard batch?.current != false else { throw CancellationError() }
+            if batch != nil, let latest = self.kettuPlugins.plugin(plugin.id), latest.held != nil {
+              return .success(CheckResult(plugin: latest, outcome: .needsConfirmation))
+            }
             self.kettuPlugins.keep(applied)
             return .success(
               CheckResult(plugin: applied, outcome: MarketUpdateOutcome.forPluginUpdate(before: plugin, after: applied)))
           } catch let error as HostRequestError where error.code == "conflict" || error.code == "restricted" {
-            await self.kettuPlugins.load()
+            guard batch?.current != false else { throw CancellationError() }
+            await self.kettuPlugins.load(batch: batch)
+            guard batch?.current != false else { throw CancellationError() }
             let latest = self.kettuPlugins.plugin(plugin.id)
             let resolved = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: latest)
             if resolved == .needsConfirmation || resolved == .updated {
@@ -350,6 +368,7 @@ extension MarketplaceModel {
         }
       }
     do {
+      guard batch?.current != false else { return .failed }
       let checkedResult = try outcome.get()
       let now = checkedResult.plugin
       let result = checkedResult.outcome
@@ -361,11 +380,11 @@ extension MarketplaceModel {
         if announce { show(String(localized: "\(name) has an update that asks for more. Review it to update.")) }
       } else if result == .updated, let now {
         if announce { show(String(localized: "\(name) updated to \(now.contents.version ?? "").")) }
-        await loadKept()
+        await loadKept(batch: batch)
       } else {
         if announce { show(String(localized: "\(name) is up to date.")) }
       }
-      await loadCommunityInstalled(refresh: true)
+      await loadCommunityInstalled(refresh: true, batch: batch)
       return result
     } catch {
       if announce {

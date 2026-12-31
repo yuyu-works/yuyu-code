@@ -13,8 +13,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -40,11 +43,28 @@ internal fun OverviewScreen(
     onBack: (() -> Unit)? = null,
 ) {
     var side by rememberSaveable { mutableStateOf(OverviewSide.OVERVIEW) }
+    val ui by app.state.collectAsState()
+    val locked by app.lock.locked.collectAsState()
+    var batch by remember(app, ui.hostFilter) { mutableStateOf<OverviewAnswerBatch?>(null) }
     val colors = Palette.colors
     Column(
         Modifier.fillMaxSize().background(colors.app)
             .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier),
     ) {
+        batch?.let { page ->
+            DisposableEffect(page) { onDispose { page.invalidate() } }
+            if (!locked) {
+                OverviewAnswerPage(page, submit = {
+                    app.launchPersistentAction {
+                        page.confirm { app.lock.mayAllow() }
+                        page.rows.filter { it.id in page.finished || it.id in page.problems }.forEach { entry ->
+                            entry.sessionId?.let { app.requests.rereadSession(entry.host, it) }
+                        }
+                    }
+                }) { batch = null }
+            }
+            return@Column
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
@@ -82,7 +102,7 @@ internal fun OverviewScreen(
         }
         when (side) {
             OverviewSide.OVERVIEW -> OverviewView(
-                app = app, onNavigate = onNavigate, onOpenInbox = { side = OverviewSide.INBOX },
+                app = app, onNavigate = onNavigate, onBatch = { batch = it }, onOpenInbox = { side = OverviewSide.INBOX },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             OverviewSide.INBOX -> InboxView(

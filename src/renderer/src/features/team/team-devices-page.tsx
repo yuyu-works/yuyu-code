@@ -213,22 +213,47 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       />
     )
 
+  const sendRequest = (alarmId?: string) =>
+    void runAction('enroll-own', async () => {
+      const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
+        teamId,
+        detail.summary.instanceId,
+        alarmId,
+      )
+      if (res && !res.ok) setError(formatTeamError(t, res))
+    })
+
+  const requestApproval = () => confirmEnrollment(detail.summary, sendRequest)
+
   // Frame B7: Full-page removed-from-team state
   if (detail.summary.myDeviceStatus === 'removed' || detail.summary.removedInfo) {
+    const revoked = detail.summary.removedInfo?.deviceRevoked
     return (
       <TeamPageLayout
         glyph={Shield01Icon}
         title={detail.summary.name}
-        state={<span>{t('teamWorkspace.common.statusRemoved')}</span>}
+        state={<span>{ownDeviceText(t, detail.summary)}</span>}
         tone="warn"
       >
         <TeamCard>
           <div className="yy-team-status-hero">
             <div className="yy-team-status-hero__head" data-tone="warn">
               <TeamIcon icon={Shield01Icon} size={18} />
-              <h1>{t('teamWorkspace.devices.removedTitle', { team: detail.summary.name })}</h1>
+              <h1>
+                {revoked
+                  ? t(
+                      revoked === 'self'
+                        ? 'teamWorkspace.devices.selfRevokedTitle'
+                        : 'teamWorkspace.devices.revokedTitle',
+                    )
+                  : t('teamWorkspace.devices.removedTitle', { team: detail.summary.name })}
+              </h1>
             </div>
-            <p className="yy-team-status-hero__body">{t('teamWorkspace.devices.removedBody')}</p>
+            <p className="yy-team-status-hero__body">
+              {t(
+                revoked ? 'teamWorkspace.devices.revokedBody' : 'teamWorkspace.devices.removedBody',
+              )}
+            </p>
             {error && (
               <p role="alert" className="yy-team-inline-error">
                 {error}
@@ -236,6 +261,15 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             )}
             {!removing && (
               <div className="yy-team-buttons">
+                {revoked && !isWebShrinkOnly && (
+                  <Button
+                    size="md"
+                    disabled={busy !== null || signedInId !== myAccountId}
+                    onClick={requestApproval}
+                  >
+                    {t('teamWorkspace.devices.requestAgainBtn')}
+                  </Button>
+                )}
                 <Button
                   size="md"
                   loading={busy !== null}
@@ -248,6 +282,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               </div>
             )}
           </div>
+          {dialog}
           {removing && (
             <div className="yy-team-remove-box">
               {removeQuestion(t('teamWorkspace.devices.dismissRemoved'), true)}
@@ -315,18 +350,6 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       const res = await window.kettu?.teams?.acceptRolledBack(teamId, wentBack)
       if (res && !res.ok) setError(formatResyncError(t, res))
     })
-
-  const sendRequest = (alarmId?: string) =>
-    void runAction('enroll-own', async () => {
-      const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
-        teamId,
-        detail.summary.instanceId,
-        alarmId,
-      )
-      if (res && !res.ok) setError(formatTeamError(t, res))
-    })
-
-  const requestApproval = () => confirmEnrollment(detail.summary, sendRequest)
 
   const revealCode = async (approverDeviceId: string): Promise<string | null> => {
     let code: string | null = null

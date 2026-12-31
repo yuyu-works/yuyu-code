@@ -3,7 +3,7 @@ import { TeamRow } from '../components/TeamParts';
 import { YuyuButton, YuyuButtonStyle } from '../components/YuyuControls';
 import { ThemePalette } from '../theme/Palette';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { TeamStepButton, TeamStepFact, TeamStepQuestion, TeamStepRow, TeamStepView } from '../yuyu/YuyuTeamFlow';
+import { TeamStepButton, TeamStepFact, TeamStepRow, TeamStepView } from '../yuyu/YuyuTeamFlow';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 
 @Component
@@ -90,9 +90,9 @@ export struct TeamStepPage {
   }
 
   @Builder
-  private Copy(text: string) {
-    if (text.length > 0) {
-      Text(text)
+  private Copy(text: () => string) {
+    if (text().length > 0) {
+      Text(text())
         .fontSize(scaledFont(15, this.textSizeIndex))
         .fontColor(this.palette.ink2)
         .width('100%');
@@ -149,8 +149,8 @@ export struct TeamStepPage {
           .onChange((text: string): void => this.changeDigits(index, text));
       }, (index: number): string => String(index));
     }
-    this.Copy(this.view.entry?.hint ?? '');
-    this.Copy(this.view.entry?.timeLeft ?? '');
+    this.Copy((): string => this.view.entry?.hint ?? '');
+    this.Copy((): string => this.view.entry?.timeLeft ?? '');
   }
 
   @Builder
@@ -163,7 +163,7 @@ export struct TeamStepPage {
         .accessibilityGroup(true)
         .accessibilityDescription(this.view.call)
         .width('100%');
-      this.Copy(this.view.text);
+      this.Copy((): string => this.view.text);
       if (this.view.id === 'invite-entry') {
         TextInput({ text: this.inviteText })
           .maxLength(2048)
@@ -191,9 +191,9 @@ export struct TeamStepPage {
       }
       ForEach(this.view.facts, (fact: TeamStepFact) => {
         Column({ space: 4 }) {
-          this.Copy(fact.name);
-          this.Copy(fact.fingerprint.length > 0 ? fact.fingerprint : fact.value);
-          this.Copy(fact.note);
+          this.Copy((): string => fact.name);
+          this.Copy((): string => fact.fingerprint.length > 0 ? fact.fingerprint : fact.value);
+          this.Copy((): string => fact.note);
         }
         .width('100%');
       }, (fact: TeamStepFact, index: number): string => `${index}:${JSON.stringify(fact)}`);
@@ -205,13 +205,13 @@ export struct TeamStepPage {
           onOpen: (): void => this.onPress(row.act, row.id),
         });
       }, (row: TeamStepRow): string => JSON.stringify(row));
-      this.Copy(this.view.wait);
-      this.Copy(this.view.remark);
-      ForEach(this.view.notes, (note: string) => { this.Copy(note); }, (note: string): string => note);
+      this.Copy((): string => this.view.wait);
+      this.Copy((): string => this.view.remark);
+      ForEach(this.view.notes, (note: string) => { this.Copy((): string => note); }, (note: string): string => note);
       ForEach(this.view.buttons, (button: TeamStepButton) => {
         this.Action(button);
       }, (button: TeamStepButton): string => JSON.stringify(button));
-      this.Copy(this.view.below);
+      this.Copy((): string => this.view.below);
     }
     .width('100%')
     .constraintSize({ maxWidth: 480 })
@@ -220,16 +220,16 @@ export struct TeamStepPage {
   }
 
   @Builder
-  private Question(question: TeamStepQuestion) {
+  private Question() {
     Column({ space: 14 }) {
-      this.Copy(question.title);
-      this.Copy(question.text);
+      this.Copy((): string => this.view.question?.title ?? '');
+      this.Copy((): string => this.view.question?.text ?? '');
       YuyuButton({
-        text: question.yes, palette: this.palette, buttonStyle: 'danger', textSizeIndex: this.textSizeIndex,
+        text: this.view.question?.yes ?? '', palette: this.palette, buttonStyle: 'danger', textSizeIndex: this.textSizeIndex,
         onTap: (): void => this.onPress('yes', ''),
       });
       YuyuButton({
-        text: question.no, palette: this.palette, buttonStyle: 'subtle', textSizeIndex: this.textSizeIndex,
+        text: this.view.question?.no ?? '', palette: this.palette, buttonStyle: 'subtle', textSizeIndex: this.textSizeIndex,
         onTap: (): void => this.onPress('no', ''),
       });
     }
@@ -267,7 +267,7 @@ export struct TeamStepPage {
 
       if (this.view.question !== null) {
         Column() {
-          this.Question(this.view.question as TeamStepQuestion);
+          this.Question();
         }
         .width('100%')
         .height('100%')

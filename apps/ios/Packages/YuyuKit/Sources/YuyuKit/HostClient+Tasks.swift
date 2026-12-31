@@ -196,3 +196,64 @@ extension HostClient {
     return try await call("workflows.setSettings", .object(params))
   }
 }
+
+/// Keep the exact entry shown at confirmation even if the library refreshes under the dialog.
+public struct WorkflowRemoval: Sendable {
+  public enum Outcome: Sendable { case dismiss, refresh, changed, onComputer }
+
+  public let hostID: String
+  public let entry: WorkflowEntry
+
+  public init(hostID: String, entry: WorkflowEntry) {
+    self.hostID = hostID
+    self.entry = entry
+  }
+
+  public enum Availability: Sendable { case hidden, onComputer, available }
+
+  public static func canRemove(_ entry: WorkflowEntry, supportsBrokenRemoval: Bool = true) -> Bool {
+    availability(entry, supportsBrokenRemoval: supportsBrokenRemoval) == .available
+  }
+
+  public static func availability(_ entry: WorkflowEntry, supportsBrokenRemoval: Bool = true) -> Availability {
+    guard entry.source != .official, entry.source != .unknown, entry.origin != .unknown,
+      entry.approval != .official
+    else { return .hidden }
+    if entry.workflow != nil { return .available }
+    guard !entry.problems.isEmpty, !entry.problems.contains(where: { $0.code == "workflowFile.fileGone" })
+    else { return .hidden }
+    guard supportsBrokenRemoval, entry.id.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) != nil,
+      let file = entry.file, file.hasPrefix("/") || file.hasPrefix("\\\\") || file.prefixMatch(of: #/[A-Za-z]:[\\/]/#) != nil,
+      entry.hash.wholeMatch(of: /[0-9a-f]{64}/) != nil, entry.approval != .unknown
+    else { return .onComputer }
+    return .available
+  }
+
+  private struct Receipt: Decodable { let remaining: Bool }
+
+  public func confirm(on client: HostClient, hostID: String, current: WorkflowEntry?) async throws -> Outcome {
+    guard self.hostID == hostID, let current, current.id == entry.id,
+      (current.workflow == nil) == (entry.workflow == nil),
+      current.source == entry.source, current.origin == entry.origin
+    else { return .changed }
+    if entry.workflow == nil, current.file != entry.file || current.hash != entry.hash { return .changed }
+    guard !hostID.isEmpty, Self.canRemove(entry), Self.canRemove(current) else { return .onComputer }
+    if entry.workflow != nil {
+      try await client.removeWorkflow(entry.id)
+      return .dismiss
+    }
+    guard let file = entry.file else { return .onComputer }
+
+    do {
+      let receipt: Receipt = try await client.call(
+        "workflows.removeBroken", ["workflowId": .string(entry.id), "file": .string(file), "hash": .string(entry.hash)])
+      return receipt.remaining ? .refresh : .dismiss
+    } catch let error as HostRequestError {
+      switch error.code {
+      case "unknown_method", "method_not_found", "not_implemented": return .onComputer
+      case "conflict", "not_found": return .changed
+      default: throw error
+      }
+    }
+  }
+}
