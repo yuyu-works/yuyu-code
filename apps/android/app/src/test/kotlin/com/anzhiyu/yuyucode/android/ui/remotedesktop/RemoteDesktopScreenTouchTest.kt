@@ -112,6 +112,54 @@ class RemoteDesktopScreenTouchTest {
     }
 
     @Test
+    fun portraitTabletKeepsAllFourButtons() = stableToolbar(800, 820, 750f, 774f)
+
+    @Test
+    fun unfoldedWindowKeepsAllFourButtons() = stableToolbar(640, 700, 600f, 654f)
+
+    @Test
+    fun squareWindowKeepsAllFourButtons() = stableToolbar(640, 640, 600f, 594f)
+
+    private fun stableToolbar(width: Int, height: Int, x: Float, y: Float) =
+        withDesktop(width, height, true) {
+            val before = toolbar()
+            val center = before.last().center
+            assertEquals(x, center.x, 1f)
+            assertEquals(y, center.y, 1f)
+            for (startOpen in listOf(false, true)) {
+                if (startOpen) tap(center)
+                assertEquals(startOpen, panelOpen())
+                val point = toolbar().last().center
+                repeat(2) { index ->
+                    tap(point)
+                    assertEquals(if (index == 0) !startOpen else startOpen, panelOpen())
+                    assertEquals(before, toolbar())
+                    assertFalse(keyboardOpen())
+                    assertTrue(inputs().isEmpty())
+                }
+            }
+        }
+
+    @Test
+    fun foldingAndRotatingWithControlsOpenRepositionsAllFourButtons() = withDesktop(800, 820, true) {
+        tap(toolbar().last().center)
+        for (size in listOf(640 to 700, 700 to 640, 640 to 640, 360 to 640, 800 to 820)) {
+            resize(size)
+            assertTrue(panelOpen())
+            val buttons = toolbar()
+            assertEquals(size.second - 46f, buttons.last().center.y, 1f)
+            val point = buttons.last().center
+            tap(point)
+            assertFalse(panelOpen())
+            assertEquals(buttons, toolbar())
+            tap(point)
+            assertTrue(panelOpen())
+            assertEquals(buttons, toolbar())
+            assertTrue(inputs().isEmpty())
+        }
+    }
+
+    @Test
     fun twoTapsOnControlsOnlyOpenAndCloseThePanel() = withDesktop(874, 402, true, 1728, 1117) {
         val reading = YuyuStrings.tf("%@ ms", "24")
         val controls = YuyuStrings.t("Controls (remote desktop)")
@@ -126,9 +174,7 @@ class RemoteDesktopScreenTouchTest {
         })
         tap(center)
         assertFalse(panelOpen())
-        assertFalse(scene.allNodes().any {
-            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(YuyuStrings.t("Hide keyboard")) == true
-        })
+        assertFalse(keyboardOpen())
         assertEquals(center, scene.assertButtonOnScreen(controls).boundsInRoot.center)
         assertTrue(inputs().isEmpty())
     }
@@ -175,6 +221,15 @@ class RemoteDesktopScreenTouchTest {
             settle()
             assertFalse(layout.sideways)
             assertEquals(796f, layout.toolbar.top, 0f)
+            screen.value = screen.value.copy(insetLeft = 12f, insetRight = 8f, insetBottom = 30f)
+            settle()
+            assertEquals(Rect(12f, 780f, 394f, 844f), layout.toolbar)
+            screen.value = window(874f, 402f, 0f).copy(insetTop = 16f)
+            settle()
+            assertEquals(16f, layout.toolbar.top, 0f)
+            screen.value = screen.value.copy(insetTop = 24f)
+            settle()
+            assertEquals(24f, layout.toolbar.top, 0f)
         }
     }
 
@@ -212,6 +267,12 @@ class RemoteDesktopScreenTouchTest {
         }
         fun panelOpen() = scene.allNodes().any {
             it.config.getOrNull(SemanticsProperties.PaneTitle) == YuyuStrings.t("Controls (remote desktop)")
+        }
+        fun toolbar() = listOf("All windows", "Desktop (remote desktop)", "Keyboard", "Controls (remote desktop)").map {
+            scene.assertButtonOnScreen(YuyuStrings.t(it)).boundsInRoot
+        }
+        fun keyboardOpen() = scene.allNodes().any {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(YuyuStrings.t("Hide keyboard")) == true
         }
         fun inputs() = channel.recorded.filter { it.method == "remoteDesktop.input" }
             .map { it.params.getValue("event").jsonObject }

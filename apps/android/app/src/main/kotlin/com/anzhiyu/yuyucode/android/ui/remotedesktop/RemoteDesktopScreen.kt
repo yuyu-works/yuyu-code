@@ -441,11 +441,11 @@ fun RemoteDesktopScreen(
         val insetBottom = rememberClosedBottomSafeClearanceDp().value
         val landscape = maxWidth > maxHeight
         var shortcutsShown by remember(prefs, landscape) { mutableStateOf(prefs.shortcutsShown(landscape)) }
+        // Size the toolbar for the closed panel, including when the window changes under an open panel.
         val showShortcuts = shortcutsShown && session.showShortcutStrip(
-            localTouchLocked, keyboardOpen || imeVisible, voiceShown, panelOpen,
+            localTouchLocked, keyboardOpen || imeVisible, voiceShown, panel = false,
         )
         val delayText = when {
-            panelOpen -> null
             session.reconnecting -> YuyuStrings.t("Reconnecting…")
             showsLatency && session.phase is RemoteDesktopSessionUiState.Phase.Live ->
                 (session.overlayLatencyMs ?: session.displayRttMs)?.let { value ->
@@ -623,7 +623,7 @@ fun RemoteDesktopScreen(
             val toastShown by remember(app) {
                 app.state.map { it.toast != null }.distinctUntilChanged()
             }.collectAsState(initial = false)
-            if (delayText != null) {
+            if (!panelOpen && delayText != null) {
                 val shifted = layout.picture.translate(0f, -shift / density.density)
                 DesktopLatencyLabel(
                     text = delayText,
@@ -1055,12 +1055,20 @@ private fun RemoteDesktopChrome(content: @Composable () -> Unit) {
     }
 }
 
-/** Keep a second tap on Controls when opening the panel hides the shortcut column and latency. */
+/** Keep all four hit targets in place while Controls hides the shortcuts and latency. */
 @Composable
 internal fun rememberRemoteDesktopLayout(input: RemoteDesktopLayoutInput, panelOpen: Boolean): RemoteDesktopLayout {
-    var lastToolbar by remember(input.width, input.height, input.tablet) { mutableStateOf<Rect?>(null) }
-    val pinned = if (panelOpen && input.width > input.height) lastToolbar else null
-    val layout = remember(input, pinned) { remoteDesktopLayout(input, pinned) }
+    var lastToolbar by remember(
+        input.width, input.height, input.tablet, input.insetLeft, input.insetTop, input.insetRight, input.insetBottom,
+    ) { mutableStateOf<Rect?>(null) }
+    val pinned = if (panelOpen) lastToolbar else null
+    val layout = remember(input, panelOpen, pinned) {
+        if (!panelOpen) remoteDesktopLayout(input)
+        else remoteDesktopLayout(
+            input.copy(showShortcuts = false, latencyHeight = 0f),
+            pinned ?: remoteDesktopLayout(input).toolbar,
+        )
+    }
     SideEffect { lastToolbar = layout.toolbar }
     return layout
 }
