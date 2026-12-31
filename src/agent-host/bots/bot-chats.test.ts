@@ -181,6 +181,7 @@ function makeHarness(tmpDir: string) {
         ? { optionId: answer.optionId, kind: 'allow_once' as const }
         : ('cancelled' as const),
     ),
+    markRead: vi.fn(),
     shownChanged: vi.fn((sessionId) => {
       shownChangedIds.push(sessionId)
     }),
@@ -2582,6 +2583,30 @@ describe('BotManager chats', () => {
     expect(redirected?.text).toContain('was archived')
     expect(redirected?.text).toContain('redirected to the default chat')
     expect((await manager.workOf(bot.id)).find((r) => r.id === work.id)?.archivedAt).not.toBeNull()
+  })
+
+  it('marks only the explicitly viewed archived chat as read', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Unread reply' })
+    const { chatId } = await manager.newChat(bot.id)
+    const other = await manager.sendChat({ botId: bot.id, chatId, text: 'Past thread' })
+    await manager.archiveChat(bot.id, chatId)
+
+    await manager.show(bot.id, 'port-1', other.sessionId)
+    expect.soft(manager.showingPortsForMainSession(main.sessionId)).toEqual([])
+    expect.soft(manager.showingPortsForMainSession(other.sessionId)).toEqual(['port-1'])
+    expect(h.bridge.markRead).toHaveBeenCalledExactlyOnceWith(other.sessionId)
+  })
+
+  it('shows the default chat when the named session is missing', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Default thread' })
+
+    await manager.show(bot.id, 'port-1', 'missing-session')
+    expect(manager.showingPortsForMainSession(main.sessionId)).toEqual(['port-1'])
+    expect(h.bridge.markRead).toHaveBeenCalledExactlyOnceWith(main.sessionId)
   })
 
   it('syncs chat.archived, shownChats, default succession, card migration, persistence, and bot.changed when a bot_main session is archived outside archiveChat (#7860)', async () => {
