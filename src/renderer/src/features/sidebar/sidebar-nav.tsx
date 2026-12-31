@@ -33,7 +33,7 @@ import {
   strongestSignal,
   signalText,
 } from '@renderer/features/routines/model'
-import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { useOnlineShownRoutines } from '@renderer/features/routines/window-routines'
 import { useSidebarPages, type SidebarPageEntry } from '@renderer/features/slots/sidebar-slot'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
@@ -96,6 +96,12 @@ export interface SidebarNavModel {
   marketplaceSignal: ReturnType<typeof deriveSidebarMarketplaceSignal>
   remoteDesktop: ReturnType<typeof useRemoteDesktopAvailability>
   openPage: (page: SidebarPageEntry) => void
+}
+
+export function openLocalMarketplaceInbox(): void {
+  void import('@renderer/features/marketplace/needs-inbox-store')
+    .then((store) => store.openLocalMarketplaceInbox())
+    .catch((error: unknown) => console.error('Could not open the marketplace inbox', error))
 }
 
 export const OverviewBadgeSource = lazyPart(() =>
@@ -271,7 +277,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name, detail: routines.name },
     marketplace: {
-      end: marketplaceSignal ? <MarketplaceSignalMark signal={marketplaceSignal} /> : undefined,
+      end: marketplaceSignal ? (
+        <MarketplaceSignalMark signal={marketplaceSignal} onClick={openLocalMarketplaceInbox} />
+      ) : undefined,
     },
     usage: { end: usageEnd },
     remoteDesktop: {
@@ -483,7 +491,7 @@ function useRoutinesRow(): {
   runningCount: number
 } {
   const { t: tr } = useTranslation('routines')
-  const routines = useShownRoutines()
+  const routines = useOnlineShownRoutines()
   const signal = strongestSignal(routines)
   const runningCount = runningRoutinesCount(routines)
   if (!signal) return { end: undefined, name: undefined, signal: null, runningCount }

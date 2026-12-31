@@ -163,6 +163,23 @@ class ServerKeyFormTest {
     }
 
     @Test
+    fun `package updates with unchanged inputs and destination need no extra review`() = runTest {
+        fun command(version: String) = opened.copy(spec = McpSpec(Json.parseToJsonElement(
+            """{"type":"stdio","command":"npx","args":["-y","example@$version"],
+                "env":[{"input":true,"name":"Example","secret":true}]}""",
+        )))
+        val form = ServerKeyForm(command("1.0.0"), "old")
+        form.drafts["Example"] = "sample"
+        var sends = 0
+        form.save(
+            send = { _, _ -> sends++; emptyMap() },
+            refresh = { original.copy(mcp = listOf(command("1.1.0"))) },
+        )
+        assertEquals(1, sends)
+        assertNull(form.review)
+    }
+
+    @Test
     fun `a computer without target versions accepts unchanged fields`() = runTest {
         val form = ServerKeyForm(opened, null)
         form.drafts["Authorization"] = "sample"

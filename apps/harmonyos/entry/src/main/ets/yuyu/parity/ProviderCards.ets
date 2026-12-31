@@ -2,7 +2,8 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { AgentMark } from '../../components/AgentMark';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { usageText } from '../../components/UsageFormat';
-import { usageLimitsDuration } from '../../state/UsageLimitsFormat';
+import { i18n } from '@kit.LocalizationKit';
+import { usageLastRead } from './YuyuUsageText';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
 import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
@@ -53,11 +54,7 @@ export struct ProviderCards {
   }
   private narrow(): boolean { return this.widthVp < 392 && this.step <= 4; }
   private age(item: ProviderRow): string {
-    const elapsed = this.now - (item.read.at ?? 0);
-    const hours = Math.floor(elapsed / 3600000);
-    const time = hours > 0 && hours < 24 ? this.t(hours + 'h', hours + ' 小时') :
-      usageLimitsDuration(elapsed, this.language);
-    return time + this.t(' ago', '前的数');
+    return usageLastRead(item.read.at ?? 0, this.now, this.language, i18n.System.is24HourClock(), false);
   }
   private arcs(item: ProviderRow): RingArc[] {
     return [{ name: '', elapsed: 0, reset: '', percent: item.read.percent ?? 0,
@@ -130,7 +127,9 @@ export struct ProviderCards {
 
   @Builder
   private Value(item: ProviderRow) {
-    if (item.read.kind === 'quota') {
+    if (item.read.kind === 'quota' && item.read.limit == null) {
+      Text(this.t('Key quota', '密钥可用额度')).fontWeight(600).fontSize(this.font(14)).fontColor(this.palette.ink);
+    } else if (item.read.kind === 'quota') {
       this.Key(item);
     } else if (item.read.kind === 'unlimited' || item.read.kind === 'key') {
       Text(item.read.kind === 'key' ? this.t('Invalid key', '密钥失效了') : this.t('Unlimited', '不限额'))

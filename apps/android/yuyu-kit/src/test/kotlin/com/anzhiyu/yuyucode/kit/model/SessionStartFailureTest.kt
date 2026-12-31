@@ -13,6 +13,16 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SessionStartFailureTest {
+    @Test
+    fun onlySuggestSigningInForAResumableSessionWithAVisibleAgent() {
+        val signedOut = SessionStartFailure.SignedOut
+        assertTrue(signedOut.offersSignInHelp(false, false, true))
+        assertFalse(signedOut.offersSignInHelp(true, false, true))
+        assertFalse(signedOut.offersSignInHelp(false, true, true))
+        assertFalse(signedOut.offersSignInHelp(false, false, false))
+        assertFalse(SessionStartFailure.None.offersSignInHelp(false, false, true))
+    }
+
     private data class Flags(val online: Boolean, val archived: Boolean, val unreadable: Boolean, val removed: Boolean)
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -42,6 +52,17 @@ class SessionStartFailureTest {
         assertEquals(true, req.params.bool("startOver"))
         assertFalse(req.params.containsKey("failure"))
         assertFalse(req.params.containsKey("switchAgent"))
+    }
+
+    @Test
+    fun `hidden account names suppress both raw fields without disabling recovery`() {
+        val failure = resolveSessionStartFailure(
+            SessionStatus.FAILED, SessionOrigin.USER, false,
+            SessionError("user@example.org stopped", "detail for user@example.org", true),
+            isOnline = true, isArchived = false, worktreeUnreadable = false, agentRemoved = false,
+            hideAccountNames = true,
+        )
+        assertEquals(SessionStartFailure.Failed(null, null, showRetry = true, showStartOver = true), failure)
     }
 
     @Test

@@ -874,12 +874,24 @@ export struct HostReportPage {
   }
 
   @Builder
+  private ComputerReference() {
+    Row({ space: 8 }) {
+      Text(this.words().receipt + ' · ' + this.computerReceipt())
+        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink).flexShrink(1)
+      YuyuIcon({ icon: 'copy', iconSize: 15, tint: this.palette.control })
+    }
+    .constraintSize({ minHeight: 44 }).accessibilityGroup(true)
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityText((this.strings.language === 'zh-CN' ? '复制编号 ' : 'Copy ID ') + this.computerReceipt())
+    .onClick((): void => this.copyText(this.computerReceipt()))
+  }
+
+  @Builder
   private PreviousComputer() {
     Column({ space: 8 }) {
       Text(this.words().previousPairing.replace('{host}', this.bundleName()))
         .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
-      Text(this.words().receipt + ' · ' + this.computerReceipt())
-        .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+      this.ComputerReference()
       if (this.needsReferenceChoice()) {
         Button(this.words().keepReference).width('100%').constraintSize({ minHeight: 44 })
           .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
@@ -945,8 +957,7 @@ export struct HostReportPage {
             }.width('100%')
           }, (_file: DeviceReportFile, i: number): string => i.toString())
           if (this.computerReceipt().length > 0) {
-            Text(this.words().receipt + ' · ' + this.computerReceipt())
-              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+            this.ComputerReference()
             if (!this.checkFeedback) {
               Text(this.words().partial).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
             }
@@ -1030,8 +1041,7 @@ export struct HostReportPage {
               .onClick((): void => this.copyText(this.submitted?.id ?? ''));
 
               if (this.computerReceipt().length > 0) {
-                Text(this.words().receipt + ' · ' + this.computerReceipt())
-                  .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+                this.ComputerReference()
               }
               Button(hostAdminStrings(this.strings.language).done)
                 .width('100%').height(44).borderRadius(14)

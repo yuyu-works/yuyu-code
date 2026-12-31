@@ -327,8 +327,8 @@ fun applyAgentInboxArchiveReports(
 }
 
 /** Whether an open non-blocking item is currently deferred via `Later`. */
-fun isAgentInboxDeferred(item: AgentInboxItem, nowMs: Long): Boolean =
-    item.laterAt != null && item.laterAt > nowMs.toDouble()
+fun isAgentInboxDeferred(item: AgentInboxItem, nowMs: Long, clockOffsetMs: Long = 0L): Boolean =
+    item.laterAt != null && item.laterAt + clockOffsetMs > nowMs
 
 /**
  * Selects open non-blocking `agentInbox` items scoped to [hostFilter]:

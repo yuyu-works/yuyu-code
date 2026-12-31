@@ -14,6 +14,7 @@ public struct SessionBoardWork {
   public let agentCount: Int
   public let unnamed: Bool
   public var hasWork: Bool { lastCount > 0 || unnamed }
+  public var hasHiddenRows: Bool { !live && (hasWork || !waitingAgents.isEmpty || !boardTasks.isEmpty) }
   public var lastCount: Int { agentCount + taskCount }
   public var runningCount: Int { live ? lastCount : 0 }
 

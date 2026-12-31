@@ -12,6 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -144,6 +146,7 @@ import com.anzhiyu.yuyucode.kit.client.setBotChatLevel
 import com.anzhiyu.yuyucode.kit.client.setBotDefaultChat
 import com.anzhiyu.yuyucode.kit.client.listAllAgentProviders
 import com.anzhiyu.yuyucode.kit.client.listProviders
+import com.anzhiyu.yuyucode.kit.client.refreshProviderBalance
 import com.anzhiyu.yuyucode.kit.client.listSshLeases
 import com.anzhiyu.yuyucode.kit.client.setAgentDefaultProvider
 import com.anzhiyu.yuyucode.kit.client.revokeSshLease
@@ -211,6 +214,7 @@ import com.anzhiyu.yuyucode.kit.model.CachedLists
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
+import com.anzhiyu.yuyucode.kit.model.HostProviderBalance
 import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.PinSnapshot
 import com.anzhiyu.yuyucode.kit.model.ProviderModel
@@ -280,6 +284,9 @@ import com.anzhiyu.yuyucode.kit.model.HostAppIssue
 import com.anzhiyu.yuyucode.kit.model.HostLoad
 import com.anzhiyu.yuyucode.kit.model.HostLoadProtocol
 import com.anzhiyu.yuyucode.kit.model.HostSettings
+import com.anzhiyu.yuyucode.kit.model.AgentLimitPolicy
+import com.anzhiyu.yuyucode.kit.model.limitPolicy
+import com.anzhiyu.yuyucode.kit.model.limitPatch
 import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
 import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
 import com.anzhiyu.yuyucode.kit.model.YuyuCommand
@@ -457,6 +464,7 @@ data class HostUiState(
     val reportsDisabledAgents: Boolean = false,
     val changingAccount: Boolean = false,
     val settingsRevision: Long = 0L,
+    val limitPolicy: AgentLimitPolicy? = null,
     /** Latest host diagnostics & debug status from `diagnostics.status` / `diagnostics.changed`. */
     val diagnosticsStatus: HostDiagnosticsStatus? = null,
     /** 远程更新全生命周期客户端状态机（含瞬时操作态、跨断连重启会话与升级完成提示）。 */
@@ -533,6 +541,7 @@ data class HostUiState(
     // Automatic attempts also report Reconnecting. Waiting settles the first round until foreground or Online.
     val boardRoundPending: Boolean? = null,
     val sessionListPending: Boolean = true,
+    val agentsReadFailed: Boolean = false,
 ) {
     /** What to say while it is connected, but slow to answer what the user waits for; else null. */
     val slowNotice: String?
@@ -1987,6 +1996,12 @@ class HostModel(
         trimOldSessionModels()
     }
 
+    fun retryConnection() {
+        val channel = remote ?: return
+        _state.update { if (it.canRetry) it.copy(boardRoundPending = true) else it }
+        channel.retry()
+    }
+
     /** Enables or disables background auto-reconnect on this host's remote channel while keep-alive is active. */
     fun setBackgroundKeepAlive(enabled: Boolean) {
         remote?.setBackgroundKeepAlive(enabled)
@@ -2168,6 +2183,7 @@ class HostModel(
                 sessionListPending = shouldRefreshIfOnline || sessionsNeedsBaselineSync,
                 sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
                 agentsEpoch = if (shouldRefreshIfOnline) null else cur.agentsEpoch,
+                agentsReadFailed = !shouldRefreshIfOnline && cur.agentsReadFailed,
                 appIssue = if (shouldRefreshIfOnline) null else cur.appIssue,
                 marketRoutes = if (cur.linkVisual != visual) MarketRouteCache() else cur.marketRoutes,
                 lastOnlineMs = offlineSince ?: cur.lastOnlineMs,
@@ -2198,6 +2214,7 @@ class HostModel(
                         connectionEpoch = it.connectionEpoch + 1L,
                         hasSyncedBots = false,
                         hostSettingsLoaded = false,
+                        limitPolicy = null,
                         settingsReadFinished = false,
                         settingsReadFailed = false,
                         reportsDefaultAgent = false,
@@ -3357,6 +3374,8 @@ class HostModel(
                 }
                 anyCoreApplied = true
                 anyDataApplied = true
+            }?.onFailure {
+                _state.update { if (it.onlineEpoch == startConnectionEpoch) it.copy(agentsReadFailed = true) else it }
             }
         }
         if (ListDomain.OPTIONS in domainsToApply) {
@@ -3456,7 +3475,7 @@ class HostModel(
             if (loadedProviders != null || loadedAgentProviders != null) {
                 _state.update { cur ->
                     cur.copy(
-                        providers = loadedProviders ?: cur.providers,
+                        providers = loadedProviders?.mergingBalances(cur.providers) ?: cur.providers,
                         agentProviders = loadedAgentProviders ?: cur.agentProviders,
                     )
                 }
@@ -3741,6 +3760,12 @@ class HostModel(
         val mainModel: String,
     )
 
+    internal suspend fun refreshUsageBalance(
+        provider: HostModelProvider, epoch: Long? = _state.value.onlineEpoch,
+    ): HostProviderBalance? = _state.refreshUsageBalance(provider, epoch, active = { scope.isActive }) {
+        client.refreshProviderBalance(provider.id)
+    }
+
     /** Refreshes cached model providers from `providers.list`. */
     suspend fun refreshProviders() {
         if (!isOnline) return
@@ -3755,7 +3780,7 @@ class HostModel(
                 }
             }
             if (shouldApply) {
-                _state.update { it.copy(providers = loaded) }
+                _state.update { it.copy(providers = loaded.mergingBalances(it.providers)) }
             }
         }
     }
@@ -3843,6 +3868,7 @@ class HostModel(
                 agents = visibleAgents,
                 enabledAgents = enabledAgents,
                 agentsEpoch = agentsEpoch ?: it.agentsEpoch,
+                agentsReadFailed = agentsEpoch == null && it.agentsReadFailed,
                 agentOptions = hostCache.agentOptions,
                 prepared = hostCache.prepared,
                 planLimits = limits,
@@ -5345,6 +5371,7 @@ class HostModel(
                 disabledAgentIds = normalizedDisabled,
                 agentOrder = settings.agentOrder,
                 hostSettingsLoaded = true,
+                limitPolicy = settings.limitPolicy,
                 settingsReadFinished = true,
                 settingsReadFailed = false,
                 reportsDefaultAgent = settings.reportsDefaultAgent,
@@ -5352,6 +5379,36 @@ class HostModel(
                 settingsRevision = cur.settingsRevision + 1,
             )
         }
+    }
+
+    /** Reject a stale edit without reloading unrelated fields or the agent's drafts. */
+    internal suspend fun saveLimitPolicy(
+        shown: AgentLimitPolicy,
+        agent: String?,
+        wait: Boolean?,
+        current: () -> Boolean,
+    ): Boolean {
+        val before = state.value
+        val epoch = before.onlineEpoch ?: return false
+        val revision = before.settingsRevision
+        val login = app?.account?.sessionGeneration
+        fun live(): Boolean = state.value.let {
+            it.onlineEpoch == epoch && !it.changingAccount && it.accountId == before.accountId &&
+                app?.account?.sessionGeneration == login && current() && it.limitPolicy?.matches(shown, agent) == true
+        }
+        if (!live()) return false
+        val fresh = client.hostSettings()
+        if (!live()) return false
+        val patch = fresh.limitPatch(agent, wait)
+        if (patch == null || !fresh.limitPolicy.matches(shown, agent)) {
+            applyHostSettings(fresh, revision)
+            return false
+        }
+        currentCoroutineContext().ensureActive()
+        if (!live()) return false
+        val receipt = client.updateHostSettings(patch)
+        if (live()) applyHostSettings(receipt, revision)
+        return true
     }
 
     internal suspend fun saveAntigravityThreshold(next: HostSettings.Harness.AutoCompactThreshold?): HostSettings {

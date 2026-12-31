@@ -24,6 +24,7 @@ struct TaskScreen: View {
   @Environment(\.openURL) private var openURL
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var openedFile: WorkflowOutput.File?
+  @State private var approvalPage = UUID()
   @State private var onScreen = false
   @State private var chart = false
   /// The step whose card is unfolded.
@@ -304,6 +305,15 @@ struct TaskScreen: View {
             VStack(spacing: 0) {
               TaskLeftNotes(view: view, host: host)
               bottom(view, needs)
+                .onChange(
+                  of: !needs.isEmpty && panel == nil && stepOpened == nil && openedFile == nil && picking == nil
+                    && removal == nil,
+                  initial: true
+                ) { _, visible in
+                  NotificationsModel.shared.visibleTaskApprovals[approvalPage] =
+                    visible ? TaskRef(hostId: host.id, taskId: model.taskId) : nil
+                }
+                .onDisappear { NotificationsModel.shared.visibleTaskApprovals[approvalPage] = nil }
                 .modifier(holdsAnswers(view, !chart || docked ? needs : []))
             }
           }

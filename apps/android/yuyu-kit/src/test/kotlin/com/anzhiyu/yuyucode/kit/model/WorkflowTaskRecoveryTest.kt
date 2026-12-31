@@ -12,8 +12,10 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.WorkflowContinueOutcome
+import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.continueInterruptedWorkflow
 import com.anzhiyu.yuyucode.kit.client.dismissInterrupted
+import com.anzhiyu.yuyucode.kit.client.allowSendBack
 import com.anzhiyu.yuyucode.kit.client.extendCircuitBreaker
 import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.kit.client.reopenRound
@@ -99,6 +101,39 @@ class WorkflowTaskRecoveryTest {
         needs = needs,
         from = summary.from,
     )
+
+    @Test
+    fun sendBackIgnoresUnrelatedNotesButRechecksTheWaitingRound() {
+        val need = TaskNeed.Stuck("backend", "r2", StuckReason.SEND_BACK_LIMIT)
+        val round = RoundView("r2", "backend", 2)
+        val shown = sampleView(sampleSummary(), listOf(round), listOf(need))
+        val noted = shown.copy(
+            summary = shown.summary.copy(updatedAt = 4_000.0),
+            notes = listOf(TaskNote(4_000.0, "FYI")),
+        )
+        assertEquals(SendBackCheck.READY, shown.checkSendBack(need, noted))
+        for (edited in listOf(round.copy(generatedTitle = "New title"), round.copy(note = "FYI"))) {
+            assertEquals(SendBackCheck.READY, shown.checkSendBack(need, shown.copy(rounds = listOf(edited))))
+        }
+        for (moved in listOf(
+            noted.copy(needs = emptyList()),
+            noted.copy(needs = listOf(need.copy(roundId = "r3"))),
+            noted.copy(summary = noted.summary.copy(status = TaskStatus.DONE)),
+        )) {
+            assertEquals(SendBackCheck.MOVED, shown.checkSendBack(need, moved))
+        }
+        for (changed in listOf(
+            noted.copy(summary = noted.summary.copy(id = "another")),
+            noted.copy(workflowHash = "hash-2"),
+            noted.copy(workflow = shown.workflow.copy(name = "Other")),
+            noted.copy(needs = listOf(need, need)),
+            noted.copy(needs = listOf(need.copy(reason = StuckReason.NO_REPORT))),
+            noted.copy(rounds = emptyList()),
+            noted.copy(rounds = listOf(round.copy(stepId = "other"))),
+        )) {
+            assertEquals(SendBackCheck.CHANGED, shown.checkSendBack(need, changed))
+        }
+    }
 
     @Test
     fun `buildWorkflowStepRows preserves distinct historical round sessions and single-session steps`() {
@@ -191,7 +226,7 @@ class WorkflowTaskRecoveryTest {
     }
 
     @Test
-    fun `cancelled task gates continue on tasks retriggerStep host version and runtime support`() {
+    fun `manual restart of a cancelled task gates continue on tasks retriggerStep host version and runtime support`() {
         val summary = sampleSummary(status = TaskStatus.CANCELLED)
         val view = sampleView(
             summary = summary,
@@ -202,7 +237,7 @@ class WorkflowTaskRecoveryTest {
         )
 
         // Older computer (< 0.1.0): shows stopped step + session, hides Continue.
-        val oldHost = resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.0.99")
+        val oldHost = resolveWorkflowTaskInterruption(summary, view, allowStopped = true, hostVersion = "0.0.99")
         assertNotNull(oldHost)
         assertEquals(WorkflowInterruptionKind.CANCELLED, oldHost!!.kind)
         assertEquals("Backend API", oldHost.stepName)
@@ -210,15 +245,15 @@ class WorkflowTaskRecoveryTest {
         assertNull(oldHost.continueAction)
 
         // Unknown host version: conservatively hides Continue.
-        val unknownHost = resolveWorkflowTaskInterruption(summary, view, hostVersion = null)
+        val unknownHost = resolveWorkflowTaskInterruption(summary, view, allowStopped = true, hostVersion = null)
         assertNull(unknownHost?.continueAction)
 
         // Supported host (>= 0.1.0, e.g. 0.1.104): offers Continue via tasks.retriggerStep.
-        val supportedHost = resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.1.104")
+        val supportedHost = resolveWorkflowTaskInterruption(summary, view, allowStopped = true, hostVersion = "0.1.104")
         assertEquals(WorkflowContinueAction.RETRIGGER_STEP, supportedHost?.continueAction)
 
         // A development placeholder cannot establish support.
-        val devHost = resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.0.0")
+        val devHost = resolveWorkflowTaskInterruption(summary, view, allowStopped = true, hostVersion = "0.0.0")
         assertNull(devHost?.continueAction)
         assertFalse(WorkflowHostCapabilities.supportsRetriggerRequestId("0.2.13"))
         assertTrue(WorkflowHostCapabilities.supportsRetriggerRequestId("0.2.14"))
@@ -229,9 +264,248 @@ class WorkflowTaskRecoveryTest {
             summary,
             view,
             hostVersion = "0.1.104",
+            allowStopped = true,
             unsupportedMethods = setOf(WorkflowHostCapabilities.METHOD_RETRIGGER_STEP),
         )
         assertNull(rejected?.continueAction)
+    }
+
+    @Test
+    fun `cancelled workflow has no active needs or automatic recovery`() {
+        val summary = sampleSummary(status = TaskStatus.CANCELLED)
+        val view = sampleView(
+            summary = summary,
+            rounds = listOf(
+                RoundView(id = "r1", stepId = "design", n = 1, state = RoundState.DONE, sessionId = "sess-design", startedAt = 1_000.0),
+                RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.STOPPED, sessionId = "sess-backend-r2", startedAt = 2_100.0),
+            ),
+        )
+
+        // Only explicit recovery surfaces opt in to stopped tasks.
+        assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.0.99"))
+        assertFalse(WorkflowHostCapabilities.supportsRetriggerRequestId("0.2.13"))
+        assertTrue(WorkflowHostCapabilities.supportsRetriggerRequestId("0.2.14"))
+        assertFalse(WorkflowHostCapabilities.supportsRetriggerRequestId("0.2.14-beta"))
+        assertNull(
+            resolveWorkflowTaskInterruption(
+                summary, view, hostVersion = "0.1.104",
+                unsupportedMethods = setOf(WorkflowHostCapabilities.METHOD_RETRIGGER_STEP),
+            ),
+        )
+        assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.1.76"))
+        assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = null))
+        assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.1.104"))
+        assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.0.0"))
+        assertFalse(shouldFetchOwningWorkflowTaskView(summary, isOnline = true, isArchived = false, stoppedDismissed = true))
+        assertTrue(activeWorkflowNeeds(view).isEmpty())
+        val stale = sampleView(summary = summary.copy(status = TaskStatus.RUNNING), rounds = view.rounds)
+        assertNull(resolveWorkflowTaskInterruption(summary, stale, hostVersion = "0.2.18"))
+    }
+
+    @Test
+    fun `heldByUser decodes stopped, talking, unknown values as talking, and null or missing as null`() {
+        val stepStopped = ModelJson.decodeFromString<TaskStepSummary>(
+            """{ "id": "review", "name": "Review", "state": "running", "rounds": 1, "heldByUser": "stopped" }""",
+        )
+        assertEquals(HeldByUser.STOPPED, stepStopped.heldByUser)
+
+        val stepTalking = ModelJson.decodeFromString<TaskStepSummary>(
+            """{ "id": "review", "name": "Review", "state": "running", "rounds": 1, "heldByUser": "talking" }""",
+        )
+        assertEquals(HeldByUser.TALKING, stepTalking.heldByUser)
+
+        val stepUnknown = ModelJson.decodeFromString<TaskStepSummary>(
+            """{ "id": "review", "name": "Review", "state": "running", "rounds": 1, "heldByUser": "paused_future_mode" }""",
+        )
+        assertEquals(HeldByUser.TALKING, stepUnknown.heldByUser)
+
+        val stepNull = ModelJson.decodeFromString<TaskStepSummary>(
+            """{ "id": "review", "name": "Review", "state": "running", "rounds": 1, "heldByUser": null }""",
+        )
+        assertNull(stepNull.heldByUser)
+
+        val stepMissing = ModelJson.decodeFromString<TaskStepSummary>(
+            """{ "id": "review", "name": "Review", "state": "running", "rounds": 1 }""",
+        )
+        assertNull(stepMissing.heldByUser)
+
+        val roundStopped = ModelJson.decodeFromString<RoundView>(
+            """{ "id": "r1", "stepId": "review", "n": 1, "state": "working", "heldByUser": "stopped" }""",
+        )
+        assertEquals(HeldByUser.STOPPED, roundStopped.heldByUser)
+
+        val roundTalking = ModelJson.decodeFromString<RoundView>(
+            """{ "id": "r2", "stepId": "review", "n": 2, "state": "working", "heldByUser": "talking" }""",
+        )
+        assertEquals(HeldByUser.TALKING, roundTalking.heldByUser)
+
+        val roundUnknown = ModelJson.decodeFromString<RoundView>(
+            """{ "id": "r3", "stepId": "review", "n": 3, "state": "working", "heldByUser": "custom_hold" }""",
+        )
+        assertEquals(HeldByUser.TALKING, roundUnknown.heldByUser)
+
+        val roundAbsent = ModelJson.decodeFromString<RoundView>(
+            """{ "id": "r4", "stepId": "review", "n": 4, "state": "working" }""",
+        )
+        assertNull(roundAbsent.heldByUser)
+    }
+
+    @Test
+    fun `resolveWorkflowStepTrayState handles held stopped, held talking, workflow stopped, and non-step sessions`() {
+        val heldStoppedSummary = sampleSummary(
+            status = TaskStatus.RUNNING,
+            steps = listOf(
+                TaskStepSummary(
+                    id = "backend",
+                    name = "Backend API",
+                    state = StepState.RUNNING,
+                    rounds = 2,
+                    sessionId = "sess-backend-r2",
+                    heldByUser = HeldByUser.STOPPED,
+                    roundSessions = listOf(
+                        StepRoundSessionRef(roundId = "r1", n = 1, sessionId = "sess-backend-r1"),
+                        StepRoundSessionRef(roundId = "r2", n = 2, sessionId = "sess-backend-r2"),
+                    ),
+                ),
+            ),
+        )
+        val stepRef = SessionTaskRef(taskId = "task-1", stepId = "backend", roundId = "r2")
+        val trayStopped = resolveWorkflowStepTrayState(heldStoppedSummary, "sess-backend-r2", stepRef)
+        assertNotNull(trayStopped)
+        assertEquals(WorkflowStepTrayKind.HELD_STOPPED, trayStopped!!.kind)
+        assertEquals("Backend API", trayStopped.stepName)
+        assertEquals("sess-origin", trayStopped.originSessionId)
+
+        // Origin session never shows the step tray.
+        assertNull(resolveWorkflowStepTrayState(heldStoppedSummary, "sess-origin", null))
+
+        // Historical round session does not show the active step's held tray.
+        val oldRef = SessionTaskRef(taskId = "task-1", stepId = "backend", roundId = "r1")
+        assertNull(resolveWorkflowStepTrayState(heldStoppedSummary, "sess-backend-r1", oldRef))
+
+        // Held + idle -> shown; held + running turn -> hidden (prevents retrying into a live turn).
+        assertNull(resolveWorkflowStepTrayState(heldStoppedSummary, "sess-backend-r2", stepRef, isTurnRunning = true))
+
+        // Talking state: idle -> shown; running turn -> hidden.
+        val heldTalkingSummary = heldStoppedSummary.copy(
+            steps = listOf(heldStoppedSummary.steps.single().copy(heldByUser = HeldByUser.TALKING)),
+        )
+        val trayTalking = resolveWorkflowStepTrayState(heldTalkingSummary, "sess-backend-r2", stepRef, isTurnRunning = false)
+        assertEquals(WorkflowStepTrayKind.HELD_TALKING, trayTalking?.kind)
+        assertNull(resolveWorkflowStepTrayState(heldTalkingSummary, "sess-backend-r2", stepRef, isTurnRunning = true))
+
+        // Workflow stopped (CANCELLED) stays visible even while chatting (isTurnRunning = true),
+        // and leaves originSessionId null when started without an originating session.
+        val stoppedNoOrigin = sampleSummary(status = TaskStatus.CANCELLED, fromSessionId = null)
+        val trayWorkflowStopped = resolveWorkflowStepTrayState(stoppedNoOrigin, "sess-backend-r2", stepRef, isTurnRunning = false)
+        assertNotNull(trayWorkflowStopped)
+        assertEquals(WorkflowStepTrayKind.WORKFLOW_STOPPED, trayWorkflowStopped!!.kind)
+        assertNull(trayWorkflowStopped.originSessionId)
+
+        val trayWorkflowStoppedRunning = resolveWorkflowStepTrayState(stoppedNoOrigin, "sess-backend-r2", stepRef, isTurnRunning = true)
+        assertNotNull(trayWorkflowStoppedRunning)
+        assertEquals(WorkflowStepTrayKind.WORKFLOW_STOPPED, trayWorkflowStoppedRunning!!.kind)
+    }
+
+    @Test
+    fun `held step never raises stuck or interrupted cards or active task needs`() {
+        val summary = sampleSummary(
+            status = TaskStatus.RUNNING,
+            error = true,
+            needsYou = true,
+            steps = listOf(
+                TaskStepSummary(
+                    id = "backend",
+                    name = "Backend API",
+                    state = StepState.ERROR,
+                    rounds = 2,
+                    agentId = "codex",
+                    sessionId = "sess-backend-r2",
+                    heldByUser = HeldByUser.STOPPED,
+                ),
+            ),
+        )
+        val view = sampleView(
+            summary = summary,
+            rounds = listOf(
+                RoundView(
+                    id = "r2",
+                    stepId = "backend",
+                    n = 2,
+                    state = RoundState.WORKING,
+                    sessionId = "sess-backend-r2",
+                    heldByUser = HeldByUser.STOPPED,
+                ),
+            ),
+            needs = listOf(
+                TaskNeed.Stuck(stepId = "backend", roundId = "r2", reason = StuckReason.NO_REPORT),
+            ),
+        )
+
+        assertTrue(activeWorkflowNeeds(view).isEmpty())
+        assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.1.104"))
+        assertNull(resolveWorkflowTaskInterruption(summary, null, hostVersion = "0.1.104"))
+    }
+
+    @Test
+    fun `historical stuck round does not raise interruption card when a newer round is running`() {
+        val summary = sampleSummary(
+            status = TaskStatus.RUNNING,
+            error = false,
+            needsYou = false,
+            steps = listOf(
+                TaskStepSummary(
+                    id = "backend",
+                    name = "Backend API",
+                    state = StepState.RUNNING,
+                    rounds = 2,
+                    agentId = "codex",
+                    sessionId = "sess-backend-r2",
+                ),
+            ),
+        )
+        // Case A: no explicit needs, round 1 was STUCK, round 2 is WORKING.
+        val viewWithLiveRound = sampleView(
+            summary = summary,
+            rounds = listOf(
+                RoundView(
+                    id = "r1",
+                    stepId = "backend",
+                    n = 1,
+                    state = RoundState.STUCK,
+                    sessionId = "sess-backend-r1",
+                    stuck = RoundView.Stuck(reason = StuckReason.NO_REPORT),
+                ),
+                RoundView(
+                    id = "r2",
+                    stepId = "backend",
+                    n = 2,
+                    state = RoundState.WORKING,
+                    sessionId = "sess-backend-r2",
+                ),
+            ),
+        )
+        assertNull(resolveWorkflowTaskInterruption(summary, viewWithLiveRound, hostVersion = "0.1.104"))
+
+        // Case B: stale TaskNeed.Stuck referencing round 1 while round 2 is already WORKING.
+        val viewWithStaleNeed = viewWithLiveRound.copy(
+            needs = listOf(
+                TaskNeed.Stuck(stepId = "backend", roundId = "r1", reason = StuckReason.NO_REPORT),
+            ),
+        )
+        assertTrue(activeWorkflowNeeds(viewWithStaleNeed).isEmpty())
+        assertNull(resolveWorkflowTaskInterruption(summary, viewWithStaleNeed, hostVersion = "0.1.104"))
+
+        // Case C: another step is currently WORKING while step A has a historical STUCK round superseded by DONE.
+        val viewSupersededByDone = sampleView(
+            summary = summary,
+            rounds = listOf(
+                RoundView(id = "r1", stepId = "backend", n = 1, state = RoundState.STUCK, sessionId = "sess-backend-r1"),
+                RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.DONE, sessionId = "sess-backend-r2"),
+                RoundView(id = "r3", stepId = "mobile", n = 1, state = RoundState.WORKING, sessionId = "sess-mobile-1"),
+            ),
+        )
+        assertNull(resolveWorkflowTaskInterruption(summary, viewSupersededByDone, hostVersion = "0.1.104"))
     }
 
     @Test
@@ -349,6 +623,27 @@ class WorkflowTaskRecoveryTest {
     }
 
     @Test
+    fun `extra send back requires a compatible computer and preserves notes`() = runTest {
+        val method = "tasks.extendSendBackLimit"
+        for (version in listOf(null, "", "0.2.13", "unknown")) {
+            assertFalse(WorkflowHostCapabilities.supportsSendBackExtension(version))
+        }
+        assertTrue(WorkflowHostCapabilities.supportsSendBackExtension("0.2.14"))
+        assertFalse(WorkflowHostCapabilities.supportsSendBackExtension("0.2.18", setOf(method)))
+        val answer = taskViewJson("running", "working")
+        val channel = FixtureChannel().respondJson(method, answer).respondJson("tasks.retry", answer)
+        val client = HostClient(channel)
+        client.allowSendBack("task-1", "backend", "  ")
+        assertEquals(method, channel.lastRequest?.method)
+        assertEquals("task-1", channel.lastRequest?.params?.str("taskId"))
+        assertEquals("backend", channel.lastRequest?.params?.str("stepId"))
+        assertEquals(setOf("taskId", "stepId"), channel.lastRequest?.params?.keys)
+        client.allowSendBack("task-1", "backend", "  use tests  ")
+        assertEquals("tasks.retry", channel.lastRequest?.method)
+        assertEquals("use tests", channel.lastRequest?.params?.str("note"))
+    }
+
+    @Test
     fun `wire decoding supports roundSessions, circuit_breaker need, paths_outside, and recovery RPCs`() = runTest {
         val stepJson = """
             {
@@ -461,6 +756,15 @@ class WorkflowTaskRecoveryTest {
         val afterView = client.retryStep(demoTask.id, interruption.stepId, null)
         assertFalse(afterView.summary.error)
         assertNull(resolveWorkflowTaskInterruption(afterView.summary, afterView, details.version))
+
+        // Held workflow demo decodes heldByUser and supports tasks.cancel.
+        val heldTask = tasks.firstOrNull { it.id == "task-demo-workflow-held" }
+        assertNotNull(heldTask)
+        assertEquals(HeldByUser.STOPPED, heldTask!!.steps.first { it.id == "review" }.heldByUser)
+        assertEquals(HeldByUser.TALKING, heldTask.steps.first { it.id == "polish" }.heldByUser)
+        val stoppedHeld = client.cancelTask(heldTask.id)
+        assertEquals(TaskStatus.CANCELLED, stoppedHeld.status)
+        assertTrue(stoppedHeld.summary.steps.all { it.heldByUser == null })
     }
 
     @Test
@@ -504,6 +808,66 @@ class WorkflowTaskRecoveryTest {
         assertEquals(2, reads)
     }
 
+    @Test
+    fun `continue cannot retry a replacement blocked request with the same round`() = runTest {
+        fun blocked(tool: String, since: Int) = taskViewJson(
+            "running", "stopped",
+            """[{"kind":"blocked","stepId":"backend","reason":{"kind":"tools","missing":["$tool"]}}]""",
+            needsYou = true,
+        ).replace("\"needs\":", """ "waiting":[{"stepId":"backend","since":$since}],"needs":""")
+        val shown = HostClient(FixtureChannel().respondJson("tasks.get", blocked("git", 1))).task("task-1")
+        val card = resolveWorkflowTaskInterruption(shown.summary, shown, hostVersion = "0.2.18")!!
+        assertEquals(BlockedReason.Tools(listOf("git")), card.blockedReason)
+        val replaced = blocked("git", 1).replace(
+            """{"kind":"blocked","stepId":"backend","reason":{"kind":"tools","missing":["git"]}}""",
+            """{"kind":"stuck","stepId":"backend","roundId":"r2","reason":"no_report"}""",
+        )
+        for (live in listOf(blocked("files", 1), blocked("git", 2), replaced, blocked("git", 1))) {
+            val channel = FixtureChannel().respondJson("tasks.get", live)
+                .respondJson("tasks.retry", taskViewJson("running", "working"))
+            HostClient(channel).continueInterruptedWorkflow(card, hostVersion = "0.2.18")
+            assertEquals(if (live == blocked("git", 1)) 1 else 0, channel.recorded.count { it.method == "tasks.retry" })
+        }
+        fun beforeFirstRound(tool: String): String {
+            val json = YuyuJson.parseToJsonElement(blocked(tool, 1)) as JsonObject
+            return JsonObject(json + ("rounds" to kotlinx.serialization.json.JsonArray(emptyList()))).toString()
+        }
+        val first = HostClient(FixtureChannel().respondJson("tasks.get", beforeFirstRound("git"))).task("task-1")
+        val waiting = resolveWorkflowTaskInterruption(first.summary, first, hostVersion = "0.2.18")!!
+        assertNull(waiting.roundId)
+        val changed = FixtureChannel().respondJson("tasks.get", beforeFirstRound("files"))
+        HostClient(changed).continueInterruptedWorkflow(waiting, hostVersion = "0.2.18")
+        assertEquals(listOf("tasks.get"), changed.recorded.map { it.method })
+
+        val reconnect = FixtureChannel().respondJson("tasks.get", blocked("git", 1))
+        HostClient(reconnect).continueInterruptedWorkflow(
+            card, hostVersion = "0.2.18", canSend = { reconnect.recorded.isEmpty() },
+        )
+        assertEquals(listOf("tasks.get"), reconnect.recorded.map { it.method })
+    }
+
+    @Test
+    fun `step session reads a stopped workflow for manual recovery until dismissed`() = runTest {
+        val summary = sampleSummary(status = TaskStatus.CANCELLED)
+        val view = sampleView(summary, rounds = listOf(
+            RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.STOPPED, sessionId = "sess-backend-r2"),
+        ))
+        var reads = 0
+        val tracker = OwningWorkflowTaskViewTracker { reads++; view }
+        val loaded = tracker.sync(summary, isOnline = true, isArchived = false)
+        assertNotNull(loaded)
+        val card = resolveWorkflowTaskInterruption(summary, loaded, hostVersion = "0.2.18", allowStopped = true)!!
+        assertEquals(WorkflowContinueAction.RETRIGGER_STEP, card.continueAction)
+        assertEquals("sess-backend-r2", card.stepSessionId)
+        assertTrue(activeWorkflowNeeds(view).isEmpty())
+        assertEquals(view, tracker.sync(summary, isOnline = true, isArchived = false))
+        assertNull(tracker.sync(summary, isOnline = true, isArchived = false, stoppedDismissed = true))
+        assertNull(tracker.view)
+        assertNull(tracker.sync(summary, isOnline = false, isArchived = false))
+        assertNull(tracker.sync(summary, isOnline = true, isArchived = true))
+        assertEquals(1, reads)
+    }
+
     private fun taskViewJson(
         status: String,
         roundState: String,
@@ -541,7 +905,7 @@ class WorkflowTaskRecoveryTest {
             summary = cancelledSummary,
             rounds = listOf(RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.STOPPED, sessionId = "sess-backend-r2")),
         )
-        val interruption = resolveWorkflowTaskInterruption(cancelledSummary, cancelledView, hostVersion = "0.1.104")!!
+        val interruption = resolveWorkflowTaskInterruption(cancelledSummary, cancelledView, hostVersion = "0.1.104", allowStopped = true)!!
         assertEquals(WorkflowContinueAction.RETRIGGER_STEP, interruption.continueAction)
 
         // 1. Continued elsewhere (now running) -> retriggerStep is NOT sent, returns AlreadyContinued and card clears.

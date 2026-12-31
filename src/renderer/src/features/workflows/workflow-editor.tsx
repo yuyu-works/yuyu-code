@@ -127,7 +127,7 @@ import { problemText } from '@renderer/lib/host-words'
 import { prepareWorkflowForHostSave, saveWorkflowCopy } from '@renderer/lib/workflow-host-save'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { isMod, isWeb } from '@renderer/lib/platform'
-import { placeCaret, pressPoint, type CaretPoint } from '@renderer/lib/rename-caret'
+import { selectRenameText } from '@renderer/lib/rename-selection'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
@@ -269,11 +269,8 @@ export default function WorkflowEditorPage({
   const [editingTitle, setEditingTitle] = useState(kept ? kept.title !== null : false)
   const [titleDraft, setTitleDraft] = useState(kept?.title ?? '')
   const titleInputRef = useRef<HTMLInputElement>(null)
-  // The title button's width and where it was pressed, for the field that takes its place.
-  const [titlePress, setTitlePress] = useState<{ width: number; at: CaretPoint | null }>({
-    width: 0,
-    at: null,
-  })
+  // The title button's width, so the field that takes its place keeps the same box.
+  const [titleWidth, setTitleWidth] = useState(0)
 
   // Bottom in-place AI planner state (updates YAML directly with full Undo/Redo support)
   const [aiPrompt, setAiPrompt] = useState(kept?.aiPrompt ?? '')
@@ -378,8 +375,8 @@ export default function WorkflowEditorPage({
     const input = titleInputRef.current
     if (!input) return
     input.focus()
-    placeCaret(input, titlePress.at)
-  }, [editingTitle, titlePress])
+    selectRenameText(input)
+  }, [editingTitle])
 
   const selectedStep = useMemo(
     () => steps.find((s) => s.id === selectedStepId) ?? steps[0] ?? null,
@@ -839,10 +836,7 @@ export default function WorkflowEditorPage({
 
   const startTitleEdit = (event: MouseEvent<HTMLButtonElement>) => {
     if (!editorReady || inspection.syntaxError) return
-    setTitlePress({
-      width: event.currentTarget.getBoundingClientRect().width,
-      at: pressPoint(event),
-    })
+    setTitleWidth(event.currentTarget.getBoundingClientRect().width)
     setTitleDraft(activeView?.name ?? '')
     setEditingTitle(true)
   }
@@ -1083,7 +1077,7 @@ export default function WorkflowEditorPage({
                   setEditingTitle(false)
                 }
               }}
-              style={{ minWidth: titlePress.width }}
+              style={{ minWidth: titleWidth }}
               className={cn(TITLE_FIELD, 'mr-0')}
             />
           ) : (

@@ -4,6 +4,7 @@
 import { HOST_METHODS } from '@shared/agent-host'
 import { EXTERNAL_BOT_METHODS } from '@shared/external-bots'
 import { CARD_METHODS } from '@shared/market-card-calls'
+import { TEMPLATE_METHODS } from '@shared/market-template-calls'
 import type { Platform } from '@shared/platform'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { LETTER_MARKS, letterYear } from '@shared/yuyu/letter' // yuyu: ours
@@ -45,7 +46,12 @@ function letterId(o: Fields): string {
 // checks HOST_METHODS before dispatch. Keep the two registered tables in step with it,
 // limiting omissions to known optional families so unrelated mismatches remain visible.
 const enabled = new Set<string>(HOST_METHODS)
-const optional = [...EXTERNAL_BOT_METHODS, ...CARD_METHODS, 'market.people'] as const
+const optional = [
+  ...EXTERNAL_BOT_METHODS,
+  ...CARD_METHODS,
+  ...TEMPLATE_METHODS,
+  'market.people',
+] as const
 
 export function registerHostMethods<T extends Record<(typeof optional)[number], unknown>>(
   methods: T,

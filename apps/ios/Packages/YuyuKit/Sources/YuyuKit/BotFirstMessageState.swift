@@ -73,6 +73,58 @@ public struct BotFirstMessageState: Equatable, Sendable {
 
   private var activeSession: ScopedValue?
   private var lastError: ScopedValue?
+  public private(set) var retry: Retry?
+
+  /// A retry checks exactly one unanswered message before the editor gives up its files.
+  public struct Retry: Equatable, Sendable {
+    private let id = UUID()
+    public let target: BotFirstMessageTarget
+    public let pending: PendingSend
+    public let options: String
+    public let starter: String?
+    public let connection: Int
+
+    public enum Decision: Sendable, Equatable {
+      case arrived, processing, confirm, reuse, unavailable
+    }
+
+    public func check(with client: HostClient, expired: Bool, legacyMain: Bool = false) async -> Decision {
+      do {
+        switch try await client.sendReceipt(pending.requestId, to: pending.scope) {
+        case .sent: return .arrived
+        case .processing: return .processing
+        case .unknown: return .confirm
+        case .notFound:
+          // Only an identical retry with a working idempotency key can reuse the request.
+          return !legacyMain && !expired && pending.options == options ? .reuse : .confirm
+        }
+      } catch let error as HostRequestError where error.isMethodUnavailable {
+        return .confirm
+      } catch {
+        return expired || legacyMain ? .confirm : .unavailable
+      }
+    }
+  }
+
+  public mutating func beginRetry(
+    for target: BotFirstMessageTarget, pending: PendingSend, message: String, start: BotChatStart?,
+    starter: String? = nil, connection: Int
+  ) -> Retry? {
+    guard retry == nil, currentTarget == target, !isSending(for: target), pending.unsure,
+      pending.scope == target.botId, pending.message == message
+    else { return nil }
+    let check = Retry(
+      target: target, pending: pending, options: PendingSend.fingerprint(start),
+      starter: starter, connection: connection)
+    retry = check
+    lastError = nil
+    return check
+  }
+
+  public mutating func cancelRetry(_ check: Retry) {
+    guard retry == check else { return }
+    retry = nil
+  }
 
   public init(target: BotFirstMessageTarget) {
     self.currentTarget = target
@@ -121,6 +173,7 @@ public struct BotFirstMessageState: Equatable, Sendable {
     currentTarget = target
     sendGeneration += 1
     newChatGeneration += 1
+    retry = nil
     inFlightSend = nil
     inFlightNewChat = nil
     activeSession = nil
@@ -135,6 +188,7 @@ public struct BotFirstMessageState: Equatable, Sendable {
     let botChanged = target.hostId != currentTarget.hostId || target.botId != currentTarget.botId
     currentTarget = target
     sendGeneration += 1
+    retry = nil
     inFlightSend = nil
     activeSession = nil
     lastError = nil
@@ -148,14 +202,21 @@ public struct BotFirstMessageState: Equatable, Sendable {
   public mutating func beginFirstMessage(
     for target: BotFirstMessageTarget, bot: BotView, start: BotChatStart?, hostVersion: String?,
     agentOptions: [AgentOptions], modeOptionId: String?, message: String, after pending: PendingSend?,
-    modeError: String, items: [SessionDraft.Item] = [],
+    modeError: String, items: [SessionDraft.Item] = [], checked: Retry? = nil, confirmed: Bool = false,
     shareGate: @autoclosure () -> ShareRequestGate? = nil
   ) -> (BotFirstMessageToken, PendingSend)? {
     guard target.botId == bot.id, !isSending(for: target) else { return nil }
     let options = PendingSend.fingerprint(start)
     let awaiting = pending?.unsure == true && pending?.scope == bot.id && pending?.message == message
-    // Keep checking the original request if the same message now has different options.
-    if awaiting && pending?.options != options { return nil }
+    guard retry == checked else { return nil }
+    if let checked {
+      retry = nil
+      guard awaiting, checked.target == target, checked.pending == pending, checked.options == options else {
+        return nil
+      }
+    }
+    let replacing = checked != nil && confirmed
+    if awaiting && pending?.options != options && !replacing { return nil }
     if let mode = start?.mode, !mode.isEmpty {
       let chat = bot.chat(id: target.chatId)
       let limit = chat?.isOutsideGroup == true ? bot.effectiveChatLevel(for: chat) : .full
@@ -167,12 +228,14 @@ public struct BotFirstMessageState: Equatable, Sendable {
         option.id == modeOptionId, option.takes(.string(normalized)),
         BotPermissionMode.isAllowed(agentId: agent, mode: normalized, ceiling: limit, hostVersion: hostVersion)
       else {
-        lastError = awaiting ? nil : ScopedValue(target: target, value: modeError)
+        lastError = ScopedValue(target: target, value: modeError)
         return nil
       }
     }
     guard let token = beginSend(for: target, items: items, shareGate: shareGate()) else { return nil }
-    return (token, PendingSend.next(after: pending, scope: bot.id, message: message, options: options))
+    return (
+      token, PendingSend.next(after: replacing ? nil : pending, scope: bot.id, message: message, options: options)
+    )
   }
 
   /// Starts a first-message send for `target`, returning its monotonic token.

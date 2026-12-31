@@ -86,7 +86,11 @@ export struct WorkflowStopDialog {
     }
     this.stopping = true;
     try {
-      await this.store.cancelTask(task.hostId, task.id);
+      await this.store.cancelTask(task.hostId, task.id, (): boolean => {
+        const current = this.task();
+        return !this.gone && this.stopping && current !== undefined && current.hostId === task.hostId &&
+          current.id === task.id && activeWorkflow(current);
+      });
     } catch (e) {
       this.stopping = false;
       this.store.showToast(rpcFailureWords(e as Error, this.lang), '', undefined, 'alert');

@@ -3997,9 +3997,9 @@ internal fun buildComposerFooterModel(
         if (promptCache != null) {
             add(ComposerFooterMetric.Cache(promptCache))
         }
-        if (usage != null && (usage.size > 0 || usage.pending == true)) {
+        if (usage != null && (usage.effectiveSize > 0 || usage.pending == true)) {
             val pending = usage.pending == true
-            val share = if (!pending && usage.size > 0) usage.share.toFloat() else 0f
+            val share = if (!pending && usage.effectiveSize > 0) usage.share.toFloat() else 0f
             add(
                 ComposerFooterMetric.Context(
                     share = share,

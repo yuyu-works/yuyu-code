@@ -49,6 +49,10 @@ struct BotChatView: View {
   @State private var firstWriter: FirstDraftWriter?
   @State private var firstAttachments: DraftAttachments?
   @State private var firstPending: PendingSend?
+  @State private var confirmingRetry = false
+  @State private var retryNotice: (pending: PendingSend, words: String)?
+  @State private var checkRound = 0
+  @State private var expiredChecks: Set<String> = []
   /// The names of the attachments each chat's first message took, while it is on its way.
   @State private var outNames: [BotFirstMessageTarget: [String]] = [:]
   /// The same for a starter card, which leaves the draft alone.
@@ -158,8 +162,13 @@ struct BotChatView: View {
       || BotChatChanges.shared.sending[currentFirstMessageTarget] != nil
   }
 
+  private var preparingFirst: Bool { sendingFirst || firstSendState.retry != nil }
+
   private var sendError: String? {
-    firstSendState.sendError(for: currentFirstMessageTarget)
+    if let retryNotice, retryNotice.pending == firstPending || retryNotice.pending == starterPending {
+      return retryNotice.words
+    }
+    return firstSendState.sendError(for: currentFirstMessageTarget)
       ?? (firstPending?.unsure == true
         ? host.unsureWords : starterPending?.unsure == true ? host.unsureSentWords : nil)
   }
@@ -477,14 +486,30 @@ struct BotChatView: View {
   var body: some View {
     currentChatPage
       .modifier(FirstDraftKeeper(text: firstDraft, attachments: activeFirstAttachments, keep: keepFirstDraft))
-      .task(id: FirstSendCheck(pending: firstPending, connected: host.state.isConnected)) {
+      .alert(
+        Text("The last message may not have arrived. Send it again?", tableName: "Yuyu"),
+        isPresented: $confirmingRetry, presenting: firstSendState.retry
+      ) { check in
+        Button(role: .cancel) {
+          firstSendState.cancelRetry(check)
+        } label: {
+          Text("Cancel")
+        }
+        Button {
+          sendChecked(check, confirmed: true)
+        } label: {
+          Text("Send again", tableName: "Yuyu")
+        }
+      }
+      .task(id: FirstSendCheck(pending: firstPending, connected: host.state.isConnected, round: checkRound)) {
         await checkFirstSend()
       }
-      .task(id: FirstSendCheck(pending: starterPending, connected: host.state.isConnected)) {
+      .task(id: FirstSendCheck(pending: starterPending, connected: host.state.isConnected, round: checkRound)) {
         guard let pending = starterPending, pending.unsure else { return }
         let arrived = await pending.confirm(
           with: host.client, isCurrent: { starterPending?.requestId == pending.requestId })
-        if arrived { starterPending = nil }
+        guard !Task.isCancelled, pending == starterPending else { return }
+        if arrived { firstArrived(pending, starter: true) } else { expiredChecks.insert(pending.requestId) }
       }
       .attachmentPickers(
         activeFirstAttachments, photos: $firstChoosingPhotos, camera: $firstTakingPhoto, files: $firstChoosingFiles
@@ -533,7 +558,23 @@ struct BotChatView: View {
         && firstPending == pending && !sendingFirst
     }
     let arrived = await pending.confirm(with: host.client, isCurrent: current)
-    guard arrived, !Task.isCancelled, current() else { return }
+    guard !Task.isCancelled, current() else { return }
+    if arrived { firstArrived(pending, starter: false) } else { expiredChecks.insert(pending.requestId) }
+  }
+
+  private func firstArrived(_ pending: PendingSend, starter: Bool) {
+    if let check = firstSendState.retry, check.pending == pending {
+      firstSendState.cancelRetry(check)
+      confirmingRetry = false
+    }
+    expiredChecks.remove(pending.requestId)
+    if starter {
+      if pending == starterPending { starterPending = nil }
+      return
+    }
+    guard pending == firstPending, let writer = firstWriter, writer.isCurrent,
+      writer.target == currentFirstMessageTarget, !sendingFirst
+    else { return }
     keepFirstDraft()
     let original = writer.draft.firstMessage
     let untouched = (writer.showingFirst || original == nil) && firstMessage == pending.message
@@ -555,6 +596,8 @@ struct BotChatView: View {
 
   /// Puts what was written for an empty chat and not sent back in its box.
   private func restoreFirstDraft(for target: BotFirstMessageTarget) {
+    confirmingRetry = false
+    if let check = firstSendState.retry { firstSendState.cancelRetry(check) }
     // A fallback, a changed host or an account reload can also replace the writer.
     firstVoice.leavePage()
     let saved = app.draftStore.draft(target.draftKey, on: target.hostId, opening: true)
@@ -1088,7 +1131,7 @@ struct BotChatView: View {
 
   private func starter(_ icon: ImageResource, _ text: String, for bot: BotView) -> some View {
     StarterCard(icon: icon, text: text) { sendFirstMessage(bot: bot, text: text, includeAttachments: false) }
-      .disabled(sendingFirst || !host.state.isConnected)
+      .disabled(preparingFirst || !host.botsLoadedLive)
   }
 
   private func firstPreparedKey(for bot: BotView) -> String {
@@ -1235,7 +1278,9 @@ struct BotChatView: View {
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
       }
-      if let sendError {
+      if host.state.isConnected && !host.botsLoadedLive {
+        BotPermissionSyncNotice(host: host)
+      } else if let sendError {
         Text(verbatim: sendError)
           .font(Typography.facts)
           .foregroundStyle(Palette.danger)
@@ -1343,7 +1388,7 @@ struct BotChatView: View {
     let attachments = activeFirstAttachments
     let hasAttachments = !(attachments?.isEmpty ?? true)
     let attachmentsReady = attachments?.isReady ?? true
-    let canSend = (!trimmed.isEmpty || hasAttachments) && attachmentsReady && !sendingFirst && connected
+    let canSend = (!trimmed.isEmpty || hasAttachments) && attachmentsReady && !preparingFirst && host.botsLoadedLive
     let placeholderText: LocalizedStringResource =
       host.isPersonalBot(bot.id)
       ? LocalizedStringResource("Drop in a chat, screenshot, or file", table: "Yuyu")
@@ -1386,7 +1431,7 @@ struct BotChatView: View {
             !firstVoice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: firstVoice,
-            canSendDirectly: connected && attachmentsReady && !sendingFirst && hasAnyText,
+            canSendDirectly: host.botsLoadedLive && attachmentsReady && !preparingFirst && hasAnyText,
             onCancel: { firstVoice.cancel(recording) },
             onDoneToDraft: {
               firstVoice.finishDraft(recording) { text in
@@ -1400,7 +1445,7 @@ struct BotChatView: View {
                 firstDraft = inserted.text
                 firstCaret = inserted.caretUTF16Offset
                 let nextTrimmed = firstDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if connected && !sendingFirst && (attachments?.isReady ?? true) && !nextTrimmed.isEmpty {
+                if connected && !preparingFirst && (attachments?.isReady ?? true) && !nextTrimmed.isEmpty {
                   sendFirstMessage(bot: bot, text: nextTrimmed)
                 }
               }
@@ -1457,7 +1502,9 @@ struct BotChatView: View {
             .disabled(!connected)
             .opacity(connected ? 1 : 0.38)
 
-            if let modeOption {
+            if connected && !host.botsLoadedLive && chat?.isOutsideGroup == true {
+              Text("Syncing", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.faint)
+            } else if let modeOption {
               ModeButton(mode: modeOption, agentId: agentId) { firstModeItems(header: header) }
                 .layoutPriority(1)
                 .disabled(!connected)
@@ -1488,7 +1535,7 @@ struct BotChatView: View {
             .opacity(connected ? 1 : 0.38)
             .accessibilityLabel(chip.words)
 
-            VoiceMicButton(enabled: connected && !sendingFirst, compactHitArea: true) {
+            VoiceMicButton(enabled: connected && !preparingFirst, compactHitArea: true) {
               firstFocused = false
               startFirstVoice()
             }
@@ -1497,7 +1544,7 @@ struct BotChatView: View {
             Button {
               sendFirstMessage(bot: bot, text: trimmed)
             } label: {
-              if sendingFirst {
+              if preparingFirst {
                 DotMatrix(phase: .chase, size: 16, tint: Palette.primaryInk)
                   .frame(width: 34, height: 34)
               } else {
@@ -1581,7 +1628,8 @@ struct BotChatView: View {
         picks[baseEffort.id] = .string(effort)
       }
     }
-    if let modeOption = entry.config.first(where: { $0.category == .mode && !$0.isBoolean }) {
+    let syncingGroup = host.state.isConnected && !host.botsLoadedLive && chat?.isOutsideGroup == true
+    if !syncingGroup, let modeOption = entry.config.first(where: { $0.category == .mode && !$0.isBoolean }) {
       let resolvedMode = BotPermissionMode.resolveEmptyMode(
         agentId: active.agentId,
         bot: bot,
@@ -1597,7 +1645,7 @@ struct BotChatView: View {
       }
     }
     return entry.startConfig(picks: picks).filter { option in
-      option.category == .mode
+      (option.category == .mode && !syncingGroup)
         || option.category == .model
         || (option.category == .thoughtLevel && !option.isBoolean)
     }
@@ -1649,7 +1697,60 @@ struct BotChatView: View {
     pendingModel = PendingBotModel(agentId: picked, model: nil, effort: nil, mode: nil)
   }
 
-  private func sendFirstMessage(bot: BotView, text: String, includeAttachments: Bool = true) {
+  private func checkRetry(_ check: BotFirstMessageState.Retry, legacyMain: Bool) async {
+    let decision = await check.check(
+      with: host.client, expired: expiredChecks.contains(check.pending.requestId), legacyMain: legacyMain)
+    guard firstSendState.retry == check else { return }
+    let starter = check.starter != nil
+    guard check.target == currentFirstMessageTarget, firstWriter?.isCurrent == true,
+      (starter ? starterPending : firstPending) == check.pending, !sendingFirst
+    else {
+      firstSendState.cancelRetry(check)
+      return
+    }
+    if decision != .arrived
+      && (check.connection != host.welcomeGeneration || !host.botsLoadedLive
+        || !app.lock.canProcessShares || resolvedSessionId != nil || !starter && firstMessage != check.pending.message)
+    {
+      firstSendState.cancelRetry(check)
+      return
+    }
+    switch decision {
+    case .arrived: firstArrived(check.pending, starter: starter)
+    case .processing:
+      firstSendState.cancelRetry(check)
+      retryNotice = (
+        check.pending,
+        String(
+          localized: "Your computer is still processing the last message.", table: "Yuyu")
+      )
+      checkRound += 1
+    case .unavailable:
+      firstSendState.cancelRetry(check)
+      retryNotice = (
+        check.pending,
+        String(
+          localized: "Couldn’t check whether the last message arrived. Try again.", table: "Yuyu")
+      )
+    case .confirm: confirmingRetry = true
+    case .reuse: sendChecked(check, confirmed: false)
+    }
+  }
+
+  private func sendChecked(_ check: BotFirstMessageState.Retry, confirmed: Bool) {
+    defer { firstSendState.cancelRetry(check) }
+    guard firstSendState.retry == check, check.connection == host.welcomeGeneration,
+      resolvedSessionId == nil, let bot
+    else { return }
+    sendFirstMessage(
+      bot: bot, text: check.starter ?? firstDraft, includeAttachments: check.starter == nil,
+      checked: check, confirmed: confirmed)
+  }
+
+  private func sendFirstMessage(
+    bot: BotView, text: String, includeAttachments: Bool = true,
+    checked: BotFirstMessageState.Retry? = nil, confirmed: Bool = false
+  ) {
     let target = BotFirstMessageTarget(hostId: host.id, botId: bot.id, chatId: chat?.id ?? currentChatId)
     guard let writer = firstWriter, writer.target == target, writer.isCurrent, app.lock.canProcessShares,
       outNames[target] == nil, !sendingFirst, BotChatChanges.shared.removing[target] == nil,
@@ -1668,13 +1769,26 @@ struct BotChatView: View {
     }
     let message = PendingSend.message(
       text: trimmed, attachments: saved.items.map { $0.attachment.id }, surfaces: saved.surfaces.map(\.token))
+    let pending = includeAttachments ? firstPending : starterPending
+    // Legacy bots.sendMain does not carry a request ID and cannot deduplicate a retry.
+    let isMainRoute = isDefaultChat && target.chatId == "main" && live.chats?.contains { $0.id == "main" } != true
+    if checked == nil, let pending, pending.unsure, pending.message == message {
+      guard
+        let check = firstSendState.beginRetry(
+          for: target, pending: pending, message: message, start: chosenStart,
+          starter: includeAttachments ? nil : trimmed, connection: host.welcomeGeneration)
+      else { return }
+      retryNotice = nil
+      Task { await checkRetry(check, legacyMain: isMainRoute) }
+      return
+    }
     guard let (token, made) = firstSendState.beginFirstMessage(
       for: target, bot: live, start: chosenStart, hostVersion: hostVersion,
       agentOptions: host.agentOptions, modeOptionId: pendingModel?.modeOptionId,
-      message: message, after: includeAttachments ? firstPending : starterPending,
+      message: message, after: pending,
       modeError: String(
         localized: "This permission mode is unavailable in this chat. Choose another mode before sending.", table: "Yuyu"),
-      items: saved.items, shareGate: app.shareGate)
+      items: saved.items, checked: checked, confirmed: confirmed, shareGate: app.shareGate)
     else { return }
     let taken = shouldTakeAttachments ? (attachments?.take() ?? .empty) : .empty
     let attachmentBlocks = taken.content
@@ -1690,7 +1804,7 @@ struct BotChatView: View {
       let message = SessionDraft(
         text: previousDraft, items: taken.saved.items, surfaces: taken.saved.surfaces,
         appliedShares: Array(previousShares))
-      guard writer.beginSend(made, message: message) else {
+      guard writer.beginSend(made, message: message, replacing: confirmed ? checked?.pending : nil) else {
         attachments?.putBack(taken)
         firstSendState.failSend(token, message: String(localized: "Message not sent"))
         return
@@ -1707,8 +1821,6 @@ struct BotChatView: View {
       firstCompletedSlash = nil
     }
     BotChatChanges.shared.sending[target] = made
-    // `bots.sendMain` keeps no ids of messages, so it is only for hosts that list no chats.
-    let isMainRoute = isDefaultChat && target.chatId == "main" && live.chats?.contains { $0.id == "main" } != true
     let requestHost = host
     let connection = host.welcomeGeneration
     Task {

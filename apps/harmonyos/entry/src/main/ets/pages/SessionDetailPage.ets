@@ -304,6 +304,7 @@ export struct SessionDetailPage {
   @State private sideDraftForAgent: string = '';
   private lastSideAnswer?: string;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop botPermissionSync: string = '';
   @Prop botHostVersion: string = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
@@ -2097,6 +2098,7 @@ export struct SessionDetailPage {
   }
 
   private toggleCard(kind: ComposerCardKind): void {
+    if (kind === 'mode' && this.botPermissionSync.length > 0) return;
     this.barMenu = 'none';
     if (this.card !== kind && kind === 'model') {
       void this.refreshModels();
@@ -2830,7 +2832,7 @@ export struct SessionDetailPage {
     const usage = this.store.activeThread.usage;
     const running = this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission';
     const mcpChanged = (this.store.activeThread.mcpChanged ?? []).join(',');
-    return `${this.sessionId}:${usage?.used ?? 0}/${usage?.size ?? 0}/${usage?.pending === true}/${running}/${mcpChanged}`;
+    return `${this.sessionId}:${usage?.used ?? 0}/${usage?.size ?? 0}/${usage?.autoCompactWindow ?? 0}/${usage?.pending === true}/${running}/${mcpChanged}`;
   }
 
   private compactNow(): void {
@@ -3107,7 +3109,7 @@ export struct SessionDetailPage {
     const entryId = entry.id;
     const requestId = entry.permission?.requestId;
     const url = entry.permission?.elicitation?.url;
-    return { store: this.store, sessionId: this.sessionId, visible, check: this.threadAnswerCheck(entryId, url),
+    return { store: this.store, sessionId: this.sessionId, visible, check: this.threadAnswerCheck(entry, url),
       current: (): boolean => {
         if (!visible() || !this.hostForeground || this.cardsWait || !url) return false;
         const live = this.store.activeThread.entries.find(e => e.id === entryId)?.permission;
@@ -3116,12 +3118,25 @@ export struct SessionDetailPage {
   }
 
   /** Recheck the visible request after identity verification, just before either route sends. */
-  private threadAnswerCheck(entryId: string, url?: string): AnswerCheck {
+  private threadAnswerCheck(shown: ThreadEntry, url?: string): AnswerCheck {
+    const entryId = shown.id;
+    const visit = this.linkVisit;
+    const hostId = this.resolvedHostId();
+    const scope = this.store.overviewResolutionScope(hostId);
+    const connection = this.store.hostConnectionGeneration(hostId);
+    const locks = securityLock.lockCount;
+    const request = JSON.stringify(shown.permission ?? shown.question);
     const sessionId = this.sessionId;
     return (sentTo: string): void => {
       if (!this.closed && this.hostForeground && !this.cardsWait && this.sessionId === sessionId &&
+        !securityLock.isLocked && securityLock.lockCount === locks && this.linkVisit === visit &&
+        hostId === this.resolvedHostId() && this.store.hostConnectionGeneration(hostId) === connection &&
+        this.store.overviewResolutionScope(hostId) === scope && this.store.isHostConnected(hostId) &&
         this.store.readySession === sessionId && this.store.activeThread.sessionId === sessionId) {
         const entry = this.store.activeThread.entries.find((row: ThreadEntry): boolean => row.id === entryId);
+        if (request !== JSON.stringify(entry?.permission ?? entry?.question)) {
+          throw new AnswerNotShown(overviewStrings(this.strings.language).detailItemChanged);
+        }
         if (entry?.permission?.requestId === sentTo && entry.permission.resolvedOptionId === undefined &&
           (url === undefined || entry.permission.elicitation?.url === url)) return;
         if (url === undefined && entry?.question?.requestId === sentTo && !entry.question.submitted) return;
@@ -3458,13 +3473,13 @@ export struct SessionDetailPage {
                     highlightedEntryId: this.flashEntryId,
                     onResolvePermission: async (requestId: string, optionId: string, note?: string): Promise<void> => {
                       await this.store.resolvePermission(this.sessionId, requestId, optionId, note,
-                        this.threadAnswerCheck(row.entries[0].id));
+                        this.threadAnswerCheck(row.entries[0]));
                     },
                     linkVisible: this.linkPage(),
                     linkApproval: (): LinkApproval => this.threadLinkApproval(row.entries[0]),
                     onSubmitQuestion: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
                       await this.store.submitQuestion(this.sessionId, requestId, answers,
-                        this.threadAnswerCheck(row.entries[0].id));
+                        this.threadAnswerCheck(row.entries[0]));
                     },
                     onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
                     onOpenBot: (hostId: string, botId: string): void => this.onOpenBot(hostId, botId),
@@ -4097,7 +4112,8 @@ export struct SessionDetailPage {
             reduceMotion: this.store.reduceMotion,
             slowHost: this.store.isHostSlow(this.resolvedHostId()),
             online: this.store.isLive(this.sessionId),
-            canSend: this.store.canSend(this.sessionId),
+            canSend: this.botPermissionSync.length === 0 && this.store.canSend(this.sessionId),
+            botPermissionSync: this.botPermissionSync,
             openCard: this.card,
             hint: this.workflowBeside() !== undefined ? returnCopy(this.strings.language).besideHint : '',
             note: this.written.length > 0 && this.composerText() === this.written
@@ -4299,7 +4315,7 @@ export struct SessionDetailPage {
         modeFooterActionTitle: this.modeFooterActionTitle,
         onModeFooterAction: (): void => this.onModeFooterAction(),
         onPickAttachment: (source: AttachmentSource): void => { void this.pickAttachment(source); },
-        card: this.card,
+        card: this.botPermissionSync.length > 0 && this.card === 'mode' ? 'none' : this.card,
         geometry: this.geometry,
         palette: this.palette,
         strings: this.strings,

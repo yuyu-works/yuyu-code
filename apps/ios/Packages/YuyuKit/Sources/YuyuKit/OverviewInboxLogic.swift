@@ -354,7 +354,10 @@ public final class InboxDeferralClock {
   }
 
   public func update(_ state: AgentInboxReducerState) {
-    let updated = state.items.values.compactMap { $0.item.status == .open ? $0.item.laterAt : nil }
+    let updated = state.items.values.compactMap { scoped -> Double? in
+      guard scoped.item.status == .open, let deadline = scoped.item.laterAt else { return nil }
+      return deadline + state.clockOffsets[scoped.hostId, default: 0]
+    }
     guard updated != deadlines else { return }
     deadlines = updated
     reschedule()
@@ -452,6 +455,7 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   public var isMuted: Bool
   /// False when the host did not return `muted` in `agentInbox.list` (older host).
   public var supportsSenderActions: Bool
+  var clockOffset: Double = 0
 
   public var id: String { ScopedInboxSender(hostId: hostId, sender: sender).id }
   public var scopedSender: ScopedInboxSender { ScopedInboxSender(hostId: hostId, sender: sender) }
@@ -460,7 +464,7 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   /// Newest open, non-deferred `hand_off` item for an unmuted sender, even when a newer report followed it.
   public func waitingMessage(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> AgentInboxItem? {
     guard !isMuted else { return nil }
-    return allItems.first { $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs) }
+    return allItems.first { $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs - clockOffset) }
   }
 
   /// True when tapping a Bot thread should go straight to its chat instead of a message page.
@@ -498,7 +502,8 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
     latest: AgentInboxItem,
     earlier: [AgentInboxItem],
     isMuted: Bool,
-    supportsSenderActions: Bool
+    supportsSenderActions: Bool,
+    clockOffset: Double = 0
   ) {
     self.hostId = hostId
     self.sender = sender
@@ -506,11 +511,14 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
     self.earlier = earlier
     self.isMuted = isMuted
     self.supportsSenderActions = supportsSenderActions
+    self.clockOffset = clockOffset
   }
 }
 
 /// Pure multi-host state reducer for non-blocking `agentInbox` items, sender grouping, and muted senders.
 public struct AgentInboxReducerState: Equatable, Sendable {
+  /// HostClock offsets in milliseconds. Keep wire timestamps intact for receipts and rollbacks.
+  public var clockOffsets: [String: Double] = [:]
   /// Items keyed by `"\(hostId)/\(item.id)"`.
   public var items: [String: ScopedAgentInboxItem]
   private struct LocalRead: Equatable, Sendable {
@@ -695,7 +703,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     else { return nil }
     return InboxSenderThread(
       hostId: hostId, sender: scoped.item.resolvedSender, latest: scoped.item, earlier: [],
-      isMuted: false, supportsSenderActions: false)
+      isMuted: false, supportsSenderActions: false, clockOffset: clockOffsets[hostId, default: 0])
   }
 
   public func isSending(hostId: String, itemId: String) -> Bool {
@@ -888,7 +896,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
         latest: latest,
         earlier: Array(sorted.dropFirst()),
         isMuted: isMuted(hostId: scopedSender.hostId, sender: scopedSender.sender),
-        supportsSenderActions: supportsSenderActions(on: scopedSender.hostId)
+        supportsSenderActions: supportsSenderActions(on: scopedSender.hostId),
+        clockOffset: clockOffsets[scopedSender.hostId, default: 0]
       )
     }
     .sorted { a, b in
@@ -929,7 +938,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       latest: latest,
       earlier: Array(matching.dropFirst()),
       isMuted: isMuted(hostId: hostId, sender: sender),
-      supportsSenderActions: supportsSenderActions(on: hostId)
+      supportsSenderActions: supportsSenderActions(on: hostId),
+      clockOffset: clockOffsets[hostId, default: 0]
     )
   }
 
@@ -953,7 +963,9 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       else { continue }
       let sender = scoped.item.resolvedSender
       guard !isMuted(hostId: scoped.hostId, sender: sender) else { continue }
-      if scoped.item.kind == .handOff && scoped.item.status == .open && !scoped.item.isDeferred(nowMs: nowMs) {
+      if scoped.item.kind == .handOff && scoped.item.status == .open
+        && !scoped.item.isDeferred(nowMs: nowMs - clockOffsets[scoped.hostId, default: 0])
+      {
         return .waiting
       }
       if scoped.item.unread {
@@ -1104,12 +1116,14 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       .sorted { lhs, rhs in
         let a = lhs.item
         let b = rhs.item
-        let aDef = a.isDeferred(nowMs: nowMs)
-        let bDef = b.isDeferred(nowMs: nowMs)
+        let aOffset = clockOffsets[lhs.hostId, default: 0]
+        let bOffset = clockOffsets[rhs.hostId, default: 0]
+        let aDef = a.isDeferred(nowMs: nowMs - aOffset)
+        let bDef = b.isDeferred(nowMs: nowMs - bOffset)
         if aDef != bDef { return !aDef }
         if aDef && bDef {
-          let aLater = a.laterAt ?? 0
-          let bLater = b.laterAt ?? 0
+          let aLater = (a.laterAt ?? 0) + aOffset
+          let bLater = (b.laterAt ?? 0) + bOffset
           if aLater != bLater { return aLater < bLater }
           if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
           return lhs.id < rhs.id

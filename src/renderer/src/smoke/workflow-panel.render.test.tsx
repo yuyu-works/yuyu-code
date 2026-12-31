@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { getTaskStepDraft } from '@shared/task-workbench'
 import type { ToolEntry } from '@shared/thread'
 import type { RoundView, TaskNeed, TaskView, WorkflowStep } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -9,8 +10,10 @@ import {
   type SessionCommandRun,
 } from '@renderer/features/board/command-runs-model'
 import { NARROW_WINDOW } from '@renderer/features/shell/narrow'
+import { TaskRow } from '@renderer/features/sidebar/task-row'
 import TaskPage from '@renderer/features/tasks/task-page'
 import { TaskInspector } from '@renderer/features/tasks/task-inspector'
+import * as rpc from '@renderer/lib/host'
 import { learnTaskHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -226,6 +229,166 @@ describe('completing one of two parallel steps (#9813)', () => {
     expect.soft(getComputedStyle(hint).overflowWrap).toBe('anywhere')
   })
 
+  it.each(['new round', 'host', 'step host', 'held', 'merged attachment'])(
+    'keeps a task page draft after a change during upload (%s)',
+    async (change) => {
+      const view = openTask('done')
+      const tasks = useTasksStore.getState()
+      const image = { kind: 'image', name: 'screen.png', mimeType: 'image/png' } as const
+      const file = new File(['image'], image.name, { type: image.mimeType })
+      act(() => {
+        tasks.setStepDraftText(view.id, 'back', 'Check this')
+        tasks.setStepDraftAttachments(view.id, 'back', [{ id: 'first', attachment: image, file }])
+      })
+      const upload = Promise.withResolvers<never>()
+      const request = vi.spyOn(rpc, 'hostAt').mockReturnValueOnce(upload.promise)
+      fireEvent.click(screen.getByRole('button', { name: 'Retrigger with input' }))
+      await settle()
+      expect(request).toHaveBeenCalledExactlyOnceWith(null, 'attachments.add', expect.anything())
+      const next = structuredClone(view)
+      next.steps[1]!.rounds++
+      next.rounds[1]!.n++
+      next.rounds[1]!.id = 'back-2'
+      if (change === 'merged attachment') {
+        const unsubscribe = useTasksStore.subscribe((state, prior) => {
+          if (state.stepDrafts === prior.stepDrafts) return
+          unsubscribe()
+          tasks.receive(next, null)
+        })
+        onTestFinished(unsubscribe)
+      } else if (change === 'step host' || change === 'held') {
+        const detail = structuredClone(view)
+        if (change === 'step host') detail.rounds[1]!.hostId = 'b'.repeat(32)
+        else detail.rounds[1]!.heldByUser = 'talking'
+        act(() => tasks.receive(detail, null))
+      } else if (change === 'host') {
+        act(() => tasks.receive(view, 'b'.repeat(32)))
+      } else {
+        act(() => tasks.receive(next, null))
+      }
+      upload.resolve({ id: change, mimeType: image.mimeType } as never)
+      await settle()
+      expect(requests).toHaveLength(0)
+      expect(getTaskStepDraft(useTasksStore.getState().stepDrafts, view.id, 'back')).toMatchObject({
+        text: 'Check this',
+        attachments: [{ id: 'first', attachment: image }],
+      })
+    },
+  )
+
+  const overlayButton = (selector: string, text: string) =>
+    [...document.querySelectorAll(selector), ...queryProtectedOverlayLayers(selector)].find(
+      (button) => button.textContent?.trim() === text,
+    )
+  const stopConfirmation = () =>
+    overlayButton('[data-slot="alert-dialog-content"]:not([data-closed]) button', 'Stop workflow')
+
+  async function openStop(view: TaskView, source: string) {
+    if (source === 'sidebar') {
+      function Row() {
+        const task = useTasksStore((state) => state.summaries[view.id])
+        return task && <TaskRow task={task} />
+      }
+      render(
+        <TooltipProvider>
+          <Row />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      fireEvent.contextMenu(document.querySelector('[data-task-id="rerun-running"]')!, {
+        button: 2,
+      })
+      await settle()
+      fireEvent.click(overlayButton('[role="menuitem"]', 'Stop workflow…')!)
+    } else {
+      fireEvent.click(screen.getByTitle('Stop workflow'))
+    }
+    await settle()
+    expect(stopConfirmation()).toBeDefined()
+  }
+
+  it.each(['page', 'sidebar', 'session'])(
+    'keeps Stop through normal progress (%s)',
+    async (source) => {
+      const view = structuredClone(openTask('running'))
+      view.from = { sessionId: 'running' }
+      const next = structuredClone(view)
+      next.steps[1]!.sessionId = 'pinned'
+      view.steps[1]!.startedAt = null
+      if (source === 'session') {
+        view.rounds[1]!.sessionId = null
+      } else {
+        view.steps[0]!.state = 'running'
+        view.rounds[0]!.state = 'working'
+        view.steps[1]!.state = 'not_reached'
+        view.steps[1]!.rounds = 0
+        view.rounds.pop()
+      }
+      act(() => useTasksStore.getState().receive(view, null))
+      await openStop(view, source)
+      act(() => useTasksStore.getState().receive(next, null))
+      await settle()
+      const confirm = stopConfirmation()!
+      expect(confirm.closest('[data-slot="alert-dialog-content"]')?.textContent).toContain(
+        'Backend',
+      )
+      const cancel = vi.spyOn(rpc, 'host').mockResolvedValue(next)
+      fireEvent.click(confirm)
+      await settle()
+      expect(cancel).toHaveBeenCalledWith('tasks.cancel', { taskId: view.id })
+    },
+  )
+
+  it.each(['page', 'sidebar'])('dismisses a stale Stop confirmation on the %s', async (source) => {
+    const view = openTask('running')
+    await openStop(view, source)
+    const next = structuredClone(view)
+    next.steps[1]!.rounds++
+    act(() => useTasksStore.getState().receive(next, null))
+    await settle()
+    expect(stopConfirmation()).toBeUndefined()
+    const cancel = vi.spyOn(rpc, 'host').mockResolvedValue(next)
+    fireEvent.click(screen.getByTitle('Stop workflow'))
+    await settle()
+    fireEvent.click(stopConfirmation()!)
+    await settle()
+    expect(cancel).toHaveBeenCalledWith('tasks.cancel', { taskId: view.id })
+  })
+
+  it('rechecks the Stop target before React renders a new round', async () => {
+    const view = openTask('running')
+    fireEvent.click(screen.getByTitle('Stop workflow'))
+    await settle()
+    const confirm = stopConfirmation()!
+    const next = structuredClone(view)
+    next.steps[1]!.rounds++
+    const cancel = vi.spyOn(rpc, 'host').mockResolvedValue(next)
+    act(() => {
+      useTasksStore.getState().receive(next, null)
+      fireEvent.click(confirm)
+    })
+    await settle()
+    expect(cancel).not.toHaveBeenCalledWith('tasks.cancel', expect.anything())
+  })
+
+  it.each(['host', 'offline', 'done'])('closes Stop when the task changes (%s)', async (change) => {
+    const view = openTask('running', pairedHost)
+    fireEvent.click(screen.getByTitle('Stop workflow'))
+    await settle()
+    expect(stopConfirmation()).toBeDefined()
+    act(() => {
+      if (change === 'host') useTasksStore.getState().receive(view, null)
+      else if (change === 'done')
+        useTasksStore.getState().receive({ ...view, status: 'done' }, pairedHost)
+      else
+        useHostsStore.setState((s) => ({
+          kept: s.kept.map((host) => ({ ...host, connection: { state: 'offline' } })),
+        }))
+    })
+    await settle()
+    expect(stopConfirmation()).toBeUndefined()
+  })
+
   const pairedHost = 'a'.repeat(32)
   it.each([
     ['done', null],
@@ -234,6 +397,9 @@ describe('completing one of two parallel steps (#9813)', () => {
     'reruns the selected step of a %s workflow once with text and an image',
     async (status, hostId) => {
       const view = openTask(status, hostId)
+      if (status === 'cancelled') {
+        expect(document.querySelector('.k-wfp__foot')).toBeNull()
+      }
       fireEvent.click(screen.getByRole('button', { name: /Backend/ }))
       fireEvent.click(screen.getByRole('button', { name: /Run this step again/ }))
       const input = screen.getByRole('textbox', { name: /retrigger.*Backend/ })

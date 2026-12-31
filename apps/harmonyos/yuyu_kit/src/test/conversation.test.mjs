@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  composerControls, ConversationRows, currentPlanStep, markdownSpans, parseMarkdown, splitReply,
+  actionableTaskNeeds, classifyOverviewNode, composerControls, ConversationRows, hasActiveTaskError, currentPlanStep, markdownSpans, parseMarkdown, splitReply,
   selectQuestionChoice, stepTime, ToolTimes, waitingPermission, workParts, writeQuestionText,
 } from '../main/ets/index.ts';
 import { OptimisticSend } from '../../../entry/src/main/ets/state/OptimisticSend.ts';
@@ -146,4 +146,31 @@ test('single-choice questions keep custom text exclusive and multi-choice questi
   assert.deepEqual(selectQuestionChoice(custom, 1, true), { question: 0, choices: [1], text: 'Custom answer' });
   assert.deepEqual(writeQuestionText({ question: 0, choices: [1] }, 'Custom answer', true),
     { question: 0, choices: [1], text: 'Custom answer' });
+});
+
+test('legacy background-ended notices stay hidden while keeping surrounding work separated', () => {
+  const rows = new ConversationRows();
+  const result = rows.build([
+    { id: 't1', kind: 'tool', tool: { category: 'execute', status: 'done' } },
+    { id: 'bg', kind: 'notice', severity: 'info', text: 'Background task ended', backgroundEnded: true },
+    { id: 't2', kind: 'tool', tool: { category: 'execute', status: 'done' } },
+    { id: 'n1', kind: 'notice', severity: 'warning', text: 'Keep visible' },
+  ]);
+  assert.deepEqual(result.map(row => row.id), ['work:t1', 'work:t2', 'n1']);
+});
+
+test('a user-held workflow step does not mask a sibling error or keep its stale retry', () => {
+  const held = { id: 'build', state: 'error', heldByUser: 'stopped' };
+  const sibling = { id: 'test', state: 'error' };
+  const summary = { status: 'running', error: true, steps: [held] };
+  const node = { kind: 'task', task: summary, needsYou: false };
+  assert.equal(hasActiveTaskError(summary), false);
+  assert.equal(classifyOverviewNode(node), 'running');
+  const both = { ...summary, steps: [held, sibling] };
+  assert.equal(hasActiveTaskError(both), true);
+  assert.equal(classifyOverviewNode({ ...node, task: both }), 'stopped');
+  const needs = [held, sibling].map(step => ({ kind: 'stuck', stepId: step.id }));
+  assert.deepEqual(actionableTaskNeeds({ summary: both, needs }), [needs[1]]);
+  assert.deepEqual(actionableTaskNeeds({ summary: { ...both, status: 'cancelled' }, needs }), []);
+  assert.deepEqual(actionableTaskNeeds({ summary: { id: 'legacy' }, needs }), needs);
 });

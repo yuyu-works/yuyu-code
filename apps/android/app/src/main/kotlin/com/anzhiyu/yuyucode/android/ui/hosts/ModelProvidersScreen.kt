@@ -52,6 +52,11 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.mergingBalance
+import com.anzhiyu.yuyucode.android.app.mergingBalances
+import com.anzhiyu.yuyucode.android.ui.usage.PreviousReading
+import com.anzhiyu.yuyucode.android.ui.usage.words
+import com.anzhiyu.yuyucode.android.ui.usage.trU
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.failureWords
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
@@ -90,7 +95,6 @@ import com.anzhiyu.yuyucode.kit.client.modelEnabledEdit
 import com.anzhiyu.yuyucode.kit.client.providerPresets
 import com.anzhiyu.yuyucode.kit.client.providerSettingEdit
 import com.anzhiyu.yuyucode.kit.client.rebasedAddress
-import com.anzhiyu.yuyucode.kit.client.refreshProviderBalance
 import com.anzhiyu.yuyucode.kit.client.removeModelEdit
 import com.anzhiyu.yuyucode.kit.client.syncProviderModels
 import com.anzhiyu.yuyucode.kit.client.testProvider
@@ -98,6 +102,9 @@ import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentProvidersConfig
 import com.anzhiyu.yuyucode.kit.model.DiscoveredConfigProvider
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
+import com.anzhiyu.yuyucode.kit.model.BalanceScope
+import com.anzhiyu.yuyucode.kit.model.balanceScope
+import com.anzhiyu.yuyucode.kit.model.usageMoney
 import com.anzhiyu.yuyucode.kit.model.ProviderAuthKind
 import com.anzhiyu.yuyucode.kit.model.ProviderConnectionState
 import com.anzhiyu.yuyucode.kit.model.ProviderCreateInput
@@ -169,7 +176,7 @@ fun ModelProvidersScreen(
         loading = true
         error = null
         runCatchingActive {
-            providers = host.client.listProviders()
+            providers = host.client.listProviders().mergingBalances(host.state.value.providers)
             discovered = runCatchingActive { host.client.discoverConfigProviders() }.getOrDefault(emptyList())
             agentConfigs = runCatchingActive { host.client.listAllAgentProviders() }.getOrDefault(agentConfigs)
             if (presets == null) {
@@ -444,6 +451,18 @@ fun ModelProvidersScreen(
     }
 }
 
+internal val HostModelProvider.hasBalanceError get() = !balance?.error.isNullOrEmpty()
+
+internal fun HostModelProvider.providerBalanceLabel(isZh: Boolean): String? {
+    // Invalid keys and failed auto detection can still carry the last amount.
+    if (hasBalanceError) return ProviderFormat.balance(balance)?.let { trU(isZh, "Last $it", "上次 $it") }
+    val reading = usageMoney(isLocal, balanceSpec?.reader, balance)
+    if (reading.kind == "unlimited") return trU(isZh, "Unlimited", "不限额")
+    val value = reading.amount ?: reading.left ?: return null
+    val text = ProviderFormat.money(value, reading.currency ?: return null)
+    return if (reading.left != null) trU(isZh, "Key quota $text", "密钥额度 $text") else text
+}
+
 @Composable
 private fun ProviderListRow(
     provider: HostModelProvider,
@@ -456,7 +475,7 @@ private fun ProviderListRow(
         ProviderConnectionState.AUTH_ERROR, ProviderConnectionState.ERROR, ProviderConnectionState.UNREACHABLE -> colors.dangerStrong
         ProviderConnectionState.UNKNOWN -> colors.faint
     }
-    val balanceLabel = ProviderFormat.balance(provider.balance)
+    val balanceLabel = provider.providerBalanceLabel(YuyuStrings.isChinese())
     val subtitle = buildList {
         provider.endpoints.primaryHost?.let { add(it) }
         add(YuyuStrings.tf("%lld models", provider.enabledModelsCount))
@@ -518,8 +537,8 @@ private fun ProviderListRow(
         if (balanceLabel != null) {
             YuyuTag(
                 text = balanceLabel,
-                color = colors.success,
-                background = colors.successTint,
+                color = if (provider.hasBalanceError) colors.warning else colors.success,
+                background = if (provider.hasBalanceError) colors.warningTint else colors.successTint,
             )
         }
         YuyuIconView(icon = YuyuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
@@ -610,7 +629,7 @@ fun ModelProviderDetailScreen(
     suspend fun reload() {
         loading = provider == null
         try {
-            show(host.providerSaves.read(providerId))
+            show(host.providerSaves.read(providerId)?.mergingBalance(host.providerById(providerId)))
             bindingsMap = runCatching { host.client.listAllAgentProviders() }.getOrDefault(bindingsMap)
             error = null
         } catch (e: CancellationException) {
@@ -852,7 +871,11 @@ fun ModelProviderDetailScreen(
                 // Balance section
                 if (p.balanceSpec != null || p.balance != null) {
                     item(key = "prov_balance") {
-                        YuyuSectionHeader(title = YuyuStrings.t("Balance"))
+                        val reader = p.balanceSpec?.reader
+                        val billing = balanceScope(reader, p.balance)
+                        val reading = usageMoney(p.isLocal, reader, p.balance, billing)
+                        YuyuSectionHeader(title = if (billing == BalanceScope.KEY) words("Available key quota", "密钥可用额度")
+                            else YuyuStrings.t("Balance"))
                         Spacer(Modifier.height(4.dp))
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -862,12 +885,15 @@ fun ModelProviderDetailScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = ProviderFormat.balance(p.balance) ?: YuyuStrings.t("Unavailable"),
+                                        text = if (reading.kind == "unlimited") words("Unlimited", "不限额")
+                                            else ProviderFormat.balance(p.balance) ?: YuyuStrings.t("Unavailable"),
                                         style = YuyuType.navTitle.tabular,
                                         color = colors.ink,
                                     )
                                     p.balance?.error?.takeIf { it.isNotBlank() }?.let { errText ->
-                                        Text(text = errText, style = YuyuType.facts, color = colors.dangerStrong)
+                                        if (reading.old != null) PreviousReading(reading.at)
+                                        Text(text = if (errText == "unavailable") words("Read failed", "这次没读到") else errText,
+                                            style = YuyuType.facts, color = colors.dangerStrong)
                                     }
                                 }
                                 if (refreshingBalance) {
@@ -880,11 +906,13 @@ fun ModelProviderDetailScreen(
                                         onClick = {
                                             refreshingBalance = true
                                             scope.launch {
-                                                runCatching {
-                                                    val updatedBal = host.client.refreshProviderBalance(p.id)
-                                                    provider = provider?.copy(balance = updatedBal)
-                                                }.onFailure { error = failureWords(it, host.state.value.name) }
-                                                refreshingBalance = false
+                                                try {
+                                                    val reading = host.refreshUsageBalance(p)
+                                                    if (reading == null) error = words("Read failed", "这次没读到")
+                                                    else if (provider == p) provider = p.copy(balance = reading)
+                                                } finally {
+                                                    refreshingBalance = false
+                                                }
                                             }
                                         },
                                     )

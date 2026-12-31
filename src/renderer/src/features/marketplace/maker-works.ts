@@ -19,7 +19,8 @@ import {
   type DiscoverSources,
 } from './discover-model'
 import { entryCount } from './kind-model'
-import { MARKET_PEOPLE, MARKET_REPLY_CARDS } from './market-kinds'
+import { isPublishableKind } from '@shared/market-publish'
+import { MARKET_PEOPLE } from './market-kinds'
 import { isLinked } from './service-site'
 import {
   KETTU_HANDLE,
@@ -49,7 +50,7 @@ export interface MakerWorks {
   reload: () => void
 }
 
-const KIND_OF: Record<CommunityItem['kind'], SortableMarketCategory> = {
+const KIND_OF: Record<CommunityItem['kind'], SortableMarketCategory | null> = {
   'mcp-server': 'mcp',
   skill: 'skills',
   workflow: 'workflow',
@@ -58,10 +59,12 @@ const KIND_OF: Record<CommunityItem['kind'], SortableMarketCategory> = {
   theme: 'themes',
   'avatar-pack': 'themes',
   card: 'cards',
+  'bot-template': null,
+  role: null,
 }
 
 /** The kind's page something is on. */
-export function entryKind(entry: DiscoverEntry): SortableMarketCategory {
+export function entryKind(entry: DiscoverEntry): SortableMarketCategory | null {
   if (entry.kind === 'community') return KIND_OF[entry.item.kind]
   if (entry.kind === 'skill') return 'skills'
   return entry.kind === 'native' ? 'plugins' : entry.kind
@@ -109,7 +112,7 @@ export function useMakerWorks(who: MakerKey | null, src: DiscoverSources): Maker
     const add = (entry: DiscoverEntry): void => void found.set(entry.key, entry)
     for (const item of listedWorkflows(src, items ?? [])) {
       if (handle && item.handle !== handle) continue
-      if (item.kind === 'plugin' || (!MARKET_REPLY_CARDS && item.kind === 'card')) continue
+      if (KIND_OF[item.kind] === null || !isPublishableKind(item.kind)) continue
       add(communityEntry(item, locale))
     }
     const kettu = MARKET_PEOPLE && handle === KETTU_HANDLE

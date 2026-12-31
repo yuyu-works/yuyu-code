@@ -31,7 +31,8 @@ import { useCards } from '@renderer/stores/market-cards'
 import type { MarketplaceStore } from '@renderer/stores/marketplace'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceInstalledTab } from '@renderer/stores/view'
-import { listingOf, useKeptServers } from './hooks'
+import { listingOf } from './hooks'
+import { useKeptServers } from './kept-servers-hook'
 import { openCard } from './installed-card-shown'
 import { openPack } from './installed-pack-shown'
 import {
@@ -97,7 +98,7 @@ export const KIND_TAB: Record<SortableMarketCategory, MarketplaceInstalledTab> =
   workflow: 'workflows',
   plugins: 'plugins',
   themes: 'themes',
-  cards: 'cards',
+  cards: 'themes',
 }
 
 type Pages = Pick<MarketplaceStore, 'communityListings' | 'communityPages'>
