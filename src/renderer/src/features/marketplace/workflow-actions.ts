@@ -11,6 +11,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { downloadToastActions } from '@renderer/features/settings/proxy-action'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { requestWorkflowRemoval, type WorkflowRemoval } from '@renderer/lib/workflow-removal'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { otherHosts, resolveHostLabel, useHostsStore } from '@renderer/stores/hosts'
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
@@ -362,6 +363,18 @@ export async function duplicateWorkflow(
 
 export function retryWorkflows(scope: HostScope): Promise<void> {
   return useWorkflowsStore.getState().load(scope.hostId)
+}
+
+export async function removeWorkflow(scope: HostScope, target: WorkflowRemoval) {
+  try {
+    const result = await requestWorkflowRemoval(scope.request, target)
+    if (result === 'unsupported') throw new Error(tm('workflow.remove.unsupported'))
+    if (result === 'unidentified') throw new Error(tm('workflow.remove.unidentified'))
+    return result
+  } finally {
+    await retryWorkflows(scope)
+    void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+  }
 }
 
 /** Asks for a workflow file through the page's own file picker; null when the user closes it. */

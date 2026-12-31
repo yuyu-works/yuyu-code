@@ -249,13 +249,8 @@ class SendAgainTest {
             assertTrue(composer.state.value.pendingSend!!.unsure)
             var opened: String? = null
             composer.sendFirstChatMessage(bot, "main", emptyList(), onSuccess = { opened = it })
-            assertNull(opened)
-            assertEquals(1, computer.ids.size)
-            val prompt = requireNotNull(composer.resend.value)
-            computer.tells = true
-            composer.confirmResend(prompt)
+            assertEquals("s9", opened)
             assertNull(composer.state.value.pendingSend)
-            assertEquals(1, computer.ids.size)
         }
         assertEquals(1, computer.ran.size)
     }

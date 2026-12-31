@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { connectionText } from '@renderer/features/settings/host-text'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import type { OtherHost } from '@renderer/stores/hosts'
 import { useHostAway, useWindowHostAway } from '@renderer/stores/window-host'
 import { Glyph } from './glyph'
 import { HostAwayAction } from './host-away-action'
@@ -22,13 +23,24 @@ export function WindowHostAway({
   read: boolean
   className?: string
 }) {
-  const { t } = useTranslation('shell')
-  const { t: ts } = useTranslation('settings')
   const windowAway = useWindowHostAway()
   const specificAway = useHostAway(hostId ?? null)
   const host = hostId === undefined ? windowAway : specificAway
+  return host && <HostAwayNotice host={host} read={read} className={className} />
+}
+
+export function HostAwayNotice({
+  host,
+  read,
+  className,
+}: {
+  host: OtherHost
+  read: boolean
+  className?: string
+}) {
+  const { t } = useTranslation('shell')
+  const { t: ts } = useTranslation('settings')
   const now = useNow()
-  if (!host) return null
   return (
     <div
       role="status"

@@ -142,6 +142,12 @@ export function tasksValidators(
       return { workflowId: workflowId(o), copyId: string(o, 'copyId', 64) }
     },
     'workflows.remove': (params) => ({ workflowId: workflowId(fields(params)) }),
+    'workflows.removeBroken': (params) => {
+      const o = fields(params)
+      const hash = string(o, 'hash', 64)
+      if (!WORKFLOW_HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
+      return { workflowId: workflowId(o), file: absolutePath(o, 'file', platform), hash }
+    },
     'workflows.pin': (params) => {
       const o = fields(params)
       return { workflowId: workflowId(o), stepId: stepId(o), pick: stepPickOf(o.pick ?? null) }

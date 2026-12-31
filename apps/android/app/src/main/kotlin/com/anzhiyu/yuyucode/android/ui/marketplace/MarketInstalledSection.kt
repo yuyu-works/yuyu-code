@@ -46,11 +46,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
-import com.anzhiyu.yuyucode.android.app.runCatchingActive
-import com.anzhiyu.yuyucode.kit.client.WorkflowFolderFile
-import com.anzhiyu.yuyucode.kit.client.WorkflowImport
-import com.anzhiyu.yuyucode.kit.client.importWorkflowFile
-import com.anzhiyu.yuyucode.kit.client.workflowFiles
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.BrokenThemeNotice
@@ -74,7 +69,6 @@ import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
-import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillConflictStrategy
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillImportResult
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
@@ -119,6 +113,7 @@ internal fun LazyListScope.installedSectionItems(
     installedPlugins: List<InstalledYuyuPlugin>,
     ownPlugins: AgentOwnPlugins?,
     settings: MarketSettings,
+    keyNames: Map<String, List<String>>?,
     connections: Map<String, MarketConnection>,
     mcpStatus: McpStatus?,
     mcpChecks: Map<String, McpCheck>,
@@ -367,6 +362,7 @@ internal fun LazyListScope.installedSectionItems(
                         if (idx > 0) MarketCardDivider()
                         InstalledMcpCardRow(
                             server = server,
+                            keyNames = keyNames,
                             connection = connections[server.id],
                             check = mcpChecks[server.id],
                             insight = mcpInsights[server.id],
@@ -877,6 +873,7 @@ private fun InstalledSkillCardRow(
 @Composable
 private fun InstalledMcpCardRow(
     server: MarketServer,
+    keyNames: Map<String, List<String>>?,
     connection: MarketConnection?,
     check: McpCheck?,
     insight: McpServerInsight?,
@@ -889,8 +886,11 @@ private fun InstalledMcpCardRow(
     val needsSignIn = server.on && server.spec.oauthFlow != null && connection !is MarketConnection.Connected
     val changeCount = toolChanges?.count ?: 0
     val shownCheck = McpCheck.shown(check = check, oauth = server.spec.oauthFlow != null, connection = connection)
+    val missing = server.missingRequiredInputs(keyNames)
     val warningText = when {
         server.on && shownCheck is McpCheck.KeysHeld -> YuyuStrings.t("Keys not confirmed")
+        server.on && missing == null -> YuyuStrings.t("Not checked yet")
+        server.on && missing == true -> YuyuStrings.t("Needs keys")
         needsSignIn -> if (connection is MarketConnection.NeedsReconnect) {
             YuyuStrings.t("Sign-in expired")
         } else {
@@ -1509,8 +1509,7 @@ internal fun AddFromFolderSheet(
     hostName: String,
     onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     onPluginPlanReady: (PluginPlan) -> Unit,
-    onBundlePlanReady: (CommunityItem, BundlePlan) -> Unit,
-    onWorkflowAdded: (WorkflowEntry) -> Unit,
+    onBundlePlanReady: (BundlePlan) -> Unit,
     onOpenWorkflowManual: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1523,37 +1522,9 @@ internal fun AddFromFolderSheet(
     var kind by remember { mutableStateOf("skill") }
     var pathDraft by remember { mutableStateOf("") }
     var skillPreview by remember { mutableStateOf<LocalSkillPreview?>(null) }
-    var workflowPath by remember { mutableStateOf("") }
-    var workflowFiles by remember { mutableStateOf(emptyList<WorkflowFolderFile>()) }
-    var selectedFile by remember { mutableStateOf<WorkflowFolderFile?>(null) }
     var showFolderBrowser by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-
-    fun chooseWorkflowPath(path: String) {
-        workflowPath = path
-        workflowFiles = emptyList()
-        selectedFile = null
-        error = null
-    }
-    fun inspectWorkflow(path: String) {
-        if (busy || path.isBlank()) return
-        chooseWorkflowPath(path)
-        busy = true
-        scope.launch {
-            try {
-                runCatchingActive { host.client.workflowFiles(path.trim(), hostUi.platform) }
-                    .onSuccess { files ->
-                        workflowFiles = files
-                        selectedFile = files.firstOrNull()
-                        if (files.isEmpty()) error = YuyuStrings.t("No matching files")
-                    }
-                    .onFailure { error = it.message ?: YuyuStrings.t("Could not read folder") }
-            } finally {
-                busy = false
-            }
-        }
-    }
 
     ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, sheetState = sheetState) {
         Column(
@@ -1590,7 +1561,6 @@ internal fun AddFromFolderSheet(
                     MarketFilterChip(
                         label = label,
                         selected = kind == id,
-                        enabled = !busy,
                         onClick = {
                             kind = id
                             error = null
@@ -1601,76 +1571,6 @@ internal fun AddFromFolderSheet(
             }
 
             if (kind == "workflow") {
-                MarketTextField(
-                    value = workflowPath,
-                    onValueChange = ::chooseWorkflowPath,
-                    placeholder = "/path/to/workflow.yaml",
-                    mono = true,
-                    enabled = !busy,
-                )
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MarketTonalSmallButton(
-                        text = YuyuStrings.t("Browse folder"),
-                        enabled = !busy,
-                        onClick = { showFolderBrowser = true },
-                    )
-                    MarketTonalSmallButton(
-                        text = YuyuStrings.t("Choose a workflow"),
-                        enabled = !busy && workflowPath.isNotBlank(),
-                        loading = busy && selectedFile == null,
-                        onClick = { inspectWorkflow(workflowPath) },
-                    )
-                }
-                if (workflowFiles.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (file in workflowFiles) {
-                            MarketFilterChip(
-                                label = file.name,
-                                selected = file == selectedFile,
-                                enabled = !busy,
-                                onClick = {
-                                    selectedFile = file
-                                    error = null
-                                },
-                            )
-                        }
-                    }
-                }
-                error?.let { MarketBanner(text = it) }
-                selectedFile?.let { file ->
-                    MarketPillButton(
-                        text = YuyuStrings.t("Add workflow"),
-                        modifier = Modifier.fillMaxWidth(),
-                        loading = busy,
-                        enabled = !busy,
-                        onClick = {
-                            if (busy) return@MarketPillButton
-                            busy = true
-                            error = null
-                            scope.launch {
-                                try {
-                                    val result = runCatchingActive {
-                                        host.client.importWorkflowFile(file) { host.state.value.marketRoutes === routes }
-                                    }
-                                    if (host.state.value.marketRoutes !== routes) return@launch
-                                    result.onSuccess { imported ->
-                                        when (imported) {
-                                            is WorkflowImport.Added -> onWorkflowAdded(imported.entry)
-                                            WorkflowImport.TooLarge -> error = YuyuStrings.t("File is too large")
-                                            WorkflowImport.Unreadable -> error = YuyuStrings.t("Couldn't read file")
-                                            WorkflowImport.Changed -> Unit
-                                        }
-                                    }.onFailure { error = it.message ?: YuyuStrings.t("Action failed") }
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        },
-                    )
-                }
                 MarketGroupedCard {
                     Column(
                         modifier = Modifier
@@ -1685,7 +1585,6 @@ internal fun AddFromFolderSheet(
                         )
                         MarketPillButton(
                             text = YuyuStrings.t("Continue"),
-                            enabled = !busy,
                             variant = MarketPillButtonVariant.Primary,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
@@ -1791,16 +1690,10 @@ internal fun AddFromFolderSheet(
                                         onPluginPlanReady(plan)
                                     }
                                     "bundle" -> {
-                                        val plan = host.client.bundlePrepareLocal(trimmed)
-                                        val item = CommunityItem(
-                                            id = "local-bundle",
-                                            handle = "",
-                                            slug = "local-bundle",
-                                            name = plan.name.ifBlank { trimmed.substringAfterLast('/') },
-                                            kind = "mcp-server",
-                                        )
+                                        val plan = host.client.bundlePrepareLocal(trimmed, host.currentKnownHost.version)
+                                            ?: kotlin.error(YuyuStrings.t("Update on your computer"))
                                         onDismiss()
-                                        onBundlePlanReady(item, plan)
+                                        onBundlePlanReady(plan)
                                     }
                                     else -> {
                                         val (updated, saved) = skillInstall.install(SkillSource.Local(trimmed)) {
@@ -1830,14 +1723,10 @@ internal fun AddFromFolderSheet(
             verbLabel = YuyuStrings.t("Chooses"),
             onDismiss = { showFolderBrowser = false },
             onChoose = { picked ->
+                pathDraft = picked
                 showFolderBrowser = false
-                if (kind == "workflow") {
-                    inspectWorkflow(picked)
-                } else {
-                    pathDraft = picked
-                    if (kind == "skill") {
-                        runCatching { skillPreview = host.client.previewLocalSkill(picked) }
-                    }
+                if (kind == "skill") {
+                    runCatching { skillPreview = host.client.previewLocalSkill(picked) }
                 }
             },
         )

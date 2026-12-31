@@ -34,7 +34,6 @@ import com.anzhiyu.yuyucode.kit.model.BotChatChannel
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotList
-import com.anzhiyu.yuyucode.kit.model.BotModePick
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -303,7 +302,6 @@ class BotAndSessionComposerParityTest {
             agentId = "droid",
             config = codexOptions().config.map { option ->
                 if (option.id != "mode") option else option.copy(
-                    id = "autonomy_level",
                     value = ConfigValue.Text("normal"),
                     choices = listOf("normal", "spec").map { ConfigOption.Choice(it, it) },
                 )
@@ -314,6 +312,7 @@ class BotAndSessionComposerParityTest {
         val channel = FixtureChannel()
             .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
             .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .fail("host.info", "unavailable")
             .handle("bots.sendChat") {
                 sent.add(it)
                 YuyuJson.parseToJsonElement("""{"sessionId":"s","bot":{"id":"b","name":"Dev"}}""")
@@ -331,15 +330,15 @@ class BotAndSessionComposerParityTest {
                 preSessionPicks = mapOf(
                     "model" to ConfigValue.Text("gpt-5.4"),
                     "reasoning_effort" to ConfigValue.Text("high"),
-                    "autonomy_level" to ConfigValue.Text("spec"),
+                    "mode" to ConfigValue.Text("spec"),
                 ),
-                modePick = BotModePick("droid", "autonomy_level"),
             )
             host.saveDraft(draftKey, saved.toDraft())
             val controller = BotComposerController(botId = bot.id, host = host, draftKey = draftKey)
             try {
+                controller.pickPreSessionOption("mode", ConfigValue.Text("spec"), "droid", options)
                 val before = controller.state.value
-                assertEquals(saved, before)
+                assertEquals(saved.copy(modePick = BotPreSessionState.ModePick("droid", "mode")), before)
                 assertEquals(ConfigValue.Text("spec"), resolveBotModeOption(
                     bot, group, emptyList(), options, before.preSessionPicks, before.agentId,
                 )?.value)
@@ -430,10 +429,9 @@ class BotAndSessionComposerParityTest {
             channels = mapOf(key to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.FULL)),
         )
         var live = open
-        val options = listOf(codexOptions())
+        var options = listOf(codexOptions())
         val requests = mutableListOf<JsonObject>()
         val channel = FixtureChannel()
-            .respondJson("sessions.checkSend", """{"sent":false}""")
             .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
             .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(live))) }
             .handle("bots.sendChat") {
@@ -461,10 +459,54 @@ class BotAndSessionComposerParityTest {
             controller.sendFirstChatMessage(open, "g", options)
             assertEquals(2, requests.size)
             assertEquals(pending.requestId, requests.last().str("requestId"))
-            controller.pickPreSessionOption("mode", ConfigValue.Text("read-only"), "codex", options)
+            options = options.map { entry ->
+                entry.copy(config = entry.config.map { option ->
+                    if (option.category != ConfigOption.Category.MODE) option else option.copy(
+                        choices = option.choices.orEmpty().filterNot { it.value == "workspace-write" },
+                    )
+                })
+            }
+            host.refreshAgentOptions().getOrThrow()
             controller.sendFirstChatMessage(open, "g", options)
             assertEquals(2, requests.size)
             assertEquals(pending, controller.state.value.pendingSend)
+            controller.pickPreSessionOption("mode", ConfigValue.Text("read-only"), "codex", options)
+            controller.sendFirstChatMessage(open, "g", options)
+            assertEquals(3, requests.size)
+            val retry = requests.last()
+            assertEquals("read-only", retry.obj("start").str("mode"))
+            assertEquals("Keep me", retry.str("text"))
+            assertTrue(!retry.str("requestId").isNullOrBlank() && retry.str("requestId") != pending.requestId)
+        } finally {
+            controller.dispose()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a Bot suggestion sends only its text and carries the draft and file into the session`() = runBlocking {
+        val bot = BotView(id = "b", name = "Dev")
+        val file = Attachment(id = "file", type = "file", name = "file.txt", mimeType = "text/plain", size = 4)
+        val requests = mutableListOf<JsonObject>()
+        val channel = FixtureChannel()
+            .handle("attachments.add") { YuyuJson.encodeToJsonElement(file) }
+            .handle("bots.sendChat") {
+                requests.add(it)
+                YuyuJson.parseToJsonElement("""{"sessionId":"s","bot":{"id":"b","name":"Dev"}}""")
+            }
+        val host = sampleHost(channel)
+        val controller = BotComposerController(botId = bot.id, host = host)
+        try {
+            controller.updateDraft("Original")
+            controller.attachNow { Triple("file".toByteArray(), "text/plain", "file.txt") }
+            assertEquals(listOf(file), controller.state.value.attachments)
+            controller.sendFirstChatMessage(bot, "main", emptyList(), suggestion = "Suggestion")
+            val request = requests.single()
+            assertEquals("Suggestion", request.str("text"))
+            assertEquals(1, (request["content"] as kotlinx.serialization.json.JsonArray).size)
+            val migrated = host.sessionModel("s").state.value
+            assertEquals("Original", migrated.draft)
+            assertEquals(listOf(file), migrated.attachments)
         } finally {
             controller.dispose()
             host.stop()
@@ -1054,7 +1096,6 @@ class BotAndSessionComposerParityTest {
         val bot = BotView(id = "bot-ops", name = "Ops", handle = "ops", agentId = "claude-code")
         val sendMainGate = CompletableDeferred<Unit>()
         val channel = FixtureChannel()
-            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
             .handle("bots.sendMain") {
                 sendMainGate.await()
                 YuyuJson.parseToJsonElement(

@@ -2498,6 +2498,7 @@ data class BotTargetAccessEntry(
     val unregisterProjectOnly: Boolean = false,
     val existingFolderGrantLevel: BotGrantLevel? = null,
     val existingComputerGrantLevel: BotGrantLevel? = null,
+    val grantRevision: Long? = null,
 ) {
     @Serializable
     data class ProjectItem(
@@ -2531,6 +2532,26 @@ data class BotTargetAccessEntry(
     }
 
     val requestedLevel: BotGrantLevel get() = level ?: BotGrantLevel.READ
+
+    fun projectGrantPreview(choice: BotGrantLevel): BotTargetGrantPreview? {
+        if (unregisterProjectOnly || handoff != null || outcome != null || requestedProjectPath.isNullOrBlank()) return null
+        if (requestedFolder == true || registerProjectOnly) {
+            if (!grantsChecked || hostId != null) return null
+        } else if (existingFolderGrantLevel == null && existingComputerGrantLevel == null) return null
+        val selected = BotGrantLevel.minLevel(choice, requestedLevel)
+        val path = BotGrantLevel.maxLevel(selected, existingFolderGrantLevel ?: selected)
+        val computer = existingComputerGrantLevel?.takeIf { it.rank >= path.rank }
+        return BotTargetGrantPreview(this, selected, computer ?: path, computer != null)
+    }
+}
+
+class BotTargetGrantPreview internal constructor(
+    val entry: BotTargetAccessEntry,
+    val selected: BotGrantLevel,
+    val level: BotGrantLevel,
+    val computer: Boolean,
+) {
+    val pathGrant: Boolean get() = !computer && entry.existingFolderGrantLevel == level
 }
 
 /** Resolved receipt metadata for a settled `bot_target_access` allow outcome. */

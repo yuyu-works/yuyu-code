@@ -10,7 +10,6 @@ import com.anzhiyu.yuyucode.kit.client.discoverMcp
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
 import com.anzhiyu.yuyucode.kit.client.marketConnections
-import com.anzhiyu.yuyucode.kit.client.marketKeys
 import com.anzhiyu.yuyucode.kit.client.marketSearch
 import com.anzhiyu.yuyucode.kit.client.marketSkills
 import com.anzhiyu.yuyucode.kit.client.marketplace
@@ -23,22 +22,25 @@ import com.anzhiyu.yuyucode.kit.client.ownPlugins
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
+import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.withLock
-
-/** A batch can lose its computer while a read completes without reporting cancellation. */
-private suspend inline fun <T> readWhileSelected(isCurrent: () -> Boolean, block: () -> T): Result<T> {
-    if (!isCurrent()) throw CancellationException()
-    val result = runCatchingActive(block)
-    if (!isCurrent()) throw CancellationException()
-    return result
-}
 
 private fun MarketplaceStateHolder.updateScoped(
     routes: MarketRouteCache?,
     transform: (MarketplaceUiSnapshot) -> MarketplaceUiSnapshot,
 ) {
     if (routes != null) updateFor(routes, transform) else update(transform)
+}
+
+/** A batch refresh can outlive its selection even if a request ignores cancellation. */
+private suspend inline fun <T> readWhileCurrent(isCurrent: () -> Boolean, block: () -> T): Result<T> {
+    if (!isCurrent()) throw CancellationException()
+    val result = runCatchingActive(block)
+    if (!isCurrent()) throw CancellationException()
+    return result
 }
 
 /** Reloads the MCP servers, checks and terminals the computer manages. */
@@ -48,14 +50,14 @@ internal suspend fun MarketplaceStateHolder.loadMcpManaged(
     isCurrent: () -> Boolean = { true },
 ) {
     val prev = state.value
-    val nextStatus = readWhileSelected(isCurrent) { host.client.mcpStatus() }.getOrNull()
-    val nextChecks = readWhileSelected(isCurrent) { host.client.mcpChecks() }.getOrDefault(prev.mcpChecks)
-    val nextInsights = readWhileSelected(isCurrent) { host.client.mcpInsight().associateBy { it.serverId } }
+    val nextStatus = readWhileCurrent(isCurrent) { host.client.mcpStatus() }.getOrNull()
+    val nextChecks = readWhileCurrent(isCurrent) { host.client.mcpChecks() }.getOrDefault(prev.mcpChecks)
+    val nextInsights = readWhileCurrent(isCurrent) { host.client.mcpInsight().associateBy { it.serverId } }
         .getOrDefault(prev.mcpInsights)
-    val nextToolChanges = readWhileSelected(isCurrent) { host.client.mcpToolChanges().associateBy { it.serverId } }
+    val nextToolChanges = readWhileCurrent(isCurrent) { host.client.mcpToolChanges().associateBy { it.serverId } }
         .getOrDefault(prev.mcpToolChanges)
-    val nextDiscovery = readWhileSelected(isCurrent) { host.client.discoverMcp() }.getOrNull()
-    val nextTerminalRows = readWhileSelected(isCurrent) { host.client.mcpTerminal() }.getOrDefault(emptyList())
+    val nextDiscovery = readWhileCurrent(isCurrent) { host.client.discoverMcp() }.getOrNull()
+    val nextTerminalRows = readWhileCurrent(isCurrent) { host.client.mcpTerminal() }.getOrDefault(emptyList())
     updateScoped(routes) { cur ->
         cur.copy(
             mcpStatus = nextStatus,
@@ -80,6 +82,28 @@ private suspend fun MarketplaceStateHolder.withSettingsRefreshLock(
     }
 }
 
+/** A later successful list supersedes this one. Local edits win only over reads already started. */
+private fun MarketplaceUiSnapshot.withPluginList(
+    read: Long,
+    plugins: List<InstalledYuyuPlugin>?,
+): MarketplaceUiSnapshot {
+    if (plugins == null || read <= appliedPluginRead) return this
+    val edits = pluginEdits.filterValues { it >= read }
+    val next = if (edits.isEmpty()) plugins else {
+        val current = installedPlugins.associateBy { it.id }
+        val ids = plugins.mapTo(mutableSetOf()) { it.id }
+        plugins.mapNotNull { if (it.id in edits) current[it.id] else it } +
+            installedPlugins.filter { it.id in edits && it.id !in ids }
+    }
+    return copy(installedPlugins = next, appliedPluginRead = read, pluginEdits = edits)
+}
+
+internal suspend fun MarketplaceStateHolder.loadChangedPlugins(host: HostModel, routes: MarketRouteCache) {
+    val read = beginPluginRead()
+    val plugins = runCatchingActive { host.client.plugins() }.getOrNull() ?: return
+    updateFor(routes) { it.withPluginList(read, plugins) }
+}
+
 /** Reloads what is installed on [host] and keeps the catalog. */
 internal suspend fun MarketplaceStateHolder.loadInstalled(
     host: HostModel,
@@ -87,11 +111,11 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
     refreshThemes: suspend () -> Unit,
 ) = withSettingsRefreshLock(routes) {
     val prev = state.value
-    val duringBatch = updates.applying
     val nextSettings = runCatchingActive { host.client.marketplace() }.getOrDefault(prev.settings)
     val nextConnections = runCatchingActive { host.client.marketConnections() }.getOrDefault(prev.connections)
-    val nextKeyNames = runCatchingActive { host.client.marketKeys() }.getOrDefault(prev.keyNames)
-    val nextPlugins = runCatchingActive { host.client.plugins() }.getOrDefault(prev.installedPlugins)
+    (routes ?: host.state.value.marketRoutes).reloadKeys(host.client)
+    val pluginRead = beginPluginRead()
+    val nextPlugins = runCatchingActive { host.client.plugins() }.getOrNull()
     val nextOwnPlugins = runCatchingActive { host.client.ownPlugins(refresh = false) }.getOrDefault(prev.ownPlugins)
     val nextWorkflows = runCatchingActive { host.client.workflows() }.getOrDefault(prev.workflowList)
     runCatchingActive { refreshThemes() }
@@ -113,18 +137,15 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
         .getOrDefault(prev.communityInstalledState)
     updateScoped(routes) { cur ->
         val settingsChanged = cur.settings !== prev.settings
-        cur.copy(
+        cur.withPluginList(pluginRead, nextPlugins).copy(
             settings = if (settingsChanged) cur.settings else nextSettings,
             connections = nextConnections,
-            keyNames = nextKeyNames,
-            installedPlugins = reconcilePluginRead(prev.installedPlugins, cur.installedPlugins, nextPlugins),
             ownPlugins = nextOwnPlugins,
             workflowList = nextWorkflows,
             builtInSkills = nextBuiltInSkills,
             skillUpdates = nextSkillUpdates,
             communityInstalledState = nextCommunityInstalled,
-            installedDirty = cur.installedDirty &&
-                (settingsChanged || duringBatch || cur.installedRevision != prev.installedRevision),
+            installedDirty = settingsChanged && cur.installedDirty,
             lastLoadedConnectionEpoch = host.state.value.connectionEpoch,
         )
     }
@@ -141,14 +162,14 @@ internal suspend fun MarketplaceStateHolder.loadAll(
     isCurrent: () -> Boolean = { true },
     refreshThemes: suspend () -> Unit,
 ) {
-    if (!isCurrent()) return
-    val request = Any()
+    if (!isCurrent()) throw CancellationException()
+    val owner = currentCoroutineContext().job
     cancelCommunityPagination()
     updateScoped(routes) { cur ->
         cur.copy(
             loading = if (refreshRemote) false else !cur.hasLoadedOnce,
             refreshing = refreshRemote,
-            refreshOwner = request,
+            refreshOwner = owner,
             error = null,
             communityError = null,
         )
@@ -156,18 +177,18 @@ internal suspend fun MarketplaceStateHolder.loadAll(
     try {
         val refresh: suspend () -> Unit = {
             val prev = state.value
-            val duringBatch = updates.applying
-            val nextSettings = readWhileSelected(isCurrent) { host.client.marketplace() }.getOrDefault(prev.settings)
-            val nextConnections = readWhileSelected(isCurrent) { host.client.marketConnections() }.getOrDefault(prev.connections)
-            val nextKeyNames = readWhileSelected(isCurrent) { host.client.marketKeys() }.getOrDefault(prev.keyNames)
-            val nextPlugins = readWhileSelected(isCurrent) { host.client.plugins() }.getOrDefault(emptyList())
-            val nextOwnPlugins = readWhileSelected(isCurrent) { host.client.ownPlugins(refresh = refreshRemote) }.getOrNull()
-            val nextWorkflows = readWhileSelected(isCurrent) { host.client.workflows() }.getOrDefault(emptyList())
-            readWhileSelected(isCurrent) { refreshThemes() }
+            val nextSettings = readWhileCurrent(isCurrent) { host.client.marketplace() }.getOrDefault(prev.settings)
+            val nextConnections = readWhileCurrent(isCurrent) { host.client.marketConnections() }.getOrDefault(prev.connections)
+            readWhileCurrent(isCurrent) { (routes ?: host.state.value.marketRoutes).reloadKeys(host.client) }
+            val pluginRead = beginPluginRead()
+            val nextPlugins = readWhileCurrent(isCurrent) { host.client.plugins() }.getOrNull()
+            val nextOwnPlugins = readWhileCurrent(isCurrent) { host.client.ownPlugins(refresh = refreshRemote) }.getOrNull()
+            val nextWorkflows = readWhileCurrent(isCurrent) { host.client.workflows() }.getOrDefault(emptyList())
+            readWhileCurrent(isCurrent) { refreshThemes() }
             loadMcpManaged(host, routes, isCurrent)
-            val nextCatalog = readWhileSelected(isCurrent) { host.client.marketCatalog(refresh = refreshRemote) }.getOrNull()
-            val nextSkillsCatalog = readWhileSelected(isCurrent) { host.client.marketSkills(refresh = refreshRemote) }.getOrNull()
-            val nextBuiltInSkills = readWhileSelected(isCurrent) {
+            val nextCatalog = readWhileCurrent(isCurrent) { host.client.marketCatalog(refresh = refreshRemote) }.getOrNull()
+            val nextSkillsCatalog = readWhileCurrent(isCurrent) { host.client.marketSkills(refresh = refreshRemote) }.getOrNull()
+            val nextBuiltInSkills = readWhileCurrent(isCurrent) {
                 host.client.builtinSkills().skills.map { info ->
                     BuiltInSkill(
                         name = info.name,
@@ -178,20 +199,20 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                     )
                 }
             }.getOrDefault(nextSkillsCatalog?.builtIn.orEmpty())
-            val nextSkillUpdates = readWhileSelected(isCurrent) { host.client.checkSkillUpdates().updates.values.toList() }
+            val nextSkillUpdates = readWhileCurrent(isCurrent) { host.client.checkSkillUpdates().updates.values.toList() }
                 .getOrDefault(prev.skillUpdates)
-            val nextCommunityInstalled = readWhileSelected(isCurrent) { host.client.communityInstalled(refresh = refreshRemote) }
+            val nextCommunityInstalled = readWhileCurrent(isCurrent) { host.client.communityInstalled(refresh = refreshRemote) }
                 .getOrNull()
             val currentSnapshot = state.value
             val trimmedQuery = currentSnapshot.searchQuery.trim()
             val activeDiscoverFilter = currentSnapshot.discoverFilter
             val desiredQuery = desiredCommunityQuery(trimmedQuery, activeDiscoverFilter)
             val nextSearchResults = if (trimmedQuery.isNotEmpty()) {
-                readWhileSelected(isCurrent) { host.client.marketSearch(trimmedQuery).items }.getOrNull()
+                readWhileCurrent(isCurrent) { host.client.marketSearch(trimmedQuery).items }.getOrNull()
             } else {
                 null
             }
-            val commResult = readWhileSelected(isCurrent) {
+            val commResult = readWhileCurrent(isCurrent) {
                 host.client.marketCommunity(
                     query = trimmedQuery.ifBlank { null },
                     kind = desiredQuery.kind,
@@ -205,11 +226,9 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                 // Another search or kind was picked meanwhile: its own fetch brings its listings.
                 val asked = cur.asksFor(trimmedQuery, activeDiscoverFilter)
                 val settingsChanged = cur.settings !== prev.settings
-                cur.copy(
+                cur.withPluginList(pluginRead, nextPlugins).copy(
                     settings = if (settingsChanged) cur.settings else nextSettings,
                     connections = nextConnections,
-                    keyNames = nextKeyNames,
-                    installedPlugins = reconcilePluginRead(prev.installedPlugins, cur.installedPlugins, nextPlugins),
                     ownPlugins = nextOwnPlugins,
                     workflowList = nextWorkflows,
                     catalog = nextCatalog,
@@ -226,9 +245,7 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                     communityQueryEpoch = cur.communityQueryEpoch + 1L,
                     hasLoadedOnce = true,
                     loading = false,
-                    refreshing = if (cur.refreshOwner === request) false else cur.refreshing,
-                    installedDirty = cur.installedDirty &&
-                        (settingsChanged || duringBatch || cur.installedRevision != prev.installedRevision),
+                    installedDirty = settingsChanged && cur.installedDirty,
                     catalogDirty = false,
                     lastLoadedConnectionEpoch = host.state.value.connectionEpoch,
                     // Without the page, the list is still the one an earlier category returned.
@@ -253,14 +270,14 @@ internal suspend fun MarketplaceStateHolder.loadAll(
             )
         }
         runCatchingActive { withSettingsRefreshLock(routes, refresh) }.onFailure { err ->
-            if (!isCurrent()) return@onFailure
+            if (!isCurrent()) throw err
             updateScoped(routes) { cur ->
                 cur.copy(loading = false, error = err.message ?: YuyuStrings.t("Could not load Marketplace"))
             }
         }
     } finally {
         updateScoped(routes) { cur ->
-            if (cur.refreshOwner === request) cur.copy(refreshing = false, refreshOwner = null) else cur
+            if (cur.refreshOwner === owner) cur.copy(refreshing = false, refreshOwner = null) else cur
         }
     }
 }

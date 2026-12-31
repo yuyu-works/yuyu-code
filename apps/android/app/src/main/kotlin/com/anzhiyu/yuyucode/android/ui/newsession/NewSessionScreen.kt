@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -275,10 +276,16 @@ internal class NewSessionFormState(
     initialPluginMentions: List<PluginMentionRef>,
     initialDocuments: List<NewSessionDraftDocument>,
     /** The computer of the draft the page opened with, kept while it is offline too. */
-    val draftHostId: String?,
+    draftHostId: String?,
 ) {
     var nowMs by mutableLongStateOf(System.currentTimeMillis())
     var selectedHostId by mutableStateOf(initialHostId)
+    private var hostPicked by mutableStateOf(draftHostId != null)
+
+    fun canFollowAnotherHost(files: NewSessionAttachmentsState): Boolean =
+        !hostPicked && !agentUserSelected && !submitting && draftFieldValue.text.isEmpty() &&
+            documents.isEmpty() && files.isEmpty && !files.isBusy
+
     var noProject by mutableStateOf(initialNoProject)
     var projectNeedsChoice by mutableStateOf(false)
     var projectSwitchNote by mutableStateOf<String?>(null)
@@ -383,12 +390,22 @@ internal class NewSessionFormState(
         agents.firstOrNull { it.id == selectedAgentId }?.let { accountChoice = SessionAccountChoice(it) }
     }
 
+    fun pinModeAgent(state: HostUiState, shown: AgentStatus): Boolean {
+        if (submitting || selectedHostId != state.id || startAgent(state) != shown.id ||
+            state.agents.none { shown.sameRegistration(it) }
+        ) return false
+        markAgentUserSelected(state.agents)
+        return agentUserSelected
+    }
+
     fun applyReconciledAgent(reconciled: NewSessionAgentReconciliation) {
         if (reconciled.agentChanged) {
             selectedAgentId = reconciled.agentId
             draftProvider = null
-            activeRole = null
-            roleHints = null
+            if (activeRole?.suggests?.agent != null) {
+                activeRole = null
+                roleHints = null
+            }
         }
         if (!reconciled.agentUserSelected) accountChoice = null
     }
@@ -420,8 +437,11 @@ internal class NewSessionFormState(
         prevHostId: String?,
         prevHostState: HostUiState?,
         nextHostState: HostUiState,
+        explicit: Boolean = true,
     ) {
-        if (submitting || nextHost.id == (prevHostId ?: selectedHostId)) return
+        if (submitting) return
+        if (explicit) hostPicked = true
+        if (nextHost.id == (prevHostId ?: selectedHostId)) return
         val prevProjPath = if (projectNeedsChoice || noProject) null else selectedProjectPath
         val prevProjName = prevProjPath?.let { p ->
             prevHostState?.projects?.firstOrNull { it.path == p }?.name ?: ProjectRpcActions.folderName(p)
@@ -506,13 +526,9 @@ fun NewSessionScreen(
 
     val form = remember(opened) {
         val draftPlace = opened.draft.place.takeIf { opened.restored }
-        val preferred = draftPlace?.hostId ?: target.hostId ?: ui.hostFilter
-        val pinnedHost = draftPlace?.hostId ?: target.hostId?.takeIf { !target.agentId.isNullOrBlank() }
-        val resolvedHost = ui.hosts.firstOrNull { it.id == pinnedHost }
-            ?: onlineHosts.firstOrNull { it.id == preferred }
-            ?: onlineHosts.firstOrNull()
-            ?: ui.hosts.firstOrNull { it.id == preferred }
-            ?: ui.hosts.firstOrNull()
+        val pinnedHost = draftPlace?.hostId ?: target.hostId ?: ui.hostFilter
+        val resolvedHost = if (pinnedHost != null) ui.hosts.firstOrNull { it.id == pinnedHost }
+            else onlineHosts.firstOrNull() ?: ui.hosts.firstOrNull()
         val initHostState = resolvedHost?.let { hostStates[it.id] }
         val initProjects = initHostState?.projects?.filterNot { it.missing || it.archivedAt != null }.orEmpty()
         val initProjPath = when {
@@ -548,7 +564,7 @@ fun NewSessionScreen(
             initialDraft = opened.draft.text,
             initialPluginMentions = opened.draft.pluginMentions,
             initialDocuments = opened.draft.documents,
-            draftHostId = draftPlace?.hostId,
+            draftHostId = pinnedHost,
         )
     }
 
@@ -559,18 +575,17 @@ fun NewSessionScreen(
         }
     }
 
-    val selectedHost = remember(form.selectedHostId, form.agentUserSelected, onlineHosts, ui.hosts) {
-        if (form.agentUserSelected && form.selectedHostId != null) {
-            return@remember ui.hosts.firstOrNull { it.id == form.selectedHostId }
-        }
-        ui.hosts.firstOrNull { it.id == form.selectedHostId && it.id == form.draftHostId }
-            ?: onlineHosts.firstOrNull { it.id == form.selectedHostId }
-            ?: onlineHosts.firstOrNull()
-            ?: ui.hosts.firstOrNull { it.id == form.selectedHostId }
-            ?: ui.hosts.firstOrNull()
-    }
+    val attachmentsController = remember(opened) { drafts.attachments(opened.draft.id).also { it.dismissErrors() } }
+    val attachmentsState by attachmentsController.state.collectAsState()
+    val selectedHost = ui.hosts.firstOrNull { it.id == form.selectedHostId }
     val selectedHostState = selectedHost?.let { hostStates[it.id] }
     val isOnline = selectedHostState?.effectiveLinkVisual(form.nowMs) == HostLinkVisual.Online
+    val canFollow = form.canFollowAnotherHost(attachmentsState)
+    LaunchedEffect(selectedHost, onlineHosts, canFollow) {
+        if (selectedHost?.isOnline == true || !form.canFollowAnotherHost(attachmentsController.state.value)) return@LaunchedEffect
+        val next = onlineHosts.firstOrNull { it.isOnline } ?: return@LaunchedEffect
+        form.switchHost(next, selectedHost?.id, selectedHostState, next.state.value, explicit = false)
+    }
     val effectiveProjectPath = form.effectiveProjectPath
     val usableAgents = remember(selectedHostState?.agents) {
         selectedHostState?.agents?.menuAgents().orEmpty()
@@ -713,8 +728,6 @@ fun NewSessionScreen(
 
     // Attachments controller & pickers
     val editorFocusRequester = remember { FocusRequester() }
-    val attachmentsController = remember(opened) { drafts.attachments(opened.draft.id).also { it.dismissErrors() } }
-    val attachmentsState by attachmentsController.state.collectAsState()
     var viewingComposerImages by remember(attachmentsController) { mutableStateOf<ComposerViewerState?>(null) }
     LaunchedEffect(
         attachmentsState.items,
@@ -1006,7 +1019,7 @@ fun NewSessionScreen(
         if (worktreeBranchActive && customFullBranch != null) BranchName.problem(customFullBranch) else null
     }
     val noAgent = selectedHost != null && isOnline && usableAgents.isEmpty() && form.composeKind == ComposeKind.Session
-    val readyToSend = !attachmentsState.isBusy &&
+    val readyToSend = selectedHost?.isOnline == true && !attachmentsState.isBusy &&
         !form.submitting &&
         isOnline &&
         !form.projectNeedsChoice &&
@@ -1025,6 +1038,7 @@ fun NewSessionScreen(
         submitNewSession(
             scope = scope,
             host = selectedHost,
+            isCurrentHost = { selectedHost != null && app.hostById(selectedHost.id) === selectedHost },
             selectedAgent = selectedAgent,
             isOnline = isOnline,
             form = form,
@@ -1282,6 +1296,7 @@ internal fun submitNewSession(
     preparedController: NewSessionPreparedSessionController,
     attachmentsController: NewSessionAttachmentsController,
     onSent: suspend () -> Unit,
+    isCurrentHost: () -> Boolean = { true },
     onNavigate: (AppRoute) -> Unit,
 ) {
     val h = host ?: return
@@ -1291,7 +1306,7 @@ internal fun submitNewSession(
     val documents = form.documents
     if ((promptText.isEmpty() && stagedSnapshot.isEmpty && documents.isEmpty()) || stagedSnapshot.isBusy || form.submitting) return
     if (form.composeKind == ComposeKind.Workflow && (stagedSnapshot.isNotEmpty || documents.isNotEmpty())) return
-    if (!isOnline) {
+    if (!isOnline || !h.isOnline || !isCurrentHost()) {
         form.errorText = YuyuStrings.t("This computer is offline.")
         return
     }
@@ -1319,18 +1334,21 @@ internal fun submitNewSession(
     val choice = form.accountChoice
     val submission = SessionSubmission(selectedAgent, choice)
     val epoch = h.state.value.connectionEpoch
-    fun submissionError(): String? {
-        val state = h.state.value
-        if (state.onlineEpoch == null) return YuyuStrings.t("This computer is offline.")
-        if (state.connectionEpoch != epoch) {
-            return YuyuStrings.t("The connection to the computer dropped. Try again once it's back.")
-        }
-        val selected = form.selectedHostId == submittingHost && (!form.agentUserSelected || submittingHost == h.id) &&
-            form.accountChoice === choice && form.effectiveAgentId == agentId && submission.matches(state)
-        return if (selected) null else YuyuStrings.t("Choose an agent first.")
-    }
-    submissionError()?.let {
-        form.errorText = it
+    fun submitStop(): NewSessionSubmitStop? = newSessionSubmitStop(
+        isOnline = h.isOnline && isCurrentHost(),
+        state = h.state.value,
+        expectedEpoch = epoch,
+        hostId = h.id,
+        selectedHostId = form.selectedHostId,
+        expectedHostId = submittingHost,
+        accountChoice = form.accountChoice,
+        expectedChoice = choice,
+        effectiveAgentId = form.effectiveAgentId,
+        expectedAgentId = agentId,
+        submission = submission,
+    )
+    submitStop()?.let {
+        form.errorText = it.message()
         return
     }
     val effectiveProjectPath = form.effectiveProjectPath
@@ -1369,9 +1387,9 @@ internal fun submitNewSession(
                 readStatus = { h.client.gitStatus(effectiveProjectPath) },
             )
         } else null
-        submissionError()?.let {
+        submitStop()?.let { stop ->
             form.submitting = false
-            form.errorText = it
+            form.errorText = stop.message()
             return@launch
         }
         val preparedId = candidateId?.takeIf { id ->
@@ -1410,7 +1428,7 @@ internal fun submitNewSession(
             // Once asked for, its answer is waited for though the page is closed, so what was sent is not kept.
             runCatching {
                 withContext(NonCancellable) {
-                    submissionError()?.let { error(it) }
+                    submitStop()?.let { error(it.message()) }
                     h.client.startTask(req).also { finishSubmission() }
                 }
             }
@@ -1451,7 +1469,7 @@ internal fun submitNewSession(
                     pendingAttachments = pendingItems,
                     attachmentsController = attachmentsController,
                     uploadedAttachments = form.uploadedAttachments,
-                    submissionError = ::submissionError,
+                    submitStop = ::submitStop,
                     onCreateAttempt = { createAttempted = true },
                     onCreated = { finishSubmission() },
                 )
@@ -1564,7 +1582,7 @@ internal suspend fun createNewSessionOnce(
     pendingAttachments: List<NewSessionPendingAttachment> = emptyList(),
     attachmentsController: NewSessionAttachmentsController? = null,
     uploadedAttachments: NewSessionUploadedAttachments = NewSessionUploadedAttachments(),
-    submissionError: () -> String? = { null },
+    submitStop: () -> NewSessionSubmitStop? = { null },
     onCreateAttempt: () -> Unit = {},
     onCreated: suspend (SessionSummary) -> Unit = {},
 ): SessionSummary {
@@ -1585,7 +1603,7 @@ internal suspend fun createNewSessionOnce(
                     controller.uploadAll(
                         items = missing,
                         upload = { bytes, mimeType, name, thumb ->
-                            submissionError()?.let { error(it) }
+                            submitStop()?.let { error(it.message()) }
                             host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
                         },
                         rollback = { attId -> host.client.removeAttachment(attId) },
@@ -1610,7 +1628,7 @@ internal suspend fun createNewSessionOnce(
             pickedWorktreeBase = pickedWorktreeBase,
         )
         return withContext(NonCancellable) {
-            submissionError()?.let { error(it) }
+            submitStop()?.let { error(it.message()) }
             sentForCreate = sent
             createAttempted = true
             onCreateAttempt()
@@ -1940,7 +1958,15 @@ private fun NewSessionComposerBar(
         surfaceColor = colors.app,
         applyBottomInsets = true,
     ) {
-        if (form.agentUserSelected && selectedHostState?.loaded == true && !selectedHostState.changingAccount &&
+        if (!isOnline && form.selectedHostId != null) {
+            Text(
+                text = YuyuStrings.tf("%@ is offline.", selectedHostState?.name ?: form.selectedHostId.orEmpty()),
+                style = YuyuType.facts,
+                color = colors.primaryInk,
+                modifier = Modifier.fillMaxWidth().clickable { form.activeSheet = NewSessionSheetKind.Computer }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        } else if (form.agentUserSelected && selectedHostState?.loaded == true && !selectedHostState.changingAccount &&
             selectedHostState.settingsReadFinished && form.startAgent(selectedHostState) == null
         ) {
             Text(
@@ -2394,6 +2420,7 @@ private fun NewSessionModalSheets(
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
+    val currentPills by rememberUpdatedState(pillsState)
     val dismissSheet = { form.activeSheet = NewSessionSheetKind.None }
 
     when (form.activeSheet) {
@@ -2585,27 +2612,16 @@ private fun NewSessionModalSheets(
                     agentId = form.effectiveAgentId,
                     option = modeOption,
                     running = false,
-                    onSelect = { chosen ->
-                        val choice = modeOption.choices.orEmpty().firstOrNull { it.value == chosen }
-                        val apply = applyMode@{
-                            if (form.submitting) return@applyMode
-                            preparedController.pickOption(
-                                host = selectedHost,
-                                agentId = form.effectiveAgentId,
-                                optionId = modeOption.id,
-                                value = ConfigValue.Text(chosen),
-                            )
-                        }
-                        if (choice == null) {
-                            apply()
-                        } else {
-                            scope.pickMode(
-                                lock = app.lock,
-                                agentId = form.effectiveAgentId,
-                                choice = choice,
-                                current = (modeOption.value as? ConfigValue.Text)?.value,
-                                pick = apply,
-                            )
+                    onSelect = select@{ chosen ->
+                        val host = selectedHost ?: return@select
+                        val shown = usableAgents.firstOrNull { it.id == form.effectiveAgentId } ?: return@select
+                        val choice = modeOption.choices.orEmpty().firstOrNull { it.value == chosen } ?: return@select
+                        scope.pickMode(app.lock, shown.id, choice, modeOption.stringValue) {
+                            if (app.hostById(host.id) === host && currentPills.mode == modeOption &&
+                                form.pinModeAgent(host.state.value, shown)
+                            ) {
+                                preparedController.pickOption(host, shown.id, modeOption.id, ConfigValue.Text(chosen))
+                            }
                         }
                     },
                     onDismiss = dismissSheet,
@@ -2693,7 +2709,11 @@ private fun NewSessionModalSheets(
                         val choice = opt?.choices?.firstOrNull { it.value == (value as? ConfigValue.Text)?.value }
                         if (opt?.category == ConfigOption.Category.MODE && choice != null) {
                             scope.pickMode(app.lock, aid, choice, opt.stringValue) {
-                                if (!form.submitting) preparedController.pickOption(selectedHost, aid, optId, value)
+                                if (app.hostById(selectedHost.id) === selectedHost &&
+                                    opt in currentPills.modelSheetOptions && form.startAgent(selectedHost.state.value) == aid
+                                ) {
+                                    if (!form.submitting) preparedController.pickOption(selectedHost, aid, optId, value)
+                                }
                             }
                         } else {
                             preparedController.pickOption(selectedHost, aid, optId, value, draftEffort)

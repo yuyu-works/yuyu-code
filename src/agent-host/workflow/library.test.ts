@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -873,7 +874,9 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     expect(before[0]).toMatchObject({ id: entry.id, workflow: null, file: filePath })
     expect(before[0]!.problems.length).toBeGreaterThan(0)
 
-    await library.remove(entry.id)
+    await expect(
+      library.removeBroken({ workflowId: entry.id, file: filePath, hash: before[0]!.hash }),
+    ).resolves.toEqual({ remaining: false })
     await library.flush()
 
     expect(existsSync(filePath)).toBe(false)
@@ -932,7 +935,9 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
       expect(before[0]).toMatchObject({ id: 'draft', workflow: null, file: brokenPath })
       expect(before[0]!.problems.length).toBeGreaterThan(0)
 
-      await library.remove('draft')
+      const target = { workflowId: 'draft', file: brokenPath, hash: before[0]!.hash }
+      await expect(library.removeBroken(target)).resolves.toEqual({ remaining: true })
+      await expect(library.removeBroken(target)).rejects.toMatchObject({ code: 'conflict' })
       await library.flush()
 
       expect(existsSync(brokenPath)).toBe(false)
@@ -962,6 +967,65 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
       expect(undone.workflow?.steps[0]?.prompt).toBe('Mine.')
     },
   )
+
+  it.each(['changed', 'renamed', 'repaired', 'gone', 'other file', 'empty hash', 'oversized'])(
+    'refuses a stale or unidentified broken file (%s)',
+    async (change) => {
+      const { dir, library } = await makeLibrary(tempDir())
+      mkdirSync(dir, { recursive: true })
+      const file = path.join(dir, 'draft.yaml')
+      const sibling = path.join(dir, 'draft.yml')
+      const other = path.join(dir, 'other.yaml')
+      writeFileSync(file, BROKEN_YAML)
+      writeFileSync(sibling, VALID_WORKFLOW('Keep'))
+      const { hash } = (await library.list())[0]!
+      const target = { workflowId: 'draft', file, hash }
+      if (change === 'changed') writeFileSync(file, BROKEN_YAML + 'again')
+      if (change === 'renamed') renameSync(file, other)
+      if (change === 'repaired') writeFileSync(file, VALID_WORKFLOW('Repaired'))
+      if (change === 'gone') rmSync(file)
+      if (change === 'other file') {
+        writeFileSync(other, BROKEN_YAML)
+        target.file = other
+      }
+      if (change === 'empty hash') target.hash = ''
+      if (change === 'oversized') {
+        writeFileSync(file, 'a'.repeat(300_000))
+        target.hash = (await library.read('draft')).entry.hash
+        expect(target.hash).toBe('')
+      }
+      const before = readdirSync(dir)
+      await expect(library.removeBroken(target)).rejects.toMatchObject({ code: 'conflict' })
+      expect(readdirSync(dir)).toEqual(before)
+      expect(readFileSync(sibling, 'utf8')).toBe(VALID_WORKFLOW('Keep'))
+    },
+  )
+
+  it('notifies readers and rejects a failure cleaning up the last broken copy', async () => {
+    const root = tempDir()
+    const dir = path.join(root, 'workflows')
+    let changes = 0
+    const library = new WorkflowLibrary({
+      dir,
+      file: workflowsFile(root, () => {}),
+      knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+      log: () => {},
+      changed: () => {
+        changes++
+      },
+    })
+    await library.load()
+    const file = path.join(dir, 'only.yaml')
+    mkdirSync(path.join(dir, '.approved', 'only.yaml'), { recursive: true })
+    writeFileSync(file, BROKEN_YAML)
+    const { entry } = await library.read('only')
+    await expect(
+      library.removeBroken({ workflowId: entry.id, file, hash: entry.hash }),
+    ).rejects.toThrow()
+    expect(existsSync(file)).toBe(false)
+    expect(changes).toBe(1)
+    expect(await library.list()).toEqual([])
+  })
 
   it('still removes the whole group when both files are valid or a broken file was repaired before removal', async () => {
     const root = tempDir()
@@ -995,6 +1059,10 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     writeFileSync(yamlPath, BROKEN_YAML, 'utf8')
     writeFileSync(ymlPath, VALID_WORKFLOW('User Sibling'), 'utf8')
 
+    const { entry } = await library.read(id)
+    await expect(
+      library.removeBroken({ workflowId: id, file: entry.file, hash: entry.hash }),
+    ).rejects.toMatchObject({ code: 'restricted' })
     await expect(library.remove(id)).rejects.toMatchObject({ code: 'restricted' })
     expect(existsSync(yamlPath)).toBe(true)
     expect(existsSync(ymlPath)).toBe(true)

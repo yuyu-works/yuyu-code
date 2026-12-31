@@ -97,6 +97,31 @@ import Testing
     }
   }
 
+  @Test func permanentTitleFollowsMigrationPreviewAndKeepsFolderChoice() async throws {
+    try await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      for folder in [true, false] {
+        var card = self.entry(path: "/repo", level: .commands)
+        card.requestedFolder = folder
+        card.grantsChecked = true
+        card.existingFolderGrantLevel = .write
+        let read = BotTargetAccessCopy.permanentAllowTitle(for: card, level: .read)
+        for revision in 1...3 {
+          card.grantRevision = revision
+          card.existingComputerGrantLevel = revision == 2 ? .full : nil
+          let preview = try #require(card.projectGrantPreview(at: .read))
+          let title = BotTargetAccessCopy.permanentAllowTitle(for: card, level: .read, preview: preview)
+          let project = BotTargetAccessCopy.permanentAllowTitle(for: card, level: preview.level)
+          #expect(read != project)
+          #expect(title == (folder ? read : project))
+          let commands = try #require(card.projectGrantPreview(at: .commands))
+          let selected = BotTargetAccessCopy.permanentAllowTitle(for: card, level: .commands, preview: commands)
+          let expected: BotGrantLevel = !folder && revision == 2 ? .full : .commands
+          #expect(selected == BotTargetAccessCopy.permanentAllowTitle(for: card, level: expected))
+        }
+      }
+    }
+  }
+
   @Test func distinguishesAllFourLevelsAndPreservesFullPathWithoutAbbreviation() async {
     let deepPath = "/Users/alice/company/org/deep/nested/secret-repo"
     let scoped = entry(hostName: "BuildBox", path: deepPath, name: "secret-repo", level: .commands)

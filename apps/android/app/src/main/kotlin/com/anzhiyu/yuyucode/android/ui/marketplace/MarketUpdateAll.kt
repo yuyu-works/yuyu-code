@@ -1,8 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -20,59 +17,47 @@ import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.ThemeInstallResponse
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 
-/** One batch per computer. Leaving its page selection retires even an outstanding confirmation. */
-internal class MarketUpdateSlot {
-    private var owner by mutableStateOf<Job?>(null)
-    val busy get() = owner != null
-    private var writer: Job? = null
-    val applying get() = writer != null && writer === owner
+/** One page selection. Each launch owns its busy flag until completion or a switch away. */
+internal class MarketUpdatePage(
+    private val store: MarketplaceStateHolder,
+    private val routes: MarketRouteCache,
+    private val isSelected: () -> Boolean,
+) {
+    private var running: Job? = null
 
-    fun selection(selected: () -> Boolean) = Selection(selected)
+    fun cancel() {
+        val old = running ?: return
+        running = null
+        store.endUpdateAll(old)
+        old.cancel()
+    }
 
-    inner class Selection(private val selected: () -> Boolean) {
-        private var closed = false
-        private var running: Job? = null
+    fun isCurrent(owner: Job): Boolean =
+        owner.isActive && store.state.value.updateAllJob === owner && isSelected()
 
-        fun close() {
-            closed = true
-            val job = running ?: return
-            if (owner === job) owner = null
-            job.cancel()
-        }
-
-        suspend fun run(
-            hostName: String,
-            allow: suspend () -> Boolean,
-            update: suspend (current: () -> Boolean) -> MarketUpdateAllResult,
-            show: (String) -> Unit,
-            reload: suspend (current: () -> Boolean) -> Unit,
-        ) {
-            if (closed || busy || !selected()) return
-            coroutineScope {
-                val job = coroutineContext[Job]!!
-                running = job
-                owner = job
-                fun current() = isActive && !closed && owner === job && selected()
-                try {
-                    if (!current() || !allow() || !current()) return@coroutineScope
-                    writer = job
-                    val result = try {
-                        update(::current)
-                    } finally {
-                        if (writer === job) writer = null
-                    }
-                    if (!current()) return@coroutineScope
-                    result.summary?.let { show("$hostName · " + formatMarketUpdateAllSummary(it)) }
-                    if (current()) reload(::current)
-                } finally {
-                    if (owner === job) owner = null
-                    running = null
-                }
-            }
+    fun launch(
+        scope: CoroutineScope,
+        verify: suspend () -> Boolean,
+        update: suspend (current: () -> Boolean) -> MarketUpdateAllResult,
+        onResult: suspend (result: MarketUpdateAllResult, current: () -> Boolean) -> Unit,
+    ): Job = scope.launch(start = CoroutineStart.UNDISPATCHED) batch@{
+        val owner = coroutineContext.job
+        if (!isSelected() || !store.beginUpdateAll(routes, owner)) return@batch
+        running = owner
+        val current = { isCurrent(owner) }
+        try {
+            if (!current() || !verify() || !current()) return@batch
+            val result = update(current)
+            if (current()) onResult(result, current)
+        } finally {
+            if (running === owner) running = null
+            store.endUpdateAll(owner)
         }
     }
 }
@@ -106,33 +91,9 @@ internal fun mergeUpdatedPlugins(
     if (incoming.isEmpty()) return existing
     val byId = incoming.associateBy { it.id }
     val existingIds = existing.mapTo(HashSet(existing.size)) { it.id }
-    val merged = existing.map { byId[it.id] ?: it }
+    // A check for one plugin returns a full list. A later hold on another row takes precedence.
+    val merged = existing.map { if (it.held != null) it else byId[it.id] ?: it }
     return merged + incoming.filter { it.id !in existingIds }
-}
-
-/** Accept the host's changes only for rows that did not change while the request was in flight. */
-internal fun reconcilePluginRead(
-    before: List<InstalledYuyuPlugin>,
-    current: List<InstalledYuyuPlugin>,
-    incoming: List<InstalledYuyuPlugin>,
-): List<InstalledYuyuPlugin> {
-    if (before === current) return incoming
-    val old = before.associateBy { it.id }
-    val live = current.associateBy { it.id }
-    val changed = (old.keys + live.keys).filterTo(mutableSetOf()) { old[it] != live[it] }
-    val returned = incoming.associateBy { it.id }
-    val kept = current.filter { it.id in changed }.map { row ->
-        val previous = old[row.id]
-        val checked = returned[row.id]
-        // A local toggle and a newly held update for the same install are independent.
-        if (previous != null && previous.held == null && row.held == null && checked?.held != null &&
-            row.source == checked.source && row.revision == checked.revision &&
-            row.contents.version == checked.contents.version && row.installedAt == checked.installedAt
-        ) {
-            row.copy(held = checked.held, availableUpdate = null, updateError = checked.updateError)
-        } else row
-    }
-    return incoming.filterNot { it.id in changed } + kept
 }
 
 /**
@@ -157,11 +118,13 @@ internal suspend fun runMarketUpdateAll(
     installTheme: suspend (listingId: String, use: Boolean) -> ThemeInstallResponse,
 ): MarketUpdateAllResult {
     val outcomes = mutableListOf<MarketUpdateOutcome>()
-    fun currentSession() = expectedSession == null || latestState().session === expectedSession
+
+    fun MarketUpdateAllSnapshot.isCurrent() = expectedSession == null || session === expectedSession
+    fun MarketUpdateAllSnapshot.held(id: String) = plugins.any { it.id == id && it.held != null }
 
     for (index in candidates.indices) {
         val snap = latestState()
-        if (expectedSession != null && snap.session !== expectedSession) {
+        if (!snap.isCurrent()) {
             repeat(candidates.size - index) { outcomes += MarketUpdateOutcome.FAILED }
             break
         }
@@ -191,45 +154,45 @@ internal suspend fun runMarketUpdateAll(
                 }
                 if (isPluginIndividuallyBusy(snap.installingKeys, current.id, listingId)) continue
 
-                val outcome = runCatchingActive {
+                val outcome = runCatchingActive check@{
                     val found = checkPluginUpdates(current.id)
-                    val rows = if (currentSession()) {
-                        reconcilePluginRead(snap.plugins, latestState().plugins, found).also(onPluginsUpdated)
-                    } else {
-                        found
-                    }
-                    val checked = rows.firstOrNull { it.id == current.id }
+                    val checked = found.firstOrNull { it.id == current.id }
                     val first = MarketUpdateOutcome.forPluginUpdate(before = current, after = checked)
-                    if (first != MarketUpdateOutcome.NO_UPDATE || checked?.availableUpdate == null) {
-                        first
-                    } else if (!currentSession()) {
-                        MarketUpdateOutcome.FAILED
-                    } else {
-                        try {
-                            // Apply only a safe recorded update; never pass updateToken here.
-                            val applied = applyPluginUpdate(current.id)
-                            if (currentSession()) onPluginUpdated(applied)
-                            MarketUpdateOutcome.forPluginUpdate(before = current, after = applied)
-                        } catch (e: HostRpcException) {
-                            if ((e.code == "conflict" || e.code == "restricted") && currentSession()) {
-                                val before = latestState().plugins
-                                val response = runCatchingActive { reloadPlugins() }.getOrNull()
-                                if (!currentSession()) return@runCatchingActive MarketUpdateOutcome.FAILED
-                                val refreshed = response?.let { reconcilePluginRead(before, latestState().plugins, it) }
-                                if (refreshed != null) onPluginsUpdated(refreshed)
-                                val latest = refreshed?.firstOrNull { it.id == current.id }
-                                    ?: latestState().plugins.firstOrNull { it.id == current.id }
-                                val resolved = MarketUpdateOutcome.forPluginUpdate(before = current, after = latest)
-                                if (resolved == MarketUpdateOutcome.NEEDS_CONFIRMATION ||
-                                    resolved == MarketUpdateOutcome.UPDATED
-                                ) {
-                                    resolved
-                                } else {
-                                    MarketUpdateOutcome.FAILED
-                                }
-                            } else {
-                                MarketUpdateOutcome.FAILED
-                            }
+                    val live = latestState()
+                    // Keep completed outcomes for diagnostics, but never publish them to another session.
+                    if (!live.isCurrent()) return@check first
+                    if (live.held(current.id)) return@check MarketUpdateOutcome.NEEDS_CONFIRMATION
+                    onPluginsUpdated(found)
+                    if (first != MarketUpdateOutcome.NO_UPDATE || checked?.availableUpdate == null) return@check first
+
+                    val beforeApply = latestState()
+                    if (!beforeApply.isCurrent()) return@check MarketUpdateOutcome.FAILED
+                    if (beforeApply.held(current.id)) return@check MarketUpdateOutcome.NEEDS_CONFIRMATION
+                    try {
+                        // Apply only a safe recorded update; never pass updateToken here.
+                        val applied = applyPluginUpdate(current.id)
+                        val afterApply = latestState()
+                        if (afterApply.isCurrent()) {
+                            if (afterApply.held(current.id)) return@check MarketUpdateOutcome.NEEDS_CONFIRMATION
+                            onPluginUpdated(applied)
+                        }
+                        MarketUpdateOutcome.forPluginUpdate(before = current, after = applied)
+                    } catch (e: HostRpcException) {
+                        if ((e.code != "conflict" && e.code != "restricted") || !latestState().isCurrent()) {
+                            return@check MarketUpdateOutcome.FAILED
+                        }
+                        val refreshed = runCatchingActive { reloadPlugins() }.getOrNull()
+                        val afterReload = latestState()
+                        if (!afterReload.isCurrent()) return@check MarketUpdateOutcome.FAILED
+                        if (afterReload.held(current.id)) return@check MarketUpdateOutcome.NEEDS_CONFIRMATION
+                        if (refreshed != null) onPluginsUpdated(refreshed)
+                        val latest = refreshed?.firstOrNull { it.id == current.id }
+                            ?: afterReload.plugins.firstOrNull { it.id == current.id }
+                        val resolved = MarketUpdateOutcome.forPluginUpdate(before = current, after = latest)
+                        if (resolved == MarketUpdateOutcome.NEEDS_CONFIRMATION || resolved == MarketUpdateOutcome.UPDATED) {
+                            resolved
+                        } else {
+                            MarketUpdateOutcome.FAILED
                         }
                     }
                 }.getOrElse { MarketUpdateOutcome.FAILED }

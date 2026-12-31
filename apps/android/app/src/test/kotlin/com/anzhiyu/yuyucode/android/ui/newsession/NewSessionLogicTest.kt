@@ -2,23 +2,72 @@ package com.anzhiyu.yuyucode.android.ui.newsession
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.SharedFile
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentAccount
+import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.Attachment
+import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
+import com.anzhiyu.yuyucode.kit.model.PreparedInfo
 import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.util.Calendar
 
 class NewSessionLogicTest {
+    private lateinit var savedLocale: String
+
+    @BeforeEach
+    fun setUpLocale() {
+        savedLocale = YuyuStrings.currentLocale
+        YuyuStrings.currentLocale = "en"
+    }
+
+    @AfterEach
+    fun tearDownLocale() {
+        YuyuStrings.currentLocale = savedLocale
+    }
+
     private fun project(path: String, name: String, lastOpenedAt: Double = 1.0): Project = Project(
         path = path,
         name = name,
@@ -699,6 +748,641 @@ class NewSessionLogicTest {
             assertTrue(choice.matches(original))
             val next = original.copy(account = original.account!!.copy(label = "Two", email = email?.let { "b@example.invalid" }))
             assertFalse(choice.matches(next))
+        }
+    }
+
+    private class SubmitTestAttachmentStorage : NewSessionAttachmentStorage {
+        private val files = LinkedHashMap<String, ByteArray>()
+
+        override fun readShared(file: SharedFile): Pair<ByteArray, String> =
+            file.name.toByteArray() to "text/plain"
+
+        override fun discardShared(file: SharedFile) = Unit
+
+        override fun saveTemp(
+            bytes: ByteArray,
+            mimeType: String,
+            name: String,
+        ): NewSessionPendingAttachment.LocalFile {
+            val path = "mem/${files.size}/$name"
+            files[path] = bytes
+            return NewSessionPendingAttachment.LocalFile(path = path, mimeType = mimeType, name = name)
+        }
+
+        override fun readTemp(source: NewSessionPendingAttachment.LocalFile): ByteArray =
+            files.getValue(source.path)
+
+        override fun discardTemp(source: NewSessionPendingAttachment.LocalFile) {
+            files.remove(source.path)
+        }
+
+        override fun createThumbnail(bytes: ByteArray, mimeType: String): String? = null
+
+        fun stage(id: String, name: String): NewSessionPendingAttachment {
+            val bytes = byteArrayOf(1, 2, 3)
+            val saved = saveTemp(bytes, "image/png", name)
+            return NewSessionPendingAttachment(
+                id = id,
+                preview = Attachment(
+                    id = id,
+                    type = "image",
+                    name = name,
+                    mimeType = "image/png",
+                    size = bytes.size,
+                ),
+                source = saved,
+            )
+        }
+    }
+
+    private fun submitModelOption(current: String): ConfigOption = ConfigOption(
+        id = "model",
+        name = "Model",
+        category = ConfigOption.Category.MODEL,
+        type = "select",
+        value = ConfigValue.Text(current),
+        choices = listOf(
+            ConfigOption.Choice(value = "sonnet", name = "Sonnet"),
+            ConfigOption.Choice(value = "opus", name = "Opus"),
+        ),
+    )
+
+    private fun submitHostRig(
+        agents: List<AgentStatus>,
+        onSetConfigOption: suspend (JsonObject) -> Unit = {},
+        onGitStatus: suspend (JsonObject) -> GitStatus? = { null },
+        onUpload: suspend (name: String) -> Unit = {},
+        onCreate: suspend (JsonObject) -> Unit = {},
+    ): SubmitHostRig = SubmitHostRig(
+        agents = agents,
+        onSetConfigOption = onSetConfigOption,
+        onGitStatus = onGitStatus,
+        onUpload = onUpload,
+        onCreate = onCreate,
+    )
+
+    private inner class SubmitHostRig(
+        private val agents: List<AgentStatus>,
+        private val onSetConfigOption: suspend (JsonObject) -> Unit,
+        private val onGitStatus: suspend (JsonObject) -> GitStatus?,
+        private val onUpload: suspend (name: String) -> Unit,
+        private val onCreate: suspend (JsonObject) -> Unit,
+    ) {
+        val createCalls = mutableListOf<JsonObject>()
+        val startTaskCalls = mutableListOf<JsonObject>()
+        val uploadedNames = mutableListOf<String>()
+        val removedAttachments = mutableListOf<String>()
+        var setOptionCalls: Int = 0
+            private set
+        private var attachmentSeq: Int = 0
+
+        val channel = FixtureChannel(fallback = ::answer)
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 0x2A }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+
+        private suspend fun answer(method: String, params: JsonObject): JsonElement? = when (method) {
+            "agents.list" -> YuyuJson.encodeToJsonElement(agents)
+            "agents.options" -> YuyuJson.encodeToJsonElement(
+                agents.map { AgentOptions(agentId = it.id, config = listOf(submitModelOption("sonnet"))) },
+            )
+            "projects.list" -> YuyuJson.encodeToJsonElement(listOf(project("/work/repo", "repo")))
+            "sessions.list" -> YuyuJson.encodeToJsonElement(emptyList<SessionSummary>())
+            "tasks.list" -> YuyuJson.encodeToJsonElement(emptyList<TaskSummary>())
+            "settings.get" -> YuyuJson.parseToJsonElement("{}")
+            "sessions.prepare" -> YuyuJson.encodeToJsonElement(
+                SessionSummary(
+                    id = "prep-1",
+                    agentId = params.str("agentId") ?: "codex",
+                    projectPath = params.str("projectPath").orEmpty(),
+                    title = "",
+                    status = SessionStatus.READY,
+                    prepared = PreparedInfo(
+                        config = listOf(submitModelOption("sonnet")),
+                        openedAt = 1_000.0,
+                    ),
+                ),
+            )
+            "sessions.setConfigOption" -> {
+                setOptionCalls += 1
+                onSetConfigOption(params)
+                JsonNull
+            }
+            "sessions.discard" -> JsonNull
+            "git.status" -> onGitStatus(params)?.let { YuyuJson.encodeToJsonElement(it) }
+            "attachments.add" -> {
+                attachmentSeq += 1
+                val name = params["source"]?.jsonObject?.str("name") ?: "file-$attachmentSeq.png"
+                uploadedNames += name
+                onUpload(name)
+                YuyuJson.encodeToJsonElement(
+                    Attachment(
+                        id = "att-$attachmentSeq",
+                        type = "image",
+                        name = name,
+                        mimeType = "image/png",
+                        size = 3,
+                    ),
+                )
+            }
+            "attachments.remove" -> {
+                params.str("id")?.let { removedAttachments += it }
+                JsonNull
+            }
+            "sessions.create" -> {
+                createCalls += params
+                onCreate(params)
+                YuyuJson.encodeToJsonElement(
+                    SessionSummary(
+                        id = "session-${createCalls.size}",
+                        agentId = params.str("agentId") ?: "codex",
+                        projectPath = params.str("projectPath").orEmpty(),
+                        title = "Created",
+                        status = SessionStatus.READY,
+                    ),
+                )
+            }
+            "tasks.start" -> {
+                startTaskCalls += params
+                throw IllegalStateException("tasks.start should not run")
+            }
+            else -> null
+        }
+
+        suspend fun loadInitial() {
+            host.refreshAll()
+            host.refreshHostSettings()
+        }
+
+        fun goOffline() {
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline(sinceMs = 1L)))
+        }
+
+        fun reconnect() {
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+        }
+
+        fun stop() {
+            host.stop()
+        }
+    }
+
+    private fun newForm(
+        hostId: String,
+        selectedAgent: AgentStatus,
+        draft: String = "Ship it",
+        projectPath: String? = "/work/repo",
+    ): NewSessionFormState = NewSessionFormState(
+        initialHostId = hostId,
+        initialProjectPath = projectPath,
+        initialNoProject = projectPath == null,
+        initialAgentId = selectedAgent.id,
+        initialAccountChoice = SessionAccountChoice(selectedAgent),
+        initialDraft = draft,
+        initialPluginMentions = emptyList(),
+        initialDocuments = emptyList(),
+        draftHostId = hostId,
+    )
+
+    @Test
+    fun permissionChoicePinsTheAccountButAnUnboundRoleCanFollowTheLastAgent() {
+        val codex = agent("codex", "Codex")
+        val other = agent("other", "Other")
+        val agents = listOf(codex, other)
+        fun automatic() = NewSessionFormState("h", null, true, codex.id, null, "", emptyList(), emptyList(), null)
+        val state = HostUiState("h", "Home", agents = agents, settingsReadFinished = true)
+        val fixed = automatic()
+        assertFalse(fixed.pinModeAgent(state.copy(id = "away"), codex))
+        assertFalse(fixed.pinModeAgent(state.copy(agents = listOf(codex.copy(name = "Changed"))), codex))
+        assertTrue(fixed.pinModeAgent(state, codex))
+        fixed.applyReconciledAgent(reconcileNewSessionAgent(codex.id, false, fixed.agentUserSelected, agents, other.id))
+        assertEquals(codex.id, fixed.effectiveAgentId)
+        val following = automatic()
+        val role = com.anzhiyu.yuyucode.kit.model.YuyuRole(
+            "review", "Review", origin = com.anzhiyu.yuyucode.kit.model.CommandOrigin.User,
+        )
+        following.selectRole(role, agents, emptyList())
+        following.applyReconciledAgent(reconcileNewSessionAgent(codex.id, false, following.agentUserSelected, agents, other.id))
+        assertEquals(other.id, following.effectiveAgentId)
+        assertEquals(role, following.activeRole)
+        assertEquals(role.suggests, following.roleHints)
+    }
+
+    @Test
+    fun onlyAnUntouchedAutomaticFormCanFollowAnotherComputer() {
+        val rig = submitHostRig(listOf(agent("codex", "Codex")))
+        try {
+            val host = rig.host
+            fun form(text: String = "") = NewSessionFormState(
+                host.id, null, true, "codex", null, text, emptyList(), emptyList(), null,
+            )
+            val empty = NewSessionAttachmentsState()
+            val automatic = form()
+            assertTrue(automatic.canFollowAnotherHost(empty))
+            assertFalse(form("draft").canFollowAnotherHost(empty))
+            assertFalse(automatic.canFollowAnotherHost(empty.copy(processing = 1)))
+            val file = SubmitTestAttachmentStorage().stage("1", "one.png")
+            assertFalse(automatic.canFollowAnotherHost(empty.copy(items = listOf(file))))
+            automatic.switchHost(host, host.id, host.state.value, host.state.value)
+            assertFalse(automatic.canFollowAnotherHost(empty))
+        } finally {
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun automaticAgentCannotSubmitToAnotherComputer() {
+        val codex = agent("codex", "Codex")
+        val b = HostUiState("b", "B", agents = listOf(codex), settingsReadFinished = true)
+        val submission = SessionSubmission(codex, null)
+        assertTrue(submission.matches(b))
+        assertEquals(NewSessionSubmitStop.SelectionChanged, newSessionSubmitStop(
+            true, b, b.connectionEpoch, b.id, "a", "a", null, null, codex.id, codex.id, submission,
+        ))
+    }
+
+    @Test
+    fun submitNewSession_disconnectDuringPrepareShowsOfflineAndKeepsDraft() = runBlocking {
+        val codex = agent("codex", "Codex")
+        val setOptionGate = CompletableDeferred<Unit>()
+        val rig = submitHostRig(
+            agents = listOf(codex),
+            onSetConfigOption = { setOptionGate.await() },
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val submitScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val preparedController = NewSessionPreparedSessionController(controllerScope)
+        val storage = SubmitTestAttachmentStorage()
+        val attachmentsController = NewSessionAttachmentsController(
+            scope = controllerScope,
+            storage = storage,
+            ioDispatcher = Dispatchers.Unconfined,
+            initial = listOf(storage.stage("a1", "first.png")),
+        )
+        try {
+            rig.loadInitial()
+            val form = newForm(rig.host.id, codex, draft = "Ship it")
+            preparedController.syncTarget(
+                host = rig.host,
+                agentId = codex.id,
+                projectPath = "/work/repo",
+                isOnline = true,
+                connectionEpoch = rig.host.state.value.connectionEpoch,
+                loginId = codex.sessionLoginId(),
+                choice = form.accountChoice,
+            )
+            preparedController.pickOption(rig.host, codex.id, "model", ConfigValue.Text("opus"))
+            assertEquals(1, rig.setOptionCalls)
+
+            var sentCount = 0
+            val navigated = mutableListOf<AppRoute>()
+            submitNewSession(
+                scope = submitScope,
+                host = rig.host,
+                selectedAgent = codex,
+                isOnline = true,
+                form = form,
+                inWorktree = false,
+                selectedWorkflow = null,
+                customFullBranch = null,
+                branchError = null,
+                preparedController = preparedController,
+                attachmentsController = attachmentsController,
+                onSent = { sentCount += 1 },
+                onNavigate = { navigated += it },
+            )
+            assertTrue(form.submitting)
+
+            rig.goOffline()
+            setOptionGate.complete(Unit)
+            submitScope.coroutineContext.job.children.toList().joinAll()
+
+            assertEquals(codex.id, form.effectiveAgentId)
+            assertEquals(YuyuStrings.t("This computer is offline."), form.errorText)
+            assertFalse(form.submitting)
+            assertEquals("Ship it", form.draftFieldValue.text)
+            assertEquals(0, sentCount)
+            assertTrue(rig.createCalls.isEmpty())
+            assertTrue(rig.uploadedNames.isEmpty())
+            assertTrue(navigated.isEmpty())
+        } finally {
+            preparedController.dispose()
+            submitScope.cancel()
+            controllerScope.cancel()
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun submitNewSession_disconnectDuringWorktreeReadShowsOffline() = runBlocking {
+        val codex = agent("codex", "Codex")
+        val gitGate = CompletableDeferred<Unit>()
+        val rig = submitHostRig(
+            agents = listOf(codex),
+            onGitStatus = {
+                gitGate.await()
+                GitStatus(
+                    projectPath = "/work/repo",
+                    repo = GitStatus.Repository(root = "/work/repo", gitDir = "/work/repo/.git"),
+                    head = GitStatus.Head(branch = "main", oid = "1111111"),
+                    defaultBranch = "main",
+                )
+            },
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val submitScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val preparedController = NewSessionPreparedSessionController(controllerScope)
+        val attachmentsController = NewSessionAttachmentsController(
+            scope = controllerScope,
+            storage = SubmitTestAttachmentStorage(),
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            rig.loadInitial()
+            val form = newForm(rig.host.id, codex, draft = "Worktree task")
+            var sentCount = 0
+            submitNewSession(
+                scope = submitScope,
+                host = rig.host,
+                selectedAgent = codex,
+                isOnline = true,
+                form = form,
+                inWorktree = true,
+                selectedWorkflow = null,
+                customFullBranch = null,
+                branchError = null,
+                preparedController = preparedController,
+                attachmentsController = attachmentsController,
+                onSent = { sentCount += 1 },
+                onNavigate = {},
+            )
+            assertTrue(form.submitting)
+
+            rig.goOffline()
+            gitGate.complete(Unit)
+            submitScope.coroutineContext.job.children.toList().joinAll()
+
+            assertEquals(codex.id, form.effectiveAgentId)
+            assertEquals(YuyuStrings.t("This computer is offline."), form.errorText)
+            assertFalse(form.submitting)
+            assertEquals("Worktree task", form.draftFieldValue.text)
+            assertEquals(0, sentCount)
+            assertTrue(rig.createCalls.isEmpty())
+        } finally {
+            preparedController.dispose()
+            submitScope.cancel()
+            controllerScope.cancel()
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun submitNewSession_offlineBeforeNextAttachmentAndReconnectBeforeWorkflowReportAccurateReasons() = runBlocking {
+        val codex = agent("codex", "Codex")
+
+        // 1. Offline before uploading the second attachment stops with offline notice and skips the next upload.
+        lateinit var attachmentRig: SubmitHostRig
+        attachmentRig = submitHostRig(
+            agents = listOf(codex),
+            onUpload = { name ->
+                if (name == "first.png") attachmentRig.goOffline()
+            },
+        )
+        val attachControllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val attachSubmitScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val attachPrepared = NewSessionPreparedSessionController(attachControllerScope)
+        val storage = SubmitTestAttachmentStorage()
+        val attachmentsController = NewSessionAttachmentsController(
+            scope = attachControllerScope,
+            storage = storage,
+            ioDispatcher = Dispatchers.Unconfined,
+            initial = listOf(storage.stage("a1", "first.png"), storage.stage("a2", "second.png")),
+        )
+        try {
+            attachmentRig.loadInitial()
+            val form = newForm(attachmentRig.host.id, codex, draft = "With two images")
+            var sentCount = 0
+            submitNewSession(
+                scope = attachSubmitScope,
+                host = attachmentRig.host,
+                selectedAgent = codex,
+                isOnline = true,
+                form = form,
+                inWorktree = false,
+                selectedWorkflow = null,
+                customFullBranch = null,
+                branchError = null,
+                preparedController = attachPrepared,
+                attachmentsController = attachmentsController,
+                onSent = { sentCount += 1 },
+                onNavigate = {},
+            )
+            attachSubmitScope.coroutineContext.job.children.toList().joinAll()
+
+            assertEquals(listOf("first.png"), attachmentRig.uploadedNames)
+            assertEquals(YuyuStrings.t("This computer is offline."), form.errorText)
+            assertFalse(form.submitting)
+            assertEquals("With two images", form.draftFieldValue.text)
+            assertEquals(0, sentCount)
+            assertTrue(attachmentRig.createCalls.isEmpty())
+        } finally {
+            attachPrepared.dispose()
+            attachSubmitScope.cancel()
+            attachControllerScope.cancel()
+            attachmentRig.stop()
+        }
+
+        // 2. Disconnect and reconnect (new connectionEpoch) before starting a workflow asks to try again.
+        val workflowGate = CompletableDeferred<Unit>()
+        val workflowRig = submitHostRig(
+            agents = listOf(codex),
+            onSetConfigOption = { workflowGate.await() },
+        )
+        val wfControllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val wfSubmitScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val wfPrepared = NewSessionPreparedSessionController(wfControllerScope)
+        val wfAttachments = NewSessionAttachmentsController(
+            scope = wfControllerScope,
+            storage = SubmitTestAttachmentStorage(),
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            workflowRig.loadInitial()
+            val form = newForm(workflowRig.host.id, codex, draft = "Run review").apply {
+                composeKind = ComposeKind.Workflow
+            }
+            wfPrepared.syncTarget(
+                host = workflowRig.host,
+                agentId = codex.id,
+                projectPath = "/work/repo",
+                isOnline = true,
+                connectionEpoch = workflowRig.host.state.value.connectionEpoch,
+                loginId = codex.sessionLoginId(),
+                choice = form.accountChoice,
+            )
+            wfPrepared.pickOption(workflowRig.host, codex.id, "model", ConfigValue.Text("opus"))
+
+            var sentCount = 0
+            submitNewSession(
+                scope = wfSubmitScope,
+                host = workflowRig.host,
+                selectedAgent = codex,
+                isOnline = true,
+                form = form,
+                inWorktree = false,
+                selectedWorkflow = WorkflowEntry(id = "wf-1", name = "Review"),
+                customFullBranch = null,
+                branchError = null,
+                preparedController = wfPrepared,
+                attachmentsController = wfAttachments,
+                onSent = { sentCount += 1 },
+                onNavigate = {},
+            )
+            assertTrue(form.submitting)
+
+            workflowRig.goOffline()
+            workflowRig.reconnect()
+            workflowGate.complete(Unit)
+            wfSubmitScope.coroutineContext.job.children.toList().joinAll()
+
+            assertEquals(YuyuStrings.t("The connection changed. Try again."), form.errorText)
+            assertFalse(form.submitting)
+            assertEquals("Run review", form.draftFieldValue.text)
+            assertEquals(0, sentCount)
+            assertTrue(workflowRig.startTaskCalls.isEmpty())
+        } finally {
+            wfPrepared.dispose()
+            wfSubmitScope.cancel()
+            wfControllerScope.cancel()
+            workflowRig.stop()
+        }
+    }
+
+    @Test
+    fun submitNewSession_agentSwitchWhileOnlineStillAsksToChooseAndValidSubmitCreatesOnce() = runBlocking {
+        val codex = agent("codex", "Codex")
+        val claude = agent("claude-code", "Claude Code")
+
+        // 1. Staying online on the same connection while switching the agent still asks to choose an agent.
+        val switchGate = CompletableDeferred<Unit>()
+        val switchRig = submitHostRig(
+            agents = listOf(codex, claude),
+            onSetConfigOption = { switchGate.await() },
+        )
+        val switchControllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val switchSubmitScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val switchPrepared = NewSessionPreparedSessionController(switchControllerScope)
+        val switchAttachments = NewSessionAttachmentsController(
+            scope = switchControllerScope,
+            storage = SubmitTestAttachmentStorage(),
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            switchRig.loadInitial()
+            val form = newForm(switchRig.host.id, codex, draft = "Keep this")
+            switchPrepared.syncTarget(
+                host = switchRig.host,
+                agentId = codex.id,
+                projectPath = "/work/repo",
+                isOnline = true,
+                connectionEpoch = switchRig.host.state.value.connectionEpoch,
+                loginId = codex.sessionLoginId(),
+                choice = form.accountChoice,
+            )
+            switchPrepared.pickOption(switchRig.host, codex.id, "model", ConfigValue.Text("opus"))
+
+            var sentCount = 0
+            submitNewSession(
+                scope = switchSubmitScope,
+                host = switchRig.host,
+                selectedAgent = codex,
+                isOnline = true,
+                form = form,
+                inWorktree = false,
+                selectedWorkflow = null,
+                customFullBranch = null,
+                branchError = null,
+                preparedController = switchPrepared,
+                attachmentsController = switchAttachments,
+                onSent = { sentCount += 1 },
+                onNavigate = {},
+            )
+            assertTrue(form.submitting)
+
+            form.selectedAgentId = claude.id
+            switchGate.complete(Unit)
+            switchSubmitScope.coroutineContext.job.children.toList().joinAll()
+
+            assertEquals(YuyuStrings.t("Choose an agent first."), form.errorText)
+            assertFalse(form.submitting)
+            assertEquals("Keep this", form.draftFieldValue.text)
+            assertEquals(0, sentCount)
+            assertTrue(switchRig.createCalls.isEmpty())
+        } finally {
+            switchPrepared.dispose()
+            switchSubmitScope.cancel()
+            switchControllerScope.cancel()
+            switchRig.stop()
+        }
+
+        // 2. Complete online input creates exactly one session, even if tapped again while submitting.
+        val createGate = CompletableDeferred<Unit>()
+        val okRig = submitHostRig(
+            agents = listOf(codex),
+            onCreate = { createGate.await() },
+        )
+        val okControllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val okSubmitScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val okPrepared = NewSessionPreparedSessionController(okControllerScope)
+        val storage = SubmitTestAttachmentStorage()
+        val okAttachments = NewSessionAttachmentsController(
+            scope = okControllerScope,
+            storage = storage,
+            ioDispatcher = Dispatchers.Unconfined,
+            initial = listOf(storage.stage("a1", "shot.png")),
+        )
+        try {
+            okRig.loadInitial()
+            val form = newForm(okRig.host.id, codex, draft = "Ship once")
+            var sentCount = 0
+            val navigated = mutableListOf<AppRoute>()
+            fun trigger() {
+                submitNewSession(
+                    scope = okSubmitScope,
+                    host = okRig.host,
+                    selectedAgent = codex,
+                    isOnline = true,
+                    form = form,
+                    inWorktree = false,
+                    selectedWorkflow = null,
+                    customFullBranch = null,
+                    branchError = null,
+                    preparedController = okPrepared,
+                    attachmentsController = okAttachments,
+                    onSent = { sentCount += 1 },
+                    onNavigate = { navigated += it },
+                )
+            }
+            trigger()
+            assertTrue(form.submitting)
+            trigger()
+            createGate.complete(Unit)
+            okSubmitScope.coroutineContext.job.children.toList().joinAll()
+
+            assertEquals(1, okRig.createCalls.size)
+            assertEquals(listOf("shot.png"), okRig.uploadedNames)
+            assertEquals(1, sentCount)
+            assertNull(form.errorText)
+            assertFalse(form.submitting)
+            assertEquals(listOf<AppRoute>(AppRoute.Session(SessionRef(okRig.host.id, "session-1"))), navigated)
+        } finally {
+            okPrepared.dispose()
+            okSubmitScope.cancel()
+            okControllerScope.cancel()
+            okRig.stop()
         }
     }
 }

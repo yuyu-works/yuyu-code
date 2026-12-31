@@ -169,6 +169,7 @@ import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
 import com.anzhiyu.yuyucode.kit.model.PinPlace
 import com.anzhiyu.yuyucode.kit.model.PinTargetKind
+import com.anzhiyu.yuyucode.kit.model.SendBackCheck
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepLook
 import com.anzhiyu.yuyucode.kit.model.StepPick
@@ -182,6 +183,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowTaskInterruption
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.checkSendBack
 import com.anzhiyu.yuyucode.kit.model.latestRound
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.phoneStepPick
@@ -464,12 +466,15 @@ fun TaskScreen(
     fun extendSendBack(expected: TaskNeed.Stuck, note: String, sent: () -> Unit) {
         if (shown == null || !canExtendSendBack) return
         allow(YuyuStrings.t("Continuing workflow")) {
-            val fresh = host.client.task(shown.id)
-            if (fresh.id != shown.id || fresh.summary.updatedAt != shown.summary.updatedAt ||
-                expected !in activeTaskNeeds(fresh)
-            ) {
+            fun current() = host.isOnline && app.hostById(taskRef.hostId) === host && !app.lock.locked.value
+            val changed = YuyuStrings.t("This step changed. Review it before allowing another round.")
+            check(current() && shown.id == taskRef.taskId) { changed }
+            val fresh = host.client.task(taskRef.taskId)
+            check(current() && fresh.id == taskRef.taskId) { changed }
+            val result = shown.checkSendBack(expected, fresh)
+            if (result != SendBackCheck.READY) {
                 show(fresh)
-                error(YuyuStrings.t("Already continued"))
+                error(if (result == SendBackCheck.MOVED) YuyuStrings.t("This round is no longer waiting for a send-back.") else changed)
             }
             try {
                 host.client.allowSendBack(shown.id, expected.stepId, note).also { sent() }
@@ -683,20 +688,6 @@ fun TaskScreen(
                                 }
                             },
                         ) {
-                            val unreadable = shown?.unreadableRecordCount ?: 0
-                            if (unreadable > 0) {
-                                Text(
-                                    text = if (unreadable == 1) {
-                                        YuyuStrings.t("One task record couldn’t be read. Check the computer for pending items.")
-                                    } else {
-                                        YuyuStrings.tf("%lld task records couldn’t be read. Check the computer for pending items.", unreadable)
-                                    },
-                                    style = YuyuType.facts,
-                                    color = colors.ink,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-                                        .background(colors.warningTint, RoundedCornerShape(12.dp)).padding(12.dp),
-                                )
-                            }
                             if (chart && shown != null) {
                                 WorkflowChart(
                                     shown, rows, source, hostNow,

@@ -10,6 +10,7 @@ import { parseMarketWireEvent } from '../main/ets/state/McpProtocol.ts';
 import { parseTaskList } from '../main/ets/state/WorkflowProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
 import * as stopText from '../main/ets/yuyu/YuyuTaskStopText.ts';
+import { marketControls } from '../main/ets/yuyu/YuyuMarketText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
 
@@ -21,6 +22,7 @@ const tables = Object.assign({}, ...[
 ].map(name => load('theme/' + name + 'Strings.ets', kit)));
 const { PopEntry } = load('components/PopMenu.ets', { ...theme, backSteps: new BackSteps() });
 const parts = {
+  marketControls,
   ...load('state/AppAlert.ets', { backSteps: new BackSteps(), securityLock: { lockCount: 0, snapshot: () => ({}) } }),
   ...kit, ...theme, ...tables, ...model, ...stopText, libraryWords, PopEntry, parseMarketWireEvent, parseTaskList,
   ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
@@ -202,6 +204,40 @@ test('batch choices agree with the installed page for revisions, holds, external
   market.installedLoading = false;
   host.signal = 'offline';
   assert.deepEqual(market.updatableItems(), []);
+});
+
+test('the library checks names per host and keeps an unreadable key list out of setup reminders', async t => {
+  let saved = { echo: ['KEY'] }, status = 'connected';
+  const { page, child, events } = show(t, { requestHost: async (host, method) => {
+    if (method === 'settings.get') return { marketplace: { mcp: [{ id: 'echo', name: 'Echo', on: true,
+      spec: { type: 'http', url: 'https://example.org', headers: [{ name: 'KEY', input: true, required: true }] } }] } };
+    if (method === 'market.keys') {
+      if (host === 'b') throw new Error('unknown_method');
+      return saved;
+    }
+    if (method === 'market.connections') return { echo: { state: status } };
+    return [];
+  } }, {}, true);
+  const refresh = async () => {
+    for (const emit of events) emit('a', { type: 'market.keysChanged', raw: {} });
+    await tick();
+    textOn(page);
+  };
+  await tick();
+  textOn(page);
+  const row = id => child.page.installed.find(g => g.hostId === id).rows.find(r => r.item.id === 'echo');
+  assert.equal(row('a').item.status, 'running');
+  assert.equal(row('a').item.isProblem, false);
+  assert.equal(child.marketNote(row('b')), 'Not checked yet');
+  assert.equal(row('b').item.isProblem, false);
+  saved = {};
+  await refresh();
+  assert.equal(row('a').item.isProblem, true);
+  assert.equal(child.marketAction(row('a').item), tables.marketplaceStrings('en').installedActionConfigure);
+  saved = { echo: ['KEY'] };
+  status = 'needs-reconnect';
+  await refresh();
+  assert.equal(row('a').item.status, 'needs_sign_in');
 });
 
 test('missing methods hide a section, failed marketplace reads never become empty installations', async t => {
