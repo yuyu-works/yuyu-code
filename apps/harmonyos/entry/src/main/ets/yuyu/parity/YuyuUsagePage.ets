@@ -5,7 +5,6 @@ import { UsageRangePicker } from './UsageRangePicker';
 import { usageStyle } from './UsageStyle';
 import { accountFamily, publishUsageNames, UsageNumbers, usageHarness } from './UsageNames';
 import type { UsageAlias } from './UsageNames';
-import { subscriptionRisk } from '../../state/UsageSubscriptions';
 import { i18n } from '@kit.LocalizationKit';
 import { currentCryptoPrimitives, encodeHex, utf8Encode } from '@yuyu/kit';
 import { GlassButton, GlassGroup } from '../../components/GlassParts';
@@ -20,15 +19,21 @@ import { UsageRangeSheet, UsageFilterSheet } from '../../components/UsageFilters
 import type { UsageFilterOption } from '../../components/UsageFilterState';
 import { UsageFormat } from '../../components/UsageFormat';
 import { UsageLimitsSection } from '../../components/UsageLimitsSection';
-import { UsageSubscriptionRow } from '../../components/UsageSubscriptionRow';
+import { QuotaCard } from './QuotaCard';
+import { QuotaMap } from './QuotaMap';
+import { QuotaBoard } from './QuotaBoard';
+import type { Rollup } from './QuotaBoard';
+import { UsageRows } from './UsageRows';
+import { usageText } from '../../components/UsageFormat';
+import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
 import { effectiveUsageRange } from '../../state/UsageFeed';
 import { usageLimitsFullestLine, usageLimitsWindowName } from '../../state/UsageLimitsFormat';
-import { usageLimitsHeading, usageLimitsSpendable } from '../../state/UsageLimitsModel';
+import { usageLimitsHeading } from '../../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsWindow } from '../../state/UsageLimitsModel';
 import type { UsageHost, UsageMetric, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
-import { BarSize, DrawerSize, TypeSize } from '../../theme/Metrics';
+import { BarSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import type { PopAnchor } from '../../theme/PopPlace';
 import { projectStrings } from '../../theme/ProjectStrings';
@@ -83,6 +88,15 @@ export struct YuyuUsagePage {
   @State private choosingRange: boolean = false;
   @State private filtering: boolean = false;
   @State private choosingAccount: boolean = false;
+  @State private quota: QuotaBoard = new QuotaBoard();
+  @State private quotaRevision: number = 0;
+  @State private filter: string = '';
+  @State private family: string = '';
+  @State private slot: number = -1;
+  @State private searching: boolean = false;
+  @State private query: string = '';
+  @State private matches: number = 0;
+  private rows: UsageRows<Rollup> = new UsageRows();
   @State private attention: number = 0;
   @State private aliases: Map<string, string> = new Map();
   @Prop @Watch('update') recordActions: UsageRecordActions[] = [];
@@ -163,7 +177,7 @@ export struct YuyuUsagePage {
     }, this.hostId, this.agent, this.now, this.metric, this.language);
     if (this.board.accounts.length) this.lastBalance = false;
     else if (this.board.quota === 'empty') this.lastBalance = false;
-    this.attention = this.board.accounts.filter(card => subscriptionRisk(card, this.now) !== 'other').length;
+    this.buildQuota();
     const keys = this.board.accounts.map(card => card.key);
     const agents = new Set<string>();
     for (const card of this.board.accounts) for (const place of card.places) agents.add(place.agentId);
@@ -182,6 +196,7 @@ export struct YuyuUsagePage {
   }
 
   private heading(card: UsageLimitsCard): string {
+    if (this.quota.items.has(card.key)) return this.quota.items.get(card.key)!.name;
     if (this.hidden) return this.aliases.get(card.key) ?? accountFamily(card);
     return usageLimitsHeading(card, this.board.accounts);
   }
@@ -228,8 +243,9 @@ export struct YuyuUsagePage {
       this.aliases = aliases;
       publishUsageNames(aliases);
       this.ids = ids;
+      if (this.hidden) this.buildQuota();
       this.maskNames();
-      if (this.hidden) this.chartRevision++;
+      if (this.hidden) { this.chartRevision++; }
     } catch {
       if (generation === this.generation) this.orderError = true;
     }
@@ -260,6 +276,7 @@ export struct YuyuUsagePage {
   private selectHost(id: string): void {
     if (this.hostId === id) return;
     this.hostId = id;
+    this.endSearch();
     this.selectAgent('');
     this.onSelectHost(id);
   }
@@ -278,6 +295,7 @@ export struct YuyuUsagePage {
 
   private changePart(stats: boolean): void {
     if (stats === this.stats) return;
+    this.endSearch();
     this.stats = stats;
     this.lastStats = stats;
     this.scrolled = false;
@@ -523,13 +541,21 @@ export struct YuyuUsagePage {
   @Builder
   private QuotaTools() {
     Column({ space: 8 }) {
-      if (this.board.accounts.length) {
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+      if (this.board.accounts.length && !this.many()) {
+        Row({ space: 6 }) {
+          Column({ space: 4 }) {
+            Text(this.quota.big).fontColor(this.palette.ink).fontSize(scaledFont(24, this.textSizeIndex))
+              .fontFamily(usageNumberFont()).letterSpacing(usageTracking(24)).fontWeight(FontWeight.Medium);
+            if (this.quota.small) {
+              Text(this.quota.small).fontColor(this.palette.ink2).fontSize(scaledFont(13, this.textSizeIndex));
+            }
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1);
           Row({ space: 6 }) {
-            YuyuIcon({ icon: 'sort', iconSize: 18, tint: this.palette.ink2 });
+
             Text(this.words().order(this.sort)).fontColor(this.palette.ink)
               .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).flexShrink(1);
-          }.id('usage-sort').constraintSize({ minHeight: BarSize.button })
+            YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.ink2 });
+          }.constraintSize({ maxWidth: '44%' }).id('usage-sort').constraintSize({ minHeight: BarSize.button })
           .accessibilityText(this.words().order(this.sort)).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.showMenu('sort'));
         }.width('100%');
@@ -538,7 +564,7 @@ export struct YuyuUsagePage {
             .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).fontColor(this.palette.ink2);
         }
       }
-      if (this.board.quota !== 'ready' || this.failedHosts().length) {
+      if ((!this.board.accounts.length && this.board.quota !== 'ready') || this.failedHosts().length || !this.board.online) {
         Text(this.failedHosts().length ?
           this.failedHosts().join(' · ') + ' · ' + this.words().failed : this.quotaLine())
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
@@ -562,34 +588,153 @@ export struct YuyuUsagePage {
     if (index >= 0) this.move(index, index + by);
   }
 
+  private buildQuota(): void {
+    this.quota = new QuotaBoard(this.board.accounts, this.now, this.language, this.store.planLimitDisplayMode === 'left',
+      this.hidden ? this.aliases : undefined, this.quota);
+    this.attention = this.quota.counts[1];
+    if (!this.many()) {
+      this.searching = false;
+      return;
+    }
+    this.layoutMap();
+    this.applyFilter();
+  }
+
+  private t(en: string, zh: string): string { return usageText(this.language, en, zh); }
+
+  private many(): boolean { return this.board.accounts.length >= 17; }
+
+  private layoutMap(): void {
+    if (!this.many()) return;
+    this.quota.layout(this.widthVp - 65);
+    this.quotaRevision++;
+  }
+
+  private columns(): number {
+    if (this.stats || this.many() || this.board.accounts.length <= 3 || this.textSizeIndex > 4) return 1;
+    return Math.max(2, Math.floor((this.widthVp - 22) / 190));
+  }
+
+  private filters(): string[] { return ['', 'need', 'used', 'early', 'ok']; }
+
+  private stateName(kind: string): string {
+    switch (kind) {
+      case 'need': return this.t('Action', '要处理');
+      case 'used': return this.t('Used up', '用完了');
+      case 'early': return this.t('Low', '快用完');
+      case 'ok': return this.t('Ready', '够用');
+      case 'blank': return this.t('Unread', '没读到');
+      case 'date': return this.t('Subscription dates', '订阅日期');
+      default: return this.t('All', '全部');
+    }
+  }
+
+  private applyFilter(): void {
+    const rows = this.quota.rows(this.filter, this.query, this.family, this.slot);
+    this.matches = rows.length;
+    this.rows.set(rows, rows.map(row => JSON.stringify(row)));
+  }
+
+  private choose(kind: string, family: string = '', slot: number = -1): void {
+    this.filter = kind;
+    this.family = family;
+    this.slot = slot;
+    this.applyFilter();
+    if (this.many() && !this.searching) this.list.scrollToIndex(4, !this.reduceMotion, ScrollAlign.START);
+  }
+
+  private endSearch(): void {
+    this.searching = false;
+    this.query = '';
+    this.filter = '';
+    this.family = '';
+    this.slot = -1;
+    if (this.many()) this.applyFilter();
+  }
+
   @Builder
   private CurrentAccount(key: string) {
-    if (this.board.accounts.some(card => card.key === key)) {
+    if (this.quota.items.has(key)) {
       Column() {
-        UsageSubscriptionRow({ card: this.card(key), heading: this.heading(this.card(key)),
-          palette: this.palette, language: this.language, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
-          displayMode: this.store.planLimitDisplayMode, now: this.now, onOpen: (): void => this.onOpenCard(this.card(key)) });
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+        QuotaCard({ item: this.quota.items.get(key)!, palette: this.palette, language: this.language,
+          dark: this.isDark, step: this.textSizeIndex, wide: this.widthVp >= 436 || this.board.accounts.length <= 3,
+          large: this.board.accounts.length <= 3, compact: this.many(), narrow: this.widthVp < 392,
+          online: this.board.online && !this.reading(), onOpen: (): void => this.onOpenCard(this.card(key)),
+          onRetry: (): void => this.refresh() });
+        if (this.quota.items.get(key)!.blocked || this.quota.items.get(key)!.card.limitsError ||
+          this.quota.items.get(key)!.card.state === 'failed' || !this.many()) {
           this.AgentLinks(key);
-          Text(this.words().stats).fontColor(this.palette.control)
-            .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).padding(10)
-            .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
-            .onClick((): void => this.showStats(this.card(key)));
-          if (this.card(key).resets?.connected && usageLimitsSpendable(this.card(key).resets!, this.now)) {
-            Text(this.words().spend).fontColor(this.palette.control)
-              .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).padding(10)
-              .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
-              .onClick((): void => this.onSpendReset(this.card(key)));
-          }
-          if (this.canMove()) {
+        }
+        if (this.canMove() && !this.many()) {
+          Row() {
             GlassButton({ icon: 'arrow-up', label: projectStrings(this.language).moveUp, usable: this.cards()[0]?.key !== key,
               palette: this.palette, isDark: this.isDark, onTap: (): void => this.moveAccount(key, -1) });
             GlassButton({ icon: 'arrow-down', label: projectStrings(this.language).moveDown,
               usable: this.cards()[this.board.accounts.length - 1]?.key !== key, palette: this.palette, isDark: this.isDark,
               onTap: (): void => this.moveAccount(key, 1) });
           }
-        }.width('100%').padding({ left: 4, right: 4, bottom: 6 });
-      }.width('100%').backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius);
+        }
+      }.width('100%').backgroundColor(usageStyle(this.isDark).card).borderRadius(this.board.accounts.length <= 3 ? 22 : 18)
+        .border({ width: 0.5, color: usageStyle(this.isDark).border })
+        .shadow({ radius: 3, color: usageStyle(this.isDark).shadow, offsetY: 1 });
+    }
+  }
+
+  @Builder
+  private StatusBar() {
+    Column({ space: 4 }) {
+      UsagePicker({ labels: this.filters().map((kind: string, i: number): string =>
+        this.stateName(kind) + ' ' + this.quota.counts[i]), index: this.filters().indexOf(this.filter),
+        palette: this.palette, step: this.textSizeIndex, points: 12, dark: this.isDark,
+        reduceMotion: this.reduceMotion, onPick: (i: number): void => this.choose(this.filters()[i]) });
+      if (this.slot >= 0 || this.family || this.filter === 'blank') {
+        Text((this.family || this.stateName(this.filter)) + (this.slot < 0 ? '' : ' · ' + this.slotNames(this.filter)[this.slot]) + ' ×')
+          .fontSize(14).fontColor(this.palette.ink).padding(8).onClick((): void => this.choose(''));
+      }
+    }.padding({ top: 5, bottom: 6 }).width('100%').backgroundColor(usageStyle(this.isDark).desk);
+  }
+
+  private slotNames(kind: string): string[] {
+    if (kind === 'date') return this.language.startsWith('zh') ? ['已过', '3 天内', '一周内', '30 天内', '更久', '未知'] :
+      ['Past', '≤3 days', '≤7 days', '≤30 days', 'Later', 'Unknown'];
+    return this.language.startsWith('zh') ? ['1 小时内', '3 小时内', '今天', '明天', '后天', '更晚'] :
+      ['≤1h', '≤3h', 'Today', 'Tomorrow', 'In 2 days', 'Later'];
+  }
+
+  @Builder
+  private GroupRow(row: Rollup) {
+    if (row.kind === 'account') {
+      this.CurrentAccount(row.id);
+    } else if (row.kind === 'bars') {
+      Column({ space: 10 }) {
+        Text(row.id === 'date' ? this.stateName('date') : this.t('When quota returns', '什么时候恢复'))
+          .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
+        Row() {
+          ForEach(row.bars, (n: number, index: number) => {
+            Column({ space: 4 }) {
+              Text(String(n)).fontFamily(usageNumberFont()).fontSize(15).fontColor(this.palette.ink);
+              Row().height(2 + 44 * n / Math.max(1, ...row.bars)).width('55%').borderRadius(3)
+                .backgroundColor(n ? usageStyle(this.isDark).chart[0] : usageStyle(this.isDark).gray);
+              Text(this.slotNames(row.id)[index]).fontSize(11).maxLines(1).minFontSize(8).maxFontSize(11)
+                .fontColor(this.palette.ink2);
+            }.layoutWeight(1).justifyContent(FlexAlign.End).height(94).enabled(n > 0)
+              .onClick((): void => this.choose(row.id, '', index));
+          }, (n: number, i: number): string => i + '/' + n);
+        }.width('100%');
+      }.padding(15).width('100%').alignItems(HorizontalAlign.Start).backgroundColor(usageStyle(this.isDark).card).borderRadius(22);
+    } else {
+      Row() {
+        Text(row.kind === 'more' ? this.t('See all ', '看全部 ') + row.count + ' ›' :
+          (row.kind === 'family' ? row.id : this.stateName(row.id)) + '  ' + row.count)
+          .fontColor(row.kind === 'more' ? usageStyle(this.isDark).blue : this.palette.ink)
+          .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium);
+        Blank();
+        if (row.kind === 'family') {
+          YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink2 });
+        }
+      }.width('100%').padding(12).borderRadius(16)
+        .backgroundColor(row.kind === 'heading' ? Color.Transparent : usageStyle(this.isDark).card)
+        .onClick((): void => { if (row.kind === 'family') this.choose('ok', row.id); else this.choose(row.id); });
     }
   }
 
@@ -768,10 +913,20 @@ export struct YuyuUsagePage {
   @Builder
   private Content() {
     Column({ space: BarSize.gap }) {
-      this.Header();
+      if (this.searching) {
+        Row({ space: 10 }) {
+          TextInput({ text: this.query, placeholder: this.words().search(this.board.accounts.length) })
+            .layoutWeight(1).defaultFocus(true).backgroundColor(usageStyle(this.isDark).smallRail)
+            .fontColor(this.palette.ink).onChange((value: string): void => { this.query = value; this.applyFilter(); });
+          Text(this.words().cancel).fontSize(15).fontColor(usageStyle(this.isDark).blue)
+            .onClick((): void => this.endSearch());
+        }.width('100%').height(BarSize.top);
+      } else {
+        this.Header();
+      }
       Row().width(0).height(0).bindSheet($$this.choosingAccount, this.Accounts, { height: '65%',
         dragBar: true, showClose: false, backgroundColor: this.palette.card });
-      List({ space: 6, scroller: this.list }) {
+      List({ space: 10, scroller: this.list }) {
         if (!this.board.hosts.length) {
           ListItem() {
             Column({ space: 8 }) {
@@ -780,27 +935,61 @@ export struct YuyuUsagePage {
             }.width('100%').padding(16);
           }
         } else {
-          ListItem() { this.Tiles(); }
+          if (this.stats || this.many() && !this.searching) {
+            ListItem() { this.Tiles(); }
+          } else if (!this.searching) {
+            ListItemGroup({ header: this.Tiles() }) {}
+          }
           if (this.stats) {
             ListItemGroup({ header: this.DateBar() }) {
               ListItem() { this.Statistics(); }
             }
           } else {
-            ListItem() { this.QuotaTools(); }
-            if (this.canMove()) {
-              ForEach(this.cards(), (card: UsageLimitsCard) => {
-                ListItem() { this.CurrentAccount(card.key); }
-              }, (card: UsageLimitsCard): string => card.key)
-                .onMove((from: number, to: number): void => this.move(from, to));
+            if (!this.searching) {
+              if (this.many()) {
+                ListItem() { this.QuotaTools(); }
+              } else {
+                ListItemGroup({ header: this.QuotaTools() }) {}
+              }
+            }
+            if (this.many()) {
+              if (!this.searching) {
+                ListItem() {
+                  Row({ space: 8 }) {
+                    YuyuIcon({ icon: 'search', iconSize: 17, tint: this.palette.ink2 });
+                    Text(this.words().search(this.board.accounts.length)).fontColor(this.palette.ink2).fontSize(15);
+                  }.padding(12).width('100%').borderRadius(13).backgroundColor(usageStyle(this.isDark).smallRail)
+                    .onClick((): void => { this.searching = true; this.choose(''); this.list.scrollEdge(Edge.Top); });
+                }
+                ListItem() {
+                  QuotaMap({ read: (): QuotaBoard => this.quota, revision: this.quotaRevision, filter: this.filter,
+                    palette: this.palette, step: this.textSizeIndex, dark: this.isDark, language: this.language,
+                    onOpen: (id: string): void => { if (this.quota.items.has(id)) this.onOpenCard(this.card(id)); } });
+                }
+              }
+              ListItemGroup({ header: this.StatusBar(), space: 6 }) {
+                LazyForEach(this.rows, (row: Rollup) => {
+                  ListItem() { this.GroupRow(row); }
+                }, (row: Rollup): string => row.kind + '/' + row.id);
+                if (!this.matches) {
+                  ListItem() {
+                    Text(this.t('No matching accounts', '没有匹配的账号')).padding(16).fontColor(this.palette.ink2);
+                  }
+                }
+              }
             } else {
               ForEach(this.cards(), (card: UsageLimitsCard) => {
                 ListItem() { this.CurrentAccount(card.key); }
-              }, (card: UsageLimitsCard): string => card.key);
+              }, (card: UsageLimitsCard): string => card.key)
+                .onMove(this.canMove() ? (from: number, to: number): void => this.move(from, to) : undefined);
             }
-            ListItem() { this.Providers(); }
+            if (!this.searching) {
+              ListItemGroup({ footer: this.Providers() }) {}
+            }
           }
         }
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto).sticky(StickyStyle.Header)
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto).lanes(this.columns(), 10)
+        .sticky(this.stats || this.many() ? StickyStyle.Header : StickyStyle.None)
         .onScrollIndex((first: number): void => { this.scrolled = first > 0; });
     }.width('100%').height('100%').constraintSize({ maxWidth: 900 })
     .padding({ left: 16, right: 16 })
@@ -816,7 +1005,7 @@ export struct YuyuUsagePage {
           closeLabel: partsWords(this.language).closeMenu, open: this.menuOpen,
           onClose: (): void => { this.menuOpen = false; } });
       }.id('usage-page').width('100%').layoutWeight(1)
-      .onSizeChange((_old, area): void => { this.widthVp = Math.min(900, Number(area.width)); this.menuOpen = false; })
+      .onSizeChange((_old, area): void => { this.widthVp = Math.min(900, Number(area.width)); this.layoutMap(); this.menuOpen = false; })
       .bindSheet($$this.choosingRange, this.Calendar, { height: SheetSize.LARGE, dragBar: false,
         showClose: false, backgroundColor: this.palette.desk });
     }.width('100%').height('100%').backgroundColor(usageStyle(this.isDark).desk)

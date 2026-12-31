@@ -17,6 +17,7 @@ import * as numbers from '../main/ets/components/UsageFormat.ts';
 import * as filters from '../main/ets/components/UsageFilterState.ts';
 import { usageExport } from '../main/ets/components/UsageExport.ts';
 
+import * as quota from '../main/ets/yuyu/parity/QuotaBoard.ts';
 import * as charts from '../main/ets/yuyu/parity/UsageCharts.ts';
 import * as names from '../main/ets/yuyu/parity/UsageNames.ts';
 import * as style from '../main/ets/yuyu/parity/UsageStyle.ts';
@@ -130,7 +131,7 @@ test('custom order keeps hidden positions, uses opaque keys and does not change 
 
 function usagePage(overrides = {}) {
   const parts = {
-    ...charts, ...names, ...style, curves: { cubicBezierCurve: () => 0 }, ...load('theme/UsageNumbers.ets'), LengthMetrics: { vp: v => v },
+    ...load('yuyu/parity/UsageRows.ets'), ...quota, ...charts, ...names, ...style, curves: { cubicBezierCurve: () => 0 }, ...load('theme/UsageNumbers.ets'), LengthMetrics: { vp: v => v },
     ...kit, ...model, ...words, ...limits, ...format, ...subscription, ...subscriptionText,
     ...types, ...stats, ...numbers, ...filters, effectiveUsageRange, usageExport, partsWords,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
@@ -145,7 +146,7 @@ function usagePage(overrides = {}) {
   for (const name of ['UsageSubscriptionRow', 'UsageLimitsSection', 'UsageRangeBar', 'UsageFilters', 'UsageDashboard']) {
     Object.assign(parts, load('components/' + name + '.ets', parts));
   }
-  for (const name of ['UsagePicker', 'UsageRangePicker', 'UsageStatistics']) {
+  for (const name of ['UsagePicker', 'UsageRangePicker', 'UsageStatistics', 'QuotaCard']) {
     Object.assign(parts, load('yuyu/parity/' + name + '.ets', parts));
   }
   const page = load('yuyu/parity/YuyuUsagePage.ets', { ...parts, ...overrides }).YuyuUsagePage;
@@ -399,7 +400,7 @@ test('a new reading replaces the tap target and a pending account never implies 
   const next = computer(a, 'same@example.invalid', 72);
   next.agents[0].name = 'Updated agent';
   store.usageLimits = limits.usageLimitsCards([next]);
-  press(page, 'Updated agent Studio');
+  press(page, 'Updated agent');
   assert.equal(opened.limits[0].usedPercent, 72);
   store.usageLimits = { cards: [], unreported: [] };
   store.usageLimitsPhase = 'reading';
@@ -565,4 +566,54 @@ test('local aliases keep numbers when accounts move or disappear and store no la
   const next = new names.UsageNumbers(book.save());
   assert.deepEqual([...next.labels([rows[1], rows[2]]).values()], ['Codex 2', 'Codex 3']);
   assert.deepEqual([...next.labels(rows.reverse()).values()], ['Codex 3', 'Codex 2', 'Codex 1']);
+});
+
+function fakeAccounts(n) {
+  return Array.from({ length: n }, (_, i) => {
+    const host = computer(a, 'fixture' + i + '@example.invalid', i % 101);
+    const c = limits.usageLimitsCards([host]).cards[0];
+    const id = i % 3 === 0 ? 'claude-code' : 'codex';
+    return { ...c, name: 'Fixture ' + i, key: 'fixture-' + i, agentId: id + '~' + i,
+      places: c.places.map(p => ({ ...p, agentId: id + '~' + i, agentName: 'Fixture ' + i, harnessName: id })) };
+  });
+}
+
+for (const n of [1, 2, 3, 15, 16, 17, 100, 1000]) {
+  test('quota layout, privacy and incremental replacement with ' + n + ' accounts', async () => {
+    const store = storeFor([a], await reading([a]));
+    const cards = fakeAccounts(n);
+    store.usageLimits.cards = cards;
+    const page = open(usagePage(), { store, openQuota: true, palette: {}, language: 'zh-CN', widthVp: 360 });
+    assert.equal(page.columns(), n < 4 || n > 16 ? 1 : 2);
+    assert.equal(page.quota.items.size, n);
+    if (n >= 17) {
+      assert.equal(page.quota.cells.length, n);
+      assert.equal(new Set(page.quota.cells.map(c => c.id)).size, n);
+      assert.ok(page.quota.height - 37 * page.quota.bands.length <= 212);
+      assert.ok(page.rows.totalCount() < 30);
+      page.query = 'Fixture ' + (n - 1);
+      page.applyFilter();
+      assert.equal(page.rows.totalCount(), 1);
+    } else {
+      assert.match(textOn(page), /Fixture 0/);
+      page.toggleNames();
+      assert.doesNotMatch(textOn(page), /Fixture|@example.invalid/);
+    }
+    const first = new quota.QuotaBoard(cards, now);
+    const changed = cards.map((card, i) => i === 0 ? { ...card, loginRequired: true } : card);
+    const next = new quota.QuotaBoard(changed, now + 1, 'en', false, undefined, first);
+    assert.notEqual(next.items.get(cards[0].key), first.items.get(cards[0].key));
+    assert.ok(next.items.get(cards[0].key).blocked);
+    assert.equal(next.counts[1], 1);
+    if (n > 1) assert.equal(next.items.get(cards[1].key), first.items.get(cards[1].key));
+  });
+}
+
+test('quota status picks and recovery bars partition accounts without moving dates into usage totals', () => {
+  const cards = fakeAccounts(1000);
+  const board = new quota.QuotaBoard(cards, now);
+  assert.equal(board.rows('early', '', '', -1).length, board.counts[3]);
+  assert.equal(board.resets.reduce((n, x) => n + x, 0), board.counts[2]);
+  for (const [i, count] of board.resets.entries()) assert.equal(board.rows('used', '', '', i).length, count);
+  for (const [i, count] of board.dates.entries()) assert.equal(board.rows('date', '', '', i).length, count);
 });
