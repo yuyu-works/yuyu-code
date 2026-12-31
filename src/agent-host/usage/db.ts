@@ -8,9 +8,6 @@ import type { AgentId, TurnUsage } from '@shared/thread'
 import {
   DOLLARS,
   type ClockRequest,
-  type DayUsage,
-  type HourUsage,
-  type ModelUsage,
   type TokenParts,
   type UsageSource,
   type UsageSummary,
@@ -19,7 +16,9 @@ import { harnessOf } from '@shared/agents'
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
 import { foldWal, foldWalToClose } from '../wal'
-import { bucketQuery } from './codex-fallback'
+import { bucketQuery, readBuckets } from './codex-fallback'
+import { SummaryHistory } from './summary-history'
+import { collectSummary, type PricedBucket } from './summary'
 import { GAP_PREFIX, HIDDEN_PREFIX, isHiddenKey, sessionGaps, type SessionUsage } from './gaps'
 import { unloggedRecord } from './unlogged'
 import {
@@ -892,7 +891,6 @@ type Row = Record<string, SQLOutputValue>
 
 const num = (value: SQLOutputValue | undefined): number => Number(value ?? 0)
 const quarterOf = (at: number): number => Math.floor(at / QUARTER_MS)
-const QUARTERS_A_DAY = 96
 
 /** A row's sums; `byModel` counts the turns that used its model, which other models may share. */
 function parts(row: Row, byModel = false): TokenParts {
@@ -936,6 +934,19 @@ const IN_DOLLARS = `b.currency = '${DOLLARS}'`
 
 // `cost`, `unpriced_tokens` and `cache_saved` are in dollars, and take what was billed in another
 // currency at its list price; `billed` and `billed_saved` are in the group's own currency.
+const COST = `CASE WHEN b.reported > 0 AND ${IN_DOLLARS} THEN b.cost
+    WHEN ${PRICED} AND b.rows > 0 THEN
+      b.input * ${INPUT_PRICE}
+      + (b.output + b.reasoning) * ${OUTPUT_PRICE}
+      + b.cache_read * ${READ_PRICE}
+      + (b.cache_write - b.cache_write_1h) * ${WRITE_PRICE}
+      + b.cache_write_1h * ${HOUR_PRICE}
+    ELSE NULL END`
+const UNPRICED = `CASE WHEN (b.reported > 0 AND ${IN_DOLLARS}) OR ${PRICED} THEN 0
+    ELSE b.input + b.output + b.reasoning + b.cache_read + b.cache_write END`
+const SAVED = `CASE WHEN b.reported = 2 AND ${IN_DOLLARS} THEN b.saved
+    WHEN ${PRICED} THEN b.cache_read * (${INPUT_PRICE} - ${READ_PRICE})
+    ELSE 0 END`
 const SUMS = `
   b.currency AS currency,
   SUM(b.rows) AS requests,
@@ -947,19 +958,9 @@ const SUMS = `
   SUM(b.reasoning) AS reasoning,
   SUM(b.cache_read) AS cache_read,
   SUM(b.cache_write) AS cache_write,
-  SUM(CASE WHEN b.reported > 0 AND ${IN_DOLLARS} THEN b.cost
-    WHEN ${PRICED} AND b.rows > 0 THEN
-      b.input * ${INPUT_PRICE}
-      + (b.output + b.reasoning) * ${OUTPUT_PRICE}
-      + b.cache_read * ${READ_PRICE}
-      + (b.cache_write - b.cache_write_1h) * ${WRITE_PRICE}
-      + b.cache_write_1h * ${HOUR_PRICE}
-    ELSE NULL END) AS cost,
-  SUM(CASE WHEN (b.reported > 0 AND ${IN_DOLLARS}) OR ${PRICED} THEN 0
-    ELSE b.input + b.output + b.reasoning + b.cache_read + b.cache_write END) AS unpriced_tokens,
-  SUM(CASE WHEN b.reported = 2 AND ${IN_DOLLARS} THEN b.saved
-    WHEN ${PRICED} THEN b.cache_read * (${INPUT_PRICE} - ${READ_PRICE})
-    ELSE 0 END) AS cache_saved,
+  SUM(${COST}) AS cost,
+  SUM(${UNPRICED}) AS unpriced_tokens,
+  SUM(${SAVED}) AS cache_saved,
   SUM(b.cost) AS billed,
   SUM(b.saved) AS billed_saved`
 
@@ -967,9 +968,6 @@ const FILTER_WHERE = `
   WHERE b.quarter >= ? AND b.quarter < ?
     AND (? IS NULL OR b.model IN (SELECT value FROM json_each(?)))
     AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))`
-
-// Euclidean modulo into [0, 95] before dividing by 4 so negative quarters or UTC offsets stay in [0, 23].
-const CLOCK_HOUR = `((((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) + ${QUARTERS_A_DAY}) % ${QUARTERS_A_DAY}) / 4`
 
 function prepareAll(db: DatabaseSync) {
   const sql = (text: string): StatementSync => db.prepare(text)
@@ -1047,10 +1045,6 @@ function prepareAll(db: DatabaseSync) {
         tail = excluded.tail,
         state = excluded.state,
         seen_at = excluded.seen_at`),
-    dayBuckets: buckets(`
-      SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
-      WHERE b.quarter >= ? AND b.quarter < ?
-      GROUP BY b.quarter, b.agent_id, b.source, b.model, b.currency`),
     bucketPage: sql(`
       SELECT b.quarter, b.source, b.agent_id, b.model, b.project,
         SUM(b.cache_write_1h) AS cache_write_1h, ${SUMS}
@@ -1063,37 +1057,30 @@ function prepareAll(db: DatabaseSync) {
       GROUP BY b.quarter, b.source, b.agent_id, b.model, b.project
       ORDER BY b.quarter, b.source, b.agent_id, b.model, b.project
       LIMIT ?`),
-    filteredDayBuckets: buckets(`
-      SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
-      ${FILTER_WHERE}
-      GROUP BY b.quarter, b.agent_id, b.source, b.model, b.currency`),
-    // The local hour each bucket began in: its quarter moved by the offset, normalized to [0, 23].
-    clockBuckets: buckets(`
-      SELECT ${CLOCK_HOUR} AS hour, b.agent_id, b.source, ${SUMS}
-      FROM buckets b ${PRICE_JOIN}
-      WHERE b.quarter >= ? AND b.quarter < ?
-      GROUP BY hour, b.agent_id, b.source, b.currency`),
-    filteredClockBuckets: buckets(`
-      SELECT ${CLOCK_HOUR} AS hour, b.agent_id, b.source, ${SUMS}
+    dataVersion: sql('PRAGMA data_version'),
+    // Stream in quarter order, pricing each bucket just once for all four breakdowns.
+    rangeBuckets: readBuckets(
+      db,
+      `
+      SELECT b.quarter, b.source, b.agent_id, b.model, b.project, b.currency, b.rows,
+        b.unknown_requests, b.turns, b.model_turns, b.input, b.output, b.reasoning,
+        b.cache_read, b.cache_write, ${COST} AS priced, ${UNPRICED} AS unpriced,
+        ${SAVED} AS avoided, b.cost, b.saved
       FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
-      GROUP BY hour, b.agent_id, b.source, b.currency`),
-    modelBuckets: buckets(`
-      SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
-      WHERE b.quarter >= ? AND b.quarter < ?
-      GROUP BY b.agent_id, b.source, b.model, b.currency`),
-    filteredModelBuckets: buckets(`
-      SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
-      ${FILTER_WHERE}
-      GROUP BY b.agent_id, b.source, b.model, b.currency`),
-    projectBuckets: buckets(`
-      SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
-      WHERE b.quarter >= ? AND b.quarter < ?
-      GROUP BY b.agent_id, b.source, b.project, b.model, b.currency`),
-    filteredProjectBuckets: buckets(`
-      SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
-      ${FILTER_WHERE}
-      GROUP BY b.agent_id, b.source, b.project, b.model, b.currency`),
+      ORDER BY b.quarter`,
+      (statement, prefix, filters) => {
+        // Older Node runtimes expose only named columns, in the same SELECT order.
+        const arrays = typeof statement.setReturnArrays === 'function'
+        if (arrays) statement.setReturnArrays(true)
+        function* query(start: number, end: number): Iterable<PricedBucket> {
+          const rows = statement.iterate(...prefix, start, end, ...filters)
+          if (arrays) yield* rows as unknown as Iterable<PricedBucket>
+          else for (const row of rows) yield Object.values(row) as PricedBucket
+        }
+        return { query, mixed: prefix.length !== 0 }
+      },
+    ),
     distinctProjects: sql('SELECT DISTINCT project FROM buckets'),
     totals: buckets(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
@@ -1182,6 +1169,7 @@ type Statements = ReturnType<typeof prepareAll>
 export class UsageDb {
   private db: DatabaseSync | null = null
   private sql: Statements | null = null
+  private readonly history = new SummaryHistory()
   private knownModels = new Set<string>()
   private writesSinceReclaim = 0
   status: UsageDbStatus = 'ok'
@@ -1323,6 +1311,7 @@ export class UsageDb {
 
   private bucket(sql: Statements, row: UsageRow, sign: 1 | -1): void {
     const quarter = quarterOf(row.at)
+    this.history.invalidate(quarter)
     // A key column cannot be null; '' stands for no project.
     const project = row.project ?? ''
     const unknown = row.usageUnknown === true
@@ -1448,6 +1437,7 @@ export class UsageDb {
     this.knownModels.add(model)
     const resolved = priceFor(model)
     if (!resolved) return
+    this.history.invalidate()
     sql.putPrice.run(
       model,
       resolved.input,
@@ -1717,96 +1707,36 @@ export class UsageDb {
         if (filter?.projects !== undefined && filter.projects.length === 0) {
           return { days: [], clock: [], models: [], projects: [], pricesAsOf: PRICES.asOf }
         }
-        const filtered =
-          filter !== undefined && (filter.model !== undefined || filter.projects !== undefined)
-        const modelFlag = filter?.model !== undefined ? 1 : null
-        const modelsJson =
-          filter?.model !== undefined ? JSON.stringify(this.storedNames(filter.model)) : null
-        const projectsFlag = filter?.projects !== undefined ? 1 : null
-        const projectsJson = filter?.projects !== undefined ? JSON.stringify(filter.projects) : null
-        const filters = [modelFlag, modelsJson, projectsFlag, projectsJson]
-        const queryDays = (a: number, b: number) =>
-          filtered
-            ? sql.filteredDayBuckets(sources, a, b, ...filters)
-            : sql.dayBuckets(sources, a, b)
-        const queryModels = (a: number, b: number) =>
-          filtered
-            ? sql.filteredModelBuckets(sources, a, b, ...filters)
-            : sql.modelBuckets(sources, a, b)
-        const queryProjects = (a: number, b: number) =>
-          filtered
-            ? sql.filteredProjectBuckets(sources, a, b, ...filters)
-            : sql.projectBuckets(sources, a, b)
-        const queryClock = (offsetQuarters: number, a: number, b: number) =>
-          filtered
-            ? sql.filteredClockBuckets(sources, offsetQuarters, a, b, ...filters)
-            : sql.clockBuckets(sources, offsetQuarters, a, b)
-
-        const byModel = filter?.model !== undefined
-        const counts = (row: Row): boolean =>
-          sources[String(row.agent_id) as AgentId] === String(row.source)
-        const days = new Map<string, DayUsage>()
-        if (dayStarts.length > 1) {
-          const quarters = dayStarts.map(quarterOf)
-          let day = 0
-          const rows = queryDays(quarters[0]!, quarters[quarters.length - 1]!)
-          // Rows come grouped, not ordered; sorting keeps the walk over the days forward only.
-          rows.sort((a, b) => num(a.quarter) - num(b.quarter))
-          for (const row of rows) {
-            if (!counts(row)) continue
-            const quarter = num(row.quarter)
-            while (day < quarters.length - 2 && quarter >= quarters[day + 1]!) day++
-            const agentId = String(row.agent_id) as AgentId
-            const key = `${day}\n${agentId}`
-            const sum = days.get(key)
-            if (sum) addUsageParts(sum, parts(row, byModel))
-            else days.set(key, { day, agentId, ...parts(row, byModel) })
-          }
-        }
-        const models = new Map<string, ModelUsage>()
-        for (const row of queryModels(quarterOf(from), quarterOf(to)).filter(counts)) {
-          const agentId = String(row.agent_id) as AgentId
-          const model = canonicalModel(String(row.model))
-          const key = `${agentId}\n${model}`
-          const sum = models.get(key)
-          if (sum) addUsageParts(sum, parts(row, true))
-          else models.set(key, { agentId, model, ...parts(row, true) })
-        }
-        const projects = new Map<string, Omit<DbSummary['projects'][number], 'scratch'>>()
-        for (const row of queryProjects(quarterOf(from), quarterOf(to)).filter(counts)) {
-          const agentId = String(row.agent_id) as AgentId
-          const project = row.project === '' ? null : String(row.project)
-          const key = `${agentId}\n${project ?? ''}`
-          const sum = projects.get(key)
-          if (sum) addUsageParts(sum, parts(row, byModel))
-          else projects.set(key, { agentId, project, ...parts(row, byModel) })
-        }
-        const hours = new Map<string, HourUsage>()
-        if (clock) {
-          const end = quarterOf(clock.to)
-          clock.zones.forEach((zone, i) => {
-            const next = clock.zones[i + 1]
-            const a = Math.max(quarterOf(clock.from), quarterOf(zone.from))
-            const b = Math.min(end, next ? quarterOf(next.from) : end)
-            if (a >= b) return
-            for (const row of queryClock(zone.offset / 15, a, b)) {
-              if (!counts(row)) continue
-              const hour = num(row.hour)
-              const agentId = String(row.agent_id) as AgentId
-              const key = `${hour}\n${agentId}`
-              const sum = hours.get(key)
-              if (sum) addUsageParts(sum, parts(row, byModel))
-              else hours.set(key, { hour, agentId, ...parts(row, byModel) })
-            }
-          })
-        }
-        return {
-          days: [...days.values()],
-          clock: [...hours.values()],
-          models: [...models.values()],
-          projects: [...projects.values()],
-          pricesAsOf: PRICES.asOf,
-        }
+        const first = Math.min(dayStarts[0] ?? from, from, clock?.from ?? from)
+        const last = Math.max(dayStarts.at(-1) ?? to, to, clock?.to ?? to)
+        const { query, mixed } = sql.rangeBuckets(
+          sources,
+          filter?.model !== undefined ? 1 : null,
+          filter?.model !== undefined ? JSON.stringify(this.storedNames(filter.model)) : null,
+          filter?.projects !== undefined ? 1 : null,
+          filter?.projects !== undefined ? JSON.stringify(filter.projects) : null,
+        )
+        const a = quarterOf(first)
+        const b = quarterOf(last)
+        const rows =
+          filter || mixed
+            ? query(a, b)
+            : this.history.read(
+                a,
+                b,
+                quarterOf(this.now()),
+                Number(sql.dataVersion.get()!.data_version),
+                query,
+              )
+        return collectSummary(
+          rows,
+          dayStarts.map(quarterOf),
+          quarterOf(from),
+          quarterOf(to),
+          sources,
+          clock,
+          filter?.model !== undefined,
+        )
       },
       { days: [], clock: [], models: [], projects: [], pricesAsOf: PRICES.asOf },
     )
@@ -2075,6 +2005,7 @@ export class UsageDb {
 
   /** Forget only accounts the reader still covers. Removed accounts keep their history. */
   removeLogs(agentId: AgentId, removal: LogRemoval = {}): void {
+    this.history.invalidate()
     this.guard((sql, db) => {
       let deleted = 0
       this.transaction(db, () => {
@@ -2143,6 +2074,7 @@ export class UsageDb {
 
   /** Deletes Kettu's own record and the prices it kept; the imported logs stay. */
   clearRecord(): void {
+    this.history.invalidate()
     this.guard((sql, db) => {
       let deleted = 0
       this.transaction(db, () => {
@@ -2204,6 +2136,7 @@ export class UsageDb {
 
   /** Releases unused SQLite page cache memory while idle; safe no-op if closed. */
   shrinkMemory(): void {
+    this.history.invalidate()
     if (!this.db) return
     try {
       this.db.exec('PRAGMA shrink_memory')
@@ -2213,6 +2146,7 @@ export class UsageDb {
   }
 
   close(checkpoint = true): void {
+    this.history.invalidate()
     const db = this.db
     this.db = null
     this.sql = null

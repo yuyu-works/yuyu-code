@@ -862,6 +862,13 @@ it.each(['Enter', ' '])(
   },
 )
 
+it('names the local control action in the Chinese read-only hint', () => {
+  applyLanguage('zh-CN')
+  const { container } = mount({ mode: 'view' })
+  fireEvent.click(container.querySelector('canvas')!)
+  expect(button('在这里操作').getAttribute('aria-describedby')).toBeTruthy()
+})
+
 it.each(['wheel', 'key', 'click'])(
   'offers control once on %s, then only on another click',
   async (action) => {

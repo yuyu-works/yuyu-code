@@ -2104,6 +2104,51 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   }
 
   describe('saving a recovery code', () => {
+    it.each(['replay', 'lost', 'rejected', 'offline'] as const)(
+      'checks the project creation before asking for a retry (%s)',
+      async (outcome) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = {
+          teamId,
+          name: 'Studio',
+          enableProjectRecovery: true,
+          ...(await newCode(owner, 4)),
+        }
+        const path = `/api/v1/teams/${teamId}/projects`
+        between = async (url, forward) => {
+          if (url !== path) return forward()
+          between = null
+          if (outcome !== 'rejected') await forward()
+          if (outcome === 'lost') throw new TypeError('fetch failed')
+          if (outcome === 'offline') drop = { path: /\/projects\/[^/]+\/chain\//, how: 'network' }
+          // A duplicate POST sees the project ID already in use.
+          return Response.json({ error: 'team_conflict' }, { status: 409 })
+        }
+        let result = await owner.createProject(input)
+        if (outcome === 'rejected') {
+          expect(result.ok).toBe(false)
+          expect(server.teams.get(teamId)!.projects.size).toBe(0)
+          return
+        }
+        if (outcome === 'offline') {
+          expect(result.ok).toBe(false)
+          drop = null
+          result = await owner.createProject(input)
+        }
+        const [projectId] = server.teams.get(teamId)!.projects.keys()
+        expect(result).toEqual({ ok: true, data: { projectId } })
+        expect(owner.snapshot().byTeamId[teamId]!.projects).toMatchObject([
+          { projectId, name: 'Studio', hasProjectRecovery: true },
+        ])
+        expect(await owner.createProject(input)).toMatchObject({
+          ok: false,
+          code: 'recovery_expired',
+        })
+        expect(sent.filter((x) => x === 'POST ' + path)).toHaveLength(1)
+      },
+    )
+
     it.each([false, true])(
       'keeps a single project after losing the reply (recovery enabled: %s)',
       async (enableProjectRecovery) => {

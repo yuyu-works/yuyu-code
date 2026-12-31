@@ -263,6 +263,16 @@ async function readJsonBody(res: Response): Promise<Record<string, unknown> | nu
   }
 }
 
+// The service also sends the interval in JSON, which survives a proxy stripping the header.
+function retryDelay(header: string | null, fallback: unknown): number | undefined {
+  for (const seconds of [header && /^\d+$/.test(header) ? Number(header) : null, fallback]) {
+    if (typeof seconds !== 'number' || seconds <= 0) continue
+    const ms = Math.ceil(seconds * 1000)
+    if (Number.isSafeInteger(ms)) return ms
+  }
+  return undefined
+}
+
 export class TeamHttpClient {
   /** How many requests in a row got no answer at all. */
   private unanswered = 0
@@ -325,9 +335,10 @@ export class TeamHttpClient {
         ok: false,
         status: res.status,
         errorCode: serverCode,
-        ...(res.status === 429 && Number(res.headers.get('retry-after')) > 0
-          ? { retryAfterMs: Math.ceil(Number(res.headers.get('retry-after')) * 1000) }
-          : {}),
+        retryAfterMs:
+          res.status === 429
+            ? retryDelay(res.headers.get('retry-after'), parsed?.retryAfter)
+            : undefined,
         fromServer: true,
         projectIds: Array.isArray(parsed?.projectIds)
           ? parsed.projectIds.filter((id): id is string => typeof id === 'string')

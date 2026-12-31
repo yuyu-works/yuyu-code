@@ -98,7 +98,6 @@ export interface RemoteDesktopSessionSnapshot {
 
 export interface RemoteDesktopCanvasSink {
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
-  cursorStyle?: Pick<CSSStyleDeclaration, 'transform'>
   interactive?: boolean
   drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
   captureThumbnail?(): string | null

@@ -10,10 +10,11 @@ import { WorkflowMovedNotice, WorkflowRecordPill } from '../../components/Workfl
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
-import { scaledFont } from '../../theme/Typography';
+import { scaledFont, systemScaleStepIndex } from '../../theme/Typography';
 import { fill, returnCopy } from '../YuyuWorkflowReturnText';
 import { workflowLineText, workflowRingStates, workflowRowLine } from '../YuyuWorkflowWords';
 import type { WorkflowLine } from '../YuyuWorkflowWords';
+import type { HomeRun } from './YuyuHomeModel';
 
 export type HomeCardState = 'read' | 'new' | 'run' | 'wait' | 'error';
 
@@ -40,6 +41,7 @@ export interface HomeCardData {
   subtitle: string;
   counts?: HomeCardCounts;
   detail?: string;
+  run?: HomeRun;
   agentId?: string;
   agentName?: string;
   channel?: BotChannelView;
@@ -109,7 +111,8 @@ export function workflowCard(data: HomeCardData, task: TaskSummary, away: string
 
 export function homeCardLine(data: HomeCardData): string {
   return data.line ? workflowLineText(data.line) :
-    [data.subtitle, data.detail ?? ''].filter((part: string): boolean => !!part).join(' · ');
+    [data.subtitle, data.detail ?? '', data.run?.text ?? '', data.run?.progress ?? '']
+      .filter((part: string): boolean => !!part).join(' · ');
 }
 
 // The largest type step (1.32x) keeps the total inline and can wrap.
@@ -337,6 +340,29 @@ export struct YuyuHomeCard {
       !!(counts?.rest && (counts.running || counts.waiting));
   }
 
+  private detailLines(): number {
+    if (this.isBatch()) return countLines(this.textSizeIndex);
+    if (!this.data.run) return this.textSizeIndex > 2 ? 3 : 1;
+    // Following system text size leaves the app at the neutral step.
+    const size = this.textSizeIndex === 2 ? systemScaleStepIndex() : this.textSizeIndex;
+    return size <= 2 ? 1 : size < 6 ? 2 : 3;
+  }
+
+  @Builder
+  private Tag() {
+    Row() {
+      Text(this.data.tag ?? '').fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink2)
+        .flexShrink(1);
+      YuyuIcon({ icon: this.data.expanded ? 'chevron-down' : 'chevron-right',
+        iconSize: 12, tint: this.palette.ink3 });
+    }.padding({ left: 8, right: 5 })
+      .constraintSize({ minHeight: 20, maxWidth: this.data.state === 'run' || this.separateWaitingAction() ? '100%' : '65%' })
+      .borderRadius(10).backgroundColor(this.palette.subtle)
+      .responseRegion({ x: -4, y: -12, width: '110%', height: 44 })
+      .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.data.tag ?? '')
+      .onClick((): void => this.onTag());
+  }
+
   @Builder
   private Copy() {
     Column({ space: 2 }) {
@@ -382,10 +408,19 @@ export struct YuyuHomeCard {
               if (this.data.detail) {
                 Span((this.data.subtitle ? ' · ' : '') + this.data.detail).fontColor(this.palette.ink3);
               }
+              if (this.data.run?.preview) {
+                Span(' · ' + this.data.run.preview).fontColor(this.palette.ink3);
+              }
             }
           }.fontSize(scaledFont(13.5, this.textSizeIndex)).lineHeight(scaledFont(18, this.textSizeIndex) + 'fp')
-            .maxLines(this.isBatch() ? countLines(this.textSizeIndex) : (this.textSizeIndex > 2 ? 3 : 1))
+            .maxLines(this.detailLines())
+            .constraintSize({ minHeight: this.data.run ? scaledFont(18, this.textSizeIndex) * this.detailLines() + 'fp' : 0 })
             .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+          if (this.data.run?.progress) {
+            Text('· ' + this.data.run.progress).fontSize(scaledFont(13.5, this.textSizeIndex))
+              .lineHeight(scaledFont(18, this.textSizeIndex) + 'fp').fontColor(this.palette.ink3)
+              .maxLines(1).flexShrink(0);
+          }
           if (this.data.stacked) {
             YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 })
               .margin({ left: this.isBatch() ? 4 : 0 });
@@ -395,20 +430,13 @@ export struct YuyuHomeCard {
           WorkflowUnfold({ place: this.data.line?.place ?? '', label: this.data.unfold ?? '',
             open: this.data.expanded ?? false, palette: this.palette, textSizeIndex: this.textSizeIndex,
             onTap: (): void => this.onTag() });
-        } else if (this.data.tag) {
-          Row() {
-            Text(this.data.tag).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink2)
-              .flexShrink(1);
-            YuyuIcon({ icon: this.data.expanded ? 'chevron-down' : 'chevron-right',
-              iconSize: 12, tint: this.palette.ink3 });
-          }.padding({ left: 8, right: 5 })
-            .constraintSize({ minHeight: 20, maxWidth: this.separateWaitingAction() ? '100%' : '65%' })
-            .borderRadius(10).backgroundColor(this.palette.subtle)
-            .responseRegion({ x: -4, y: -12, width: '110%', height: 44 })
-            .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.data.tag)
-            .onClick((): void => this.onTag());
+        } else if (this.data.tag && this.data.state !== 'run') {
+          this.Tag();
         }
       }.width('100%');
+      if (this.data.tag && !this.data.unfold && this.data.state === 'run') {
+        this.Tag();
+      }
     }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 12, right: 6 });
   }
 

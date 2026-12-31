@@ -203,11 +203,7 @@ export function setRemoteDesktopCanvasInteractive(
 function showWatchedCursor(entry: ManagedSession): void {
   if (entry.snapshot.mode !== 'view') return
   const cursor = entry.pointer.watched(entry.snapshot.cursor)
-  if (!cursor || cursor === entry.snapshot.cursor) return
-  if (entry.pointer.move(entry.snapshot.cursor, cursor, entry.sink?.cursorStyle)) {
-    // Publish the latest point with the next snapshot, including a canvas handoff.
-    entry.snapshot = { ...entry.snapshot, cursor }
-  } else commitSnapshot(entry, { cursor })
+  if (cursor && cursor !== entry.snapshot.cursor) commitSnapshot(entry, { cursor })
 }
 
 function commitSnapshot(

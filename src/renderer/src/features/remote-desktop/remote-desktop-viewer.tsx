@@ -279,7 +279,6 @@ export function RemoteDesktopViewer({
   }, [onThumbnail])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const cursorRef = useRef<HTMLSpanElement | null>(null)
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
@@ -456,9 +455,6 @@ export function RemoteDesktopViewer({
     const sink = {
       captureThumbnail,
       canvas,
-      get cursorStyle() {
-        return cursorRef.current?.style
-      },
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
     }
@@ -1572,7 +1568,6 @@ export function RemoteDesktopViewer({
             />
             {showWatchedCursor && (
               <ViewerCursor
-                ref={cursorRef}
                 cursor={cursor}
                 platform={hostPlatform}
                 width={viewportSize?.width}

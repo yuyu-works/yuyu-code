@@ -16,6 +16,191 @@ import Testing
 
   private let task = BackgroundTask(id: "t", kind: "shell", title: "Build", status: .running, startedAt: 1)
 
+  @Test func missingListOnEntryAndBoundedReadRetries() async throws {
+    let failed = HostClient(channel: CallRecorder(errors: [
+      "sessions.list": HostRequestError(code: "internal", message: "Try later")
+    ]))
+    var cache = HostCache()
+    var recovery = BoardListRecovery()
+    var screens = ScreenClaims()
+    let screen = UUID()
+    cache.load(sessions: [try child("a")], projects: [], agents: [], agentOptions: [])
+    var gaps = await failed.lists(since: nil).gaps
+    #expect(gaps[.sessions] == .whole)
+    func next(reading: Bool = false) -> Duration? {
+      recovery.nextRead(
+        visible: !screens.sessionIds.isEmpty, missing: !cache.boardListReady || gaps[.sessions] != nil, busy: reading)
+    }
+    #expect(next() == nil)
+    _ = screens.appear(screen, sessionId: "p")
+    #expect(next() == .zero)
+    #expect(next(reading: true) == nil)
+    for ms in [500, 1000, 2000] {
+      let token = cache.beginSessionsSync(supportsDelta: false)
+      await #expect(throws: HostRequestError.self) { try await failed.sessionsSync(since: token.since) }
+      cache.cancelSessionsSync(token)
+      #expect(next() == .milliseconds(ms))
+      #expect(next(reading: true) == nil)
+    }
+    #expect(next() == nil)
+    _ = screens.disappear(screen, at: .now)
+    #expect(next() == nil)
+    _ = screens.appear(screen, sessionId: "p")
+    #expect(next() == .zero)
+    let restored = HostClient(channel: CallRecorder(["sessions.list": []]))
+    let token = cache.beginSessionsSync(supportsDelta: false)
+    cache.finishSessionsSync(token, sync: try await restored.sessionsSync(since: token.since))
+    gaps[.sessions] = nil
+    #expect(next() == nil)
+    #expect(cache.boardListReady)
+  }
+
+  @Test func invalidatedListKeepsRequestingFullUntilComplete() throws {
+    var cache = HostCache()
+    cache.load(sessions: [try child("a")], projects: [], agents: [], agentOptions: [])
+    cache.resetSessionsRevision()
+    for full in [false, true] {
+      let token = cache.beginSessionsSync(supportsDelta: true)
+      #expect(token.since == 0)
+      let delta = SessionListDelta(revision: 42, full: full, changed: [try child("a")], removed: [])
+      let sync = SessionListSync(delta: delta, sessions: delta.changed, runState: true)
+      let accepted = cache.finishSessionsSync(token, sync: sync)
+      #expect(accepted)
+      #expect(cache.boardListReady == full)
+    }
+    let next = cache.beginSessionsSync(supportsDelta: true)
+    #expect(next.since == 42)
+  }
+
+  @Test func globalResyncWaitsForCurrentListEvenWhenSnapshotArrivesFirst() throws {
+    var cache = HostCache()
+    let list = SessionListSync(delta: nil, sessions: [try child("p", parent: "root"), try child("a")], runState: true)
+    func board(_ id: String = "p", snapshotPending: Bool = false) -> SessionBoardWork {
+      SessionBoardWork(
+        id: id, summaries: cache.summaries,
+        index: HomeTreeBuilder.build(summaries: cache.summaries, tasks: [:], projects: []).index,
+        tasks: [task], connected: true, loaded: cache.boardListReady, awaitingSnapshot: snapshotPending)
+    }
+    let initial = cache.beginSessionsSync(supportsDelta: false)
+    cache.finishSessionsSync(initial, sync: list)
+    cache.markSessionsNeedSync()
+    #expect(board().live)  // A clean resume can reuse the list.
+    #expect(board(snapshotPending: true).status == .updating)
+    #expect(board("other").live)  // A single thread gap is local to its session.
+
+    let previous = cache.beginSessionsSync(supportsDelta: false)
+    cache.markSessionsNeedSync(resetRevision: true)
+    let current = cache.beginSessionsSync(supportsDelta: true)
+    let snapshot: SessionView = try JSONValue.object([
+      "id": "p", "agentId": "a", "projectPath": "/p", "status": "ready", "title": "P",
+      "config": [], "commands": [], "createdAt": 1, "updatedAt": 3, "origin": "subagent",
+      "queue": [], "queuePaused": false,
+    ]).decode()
+    let changed = cache.reconcileSummary(from: snapshot)
+    #expect(changed)
+    let accepted = cache.finishSessionsSync(previous, sync: list)
+    #expect(!accepted)
+    func expectPending() {
+      let work = board()
+      #expect(work.status == .updating)
+      #expect(work.lastCount == 2)
+      #expect(work.runningCount == 0)
+      #expect(work.liveTask("t") == nil)
+    }
+    expectPending()
+    cache.cancelSessionsSync(current)
+    expectPending()
+    let partial = cache.beginSessionsSync(supportsDelta: false)
+    var incomplete = list
+    incomplete.failure = ReplyFailure(stage: .decode, code: "missing")
+    cache.finishSessionsSync(partial, sync: incomplete)
+    expectPending()
+    let retry = cache.beginSessionsSync(supportsDelta: false)
+    cache.finishSessionsSync(retry, sync: SessionListSync(delta: nil, sessions: [], runState: true))
+    #expect(board().live)
+    #expect(board().runningCount == 1)
+    #expect(board().liveTask("t") != nil)
+  }
+
+  @Test func reconnectWaitsForFreshBoard() {
+    var recovery = HostConnectionRecovery()
+    func work(cached: Bool = false) -> SessionBoardWork {
+      SessionBoardWork(
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task],
+        connected: recovery.displayedState == .connected,
+        connecting: recovery.boardConnecting(signalBusy: recovery.displayedState == .reconnecting),
+        listCached: cached)
+    }
+    recovery.channelStateChanged(.connected, resuming: false)
+    recovery.channelStateChanged(.reconnecting, resuming: false)
+    #expect(work().status == .connecting)
+    // The channel's reconnecting timer can expire before the first dial finishes.
+    recovery.channelStateChanged(.unreachable, resuming: false)
+    #expect(work().status == .connecting)
+    recovery.channelStateChanged(.connected, resuming: false)
+    #expect(work(cached: true).status == .updating)
+    #expect(work().status == .live)
+    #expect(work().runningCount == 1)
+  }
+
+  @Test func foregroundRoundAndAutomaticRetries() {
+    var recovery = HostConnectionRecovery()
+    func work(busy: Bool = false, restarting: Bool = false, closed: Bool = false) -> SessionBoardWork {
+      SessionBoardWork(
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task], connected: false,
+        connecting: recovery.boardConnecting(signalBusy: busy, restarting: restarting, closed: closed))
+    }
+    #expect(work(busy: true).status == .connecting)
+    recovery.channelStateChanged(.hostOffline(since: nil), resuming: false)
+    recovery.roundMissed()
+    #expect(work().status == .lost)
+    recovery.channelStateChanged(.unreachable, resuming: false)
+    #expect(work().status == .lost)
+    recovery.returnedToForeground()
+    #expect(work().status == .connecting)
+    #expect(work(closed: true).status == .lost)
+    recovery.roundMissed()
+    #expect(work().status == .lost)
+    #expect(work(busy: true).status == .lost)
+    #expect(work(restarting: true, closed: true).status == .connecting)
+    recovery.roundMissed()
+    #expect(work().status == .lost)
+  }
+
+  @Test func everyStaleInputBlocksLiveActions() {
+    func work(
+      loaded: Bool = true, listCached: Bool = false, listGap: Bool = false, sessionCached: Bool = false,
+      retrying: Bool = false, matches: Bool = true, watched: Bool = true, needsRead: Bool = false,
+      awaiting: Bool = false
+    ) -> SessionBoardWork {
+      SessionBoardWork(
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task], connected: true,
+        loaded: loaded, listCached: listCached, listGap: listGap, sessionCached: sessionCached,
+        retryingSnapshot: retrying, sessionMatches: matches, watched: watched, needsRead: needsRead,
+        awaitingSnapshot: awaiting)
+    }
+    for board in [
+      work(loaded: false), work(listCached: true), work(listGap: true), work(sessionCached: true),
+      work(retrying: true), work(matches: false), work(watched: false), work(needsRead: true), work(awaiting: true),
+    ] {
+      #expect(board.status == .updating)
+      #expect(board.lastCount == 1)
+      #expect(board.runningCount == 0)
+      #expect(board.liveTask("t") == nil)
+    }
+  }
+
+  @Test func noWorkInAnyState() {
+    for (connected, connecting, cached) in [
+      (true, false, false), (true, false, true), (false, true, false), (false, false, false),
+    ] {
+      let work = SessionBoardWork(
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [], connected: connected,
+        connecting: connecting, listCached: cached)
+      #expect(!work.hasWork)
+    }
+  }
+
   @Test func readsOnlyTheTrailingExitCode() {
     func code(_ summary: String?) -> Int? {
       var command = task
@@ -76,7 +261,7 @@ import Testing
       stopped.status = .stopped
       return SessionBoardWork(
         id: "p", summaries: rows, index: HomeTreeBuilder.build(summaries: rows, tasks: [:], projects: []).index,
-        tasks: [stopped], live: true)
+        tasks: [stopped], connected: true)
     }
     #expect(try work("").agentCount == 2)
     let cleared = try work(#","stillRunning":null"#)
@@ -91,7 +276,7 @@ import Testing
   @Test func detailFollowsLastUpdateAndRequiresFreshSnapshot() {
     func work(_ tasks: [BackgroundTask], live: Bool = true, awaiting: Bool = false) -> SessionBoardWork {
       SessionBoardWork(
-        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks, live: live, awaitingSnapshot: awaiting)
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks, connected: live, awaitingSnapshot: awaiting)
     }
     var stopped = task
     stopped.status = .stopped
@@ -111,7 +296,7 @@ import Testing
     let summaries = ["p": p, "a": a]
     let index = HomeTreeBuilder.build(summaries: summaries, tasks: [:], projects: []).index
     func work(_ id: String, _ tasks: [BackgroundTask], live: Bool = true) -> SessionBoardWork {
-      SessionBoardWork(id: id, summaries: summaries, index: index, tasks: tasks, live: live)
+      SessionBoardWork(id: id, summaries: summaries, index: index, tasks: tasks, connected: live)
     }
     #expect(work("p", []).runningCount == 1)
     #expect(work("p", [task, task]).runningCount == 2)
@@ -122,7 +307,7 @@ import Testing
     #expect(cached.lastCount == 2)
     #expect(work("p", [task]).runningCount == 2)
     let updated = ["p": p, "a": try child("a", status: "closed")]
-    #expect(SessionBoardWork(id: "p", summaries: updated, index: index, tasks: [], live: true).lastCount == 0)
+    #expect(SessionBoardWork(id: "p", summaries: updated, index: index, tasks: [], connected: true).lastCount == 0)
     for status in [BackgroundTask.Status.completed, .failed, .stopped] {
       var end = task
       end.status = status
@@ -143,7 +328,7 @@ import Testing
     rows[7].origin = .user
     let summaries = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
     let index = HomeTreeBuilder.build(summaries: summaries, tasks: [:], projects: []).index
-    let work = SessionBoardWork(id: "p", summaries: summaries, index: index, tasks: [], live: true)
+    let work = SessionBoardWork(id: "p", summaries: summaries, index: index, tasks: [], connected: true)
     #expect(work.runningAgents.map(\.id) == ["b"])
   }
 
@@ -157,11 +342,12 @@ import Testing
          {"id":"s","kind":"shell","schedule":{"mode":"timer"},"title":"","status":"running","startedAt":1}]
         """.utf8))
     let work = SessionBoardWork(
-      id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks + [task], live: true, hasSwarm: true)
+      id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks + [task], connected: true, hasSwarm: true)
     #expect(Set(work.runningTasks.map(\.id)) == ["m", "s"])
     #expect(Set(work.boardTasks.map(\.id)) == ["d", "m", "s", "t"])
     #expect(
-      SessionBoardWork(id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks, live: true).runningCount == 2)
+      SessionBoardWork(id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks, connected: true).runningCount == 2
+    )
   }
 
   @Test func mergesHostReportsWithoutCountingApprovals() throws {
@@ -180,7 +366,7 @@ import Testing
       root.stillRunning = still
       return SessionBoardWork(
         id: "p", summaries: ["p": root, "a": a, "ask": ask, "wait": wait], index: index,
-        tasks: [task, task, timer], live: live)
+        tasks: [task, task, timer], connected: live)
     }
     let report = StillRunning(commands: 1, subagents: 4, monitors: 1, workflows: 1, scheduled: 2)
     #expect(work(report).runningCount == 7)
@@ -195,7 +381,7 @@ import Testing
     root.origin = .user
     func work(_ still: StillRunning?, id: String = "p") -> SessionBoardWork {
       root.stillRunning = still
-      return SessionBoardWork(id: id, summaries: ["p": root], index: HomeTreeIndex(), tasks: [], live: true)
+      return SessionBoardWork(id: id, summaries: ["p": root], index: HomeTreeIndex(), tasks: [], connected: true)
     }
     let report = StillRunning(subagents: 3, scheduled: 2)
     #expect(work(report).taskCount == 2)
@@ -213,7 +399,7 @@ import Testing
     let screen = UUID()
     func work(needsRead: Bool = false, awaiting: Bool = false) -> SessionBoardWork {
       SessionBoardWork(
-        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task], live: true,
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task], connected: true,
         watched: claims.isWatched("p"), needsRead: needsRead, awaitingSnapshot: awaiting)
     }
     _ = claims.appear(screen, sessionId: "p")
@@ -224,7 +410,7 @@ import Testing
     #expect(work().runningCount == 0)
     #expect(work().lastCount == 1)
     _ = claims.didWatch("p")
-    #expect(work(needsRead: true).refreshing)
+    #expect(work(needsRead: true).status == .updating)
     #expect(work(awaiting: true).runningCount == 0)
     #expect(work().runningCount == 1)
   }
@@ -242,7 +428,7 @@ import Testing
     monitor.schedule = .object(["mode": .string("timeout")])
     let work = SessionBoardWork(
       id: "p", summaries: rows, index: HomeTreeBuilder.build(summaries: rows, tasks: [:], projects: []).index,
-      tasks: [monitor], live: true, hasSwarm: true,
+      tasks: [monitor], connected: true, hasSwarm: true,
       swarmMembers: [
         SwarmMember(name: "lead", role: .coordinator, state: .working),
         SwarmMember(name: "ask", sessionId: "ask", state: .working),

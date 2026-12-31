@@ -3,10 +3,12 @@ package com.anzhiyu.yuyucode.kit.model
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -381,7 +383,9 @@ class GenUiStateDraftStoreTest {
         session.endTerminalAction(succeeded = false)
         assertFalse(session.isSettled())
         assertEquals(GenUiValue.of("draft-1"), session.currentDraft()["answer"])
-        assertTrue(store.hasOwedSave(key))
+        runCurrent()
+        assertEquals(listOf(session.currentDraft()), sent)
+        assertFalse(store.hasOwedSave(key))
 
         // User can keep editing after failed submit.
         val edited = session.editField("answer", GenUiValue.of("draft-2"))
@@ -391,6 +395,8 @@ class GenUiStateDraftStoreTest {
         // Submit succeeds: draft cleared/locked immediately.
         session.beginTerminalAction()
         session.endTerminalAction(succeeded = true)
+        runCurrent()
+        assertEquals(1, sent.size)
         assertTrue(session.isSettled())
         assertFalse(store.hasPendingOrInFlight(key))
         assertFalse(store.hasOwedSave(key))
@@ -405,6 +411,144 @@ class GenUiStateDraftStoreTest {
         // Host confirms SUBMITTED status with final state.
         session.syncRemote(mapOf("answer" to GenUiValue.of("draft-2")), GenUiStatus.SUBMITTED)
         assertTrue(session.isSettled())
+    }
+
+    @Test
+    fun `failed submit by key saves only the detached card once even if saving fails`() = runTest {
+        val sent = mutableListOf<RecordedSave>()
+        var online = false
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { key, state ->
+            sent.add(RecordedSave(key, state))
+            GenUiSaveResult.RETRYABLE_FAILURE
+        })
+        val key = GenUiCardKey("host", "session", "card")
+        val other = key.copy(entryId = "other")
+        store.open(other, emptyMap(), GenUiStatus.WAITING).editField("v", GenUiValue.of("offline"))
+        online = true
+        val card = store.open(key, emptyMap(), GenUiStatus.WAITING)
+        card.attach()
+        card.editField("v", GenUiValue.of("draft"))
+        card.editField("v", GenUiValue.of("latest"))
+        store.beginTerminalAction(key)
+        card.dispose()
+        store.endTerminalAction(key, succeeded = false)
+        runCurrent()
+        assertEquals(listOf(RecordedSave(key, card.currentDraft())), sent)
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
+        runCurrent()
+        assertEquals(1, sent.size)
+        assertTrue(store.hasOwedSave(key))
+        assertTrue(store.hasOwedSave(other))
+    }
+
+    @Test
+    fun `failed submit waits for the interrupted save before saving the latest edit`() = runTest {
+        val sent = mutableListOf<GenUiState>()
+        val release = CompletableDeferred<Unit>()
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, state ->
+            sent.add(state)
+            if (sent.size == 1) withContext(NonCancellable) { release.await() }
+            GenUiSaveResult.SAVED
+        })
+        val key = GenUiCardKey("host", "session", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.WAITING)
+        card.attach()
+        val first = mapOf("v" to GenUiValue.of("first"))
+        card.replaceState(first)
+        card.flushIfScheduled()
+        runCurrent()
+        card.editField("v", GenUiValue.of("latest"))
+        card.beginTerminalAction()
+        card.dispose()
+        card.endTerminalAction(succeeded = false)
+        runCurrent()
+        assertEquals(listOf(first), sent)
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(first, card.currentDraft()), sent)
+        assertFalse(store.hasOwedSave(key))
+    }
+
+    @Test
+    fun `failed submit can drain a save cancelled before dispatch`() = runTest {
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, state ->
+            sent.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val key = GenUiCardKey("host", "session", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.WAITING)
+        card.editField("v", GenUiValue.of("first"))
+        card.flushIfScheduled()
+        card.syncSubmittedDraft(mapOf("v" to GenUiValue.of("latest")))
+        card.beginTerminalAction()
+        card.endTerminalAction(succeeded = false)
+        runCurrent()
+        assertEquals(listOf(card.currentDraft()), sent)
+        assertFalse(store.hasPendingOrInFlight(key))
+    }
+
+    @Test
+    fun `permanent rejection of an interrupted save prevents a failed submit from retrying`() = runTest {
+        val release = CompletableDeferred<Unit>()
+        var attempts = 0
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, _ ->
+            attempts++
+            withContext(NonCancellable) { release.await() }
+            GenUiSaveResult.TERMINAL_REJECTED
+        })
+        val key = GenUiCardKey("host", "session", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.WAITING)
+        card.editField("v", GenUiValue.of("first"))
+        card.flushIfScheduled()
+        runCurrent()
+        card.editField("v", GenUiValue.of("latest"))
+        card.beginTerminalAction()
+        card.endTerminalAction(succeeded = false)
+        release.complete(Unit)
+        runCurrent()
+        store.flushOwedForHost(key.hostId)
+        runCurrent()
+        assertTrue(card.isSettled())
+        assertEquals(1, attempts)
+    }
+
+    @Test
+    fun `failed submit waits for reconnect and ignores settled or discarded records`() = runTest {
+        val sent = mutableListOf<RecordedSave>()
+        var online = true
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { key, state ->
+            sent.add(RecordedSave(key, state))
+            GenUiSaveResult.SAVED
+        })
+        val key = GenUiCardKey("host", "session", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.WAITING)
+        card.syncSubmittedDraft(mapOf("v" to GenUiValue.of("latest")))
+        card.beginTerminalAction()
+        online = false
+        card.endTerminalAction(succeeded = false)
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        assertTrue(store.hasOwedSave(key))
+        online = true
+        store.flushOwedForHost(key.hostId)
+        runCurrent()
+        assertEquals(listOf(RecordedSave(key, card.currentDraft())), sent)
+
+        card.editField("v", GenUiValue.of("settled"))
+        card.beginTerminalAction()
+        card.syncRemote(emptyMap(), GenUiStatus.SUBMITTED)
+        card.endTerminalAction(succeeded = false)
+        runCurrent()
+        assertEquals(1, sent.size)
+        val removed = store.open(key.copy(entryId = "removed"), emptyMap(), GenUiStatus.WAITING)
+        removed.editField("v", GenUiValue.of("discard"))
+        store.beginTerminalAction(removed.key)
+        store.clearAll()
+        store.endTerminalAction(removed.key, succeeded = false)
+        removed.endTerminalAction(succeeded = false)
+        runCurrent()
+        assertEquals(1, sent.size)
     }
 
     @Test

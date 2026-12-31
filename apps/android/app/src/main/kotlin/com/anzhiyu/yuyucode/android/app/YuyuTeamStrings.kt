@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+
 /**
  * Bilingual copy for teams, kept apart from the generated `YuyuStrings.kt` like that for company
  * servers. The English text is the key.
@@ -91,8 +93,8 @@ object YuyuTeamStrings {
             "你也会退出这个团队的所有项目。这台手机会清除该团队和项目的密钥及缓存。重新加入需要新的邀请。",
         "You’ll stay in the team. This phone will clear only this project’s keys and saved content. Ask a lead to add you back." to
             "你仍在团队里。这台手机只会清除该项目的密钥及缓存。重新加入需要请项目负责人把你加回来。",
-        "Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept. You may lose access to it in the app." to
-            "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留，退出后可能无法再从应用里找到它们。",
+        "Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer." to
+            "电脑上的代码和未交付的改动都会保留，但退出后可能无法再从应用里找到它们。要先检查或交付，请取消退出，去电脑上处理。",
         "These projects will be empty. Only a project recovery code or the company’s recovery key can reopen them." to
             "以下项目将不再有成员，只能用项目恢复码或公司的恢复密钥重新打开。",
         "You’re not in any projects in this team." to "你未加入这个团队的任何项目。",
@@ -336,6 +338,7 @@ object YuyuTeamStrings {
         "Your own skills, prompts, memory and sessions stay private" to "个人的技能、提示词、记忆和会话不会带进团队",
         "The team can’t see or change them." to "团队看不到，也不会被改。",
         "Task details unlock once %@ checks your device" to "%@核对你的设备以后，才看得到任务内容",
+        "You’ll see shared skills and prompts once %@ checks your device" to "%@核对你的设备以后，才看得到共享的技能和提示词",
         "Until then, only IDs and status are shown." to "在那之前只有编号和状态。",
         "Join team" to "加入团队",
         "The team’s keys are updating. You’ll join once that’s done." to "团队正在更新密钥，做完会接着加入。",
@@ -679,6 +682,20 @@ object YuyuTeamStrings {
 
     /** [t] with the names, dates and numbers of [key] filled in. */
     fun tf(key: String, vararg args: Any?): String = fillPlaces(t(key), args)
+
+    internal fun computerReview(tasks: Boolean = YuyuBrand.TEAM_TASKS): String? =
+        if (tasks) t("Every task waits for your review and confirmation before running on your computer.") else null
+
+    internal fun deviceApproval(inviter: String, tasks: Boolean = YuyuBrand.TEAM_TASKS): String = tf(
+        if (tasks) "Task details unlock once %@ checks your device"
+        else "You’ll see shared skills and prompts once %@ checks your device",
+        inviter,
+    )
+
+    // The phone's leave preview cannot confirm a running task.
+    internal val leaveCode: String get() = t(
+        "Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer.",
+    )
 
     // These are the same words in English as others that are not the same in Chinese.
 

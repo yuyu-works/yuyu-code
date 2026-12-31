@@ -3339,25 +3339,18 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().cursor.visible).toBe(false)
   })
 
-  it('moves a watched cursor without publishing every position and resumes at the latest point', async () => {
+  it('publishes watched motion and resumes at the latest point', async () => {
     const t = cursorSession('view')
-    const cursorStyle = { transform: '' }
-    attachRemoteDesktopViewer(
-      'pointer',
-      'Mac',
-      { ...noopCanvasSink, cursorStyle },
-      { initialMode: 'view' },
-    )
     t.frame(1)
-    await Promise.resolve()
+    await flushMicrotasks()
     t.control(t.state)
     const before = t.snapshot()
     t.control({ ...t.state, x: 0.5 })
-    expect(cursorStyle.transform).toBe('translate(50%, 75%) translate(-8px, -2px)')
+    expect(t.snapshot().cursor.transform).toBe('translate(50%, 75%) translate(-8px, -2px)')
     t.control(t.state)
-    expect(cursorStyle.transform).toBe(before.cursor.transform)
+    expect(t.snapshot().cursor.transform).toBe(before.cursor.transform)
     t.control({ ...t.state, x: 0.75 })
-    expect(t.snapshot()).toBe(before)
+    expect(t.snapshot().cursor.x).toBe(0.75)
     detachRemoteDesktopViewer('pointer')
     attachRemoteDesktopViewer('pointer', 'Mac', noopCanvasSink, { initialMode: 'view' })
     expect(t.snapshot().cursor.x).toBe(0.75)

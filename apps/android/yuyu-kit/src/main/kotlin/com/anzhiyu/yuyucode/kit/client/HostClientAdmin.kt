@@ -882,6 +882,10 @@ suspend fun HostClient.setMemoryEnabled(enabled: Boolean) {
     send("memory.setEnabled", buildJsonObject { put("enabled", enabled) })
 }
 
+suspend fun HostClient.setBotMemoryEnabled(enabled: Boolean) {
+    send("memory.setBotEnabled", buildJsonObject { put("enabled", enabled) })
+}
+
 /** Updates default and per-layer memory provider routing (`memory.setProviders`). */
 suspend fun HostClient.setMemoryProviders(providers: MemoryProvidersConfig): MemoryProvidersConfig =
     call("memory.setProviders", providers.toJson())

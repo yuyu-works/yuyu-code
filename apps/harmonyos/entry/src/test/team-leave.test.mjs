@@ -355,13 +355,30 @@ test('a refusal stops without asking again or cleaning up', async () => {
   }
 });
 
+test('leaving a team or project never assumes that tasks are running', async () => {
+  const { page, current, settlement } = await example();
+  for (const project of [null, settlement]) {
+    const opened = page(project);
+    await opened.askToLeave();
+    assert.equal(opened.leaving.stage, 'confirm');
+    for (const hosted of [false, true]) {
+      for (const language of ['zh-CN', 'en']) {
+        const text = teamLeaveText(current(), project?.project ?? null, opened.leaving, language, hosted);
+        assert.match(text.message, language === 'en' ? /Undelivered code/ : /未交付的代码/);
+        assert.doesNotMatch(text.message, /任务|task/i);
+      }
+    }
+    press(opened, '取消');
+  }
+});
+
 test('only an explicit choice after reading the consequences sends a leave', async () => {
   assert.equal(TEAM_INSTANCES, false);
   const { page, pages, app, teamId, posts, store, previews } = await example();
   const members = page();
   press(members, '退出团队');
   await until(() => labels(members).includes('确认退出团队'));
-  has(look(pages, members), '支付组', '任务', '保留', '未交付', '这台手机');
+  has(look(pages, members), '支付组', '保留', '未交付', '这台手机');
   press(members, '取消');
   assert.equal(posts.length, 0);
   press(members, '退出团队');

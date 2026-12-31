@@ -85,6 +85,7 @@ export type TeamActionResult<T = void> =
       code: TeamErrorCode
       /** Ownership limit, when the server reports it on team creation. */
       limit?: number
+      retryAfterMs?: number
       message?: string
       /** Local owner recovery only. Keep the displayed replacement while the write is uncertain. */
       recoveryDraft?: 'discard' | 'pending'
@@ -614,6 +615,30 @@ export type EmptyProjects = Array<{ id: string; code: string }>
 /** Only a confirmed departure can have local cleanup outstanding. */
 export type LeaveMembershipResult = TeamActionResult<EmptyProjects> & { cleanupPending?: true }
 
+/** Unsubmitted desktop text only. Recovery, invitation and sign-in fields have no place here. */
+export interface TeamFormFields {
+  name: string
+  description?: string
+  kind?: TeamResourceKind
+  summary?: string
+  body?: string
+}
+
+export interface TeamFormScope {
+  instanceId: string
+  myAccountId: string
+  form: 'team' | 'project' | 'resource'
+  teamId?: string
+  projectId?: string
+  resourceId?: string
+}
+
+export interface TeamFormRequest extends TeamFormScope {
+  /** Omitted to read. A discard compares against the submitted values before removing them. */
+  values?: TeamFormFields
+  discard?: boolean
+}
+
 /** Preload & web API for team workspaces, device enrollment, keys, recovery, binding, and resources. */
 export interface TeamsApi {
   snapshot(): Promise<TeamsSnapshot>
@@ -622,6 +647,7 @@ export interface TeamsApi {
   setActiveTeam(teamId: string | null): Promise<TeamsSnapshot>
   prepareRecoveryCode(kind: 3 | 4): Promise<TeamActionResult<PreparedRecoveryCode>>
   cancelRecoveryDraft(draftToken: string): Promise<void>
+  formDraft?(input: TeamFormRequest): Promise<TeamFormFields | null>
   createTeam(input: CreateTeamInput): Promise<TeamActionResult<CreateTeamResult>>
   createInvite(input: CreateInviteInput): Promise<TeamActionResult<TeamInviteRecord>>
   revokeInvite(teamId: string, inviteId: string): Promise<TeamActionResult<void>>
