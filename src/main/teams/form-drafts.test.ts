@@ -36,7 +36,7 @@ it('keeps creation and publishing drafts private to the account and clears only 
   await draft({ ...project, values: { ...values, name: 'Later' } })
   await draft({ ...project, values, discard: true })
   expect(await draft(project)).toEqual({ ...values, name: 'Later' })
-  await draft({ ...team, values: { name }, discard: true })
+  expect(await draft({ ...team, values: { name }, discard: true })).toEqual({ name })
   expect(await draft(team)).toBeNull()
   accounts[0] = { ...owner, accountId: generateUuidV4() }
   expect(await draft(resource)).toBeNull()

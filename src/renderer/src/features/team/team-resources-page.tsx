@@ -645,7 +645,7 @@ function Resources({
                     { value: 'skill', label: t('teamWorkspace.resources.kindSkill') },
                     { value: 'prompt', label: t('teamWorkspace.resources.kindPrompt') },
                   ]}
-                  disabled={busy === 'publish'}
+                  disabled={busy === 'publish' || busy === 'discard'}
                   onChange={(kind: TeamResourceKind) => draft.change({ kind })}
                 />
               )}
@@ -657,7 +657,7 @@ function Resources({
                 aria-label={t('teamWorkspace.resources.nameLabel')}
                 placeholder={t('teamWorkspace.resources.namePlaceholder')}
                 value={name}
-                disabled={busy === 'publish'}
+                disabled={busy === 'publish' || busy === 'discard'}
                 onChange={(e) => draft.change({ name: e.target.value })}
               />
             </TeamLine>
@@ -667,7 +667,7 @@ function Resources({
                 aria-label={t('teamWorkspace.resources.summaryLabel')}
                 placeholder={t('teamWorkspace.resources.summaryPlaceholder')}
                 value={summary}
-                disabled={busy === 'publish'}
+                disabled={busy === 'publish' || busy === 'discard'}
                 onChange={(e) => draft.change({ summary: e.target.value })}
               />
             </TeamLine>
@@ -721,7 +721,7 @@ function Resources({
                 aria-label={t('teamWorkspace.resources.bodyLabel')}
                 placeholder={t('teamWorkspace.resources.bodyPlaceholder')}
                 value={body}
-                disabled={busy === 'publish'}
+                disabled={busy === 'publish' || busy === 'discard'}
                 onChange={(e) => draft.change({ body: e.target.value })}
               />
               {tab === 'preview' &&
@@ -753,10 +753,11 @@ function Resources({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={busy === 'publish'}
-                onClick={() => {
-                  draft.discard()
-                  setSource(undefined)
+                disabled={busy === 'publish' || busy === 'discard'}
+                onClick={async () => {
+                  setBusy('discard')
+                  if (await draft.cancel()) setSource(undefined)
+                  setBusy(null)
                 }}
               >
                 {t('teamWorkspace.common.cancel')}
@@ -879,7 +880,7 @@ function Resources({
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={blocked || busy === 'publish'}
+                        disabled={blocked || busy === 'publish' || busy === 'discard'}
                         onClick={() => compose(res)}
                       >
                         {t('teamWorkspace.resources.editTab')}

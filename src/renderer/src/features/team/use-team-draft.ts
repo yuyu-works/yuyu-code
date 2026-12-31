@@ -4,7 +4,8 @@ import { setPendingFlush } from '@renderer/lib/pending-flush'
 import { isWeb } from '@renderer/lib/platform'
 
 type Edit = { initial: TeamFormFields; edits: Partial<TeamFormFields> }
-type Issue = 'failed' | 'skipped' | 'review' | 'refresh' | TeamFormFields
+type Issue =
+  'failed' | 'skipped' | 'review' | 'refresh' | 'readFailed' | 'deleteFailed' | TeamFormFields
 type Listener = {
   loaded: (fields: TeamFormFields | null) => void
   issue: (value: Issue | null) => void
@@ -42,6 +43,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
   }
   let reading: Promise<TeamFormFields | null> | undefined
   let loaded: TeamFormFields | null | undefined
+  let confirmed: TeamFormFields | null = null
   let writing: Promise<boolean> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending: Edit | undefined
@@ -57,6 +59,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
       (value) => {
         if (reading !== result) return
         loaded = value
+        confirmed = value
         listener?.loaded(value)
       },
       () => {
@@ -98,6 +101,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
     const saved = read()
     return enqueue(async () => {
       const original = (await saved) ?? edit.initial
+      if (!lastEdit) return true // Cancelled while waiting for the read or an earlier write.
       const before = { ...original, ...displayed, ...written }
       const values = { ...original, ...edit.edits }
       const touched = fieldsOf(edit.edits)
@@ -129,6 +133,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
           return false
         }
         // The other window's fields have not been displayed in this editor.
+        confirmed = stored
         for (const key of fields) Object.assign(written, { [key]: stored[key] })
       }
       notify(null)
@@ -155,6 +160,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
     displayed = {}
     written = {}
     loaded = fields
+    confirmed = fields
     reading = Promise.resolve(fields)
     revision++
     listener?.replace(fields)
@@ -216,19 +222,29 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
         }
         return true
       } catch {
-        notify('refresh')
+        notify('readFailed')
         return false
       }
     },
-    discard(values: TeamFormFields) {
+    async discard(submitted?: TeamFormFields) {
       clearTimeout(timer)
       revision++
+      const current = listener
+      // Never adopt an unseen late read as the version to delete.
+      if (loaded === undefined) reading = undefined
       lastEdit = undefined
       pending = undefined
-      void enqueue(async () => {
-        await request({ ...scope, values, discard: true })
-        return true
+      const ok = await enqueue(async () => {
+        // An in-flight write can advance confirmed while this deletion is queued.
+        const values = submitted ?? confirmed
+        return !values || !!(await request({ ...scope, values, discard: true }))
       })
+      if (current !== listener) return false
+      if (!ok && !submitted && confirmed) {
+        replace(confirmed)
+        notify('deleteFailed')
+      }
+      return ok
     },
   }
   return editor
@@ -285,5 +301,6 @@ export function useTeamDraft(scope: TeamFormScope | null, initial: TeamFormField
     resolve: (fields: TeamFormFields, keep: boolean) => editor?.resolve(fields, keep),
     check: (id: string) => editor?.check(values, id) ?? Promise.resolve(false),
     discard: () => editor?.discard(values),
+    cancel: () => editor?.discard() ?? Promise.resolve(true),
   }
 }

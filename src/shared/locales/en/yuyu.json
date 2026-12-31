@@ -1234,6 +1234,8 @@
       "compareVersion": "This draft may be based on an earlier version. Review the differences before publishing.",
       "confirmVersion": "I reviewed the changes",
       "failed": "Couldn’t read or save this draft. Your edits are still in this window.",
+      "deleteFailed": "Couldn’t delete the saved draft. Select Cancel to try again.",
+      "readFailed": "Couldn’t read the draft to verify it. Try publishing again.",
       "skipped": "Draft not saved. Check your access and remove any credentials or private codes.",
       "retry": "Retry",
       "conflict": "Another window edited the same field. Review the saved draft before choosing which changes to keep.",

@@ -184,7 +184,8 @@ export async function teamFormDraft(
   // credentials out of the vault, without changing what the user is currently editing.
   if (values && containsPrivateInput(values)) return null
   const saved = await file(values)
-  if (values && !input.discard) return values
+  // A completed conditional discard is acknowledged even when a newer draft was kept.
+  if (values) return values
   const fields = saved === null ? null : parseTeamFormFields(input.form, JSON.parse(saved))
   // Initialize missing local draft metadata once, while holding the team queue.
   if (fields && !input.preflight) {

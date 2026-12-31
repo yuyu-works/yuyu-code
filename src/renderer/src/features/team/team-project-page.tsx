@@ -209,7 +209,7 @@ function Project({
           aria-label={t('teamWorkspace.project.nameLabel')}
           placeholder={t('teamWorkspace.project.namePlaceholder')}
           value={projName}
-          disabled={busy === 'update-project' || busy === 'create-project'}
+          disabled={busy === 'update-project' || busy === 'create-project' || busy === 'discard'}
           onChange={(e) => draft.change({ name: e.target.value })}
         />
       </TeamLine>
@@ -219,7 +219,7 @@ function Project({
           aria-label={t('teamWorkspace.project.descLabel')}
           placeholder={t('teamWorkspace.project.descPlaceholder')}
           value={projDesc}
-          disabled={busy === 'update-project' || busy === 'create-project'}
+          disabled={busy === 'update-project' || busy === 'create-project' || busy === 'discard'}
           onChange={(e) => draft.change({ description: e.target.value })}
         />
       </TeamLine>
@@ -402,9 +402,10 @@ function Project({
                 size="md"
                 variant="secondary"
                 disabled={busy !== null}
-                onClick={() => {
-                  draft.discard()
-                  leave()
+                onClick={async () => {
+                  setBusy('discard')
+                  if (await draft.cancel()) leave()
+                  setBusy(null)
                 }}
               >
                 {t('teamWorkspace.common.cancel')}

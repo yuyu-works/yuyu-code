@@ -228,6 +228,108 @@ it.each(['older', 'other digest', 'legacy'])(
   },
 )
 
+it.each(['resource', 'project'] as const)(
+  'cancels the confirmed %s draft before autosave and retries a failed deletion',
+  async (form) => {
+    const before: TeamFormFields =
+      form === 'project'
+        ? { name: 'Studio', attemptId: 'attempt' }
+        : { name: 'Guide', kind: 'skill', body: 'Earlier' }
+    let saved: TeamFormFields | null = before
+    let denied = true
+    const formDraft = vi.fn(async ({ values, discard }: TeamFormRequest) => {
+      if (!values) return saved
+      if (!discard) throw new Error('unexpected write')
+      if (denied) {
+        if (form === 'project') return null
+        throw new Error('unavailable')
+      }
+      if (values.name === before.name) saved = null
+      return values
+    })
+    const view = await openPage({ formDraft }, null)
+    if (form === 'project') {
+      view.rerender(
+        <TooltipProvider>
+          <TeamProjectPage teamId="team" projectId={null} />
+        </TooltipProvider>,
+      )
+    } else fireEvent.click(view.getByText('Publish…'))
+    await settle()
+    fireEvent.change(view.getByDisplayValue(before.name), { target: { value: 'Unsent' } })
+    fireEvent.click(view.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(formDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ values: before, discard: true }),
+    )
+    expect(view.getByRole('alert').textContent).toMatch(/delete/i)
+    denied = false
+    fireEvent.click(view.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(formDraft).toHaveBeenCalledTimes(3)
+    expect(saved).toBeNull()
+    view.unmount()
+    const reopened = await openPage({ formDraft }, null)
+    if (form === 'project') {
+      reopened.rerender(
+        <TooltipProvider>
+          <TeamProjectPage teamId="team" projectId={null} />
+        </TooltipProvider>,
+      )
+    } else fireEvent.click(reopened.getByText('Publish…'))
+    await settle()
+    expect(reopened.queryByDisplayValue(before.name)).toBeNull()
+    expect(reopened.queryByDisplayValue('Unsent')).toBeNull()
+  },
+)
+
+it('waits for the in-flight save on cancel without deleting later edits', async () => {
+  const write = Promise.withResolvers<TeamFormFields>()
+  const first = { name: 'Guide', kind: 'skill' as const, body: 'First' }
+  const stored = { ...first, name: 'Saved' }
+  const other = { ...stored, body: 'From another window' }
+  let disk: TeamFormFields | null = first
+  const formDraft = vi.fn(async ({ values, discard }: TeamFormRequest) => {
+    if (!values) return disk
+    if (!discard) return write.promise
+    if (disk && values.body === disk.body && values.name === disk.name) disk = null
+    return values
+  })
+  const view = await openPage({ formDraft }, null)
+  fireEvent.click(view.getByText('Publish…'))
+  await settle()
+  const name = view.getByDisplayValue('Guide')
+  fireEvent.change(name, { target: { value: 'Saved' } })
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  fireEvent.change(name, { target: { value: 'Unsent' } })
+  fireEvent.click(view.getByRole('button', { name: 'Cancel' }))
+  await settle()
+  expect(formDraft).toHaveBeenCalledTimes(2)
+  disk = other
+  write.resolve(stored)
+  await settle()
+  expect(formDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({ values: stored, discard: true }),
+  )
+  expect(disk).toEqual(other)
+})
+
+it('distinguishes a failed draft reread from a known change', async () => {
+  const api = {
+    ...resourceDraftApi(),
+    formDraft: vi.fn().mockResolvedValueOnce(null).mockRejectedValue(new Error('read')),
+  }
+  const view = await openPage(api, null)
+  showSharedResource('admin')
+  fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+  await settle()
+  fireEvent.click(view.getByRole('button', { name: 'Publish' }))
+  await settle()
+  expect(api.publishResourceVersion).not.toHaveBeenCalled()
+  expect(view.getByRole('alert').textContent).toMatch(/couldn.t (read|verify)/i)
+})
+
 it('keeps a deleted draft on screen and asks for a refresh instead of publishing', async () => {
   const saved = { name: 'Guide', kind: 'skill' as const, body: 'Original' }
   const api = {
@@ -579,7 +681,7 @@ it('flushes team edits before shutdown and waits until the write settles', async
   const closing = Promise.all(onBeforeQuitFlush.mock.calls.map(([flush]) => flush())).then(finished)
   await settle()
   expect(inboxUndoQueue.hasPendingWork).toBe(false)
-  expect(setPendingFlush.mock.calls).toEqual([[true], [true]])
+  expect(setPendingFlush.mock.calls).toEqual([[true], ['inbox'], [true]])
   expect(formDraft).toHaveBeenLastCalledWith(
     expect.objectContaining({ values: expect.objectContaining({ body: 'Last edit' }) }),
   )
