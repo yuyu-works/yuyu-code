@@ -1136,6 +1136,19 @@ data class HostUiState(
     val isPairedBotHomeHost: Boolean
         get() = com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(closingReason)
 
+    internal fun closingNotice(): String? = when (closingReason) {
+        ClosingReason.REMOVED -> YuyuStrings.t("Removed on this computer")
+        ClosingReason.REJECTED -> YuyuStrings.t("Pairing was declined on this computer")
+        ClosingReason.UPDATE_CLIENT -> YuyuStrings.t("Update Kettu on this device to connect")
+        ClosingReason.UPDATE_HOST -> YuyuStrings.t("Update Kettu on this computer to connect")
+        ClosingReason.REMOTE_OFF -> YuyuStrings.t("Remote access is off on this computer")
+        ClosingReason.OTHER_ACCOUNT -> YuyuStrings.t("Signed in to another Kettu account")
+        ClosingReason.STOPPING -> YuyuStrings.t("Kettu is restarting on this computer")
+        ClosingReason.UNAVAILABLE -> YuyuStrings.t("Kettu on this computer is temporarily unavailable")
+        ClosingReason.INVALID -> YuyuStrings.t("Connection rejected by this computer")
+        null -> null
+    }
+
     /**
      * Produces a clear, specific explanation when the computer is offline or reconnection fails.
      */
@@ -1143,18 +1156,7 @@ data class HostUiState(
         if (linkVisual != HostLinkVisual.Online && isActivelyRestartingForUpdate()) {
             return YuyuStrings.t("Restarting to install update…")
         }
-        when (closingReason) {
-            ClosingReason.REMOVED -> return YuyuStrings.t("Removed on this computer")
-            ClosingReason.REJECTED -> return YuyuStrings.t("Pairing was declined on this computer")
-            ClosingReason.UPDATE_CLIENT -> return YuyuStrings.t("Update Kettu on this device to connect")
-            ClosingReason.UPDATE_HOST -> return YuyuStrings.t("Update Kettu on this computer to connect")
-            ClosingReason.REMOTE_OFF -> return YuyuStrings.t("Remote access is off on this computer")
-            ClosingReason.OTHER_ACCOUNT -> return YuyuStrings.t("Signed in to another Kettu account")
-            ClosingReason.STOPPING -> return YuyuStrings.t("Kettu is restarting on this computer")
-            ClosingReason.UNAVAILABLE -> return YuyuStrings.t("Kettu on this computer is temporarily unavailable")
-            ClosingReason.INVALID -> return YuyuStrings.t("Connection rejected by this computer")
-            null -> Unit
-        }
+        closingNotice()?.let { return it }
         val ownName = ownRelayName
         when (failureReason) {
             ConnectionFailure.COMPANY_RELAY_DENIED -> return YuyuStrings.t("Your company hasn't allowed this relay.")

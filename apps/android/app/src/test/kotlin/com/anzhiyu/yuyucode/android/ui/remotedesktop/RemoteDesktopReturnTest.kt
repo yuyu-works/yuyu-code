@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import kotlinx.coroutines.test.advanceTimeBy
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
@@ -344,6 +345,56 @@ class RemoteDesktopReturnTest {
         assertNull(stopping.copy(linkVisual = HostLinkVisual.Online).desktopWait(true, time))
         val longName = "Office / ".repeat(15) + "Laptop"
         assertEquals("$longName 离线了，上线后会自动接上", HostUiState("two", longName).desktopWait(true, time))
+    }
+
+    @Test
+    fun terminalHostRefusalsExplainEitherDisconnectOrderAndOverrideStaleUpdates() = runTest {
+        val reasons = mapOf(
+            ClosingReason.UPDATE_HOST to "Update Kettu on this computer to connect",
+            ClosingReason.UPDATE_CLIENT to "Update Kettu on this device to connect",
+            ClosingReason.REMOVED to "Removed on this computer",
+            ClosingReason.REJECTED to "Pairing was declined on this computer",
+        )
+        for ((reason, key) in reasons) for (hostFirst in listOf(true, false)) {
+            val h = createHarness()
+            val c = h.controller
+            try {
+                c.start()
+                runCurrent()
+                val transport = requireNotNull(h.transport)
+                val stream = transport.openedSessions.single()
+                bringToLive(stream, RemoteDesktopRouteKind.DIRECT)
+                renderVideo(stream)
+                fun refuse() {
+                    h.host.handleChannelMessage(ChannelMessage.State(ConnectionState.Failed(reason)))
+                    transport.readiness = RemoteChannel.DesktopReadiness.OVER
+                }
+                transport.readiness = RemoteChannel.DesktopReadiness.WAITING
+                if (hostFirst) refuse()
+                stream.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                if (!hostFirst) {
+                    assertTrue(c.uiState.value.reconnecting)
+                    refuse()
+                    advanceTimeBy(1501)
+                }
+                assertFalse(c.uiState.value.reconnecting)
+                val closed = c.uiState.value.phase as RemoteDesktopSessionUiState.Phase.Closed
+                val state = h.host.state.value
+                val update = HostUpdateTracker(restartSession = HostUpdateTracker.RestartSession("1", startedAtMs = System.currentTimeMillis()))
+                assertEquals(YuyuStrings.t(key), localizedClosedReason(closed.reason, state))
+                assertEquals(YuyuStrings.t(key), localizedClosedReason(closed.reason, state.copy(updateTracker = update)))
+                for (special in listOf("kicked_by_owner", "rd_owner_disconnected", "disabled", "plugin_stopped")) {
+                    assertEquals(localizedClosedReason(special, state.copy(closingReason = null)), localizedClosedReason(special, state))
+                }
+                transport.readiness = RemoteChannel.DesktopReadiness.READY
+                transport.sessions.value = 2
+                advanceTimeBy(20_000)
+                assertEquals(1, transport.openedSessions.size)
+            } finally {
+                h.tearDown()
+            }
+        }
     }
 
     @Test

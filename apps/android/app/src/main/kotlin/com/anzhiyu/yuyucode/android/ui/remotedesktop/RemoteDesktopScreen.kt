@@ -106,6 +106,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -649,7 +650,7 @@ fun RemoteDesktopScreen(
                 PhaseOverlay(
                     app = app,
                     session = session,
-                    hostName = hostUi.name,
+                    hostUi = hostUi,
                     onClose = ::closeSessionAndExit,
                     onReconnect = { controller.reconnect(bypassBackoff = true) },
                     onWake = if (session.canWake(localTouchLocked)) {
@@ -1147,12 +1148,13 @@ private fun PhaseOverlay(
     app: AppModel,
     onWake: (() -> Unit)?,
     session: RemoteDesktopSessionUiState,
-    hostName: String,
+    hostUi: HostUiState,
     onClose: () -> Unit,
     onReconnect: () -> Unit,
     switchFailure: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hostName = hostUi.name
     Box(modifier, contentAlignment = Alignment.Center) {
         when (val phase = session.phase) {
             is RemoteDesktopSessionUiState.Phase.Connecting ->
@@ -1222,7 +1224,7 @@ private fun PhaseOverlay(
                 SessionEndedCard(
                     isClosed = true,
                     headline = YuyuStrings.t("Remote desktop disconnected"),
-                    detail = localizedClosedReason(phase.reason, hostName),
+                    detail = localizedClosedReason(phase.reason, hostUi),
                     onClose = onClose,
                     onReconnect = onReconnect.takeUnless { phase == accountChanged },
                     switchFailure = switchFailure,
@@ -1703,10 +1705,11 @@ private fun localizedWithChineseFallback(key: String, zhFallback: String): Strin
     return if (YuyuStrings.isChinese() && translated == key) zhFallback else translated
 }
 
-private fun localizedClosedReason(reason: String, hostName: String): String = when (reason) {
-    "rd_owner_disconnected" -> HostMessage(reason).text ?: YuyuStrings.tf("Disconnected from the computer on %@.", hostName)
-    "kicked_by_owner" -> YuyuStrings.tf("Disconnected from the computer on %@.", hostName)
-    "disabled" -> YuyuStrings.tf("Remote Desktop was turned off on %@.", hostName)
-    "plugin_stopped" -> YuyuStrings.tf("The Remote Desktop service stopped on %@.", hostName)
-    else -> YuyuStrings.tf("Connection to %@ ended.", hostName)
+internal fun localizedClosedReason(reason: String, host: HostUiState): String = when (reason) {
+    "rd_owner_disconnected" -> HostMessage(reason).text ?: YuyuStrings.tf("Disconnected from the computer on %@.", host.name)
+    "kicked_by_owner" -> YuyuStrings.tf("Disconnected from the computer on %@.", host.name)
+    "disabled" -> YuyuStrings.tf("Remote Desktop was turned off on %@.", host.name)
+    "plugin_stopped" -> YuyuStrings.tf("The Remote Desktop service stopped on %@.", host.name)
+    else -> host.takeIf { reason == "host_disconnected" && it.closingReason?.reconnects == false }
+        ?.closingNotice() ?: YuyuStrings.tf("Connection to %@ ended.", host.name)
 }
