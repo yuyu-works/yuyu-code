@@ -3274,6 +3274,22 @@
         }
       }
     },
+    "Reconnecting…": {
+      "extractionState": "manual",
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在重新连接" } } }
+    },
+    "Yuyu Code is quitting or restarting on %@. Remote Desktop will reconnect automatically when it’s back.": {
+      "extractionState": "manual",
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 上的鱼鱼 Code 正在退出或重启，回来后会自动接上" } } }
+    },
+    "%@ is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes.": {
+      "extractionState": "manual",
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 正在更新鱼鱼 Code，装好后会自动接上" } } }
+    },
+    "%@ is offline. Remote Desktop will reconnect automatically when it’s back online.": {
+      "extractionState": "manual",
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 离线了，上线后会自动接上" } } }
+    },
     "%@ is offline. Reassign once it reconnects.": {
       "extractionState": "manual",
       "localizations": {

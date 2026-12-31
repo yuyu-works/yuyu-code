@@ -481,7 +481,14 @@ struct RemoteDesktopView: View {
       case .connectingP2p:
         progress(Text("Establishing direct P2P connection to \(host.displayName)…"))
       case .reconnecting:
-        progress(Text("Reconnecting…"))
+        progress(Text("Reconnecting…", tableName: "Yuyu"))
+        if let reason = RemoteDesktopReturn.waiting(
+          for: host.displayName, online: stream.connectionState.isConnected,
+          stopping: host.desktopStopping, updating: host.isRestartingForUpdate)
+        {
+          Text(verbatim: reason).font(.desktop(13, .regular)).foregroundStyle(.white.opacity(0.85))
+            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }
       case .paused:
         Image(icon: .pause)
           .font(Typography.icon(24, .medium))

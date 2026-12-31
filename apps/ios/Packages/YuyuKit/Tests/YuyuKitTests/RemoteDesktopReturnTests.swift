@@ -79,4 +79,34 @@ import Testing
     #expect(abs(restored.panX - view.panX) < 0.000001)
     #expect(abs(restored.panY - view.panY) < 0.000001)
   }
+
+  @Test func reconnectingOnlyExplainsAnOfflineComputer() throws {
+    let host = String(repeating: "Office Mac ", count: 12) + "二号"
+    let quitting = "Yuyu Code is quitting or restarting on %@. Remote Desktop will reconnect automatically when it’s back."
+    let updating = "%@ is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes."
+    let offline = "%@ is offline. Remote Desktop will reconnect automatically when it’s back online."
+    for (stop, update, expected) in [(true, true, quitting), (true, false, quitting), (false, true, updating),
+      (false, false, offline)]
+    {
+      let reason = RemoteDesktopReturn.waiting(for: host, online: false, stopping: stop, updating: update)
+      #expect(reason == expected.replacingOccurrences(of: "%@", with: host))
+      #expect(RemoteDesktopReturn.waiting(for: host, online: true, stopping: stop, updating: update) == nil)
+    }
+    let other = RemoteDesktopReturn.waiting(for: "Laptop", online: false, stopping: false, updating: false)
+    #expect(other == offline.replacingOccurrences(of: "%@", with: "Laptop"))
+
+    var root = URL(fileURLWithPath: #filePath)
+    for _ in 0..<5 { root.deleteLastPathComponent() }
+    let data = try Data(contentsOf: root.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings"))
+    let catalog = try JSONDecoder().decode(JSONValue.self, from: data)
+    for (key, text) in [
+      ("Reconnecting…", "正在重新连接"),
+      (quitting, "%@ 上的鱼鱼 Code 正在退出或重启，回来后会自动接上"),
+      (updating, "%@ 正在更新鱼鱼 Code，装好后会自动接上"),
+      (offline, "%@ 离线了，上线后会自动接上"),
+    ] {
+      let values = catalog["strings"]?[key]?["localizations"]
+      #expect(values?["zh-Hans"]?["stringUnit"]?["value"]?.stringValue == text)
+    }
+  }
 }

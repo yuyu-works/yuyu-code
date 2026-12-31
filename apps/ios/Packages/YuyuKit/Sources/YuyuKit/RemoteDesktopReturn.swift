@@ -59,4 +59,16 @@ public struct RemoteDesktopPosition: Equatable, Sendable {
     self.picture = picture
     expires = now + .seconds(300)
   }
+
+  public static func waiting(for host: String, online: Bool, stopping: Bool, updating: Bool) -> String? {
+    guard !online else { return nil }
+    let reason: String.LocalizationValue = if stopping {
+      "Yuyu Code is quitting or restarting on \(host). Remote Desktop will reconnect automatically when it’s back."
+    } else if updating {
+      "\(host) is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes."
+    } else {
+      "\(host) is offline. Remote Desktop will reconnect automatically when it’s back online."
+    }
+    return ShownLanguage.localized(reason, table: "Yuyu")
+  }
 }

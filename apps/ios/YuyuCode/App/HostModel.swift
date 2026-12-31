@@ -193,6 +193,7 @@ final class HostModel: Identifiable {
   var star: GitHubStarState?
   /// Latest remote desktop capability and runtime status reported by this host; nil until probed.
   private(set) var remoteDesktopStatus: RemoteDesktopHostStatus?
+  private(set) var desktopStopping = false
   private var desktopStatusGeneration: Int?
   var currentDesktopDisplays: [RemoteDesktopDisplay] {
     desktopStatusGeneration == welcomeGeneration ? remoteDesktopStatus?.displays ?? [] : []
@@ -2658,6 +2659,7 @@ final class HostModel: Identifiable {
       // Trying again after the computer closed the connection: why it did may be settled by now.
       if state == .connecting { closing = nil }
       if state == .connected {
+        desktopStopping = false
         closing = nil
         nextTry = nil
         clock.reconnected()
@@ -2744,6 +2746,7 @@ final class HostModel: Identifiable {
       connectionRecovery.resetSidebarPins()
       self.features = features
       if state.isConnected {
+        desktopStopping = false
         remoteDesktopFeeds.values.forEach { $0.yield(.features(features)) }
         refreshSidebarPins()
         if !connectionRecovery.needsReload {
@@ -2763,6 +2766,7 @@ final class HostModel: Identifiable {
       terminalFeed?.yield(.answered(mark))
     case .closing(let reason):
       closing = reason
+      if reason == .stopping { desktopStopping = true }
       if !BotHomeHost.isPairedBotHomeHost(closing: reason) {
         pairedDeviceHostIds = [:]
       }
