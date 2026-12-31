@@ -35,13 +35,15 @@ export function StepDraftAttachments({
             size={11}
             className={cn('shrink-0', item.error ? 'text-danger' : 'text-secondary')}
           />
-          <span className="max-w-36 truncate">{item.attachment.name}</span>
+          <span className="max-w-36 truncate" title={item.error ?? item.attachment.name}>
+            {item.attachment.name}
+          </span>
           <button
             type="button"
             aria-label={tc('attachments.remove', { name: item.attachment.name })}
             disabled={sending}
             onClick={() => onRemove(item)}
-            className="text-tertiary hover:text-danger disabled:opacity-45"
+            className="-m-1.25 grid size-5 shrink-0 place-items-center text-tertiary hover:text-danger disabled:opacity-45"
           >
             <Glyph icon={Cancel01Icon} size={10} />
           </button>

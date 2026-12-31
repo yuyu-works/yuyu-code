@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { AsideConnection } from './standby'
+import { limited } from './request-limit'
 import { RelayPace } from './relay-pace'
 import { BYTES_PER_FRAME, Channel } from './channel'
 import { makeFakeOpened, makeWelcome } from './testing-link'
@@ -538,12 +539,10 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
     const key = await generateKeyPair()
     let readCount = 0
     let drop = (): void => {}
-    let gate: Promise<void> = Promise.resolve()
     let wireRequests: { id: number; method: string }[] = []
     let activeChannel: Channel | null = null
 
     const dial = async (): Promise<Transport> => {
-      await gate
       const handshake = await Handshake.create({
         role: 'responder',
         pattern: 'IK',
@@ -603,22 +602,30 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
       hostKey: hostKey.publicKey,
       key,
       hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
-      retryDelay: () => 0,
+      retryDelay: () => 30_000,
     })
     link.start()
     await expect.poll(() => link.state.kind).toBe('connected')
 
-    const r1 = link.request('first.read', { n: 1 })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    onTestFinished(() => {
+      link.stop()
+      vi.useRealTimers()
+    })
+    const r1 = limited(
+      'sessions.list',
+      (progress) => link.request('sessions.list', {}, undefined, progress),
+      link,
+    )
+    const done = vi.fn()
+    void r1.then(done, done)
     const r2 = link.request('second.unread', { n: 2 })
     await expect.poll(() => wireRequests.length).toBe(2)
 
-    // Drop after the host read id=1 only.
+    // Drop after the host read id=1 only. Its original reply comes after the 30 s limit.
+    await vi.advanceTimersByTimeAsync(5_000)
     readCount = 1
     wireRequests = []
-    let releaseReconnect!: () => void
-    gate = new Promise<void>((resolve) => {
-      releaseReconnect = resolve
-    })
     drop()
     await expect.poll(() => link.state.kind).toBe('reconnecting')
 
@@ -630,7 +637,8 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
       }
     })
 
-    releaseReconnect()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(done).not.toHaveBeenCalled()
     await expect.poll(() => link.state.kind).toBe('connected')
     await expect.poll(() => wireRequests.length).toBe(3)
 
@@ -650,7 +658,6 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
     await expect(r2).resolves.toBe('r2')
     await expect(r3).resolves.toBe('r3')
     await expect(fromConnected!).resolves.toBe('r4')
-    link.stop()
   })
 
   it('preserves unsent backlogged requests for the next connection if the link drops mid-replay', async () => {

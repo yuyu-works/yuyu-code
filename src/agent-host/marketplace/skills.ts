@@ -122,6 +122,7 @@ import {
   type SkillsCatalogFile,
 } from './skill-catalog-file'
 import { recoverSkillFolders, writeSyncedFiles } from './skill-folders'
+import { matchesSyncedSource, saveSourceDigest } from './skill-source'
 import {
   SkillDownloads,
   copyFolder,
@@ -835,7 +836,8 @@ export class MarketSkillsService {
 
   /** Writes a synced skill's files in place of the copy before, and gives its folder's name. */
   private async writeSynced(id: string, name: string, files: SkillFiles): Promise<string> {
-    const folderName = keptFolder(this.deps.settings().find((skill) => skill.id === id) ?? { id })
+    const current = this.deps.settings().find((skill) => skill.id === id)
+    const folderName = keptFolder(current ?? { id })
     await mkdir(this.store, { recursive: true })
     const partial = path.join(await realpath(this.store), `${PARTIAL}${randomUUID()}`)
     const target = path.join(this.store, folderName)
@@ -843,6 +845,13 @@ export class MarketSkillsService {
     try {
       await writeSyncedFiles(path.join(partial, name), files)
       await keepUnsyncedFiles(path.join(target, name), path.join(partial, name))
+      if (current?.name === name && current.source === 'local') {
+        const state = await this.sourceState(current).catch(() => 'unreadable')
+        if (state !== 'none') {
+          const source = state === 'there' ? await this.readSource(current).catch(() => null) : null
+          await saveSourceDigest(partial, source?.digest ?? 'pending')
+        }
+      }
       const there = await lstat(target).catch(() => null)
       const moves = [...(there ? [{ from: target, to: aside }] : []), { from: partial, to: target }]
       await this.moveFolders(id, name, moves, async () => {})
@@ -1157,14 +1166,14 @@ export class MarketSkillsService {
     if (!current) {
       throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
     }
-    const storedDir = this.managedSkillDir(current)
-    if ((await this.sourceState(current)) === 'there') {
+    const state = await this.sourceState(current)
+    if (state === 'there') {
       return this.changeSkill(id, async () => {
         const read = await this.readSource(current)
         return this.replaceCopy(current, read, save)
       })
     }
-    const folder = storedDir
+    const folder = this.managedSkillDir(current)
     await ensureSkillRoot(folder)
     if (current.source === 'catalog' || current.source === 'github') {
       // It may be larger than what is held in memory, so its files are copied on the disk.
@@ -1197,8 +1206,8 @@ export class MarketSkillsService {
       const info = skillInfo(skillText(files), current.name)
       reloaded = { ...current, name: info.name, description: info.description }
     }
-    if (current.copy !== undefined) {
-      // Its files are read from the copy itself, which a running session may use too.
+    if (state === 'missing' || current.copy !== undefined) {
+      // Preserve the source record while offline and any copy in use by a session.
       await this.changeSkill(id, async () => save?.(reloaded))
       return reloaded
     }
@@ -1232,17 +1241,18 @@ export class MarketSkillsService {
     return { files, info, text, digest: filesDigest(files) }
   }
 
-  /** Whether the kept files are those of the source just read. */
-  private async matches(skill: MarketSkill, source: SourceRead): Promise<boolean> {
+  /** A pull can change the kept files without changing the source or the copy name. */
+  private async matches(skill: MarketSkill, source: SourceRead, locked = false): Promise<boolean> {
+    const folder = this.managedSkillDir(skill)
+    const match = await matchesSyncedSource(folder, source.digest, locked)
+    if (match === 'pending') return this.inTurn(() => this.matches(skill, source, true))
+    if (match !== null) return match
     // The copy is named after the source it was read from, whatever a script of it wrote there since.
     if (skill.copy !== undefined) {
       if (!skill.copy.startsWith(source.digest.slice(0, COPY_DIGEST))) return false
-      return (await stat(this.managedSkillDir(skill)).catch(() => null))?.isDirectory() === true
+      return (await stat(folder).catch(() => null))?.isDirectory() === true
     }
-    return holdsFiles(
-      this.managedSkillDir(skill),
-      filesNamed(source.files, source.info, skill.name),
-    )
+    return holdsFiles(folder, filesNamed(source.files, source.info, skill.name))
   }
 
   /**
@@ -1310,7 +1320,7 @@ export class MarketSkillsService {
       throw new HostError('not_found', t('marketSkills.sourceMissing', { folder: current.origin }))
     }
     const source = await this.readSource(current)
-    if (await this.matches(current, source)) return { id, status: 'same' }
+    if (await this.matches(current, source, true)) return { id, status: 'same' }
     if (confirmed !== source.digest) {
       const text = await readText(path.join(this.managedSkillDir(current), SKILL_FILE))
       const had = new Set(text === null ? [] : allowedTools(text))
