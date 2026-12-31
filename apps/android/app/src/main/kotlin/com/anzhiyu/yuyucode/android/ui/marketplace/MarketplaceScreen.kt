@@ -109,7 +109,6 @@ import com.anzhiyu.yuyucode.kit.client.reloadSkill
 import com.anzhiyu.yuyucode.kit.client.skillFiles
 import com.anzhiyu.yuyucode.kit.client.setBuiltInSkillsOff
 import com.anzhiyu.yuyucode.kit.client.editMarketSkills
-import com.anzhiyu.yuyucode.kit.client.setPluginEnabled
 import com.anzhiyu.yuyucode.kit.client.setWorkflowEnabled
 import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.core.str
@@ -1088,10 +1087,7 @@ fun MarketplaceScreen(
                                 onTogglePlugin = { plugin, on ->
                                     scope.launch {
                                         runCatching {
-                                            val updated = activeHost.client.setPluginEnabled(plugin.id, on)
-                                            marketStore.updatePlugins(routes) { plugins ->
-                                                plugins.map { if (it.id == updated.id) updated else it }
-                                            }
+                                            marketStore.togglePlugin(activeHost, routes, plugin.id, on)
                                         }.onFailure { err -> marketStore.showFailure(err) }
                                     }
                                 },

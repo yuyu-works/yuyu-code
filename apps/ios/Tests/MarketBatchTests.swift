@@ -90,6 +90,19 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     #expect(host.channel.saved == nil)
   }
 
+  @Test func latePluginSwitchKeepsTheNewerList() async throws {
+    let host = HostModel("First")
+    let plugins = host.model.kettuPlugins
+    var reply: InstalledYuyuPlugin = try installed(extra: ["enabled": false, "updatedAt": 10]).decode()
+    host.channel.plugins = [installed(extra: ["enabled": true, "updatedAt": 11])]
+    await plugins.load()
+    plugins.keep(reply)
+    #expect(plugins.plugin(reply.id)?.enabled == true)
+    reply.updatedAt = 12
+    plugins.keep(reply)
+    #expect(plugins.plugin(reply.id)?.enabled == false)
+  }
+
   @Test(arguments: ["list", "keep", "drop"])
   func latePluginListRespectsNewerChanges(_ change: String) async throws {
     let host = HostModel("First")

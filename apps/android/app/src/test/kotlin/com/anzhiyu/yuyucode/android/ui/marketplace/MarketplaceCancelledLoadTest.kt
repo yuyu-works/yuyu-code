@@ -115,6 +115,31 @@ class MarketplaceCancelledLoadTest {
     private fun pluginList(vararg rows: String) = """{"plugins":[${rows.joinToString(",")}]}"""
 
     @Test
+    fun lateSwitchReplyKeepsTheNewerPluginEvent() = runTest {
+        val holder = host.marketplaceState
+        val routes = host.state.value.marketRoutes
+        holder.keepFor(routes)
+        val release = CompletableDeferred<Unit>()
+        val old = plugin.dropLast(1) + ""","enabled":false,"updatedAt":10}"""
+        val latest = plugin.dropLast(1) + ""","enabled":true,"updatedAt":11}"""
+        channel.handle("plugins.setEnabled") {
+            release.await()
+            Json.parseToJsonElement(old)
+        }
+        val request = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.togglePlugin(host, routes, "p", false)
+        }
+        channel.respondJson("plugins.list", pluginList(latest))
+        holder.loadChangedPlugins(host, routes)
+        release.complete(Unit)
+        request.join()
+        assertTrue(holder.state.value.installedPlugins.single().enabled)
+        channel.respondJson("plugins.setEnabled", old.replace(":10}", ":12}"))
+        holder.togglePlugin(host, routes, "p", false)
+        assertFalse(holder.state.value.installedPlugins.single().enabled)
+    }
+
+    @Test
     fun `a plugin change off screen refreshes installed items on return to the same connection`() = runTest {
         val holder = host.marketplaceState
         val routes = host.state.value.marketRoutes
