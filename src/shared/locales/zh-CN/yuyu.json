@@ -1,5 +1,28 @@
 {
   "usagePage": {
+    "period": {
+      "day_other": "{{count}} 天",
+      "hour_other": "{{count}} 小时"
+    },
+    "composition": "Token 构成",
+    "atApi": "按 API 价格",
+    "other": "其他",
+    "byDate": "先到期的在前",
+    "stoppedOn": "{{date}} 停了",
+    "renewsOn": "{{date}} 续费",
+    "lastRead": "上次读到 {{ago}}",
+    "stopHint": "订阅停了，开不了新会话",
+    "loginHint": "登录过期，看不到额度",
+    "minutes_other": "{{count}} 分",
+    "after": "{{time}}后",
+    "outIn": "{{time}}后用完",
+    "shortForecast_other": "约 {{count}} 小时后用完",
+    "groupCount_other": "{{count}} 个",
+    "group": {
+      "used": "先恢复的在前",
+      "early": "先用完的在前",
+      "ok": "收起来了"
+    },
     "cacheRate": "缓存率",
     "cacheSummary": "缓存率 <b>{{share}}</b>",
     "find": "搜账号",

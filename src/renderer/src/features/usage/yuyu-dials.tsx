@@ -34,9 +34,15 @@ export function Attention({ a }: { a: Account }) {
 export function ResetText({ a, now }: Props) {
   const { t } = useTranslation('yuyu')
   const status = line(a)
+  const time = status.at === null ? null : countdown(status.at - now)
+  const until =
+    time && status.at !== null && status.at - now < 3600000
+      ? t('usagePage.minutes', { count: Math.max(1, Math.floor((status.at - now) / 60000)) })
+      : time
   return (
     <span
       className="y-when"
+      title={status.at === null ? undefined : momentText(status.at, now)}
       data-level={
         status.kind === 'back'
           ? 'bad'
@@ -47,16 +53,9 @@ export function ResetText({ a, now }: Props) {
     >
       {status.kind === 'covered'
         ? t('usagePage.covered')
-        : status.at === null
+        : !until
           ? '—'
-          : t(
-              status.kind === 'back'
-                ? 'usagePage.back'
-                : status.kind === 'early'
-                  ? 'usagePage.outAt'
-                  : 'usagePage.reset',
-              { time: momentText(status.at, now) },
-            )}
+          : t(status.kind === 'early' ? 'usagePage.outIn' : 'usagePage.after', { time: until })}
     </span>
   )
 }
@@ -66,7 +65,13 @@ export function Dial({
   onOpen,
   dragging = false,
   preview = false,
-}: Props & { onOpen?: (w: WindowChoice) => void; dragging?: boolean; preview?: boolean }) {
+  failure,
+}: Props & {
+  onOpen?: (w: WindowChoice) => void
+  dragging?: boolean
+  preview?: boolean
+  failure?: string
+}) {
   const { t } = useTranslation('usage')
   const { t: y } = useTranslation('yuyu')
   const view = useLimitView()
@@ -93,12 +98,11 @@ export function Dial({
       />
       <div className="y-lines">
         {blocked ? (
-          <span>
-            {t(a.attention === 'login' ? 'subscription.loginHint' : 'subscription.stopHint')}
-          </span>
+          <span>{y(a.attention === 'login' ? 'usagePage.loginHint' : 'usagePage.stopHint')}</span>
         ) : windows.length ? (
           windows.map(({ w, label }) => (
             <QuotaBarRow
+              compact
               key={w.item.ring.limit.window}
               label={label}
               groupName={null}
@@ -113,15 +117,16 @@ export function Dial({
           <RemainingOnlyRow limit={card.unmeasured[0]!} />
         ) : (
           <span>
-            {t(
-              card.state === 'failed'
-                ? 'limits.failedNote'
-                : card.state === 'reading'
-                  ? 'limits.reading'
-                  : card.noPlanUsage
-                    ? 'quota.noPlanUsage'
-                    : 'limits.notYet',
-            )}
+            {failure ??
+              t(
+                card.state === 'failed'
+                  ? 'limits.failedNote'
+                  : card.state === 'reading'
+                    ? 'limits.reading'
+                    : card.noPlanUsage
+                      ? 'quota.noPlanUsage'
+                      : 'limits.notYet',
+              )}
           </span>
         )}
         {all.length > 3 && <small>{y('usagePage.extra', { n: all.length - 3 })}</small>}
@@ -149,6 +154,7 @@ export function RowBars({
         <div className="y-bar" key={i} data-faded={a.state === 'failed' || undefined}>
           {w ? (
             <QuotaBarRow
+              compact
               card={card}
               item={w.item}
               now={now}

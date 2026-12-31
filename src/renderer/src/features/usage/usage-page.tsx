@@ -156,6 +156,7 @@ import { UsageNames, useUsageNames, useUsageName } from './yuyu-names'
 import { AgentFilterControl } from './yuyu-picker'
 import { momentText, useRangeText } from './text'
 import { TimeOfDay } from './time-of-day'
+import { usageTrend } from './series'
 import { TrendCard } from './trend'
 import './usage.css'
 import './yuyu-usage.css'
@@ -1773,6 +1774,10 @@ function Body({
     () => periods(hours, days, range, page.firstDay, metric, scope),
     [hours, days, range, page.firstDay, metric, scope],
   )
+  const { useSettingsStore } = useHostScope()
+  const order = useSettingsStore((s) => s.settings.agentOrder)
+  const single = !!account || (agent !== 'all' && (typeof agent === 'string' || agent.length === 1))
+  const chart = useMemo(() => usageTrend(main.bars, order, single), [main.bars, order, single])
   const hourAverage = useMemo(() => {
     if (hours?.unit !== 'hour') return null
     const spanDays = Math.max(1, Math.round((page.clock.to - page.clock.from) / DAY_MS))
@@ -1799,7 +1804,7 @@ function Body({
       <MemoTrendCard
         className="k-u-span-8"
         unit={main.unit}
-        bars={main.bars}
+        chart={chart}
         begun={hours ? begun : null}
         zoned={hours?.zoned ?? false}
         kind={kind}
@@ -1812,6 +1817,7 @@ function Body({
         onLegendChange={handleTrendLegendChange}
       />
       <MemoBreakdownCard
+        color={chart.color}
         className="k-u-span-4"
         summary={summary}
         facts={facts}
@@ -1913,17 +1919,19 @@ function Footnote({
   const tokenUnit = useTokenUnit()
   const unpriced = unpricedTokensOf(parts)
   const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
-  const usageAgentName = useUsageName()
   const bySource = new Map<UsageSource, AgentId[]>()
   for (const [id, source] of Object.entries(page.summary.sources) as [AgentId, UsageSource][]) {
     if (!matchesAgentFilter(id, agent)) continue
-    bySource.set(source, [...(bySource.get(source) ?? []), id])
+    const ids = bySource.get(source) ?? []
+    ids.push(id)
+    bySource.set(source, ids)
   }
   const sources = (['log', 'kettu'] as const).flatMap((source) => {
     const ids = bySource.get(source)
     if (!ids) return []
-    const agents = list.format(ids.map((id) => usageAgentName(id, page.summary.agents)))
-    return [t(source === 'log' ? 'foot.logs' : 'foot.kettu', { agents, count: ids.length })]
+    const kinds = usageLogHarnesses(ids)
+    const agents = list.format(kinds.map((id) => AGENT_NAMES[id] ?? id))
+    return [t(source === 'log' ? 'foot.logs' : 'foot.kettu', { agents, count: kinds.length })]
   })
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   return (

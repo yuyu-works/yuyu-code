@@ -1,5 +1,33 @@
 {
   "usagePage": {
+    "period": {
+      "day_one": "{{count}} day",
+      "day_other": "{{count}} days",
+      "hour_one": "{{count}} hour",
+      "hour_other": "{{count}} hours"
+    },
+    "composition": "Token mix",
+    "atApi": "At API rates",
+    "other": "Other",
+    "byDate": "Earliest first",
+    "stoppedOn": "Stopped {{date}}",
+    "renewsOn": "Renews {{date}}",
+    "lastRead": "Last read {{ago}}",
+    "stopHint": "Plan ended. Can’t start chats.",
+    "loginHint": "Sign in to see limits.",
+    "minutes_one": "{{count}}m",
+    "minutes_other": "{{count}}m",
+    "after": "In {{time}}",
+    "outIn": "Out in {{time}}",
+    "shortForecast_one": "Out in ~{{count}}h",
+    "shortForecast_other": "Out in ~{{count}}h",
+    "groupCount_one": "{{count}}",
+    "groupCount_other": "{{count}}",
+    "group": {
+      "used": "First to reset",
+      "early": "First to run out",
+      "ok": "Collapsed"
+    },
     "cacheRate": "Cache rate",
     "cacheSummary": "Cache rate <b>{{share}}</b>",
     "find": "Search accounts",

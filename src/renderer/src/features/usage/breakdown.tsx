@@ -28,7 +28,6 @@ import {
   type MetricKind,
   type ShownCurrency,
 } from './model'
-import { useAgentColor } from './series'
 import { useUsageName } from './yuyu-names'
 import { shareWhole } from './text'
 
@@ -73,6 +72,7 @@ interface Line {
  * Model, project and agent rows support hover drill-down hints and click-to-filter across the page.
  */
 export function BreakdownCard({
+  color,
   summary,
   facts,
   agent,
@@ -94,6 +94,7 @@ export function BreakdownCard({
   onDrillAgent,
   className,
 }: {
+  color: (id: AgentId) => string
   summary: PageData['summary']
   /** The range's figures in tokens, for the kinds of token and the cost. */
   facts: Figures
@@ -121,7 +122,6 @@ export function BreakdownCard({
   const { t: pageText } = useTranslation('yuyu')
   const tokenUnit = useTokenUnit()
   const usageAgentName = useUsageName()
-  const color = useAgentColor()
   const groupings: Grouping[] =
     agent === 'all' || (Array.isArray(agent) && agent.length > 1)
       ? ['model', 'project', 'agent', 'type']

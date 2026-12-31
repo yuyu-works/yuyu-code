@@ -42,6 +42,7 @@ export function QuotaBarRow({
   now,
   dragging,
   inline = false,
+  compact = false,
   label,
   onOpen,
 }: {
@@ -51,6 +52,7 @@ export function QuotaBarRow({
   now: number
   dragging: boolean
   inline?: boolean
+  compact?: boolean
   label?: string
   onOpen: ((window: WindowChoice) => void) | undefined
 }) {
@@ -75,6 +77,12 @@ export function QuotaBarRow({
         : analysis.passed
       : null
   const status = formatRowStatus(item, now, t)
+  const { t: y } = useTranslation('yuyu')
+  const forecast = analysis.status.kind === 'paceOut' ? analysis.status.outAt - now : null
+  const short =
+    compact && forecast && forecast >= 86400000
+      ? y('usagePage.shortForecast', { count: Math.round(forecast / 3600000) })
+      : null
 
   const tipTitle = groupName ? `${groupName} · ${winName}` : winName
   const amt = ring.limit.amount
@@ -169,10 +177,17 @@ export function QuotaBarRow({
           {timeMark !== null && <b style={{ left: `${(timeMark * 100).toFixed(1)}%` }} />}
         </span>
         <b aria-hidden className="k-u-qrow__p k-num">
-          {shownPct}%
+          {compact && analysis.reached ? t('limits.reached') : `${shownPct}%`}
         </b>
         <span aria-hidden className="k-u-qrow__t k-num" data-tone={status.tone || undefined}>
-          {status.text}
+          {short ? (
+            <>
+              <span className="y-long">{status.text}</span>
+              <span className="y-short">{short}</span>
+            </>
+          ) : compact && analysis.reached && status.text === t('limits.reached') ? null : (
+            status.text
+          )}
         </span>
       </HoverCardTrigger>
       <HoverCardContent

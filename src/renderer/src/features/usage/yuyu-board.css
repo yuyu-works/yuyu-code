@@ -82,10 +82,11 @@
   font-size: calc(13px * var(--ui-scale));
   color: var(--text-primary);
 }
-.k-u-bar__inner:has(.y-find) .y-find {
+.k-u-bar__inner:has(.y-find) .y-find,
+.k-u-bar__inner:has(.k-u-key):not(:has(.y-find)) > .k-u-qpick {
   margin-inline-start: auto;
 }
-.k-u-bar__inner:has(.y-find) .k-u-bar__end {
+.k-u-bar__inner:has(.y-find, .k-u-key):has(.k-u-qpick) .k-u-bar__end {
   margin-inline-start: 0;
   flex: none;
 }
@@ -257,16 +258,63 @@
 .y-track i {
   background: color-mix(in srgb, var(--limit-ok) 58%, transparent);
 }
-.y-times button {
-  grid-template-columns: auto 14px minmax(0, 1fr) auto auto;
+.y-track-key {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--thread-muted);
+  font-size: calc(12px * var(--ui-scale));
 }
-.y-times button > span:first-child {
-  min-width: 56px;
+.y-track-key::before {
+  content: '';
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--border-default);
+  border-top-color: var(--series-1);
+  border-right-color: var(--series-1);
+}
+.y-times button {
+  position: relative;
+  grid-template-columns: 9px calc(77px * var(--ui-scale)) 14px minmax(0, 1fr);
+}
+.y-times[data-stats] button {
+  grid-template-columns: 9px calc(76px * var(--ui-scale)) 14px minmax(0, 1fr) auto;
+}
+.y-times[data-dates] button {
+  grid-template-columns: 9px calc(52px * var(--ui-scale)) 14px minmax(0, 1fr) auto;
+}
+.y-times button::before {
+  content: '';
+  width: 1px;
+  height: 100%;
+  justify-self: center;
+  background: var(--border-subtle);
+}
+.y-times button:first-child::before {
+  align-self: end;
+  height: 50%;
+}
+.y-times button:last-child::before {
+  align-self: start;
+  height: 50%;
+}
+.y-times button > span:first-child::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: calc(50% - 3.5px);
+  width: 7px;
+  height: 7px;
+  background: var(--usage-well);
+  border: 1px solid var(--thread-faint);
+  border-radius: 50%;
+}
+.y-times button > span[data-level='bad']:first-child::before {
+  border-color: currentColor;
 }
 .y-times small {
-  max-width: 62px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-weight: normal;
 }
 .y-times strong {
   min-width: 32px;
@@ -359,6 +407,7 @@
   min-height: calc(92px * var(--ui-scale));
 }
 .y-lines {
+  container: y-lines / inline-size;
   display: grid;
   gap: 5px;
   align-content: center;
@@ -377,6 +426,21 @@
   line-height: calc(15px * var(--ui-scale));
   font-size: calc(11.5px * var(--ui-scale));
 }
+.y-short {
+  display: none;
+}
+@container y-lines (width < 12em) {
+  .y-lines .y-long {
+    display: none;
+  }
+  .y-lines .y-short {
+    display: inline;
+  }
+  .y-lines .k-u-qrow__t {
+    white-space: normal;
+    text-wrap: balance;
+  }
+}
 .y-lines > span {
   display: -webkit-box;
   -webkit-line-clamp: 4;
@@ -389,14 +453,33 @@
   font-size: calc(11.5px * var(--ui-scale));
   line-height: calc(15px * var(--ui-scale));
 }
+.y-plan > .y-failure-detail {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.y-failure-detail > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.y-failure-detail .k-u-qfoot__link {
+  flex: none;
+}
 .y-end {
   min-height: calc(36px * var(--ui-scale));
   border-top: 1px solid var(--border-subtle);
   font-size: calc(12px * var(--ui-scale));
   white-space: nowrap;
 }
-.y-end:empty {
-  display: none;
+.y-end .k-sub-date b {
+  font-weight: var(--weight-medium);
+}
+.y-end .k-sub-date svg {
+  flex-shrink: 0;
+}
+.y-failed {
+  color: var(--thread-muted);
 }
 .y-end > *:last-child {
   margin-left: auto;
@@ -460,7 +543,12 @@
   overflow-wrap: anywhere;
 }
 .y-table {
+  overflow-x: auto;
   padding: 4px 14px 12px;
+}
+.y-table > div,
+.y-cols {
+  min-width: calc(690px * var(--ui-scale));
 }
 .y-section {
   height: calc(32px * var(--ui-scale));
@@ -475,11 +563,15 @@
 .y-row {
   display: grid;
   grid-template-columns:
-    minmax(100px, 1.55fr) minmax(46px, 0.6fr) repeat(2, minmax(70px, 1.2fr))
-    minmax(94px, 1.08fr) minmax(90px, 1fr) 22px;
+    min(21%, calc(168px * var(--ui-scale))) calc(62px * var(--ui-scale)) repeat(
+      2,
+      minmax(70px, 1.2fr)
+    )
+    calc(124px * var(--ui-scale)) calc(92px * var(--ui-scale)) calc(26px * var(--ui-scale));
   gap: clamp(5px, 1cqi, 14px);
   align-items: center;
   height: calc(30px * var(--ui-scale));
+  font-size: calc(12.5px * var(--ui-scale));
 }
 .y-row {
   height: calc(32px * var(--ui-scale));
@@ -506,14 +598,21 @@
   background: none;
   padding: 0;
 }
+.y-row:has(.y-reason),
+.y-row:has(.y-failure) {
+  grid-template-columns:
+    min(21%, calc(168px * var(--ui-scale))) calc(82px * var(--ui-scale)) repeat(2, minmax(0, 1fr))
+    calc(124px * var(--ui-scale)) calc(92px * var(--ui-scale)) calc(84px * var(--ui-scale));
+}
 .y-reason {
-  grid-column: 3/5;
+  grid-column: 3/6;
 }
 .y-row:has(.y-reason) .k-sub-actions {
-  grid-column: 6/8;
+  justify-self: end;
 }
-.y-row:has(.y-reason) .k-sub-date {
-  grid-column: 5;
+.y-row:has(.y-reason) .k-sub-actions:has(.k-u-qbtn) .k-sub-more,
+.y-end .k-sub-actions:has(.k-u-qbtn) .k-sub-more {
+  order: -1;
 }
 .y-bar {
   min-width: 0;
@@ -594,13 +693,6 @@
   .y-minis {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .y-table {
-    overflow-x: auto;
-  }
-  .y-table > div,
-  .y-cols {
-    min-width: 610px;
-  }
   .y-enough {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -625,28 +717,12 @@
 .y-cards .k-sub-more[aria-expanded='true'] {
   opacity: 1;
 }
-.y-row:has(.y-reason) .y-tier {
-  z-index: 1;
-}
-.y-row:has(.y-tag):has(.y-reason) .y-tier {
-  grid-column: 2/4;
-  justify-self: start;
-}
-.y-row:has(.y-tag) .y-reason {
-  grid-column: 4;
-  min-width: 0;
-}
 .y-row:has(.y-tag) .y-tier .y-tag {
   display: block;
   max-width: 100%;
 }
-.y-row:has(.y-failure) {
-  grid-template-columns:
-    minmax(100px, 1.55fr) minmax(46px, 0.6fr) repeat(2, minmax(70px, 1.2fr))
-    minmax(94px, 1.08fr) minmax(0, 1fr) auto;
-}
-.y-row:has(.y-tag):has(.y-reason) {
-  grid-template-columns: minmax(104px, 1.3fr) 56px 46px minmax(96px, 2fr) 108px 78px 22px;
+.y-row:has(.y-failure) .k-sub-actions {
+  justify-self: end;
 }
 .y-row .y-reason {
   color: var(--thread-muted);

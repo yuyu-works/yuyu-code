@@ -1,27 +1,44 @@
-import { useCallback, useMemo } from 'react'
-import { useShallow } from 'zustand/react/shallow'
-import { harnessOf, type AgentId } from '@shared/thread'
-import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
-import { usageHosts, useUsageHost, useUsageStore } from '@renderer/stores/usage'
-import { agentColor } from './model'
+import { harnessOf, sortAgentIds, type AgentId, type HarnessId } from '@shared/thread'
+import { series } from '@shared/yuyu/usage-accounts'
+import { AGENT_NAMES, agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { usageHosts } from '@renderer/stores/usage'
+import { seriesColor, type TrendBar } from './model'
 
-/**
- * Assign colors to agents with usage first to avoid collisions in the small palette.
- * Use host order for the remaining agents.
- */
-export function useAgentColor(): (agentId: AgentId) => string {
-  // 订阅用量页设备筛选变化，避免受侧边栏全局主机切换影响。
-  useUsageHost()
-  const pageAgents = useUsageStore((s) => s.page?.summary.agents)
-  const hostOrder = useAgentsStore(
-    useShallow((s) => [...new Set(usageHosts().flatMap((hostId) => agentsOn(s, hostId).order))]),
-  )
-  const order = useMemo(
-    () =>
-      pageAgents && pageAgents.length > 0 ? [...new Set([...pageAgents, ...hostOrder])] : hostOrder,
-    [pageAgents, hostOrder],
-  )
-  return useCallback((agentId: AgentId) => agentColor(agentId, order), [order])
+/** Keep the chart and account breakdown on the same palette. Legend state uses harness IDs. */
+export function usageTrend(bars: TrendBar[], order: readonly AgentId[], single: boolean) {
+  const seen = new Set<AgentId>()
+  for (const bar of bars) {
+    for (const [id, value] of Object.entries(bar.byAgent)) {
+      if (value && value > 0) seen.add(id as AgentId)
+    }
+  }
+  const kinds = sortAgentIds(new Set([...seen].map(harnessOf)), order.map(harnessOf))
+  const groups = series(kinds)
+  const colors = new Map<string, string>()
+  const targets = new Map<string, HarnessId>()
+  const labels = new Map<AgentId, string | null>()
+  for (const group of groups) {
+    const id = group.agents[0] as HarnessId
+    labels.set(
+      id,
+      !group.color ? null : group.agents.length > 1 ? 'Google' : (AGENT_NAMES[id] ?? id),
+    )
+    for (const kind of group.agents) {
+      colors.set(kind, group.color ? seriesColor(group.color - 1) : 'var(--share-rest)')
+      targets.set(kind, id)
+    }
+  }
+  const color = (id: AgentId) => colors.get(harnessOf(id)) ?? 'var(--share-rest)'
+  if (single) return { bars, series: [...seen], color, labels: null }
+  const grouped = bars.map((bar) => {
+    const byAgent: TrendBar['byAgent'] = {}
+    for (const [id, value] of Object.entries(bar.byAgent)) {
+      const key = targets.get(harnessOf(id as AgentId))
+      if (key && value) byAgent[key] = (byAgent[key] ?? 0) + value
+    }
+    return { ...bar, byAgent }
+  })
+  return { bars: grouped, series: [...labels.keys()], color, labels }
 }
 
 function addedAgentSlug(agentId: AgentId): string | null {

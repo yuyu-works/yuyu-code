@@ -63,10 +63,6 @@
   white-space: nowrap;
 }
 
-.k-u .k-u-fig__value {
-  font-size: calc(28px * var(--type-scale-display) * var(--ui-scale));
-}
-
 .k-u :is(.k-u-plot__label[data-axis='y'], .k-u-plot__peak) {
   font-family: Outfit, var(--face-system);
   font-variant-numeric: normal;

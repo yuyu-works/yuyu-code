@@ -6,7 +6,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from 'react'
-import { ArrowUpRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
+import { ArrowUpRight01Icon, Calendar03Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { enUS, zhCN } from 'react-day-picker/locale'
 import { useTranslation } from 'react-i18next'
 import type { AgentSubscription } from '@shared/agent-subscription'
@@ -109,7 +109,20 @@ export function SubscriptionErrors({ edit, disabled }: { edit: Edit; disabled: b
   )
 }
 
-function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edit: Edit }) {
+function DateCell({
+  plan,
+  today,
+  edit,
+  compact,
+  lastRead,
+}: {
+  plan: AccountPlan
+  today: string
+  edit: Edit
+  compact?: boolean
+  lastRead?: string
+}) {
+  const { t: y } = useTranslation('yuyu')
   const { t } = useTranslation('usage')
   const name = useHostName()
   const { subscription, attention } = plan
@@ -130,6 +143,15 @@ function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edi
       {status ?? text}
     </small>
   )
+  if (compact && subscription?.stopped)
+    return (
+      <>
+        <b>{y('usagePage.stoppedOn', { date: monthDay(subscription.stopped.at) })}</b>
+        {status && line(null)}
+      </>
+    )
+  if (compact && attention === 'login')
+    return <b>{lastRead ? y('usagePage.lastRead', { ago: lastRead }) : '—'}</b>
   if (subscription?.stopped)
     return (
       <>
@@ -162,7 +184,7 @@ function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edi
     return (
       <>
         {edit.editable && <b className="k-sub-fill">{t('subscription.fill')}</b>}
-        {line(t('subscription.missing'))}
+        {(!compact || status) && line(t('subscription.missing'))}
       </>
     )
   const count = Math.round((atNoon(date.day) - atNoon(today)) / 86_400_000)
@@ -174,6 +196,21 @@ function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edi
       : date.asOf
         ? t('subscription.asOf', { date: monthDay(atNoon(date.asOf)) })
         : null
+  if (compact) {
+    const shown = date.source === 'estimated' ? t('subscription.estimate', { date: day }) : day
+    return (
+      <>
+        <b title={source ?? undefined}>
+          {soon || !subscription.renews
+            ? t('limits.expiresOn', { date: shown })
+            : date.day < today
+              ? t('subscription.passed', { date: shown })
+              : y('usagePage.renewsOn', { date: shown })}
+        </b>
+        {line(!soon && count > 0 ? t('subscription.left', { count }) : null)}
+      </>
+    )
+  }
   const detail = soon
     ? date.source === 'estimated'
       ? t('subscription.estimate', { date: day })
@@ -339,6 +376,9 @@ export function SubscriptionControls({
   now,
   away,
   direct,
+  cardView,
+  lastRead,
+  notice,
   onSpend,
   onUsage,
   onSettings,
@@ -352,6 +392,9 @@ export function SubscriptionControls({
   now: number
   away: boolean
   direct?: boolean
+  cardView?: boolean
+  lastRead?: string
+  notice?: ReactNode
   onSpend?: () => void
   onUsage?: () => void
   onSettings: () => void
@@ -396,13 +439,15 @@ export function SubscriptionControls({
         setEditing(Boolean(value && direct && canEdit && details.trigger?.id === dateId))
       }}
     >
-      {showDate ? (
-        <PopoverTrigger id={dateId} className="k-sub-date k-num">
-          <DateCell edit={edit} plan={plan} today={today} />
-        </PopoverTrigger>
-      ) : (
-        <span aria-hidden />
-      )}
+      {notice ??
+        (showDate ? (
+          <PopoverTrigger id={dateId} className="k-sub-date k-num">
+            {cardView && plan.attention !== 'login' && <Icon icon={Calendar03Icon} size={13} />}
+            <DateCell edit={edit} plan={plan} today={today} compact={direct} lastRead={lastRead} />
+          </PopoverTrigger>
+        ) : (
+          <span aria-hidden />
+        ))}
       <div className="k-sub-actions">
         {action ??
           (plan?.attention === 'login' ? (

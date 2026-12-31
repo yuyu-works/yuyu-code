@@ -107,8 +107,17 @@ export function useBoard({ cards, summaryCards, sort, now, scope }: PlanQuotaSta
     slot: null as number | null,
   })
   const { segment, agent, query, slot } = filter
-  if (filter.scope !== scope) setFilter({ scope, segment: 'all', agent: '', query: '', slot: null })
-  const mode = manual ?? (cards.length > 24 ? 'list' : 'cards')
+  const mode = cards.length <= 3 ? 'cards' : (manual ?? (cards.length > 24 ? 'list' : 'cards'))
+  const searchable = mode === 'list' || cards.length > 24
+  if (
+    filter.scope !== scope ||
+    (!searchable && (agent || query || segment !== 'all' || slot !== null))
+  )
+    setFilter({ scope, segment: 'all', agent: '', query: '', slot: null })
+  const multipleHosts = useMemo(
+    () => new Set(cards.flatMap(({ card }) => card.places.map((p) => p.hostId))).size > 1,
+    [cards],
+  )
   const all = useMemo(() => cards.map((c) => accountOf(c, now)), [cards, now])
   const top = useMemo(() => order(summaryCards.map((c) => accountOf(c, now))), [summaryCards, now])
   const matches = useMemo(() => {
@@ -128,6 +137,8 @@ export function useBoard({ cards, summaryCards, sort, now, scope }: PlanQuotaSta
   const selected = useMemo(() => new Set(rows.map((a) => a.id)), [rows])
   return {
     all,
+    multipleHosts,
+    searchable,
     top,
     rows,
     matches,

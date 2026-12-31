@@ -2,6 +2,8 @@ import { useRef } from 'react'
 import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { summarizeQuotaCards } from '@shared/plan-quota'
+import { usageTrend } from '@renderer/features/usage/series'
+import { shownBars } from '@renderer/features/usage/model'
 import { QuotaView } from '@renderer/features/usage/plan-limits'
 import { analyzeCardModel, type PlanQuotaState } from '@renderer/features/usage/use-plan-quota'
 import { cardRings, type UsageCard } from '@renderer/features/usage/plan-cards'
@@ -193,3 +195,129 @@ it.each(['list', 'cards'] as const)(
     expect(source.isConnected).toBe(false)
   },
 )
+
+it('groups every period by harness, including Google and a single grey remainder', () => {
+  const bars = [
+    {
+      from: 0,
+      to: 1,
+      total: 36,
+      byAgent: {
+        codex: 1,
+        'codex~work': 2,
+        'claude-code': 3,
+        gemini: 4,
+        antigravity: 5,
+        opencode: 6,
+        kimi: 7,
+        amp: 8,
+      },
+    },
+    { from: 1, to: 2, total: 4, byAgent: { 'codex~work': 4 } },
+  ]
+  const chart = usageTrend(bars, ['opencode'], false)
+  expect(chart.series).toHaveLength(5)
+  expect(chart.bars[0]?.byAgent.codex).toBe(3)
+  expect(chart.bars[1]?.byAgent.codex).toBe(4)
+  expect(chart.color('codex~work')).toBe('var(--series-1)')
+  expect(chart.color('claude-code')).toBe('var(--series-2)')
+  expect(chart.color('antigravity')).toBe('var(--series-3)')
+  expect(chart.color('opencode')).toBe('var(--series-4)')
+  expect(chart.color('amp')).toBe('var(--share-rest)')
+  const google = chart.series.find((id) => chart.labels?.get(id) === 'Google')!
+  const other = chart.series.find((id) => chart.labels?.get(id) === null)!
+  expect(chart.bars[0]?.byAgent[google]).toBe(9)
+  expect(chart.bars[0]?.byAgent[other]).toBe(15)
+  expect(
+    shownBars(
+      chart.bars,
+      chart.series.filter((id) => id !== other),
+    ).map((b) => b.total),
+  ).toEqual([21, 4])
+})
+
+it('keeps an individual account as the legend target when selected', () => {
+  const bars = [{ from: 0, to: 1, total: 3, byAgent: { 'codex~work': 3 } }]
+  const chart = usageTrend(bars, [], true)
+  expect(chart.bars).toBe(bars)
+  expect(chart.series).toEqual(['codex~work'])
+  expect(chart.labels).toBeNull()
+})
+
+it('clears both filters when switching to 24 cards and keeps them cleared at 25', () => {
+  seedStores()
+  const many = quotaFor(Array.from({ length: 25 }, (_, i) => account(i)))
+  const few = quotaFor(many.cards.slice(1).map((c) => c.card))
+  const { result, rerender } = renderHook(useBoard, { initialProps: many })
+  act(() => result.current.setMode('cards'))
+  expect(result.current.searchable).toBe(true)
+  act(() => result.current.update({ query: 'wrong', agent: 'kimi' }))
+  expect(result.current.rows).toHaveLength(0)
+  rerender(few)
+  expect(result.current.searchable).toBe(false)
+  expect(result.current.rows).toHaveLength(24)
+  act(() => result.current.setMode('list'))
+  expect(result.current.searchable).toBe(true)
+  act(() => result.current.update({ query: 'wrong', agent: 'kimi' }))
+  act(() => result.current.setMode('cards'))
+  rerender(many)
+  expect(result.current).toMatchObject({ searchable: true, query: '', agent: '' })
+  expect(result.current.rows).toHaveLength(25)
+})
+
+it('shows the computer name on cards only when accounts span computers', () => {
+  seedStores()
+  const local = account(1)
+  const other = account(2)
+  const { container, rerender } = render(<View quota={quotaFor([local, other])} mode="cards" />)
+  const caption = () => container.querySelector('.y-plan > small')!.textContent
+  expect(caption()).toBe('')
+  rerender(
+    <View
+      quota={quotaFor([
+        local,
+        { ...other, hostId: 'remote', places: [{ ...other.places[0]!, hostId: 'remote' }] },
+      ])}
+      mode="cards"
+    />,
+  )
+  expect(caption()).toBeTruthy()
+})
+
+it('shows one failure reason per card, with or without a previous reading', async () => {
+  seedStores()
+  const now = Date.now()
+  const stale: UsageCard = {
+    ...account(1),
+    state: 'failed',
+    limitsError: 'getaddrinfo ENOTFOUND api.example.com',
+    readAt: now - 7 * 3600000,
+    rings: cardRings(
+      [
+        {
+          window: 'five_hour',
+          label: '5h',
+          usedPercent: 52,
+          observedAt: now,
+          resetsAt: now + 3600000,
+          state: 'ok',
+        },
+      ],
+      now,
+    ),
+  }
+  const quota = quotaFor([stale, { ...stale, key: 'empty', readAt: null, rings: [] }])
+  const { container } = render(<View quota={quota} mode="cards" />)
+  await act(() => vi.dynamicImportSettled())
+  const cards = container.querySelectorAll('.y-plan')
+  expect(cards).toHaveLength(2)
+  for (const card of cards) {
+    expect(card.textContent?.split('api.example.com')).toHaveLength(2)
+    expect(card.getAttribute('aria-label')).toContain('api.example.com')
+    expect(card.querySelector('.y-failed')?.getAttribute('title')).toContain('api.example.com')
+    fireEvent.click(card.querySelector('.k-sub-actions .k-u-qbtn')!)
+  }
+  expect(quota.retryCard).toHaveBeenCalledTimes(2)
+  expect(cards[0]!.querySelector('.y-dial[data-faded] .k-u-qrow__p')).toBeTruthy()
+  expect(cards[1]!.querySelector('.k-u-qrow__p')).toBeNull()
+})

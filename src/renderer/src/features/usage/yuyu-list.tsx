@@ -84,7 +84,8 @@ type Entry =
   | { ok: Account[] }
 function useViewport(root: Root | undefined, large: boolean, total: number) {
   const ref = useRef<HTMLDivElement>(null)
-  const stride = (large ? 190 : 32) * useUiScale()
+  const scale = useUiScale()
+  const stride = (large ? 190 : 32) * scale
   const [range, setRange] = useState({ start: 0, end: 32, cols: 3 })
   useLayoutEffect(() => {
     const el = ref.current
@@ -95,9 +96,9 @@ function useViewport(root: Root | undefined, large: boolean, total: number) {
       if (!el || !port) return
       const top = port.getBoundingClientRect().top - el.getBoundingClientRect().top
       const cols = large
-        ? el.clientWidth < 480
+        ? el.clientWidth < 480 * scale
           ? 1
-          : el.clientWidth < 740 || port.clientWidth <= 940
+          : el.clientWidth < 740 * scale || port.clientWidth <= 940 * scale
             ? 2
             : 3
         : 1
@@ -119,7 +120,7 @@ function useViewport(root: Root | undefined, large: boolean, total: number) {
       resize.disconnect()
       port.removeEventListener('scroll', measure)
     }
-  }, [large, root, total, stride])
+  }, [large, root, total, stride, scale])
   return { ref, stride, ...range }
 }
 
@@ -227,7 +228,13 @@ function Rows({ board: b, now, items, render, root, flat, pinned }: Props) {
           return (
             <header className="y-section" key={entry.section + String(entry.slot)}>
               <b>{entry.slot === undefined ? labels[entry.section] : <Slot slot={entry.slot} />}</b>
-              <span className="y-usage-number">{entry.total}</span>
+              <span className="y-usage-number">
+                {t('usagePage.groupCount', { count: entry.total })}
+              </span>
+              {entry.slot === undefined &&
+                (entry.section === 'used' ||
+                  entry.section === 'early' ||
+                  entry.section === 'ok') && <span>· {t(`usagePage.group.${entry.section}`)}</span>}
               {entry.more && (
                 <button type="button" onClick={() => b.update({ segment: entry.section })}>
                   {t('usagePage.seeAll')} ›

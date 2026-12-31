@@ -197,10 +197,13 @@ export function QuotaToolbar({
   return (
     <div className="k-u-bar__inner" inert={away || undefined} data-away={away || undefined}>
       <LimitViewSwitch size="md" />
-      <span aria-hidden className="k-u-vr" />
-      {quota.cards.length > 0 && <Search board={board} />}
-      <SortPicker sort={quota.sort} cards={quota.cards} />
-      {quota.cards.length > 0 && <LayoutSwitch board={board} />}
+      {board.searchable && <Search board={board} />}
+      {quota.cards.length > 3 && (
+        <>
+          <SortPicker sort={quota.sort} cards={quota.cards} />
+          <LayoutSwitch board={board} />
+        </>
+      )}
       <span className="k-u-bar__end">
         <span className="k-u-key" title={t('quota.tickHint')}>
           <Icon icon={InformationCircleIcon} size={13} />
@@ -503,6 +506,7 @@ function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & {
             named={quota.named}
             now={quota.now}
             mode={board.mode}
+            multipleHosts={board.multipleHosts}
             duplicate={repeated.has(a.model.name)}
             away={away}
             sortable={sortable}
@@ -800,6 +804,7 @@ function QuotaAccountCard({
   a,
   mode,
   duplicate,
+  multipleHosts,
   model,
   index,
   total,
@@ -817,6 +822,7 @@ function QuotaAccountCard({
   a?: Account
   mode?: 'cards' | 'list'
   duplicate?: boolean
+  multipleHosts?: boolean
   model: QuotaCardModel
   index: number
   total: number
@@ -832,6 +838,7 @@ function QuotaAccountCard({
   onRecheck?: () => void
 }) {
   const { t } = useTranslation('usage')
+  const { t: y } = useTranslation('yuyu')
   const hostName = useHostName()
   const { card, windows, groups } = model
   const installed = useAgentsStore((s) => {
@@ -1007,16 +1014,33 @@ function QuotaAccountCard({
     const location = card.externalSource
       ? [card.externalSource.title, hostName(card.hostId)].join(' · ')
       : where.join(' · ')
-    const details = [location, staleAge && t('subscription.age', { ago: staleAge })]
+    const details = [
+      (!a || multipleHosts) && location,
+      staleAge && t('subscription.age', { ago: staleAge }),
+    ]
       .filter(Boolean)
       .join(' · ')
     const stale =
       mode === 'list' && a && failed && !blocked && (lead(a).length > 0 || unmeasured.length > 0)
     const canRetry = !away && (stale || (!model.attention && (failed || (a && nothingYet))))
+    const failureTitle = failure
+      ? [...new Set([failure.summary, failure.title].filter(Boolean))].join(' · ')
+      : undefined
+    const failedCard = a && mode === 'cards' && failed && !blocked
     const controls = (
       <Placeholder value={null}>
         <SubscriptionControls
           direct={!!a}
+          cardView={mode === 'cards'}
+          lastRead={card.readAt ? longAgo(card.readAt, now) : undefined}
+          notice={
+            failedCard ? (
+              <span className="y-failed" title={failureTitle} aria-label={failureTitle}>
+                {y('usagePage.failed')}
+                {card.readAt ? ' · ' + y('usagePage.old', { ago: longAgo(card.readAt, now) }) : ''}
+              </span>
+            ) : undefined
+          }
           onSpend={!away && canSpendReset(resets) ? () => setSpending(true) : undefined}
           plan={card.accountPlan}
           key={
@@ -1045,7 +1069,7 @@ function QuotaAccountCard({
     if (a) {
       const row = mode === 'list'
       const reason = blocked
-        ? t(model.attention === 'stopped' ? 'subscription.stopHint' : 'subscription.loginHint')
+        ? y(model.attention === 'stopped' ? 'usagePage.stopHint' : 'usagePage.loginHint')
         : (nothingYet ?? failure?.summary)
       const provenance = card.provenance && card.provenance.length > 1 && (
         <MergedProvenanceBadge provenance={card.provenance} now={now} />
@@ -1067,7 +1091,7 @@ function QuotaAccountCard({
             <AccountMark card={card} size={row ? 16 : 20} />
             <b>
               {card.name}
-              {row && (duplicate || card.showHostLabel) && ' · ' + location}
+              {row && multipleHosts && (duplicate || card.showHostLabel) && ' · ' + location}
             </b>
             {row && (balances.length > 0 || resets) && <Icon icon={ServerStack01Icon} size={13} />}
           </HoverCardTrigger>
@@ -1096,7 +1120,7 @@ function QuotaAccountCard({
             data-quota-card={card.key}
             className={row ? 'y-row' : 'k-u-card y-plan'}
             tabIndex={0}
-            aria-label={cardLabel}
+            aria-label={failureTitle ? cardLabel + ', ' + failureTitle : cardLabel}
             aria-describedby={sortHintId}
             aria-keyshortcuts={shortcuts}
             data-sortable={sortable || undefined}
@@ -1151,13 +1175,30 @@ function QuotaAccountCard({
                   )}
                   {provenance}
                 </header>
-                <Dial a={a} now={now} onOpen={open} dragging={dragging} />
-                <small title={details}>
-                  {failure?.summary ?? nothingYet ?? details}
-                  {failed && card.readAt ? ' · ' + longAgo(card.readAt, now) : ''}
+                <Dial
+                  a={a}
+                  now={now}
+                  onOpen={open}
+                  dragging={dragging}
+                  failure={failure?.summary}
+                />
+                <small
+                  title={failureTitle ?? details}
+                  className={failedCard ? 'y-failure-detail' : undefined}
+                >
+                  {failedCard ? (
+                    <>
+                      <span>
+                        {windows.length || unmeasured.length ? failure?.summary : details}
+                      </span>
+                      {failureHelp(card, failure, away, t, true)}
+                    </>
+                  ) : (
+                    (nothingYet ?? details)
+                  )}
                 </small>
                 <div className="y-end">{controls}</div>
-                {footer}
+                {!failed && footer}
               </>
             )}
           </article>
@@ -1439,6 +1480,7 @@ function failureHelp(
   failure: CardFailureSummary | null,
   away: boolean,
   t: TFunction<'usage'>,
+  compact = false,
 ): ReactNode {
   if (!failure) return null
   const isNativeAgent = !card.externalSource
@@ -1448,7 +1490,7 @@ function failureHelp(
     return (
       <Trans
         t={t}
-        i18nKey="quota.failure.proxyHint"
+        i18nKey={compact ? 'quota.failure.proxyLink' : 'quota.failure.proxyHint'}
         components={{
           a: !away ? (
             <button

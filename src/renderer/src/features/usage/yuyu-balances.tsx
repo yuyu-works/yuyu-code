@@ -309,7 +309,7 @@ export function WalletStrip({ data }: { data: Wallets }) {
   const { t } = useTranslation('usage')
   const { t: y } = useTranslation('yuyu')
   return (
-    <section>
+    <section className="y-stats">
       <header className="y-heading">
         <h2>{t('limits.balance')}</h2>
         <span className="y-meta">

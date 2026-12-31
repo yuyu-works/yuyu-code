@@ -55,7 +55,11 @@ export function Summary({ items, stats = false }: { items: Account[]; stats?: bo
           .filter(Boolean)
           .join(' · ')}
       </span>
-      {stats && items.length >= 17 && <Legend />}
+      {stats && items.length >= 17 ? (
+        <Legend />
+      ) : (
+        <span className="y-track-key">{t('limits.passedKey')}</span>
+      )}
       {stats && <LimitViewSwitch />}
     </header>
   )
@@ -75,16 +79,21 @@ function Soon({ items, now, stats }: { items: Account[]; now: number; stats: boo
     .slice(0, stats ? 5 : 16)
   if (!rows.length) return <p>{t('limits.resets.none')}</p>
   return (
-    <div className="y-times">
+    <div className="y-times" data-stats={stats || undefined}>
       {rows.map(({ a, next }) => (
         <button type="button" key={a.id} onClick={() => viewAccount(a.model.card)}>
-          <span>{countdown(next.resetsAt! - now)}</span>
+          <span data-level={next.analysis.reached && !next.analysis.covered ? 'bad' : undefined}>
+            {countdown(next.resetsAt! - now)}
+          </span>
           <AccountMark card={a.model.card} size={14} />
-          <b title={a.model.name}>{a.model.name}</b>
-          <small>{limitLength(next.ring.limit)}</small>
-          <strong className="y-usage-number" data-level={next.analysis.ringLevel}>
-            {shownPercent(next.percent, view)}%
-          </strong>
+          <b title={a.model.name}>
+            {a.model.name} <small>· {limitLength(next.ring.limit)}</small>
+          </b>
+          {stats && (
+            <strong className="y-usage-number" data-level={next.analysis.ringLevel}>
+              {shownPercent(next.percent, view)}%
+            </strong>
+          )}
         </button>
       ))}
     </div>
@@ -144,6 +153,7 @@ export function Side({ items, now, onSlot, stats = false }: Props & { stats?: bo
         <section className="k-u-card">
           <header className="k-u-card__head">
             <h3>{y('usagePage.date')}</h3>
+            <small>{y('usagePage.byDate')}</small>
           </header>
           {due.map((n, i) => (
             <div className="y-slot" key={i}>
@@ -154,7 +164,7 @@ export function Side({ items, now, onSlot, stats = false }: Props & { stats?: bo
               <b className="y-usage-number">{n || '—'}</b>
             </div>
           ))}
-          <div className="y-times">
+          <div className="y-times" data-dates="">
             {dated.map(({ model: { card, expiresOn }, id, attention, days }) => {
               const date = card.accountPlan?.subscription?.date
               const day = expiresOn ? monthDay(new Date(expiresOn + 'T12:00:00').getTime()) : '—'
