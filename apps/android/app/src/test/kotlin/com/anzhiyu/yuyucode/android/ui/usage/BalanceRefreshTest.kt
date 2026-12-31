@@ -32,6 +32,17 @@ class BalanceRefreshTest {
     private val requests = BalanceRequests(host)
 
     @Test
+    fun matchingListBroadcastBeforeReplyIsStillASuccess() = runTest {
+        val answer = HostProviderBalance(total = 7.0, fetchedAt = 2400.0)
+        val result = requests.refresh(first) {
+            host.update { it.copy(providers = listOf(first.copy(balance = answer), second)) }
+            answer
+        }
+        assertEquals(answer, result)
+        assertEquals(answer, host.value.providers.first().balance)
+    }
+
+    @Test
     fun quotaHomeIgnoresOfflineHostsAndMoneyOnlyCardsButKeepsIncludedLimits() {
         val key = first.copy(balance = HostProviderBalance(total = 7.0, limit = 20.0, scope = "key"))
         val ready = host.value.copy(agentsEpoch = host.value.connectionEpoch, providers = listOf(key))
@@ -216,10 +227,11 @@ class BalanceRefreshTest {
         val edited = first.copy(key = ProviderKeySummary(set = true, last4 = "4321"))
         assertEquals(edited, listOf(edited).retainingBalanceFailures(host.value.providers).single())
         val previous = host.value.providers.first()
-        requests.refresh(previous) {
+        val late = requests.refresh(previous) {
             host.update { it.copy(providers = listOf(newer).retainingBalanceFailures(it.providers)) }
-            null
+            HostProviderBalance(total = 99.0, fetchedAt = 1800.0)
         }
-        assertNull(host.value.providers.single().balance?.error)
+        assertNull(late)
+        assertEquals(newer, host.value.providers.single())
     }
 }
