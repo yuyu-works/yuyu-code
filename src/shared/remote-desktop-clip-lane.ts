@@ -6,6 +6,8 @@ export type ClipEvent = {
   type: 'clip'
   viewerId: string
   open?: boolean
+  reopened?: boolean
+  sent?: number
   data?: Uint8Array
 }
 
@@ -17,7 +19,11 @@ const pending = new WeakMap<
   MuxStream,
   { id: number; stop: AbortController; started: boolean; sent: number; length: number }
 >()
-export async function writeClipFrame(stream: MuxStream, bytes: Uint8Array): Promise<void> {
+export async function writeClipFrame(
+  stream: MuxStream,
+  bytes: Uint8Array,
+  progress?: (id: number) => void,
+): Promise<void> {
   if (bytes.length < 16) return stream.write(bytes)
   const id = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4)
   if (bytes[1] === 4) {
@@ -37,12 +43,14 @@ export async function writeClipFrame(stream: MuxStream, bytes: Uint8Array): Prom
   try {
     await stream.write(bytes, {
       signal,
-      start: () => {
+      dequeue: () => {
         item.started = !signal.aborted
         return item.started
       },
       sent: (n) => {
+        item.started = true
         item.sent += n
+        if (n > 0 && item.sent < item.length && bytes[1] === 3) progress?.(id)
       },
     })
   } catch (error) {
@@ -57,6 +65,7 @@ export class ViewerClipLane {
   private supported = false
   private started = false
   private stream?: MuxStream
+  private resetting?: PromiseWithResolvers<void>
   private tried = false
   private closed = false
   constructor(
@@ -84,7 +93,7 @@ export class ViewerClipLane {
     this.connect()
   }
   get connected(): boolean {
-    return !!this.stream && !this.closed
+    return !!(this.stream || this.resetting) && !this.closed
   }
   private connect(): void {
     if (!this.started || !this.supported || this.tried || this.closed) return
@@ -100,7 +109,15 @@ export class ViewerClipLane {
           return
         }
         this.stream = stream
-        this.emit({ type: 'clip', viewerId: this.id, open: true })
+        const resetting = this.resetting
+        this.resetting = undefined
+        this.emit({
+          type: 'clip',
+          viewerId: this.id,
+          open: true,
+          ...(resetting ? { reopened: true } : {}),
+        })
+        resetting?.resolve()
         stream.onData((data) => {
           stream.consume(data.length)
           if (this.stream === stream && !this.closed)
@@ -110,7 +127,9 @@ export class ViewerClipLane {
           if (this.stream !== stream || this.closed) return
           if (error?.code !== 'conflict') return this.close()
           this.stream = undefined
-          this.emit({ type: 'clip', viewerId: this.id, open: false })
+          if (pending.get(stream)?.stop.signal.aborted)
+            this.resetting = Promise.withResolvers<void>()
+          else this.emit({ type: 'clip', viewerId: this.id, open: false })
           this.tried = false
           // cancel() notifies local listeners before posting the reset.
           queueMicrotask(() => this.connect())
@@ -122,6 +141,7 @@ export class ViewerClipLane {
       .catch(() => this.close())
   }
   async write(id: string, data: Uint8Array): Promise<void> {
+    if (this.resetting) await this.resetting.promise
     if (
       !this.stream ||
       this.closed ||
@@ -132,7 +152,8 @@ export class ViewerClipLane {
       throw new Error('Clipboard stream unavailable')
     const stream = this.stream
     try {
-      await writeClipFrame(stream, data)
+      await writeClipFrame(stream, data, (sent) => this.emit({ type: 'clip', viewerId: id, sent }))
+      if (this.resetting) await this.resetting.promise
     } catch (error) {
       if (this.stream !== stream) return
       this.close()
@@ -146,6 +167,11 @@ export class ViewerClipLane {
   close(): void {
     if (this.closed) return
     this.closed = true
+    if (this.resetting) {
+      this.resetting.resolve()
+      this.resetting = undefined
+      this.emit({ type: 'clip', viewerId: this.id, open: false })
+    }
     if (this.stream) {
       if (!this.stream.closed) void this.stream.cancel().catch(() => {})
       this.emit({ type: 'clip', viewerId: this.id, open: false })

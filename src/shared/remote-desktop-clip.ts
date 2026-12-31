@@ -167,7 +167,15 @@ interface ClipOptions {
 }
 
 export class ClipTransfer {
-  private readonly decoder = new ClipDecoder()
+  private decoder = new ClipDecoder()
+  private withdrawn?: Promise<void>
+  reopened(): void {
+    this.decoder = new ClipDecoder()
+  }
+  /** A prefix of the current content frame actually left the transport. */
+  sent(id: number): void {
+    if (this.outgoing?.id === id) this.renew()
+  }
   private incoming?: Transfer
   private outgoing?: Transfer
   private next = 0
@@ -190,12 +198,18 @@ export class ClipTransfer {
     }
     this.cancel()
     const id = this.options.nextId?.() ?? (this.next = (this.next + 1) >>> 0)
-    this.options.aim?.(id)
-    this.outgoing = { id, bytes, offset: 0, paste, image }
+    const item = (this.outgoing = { id, bytes, offset: 0, paste, image })
     this.progress(0)
-    this.send(
-      clipFrame(OFFER, id, bytes.length, new TextEncoder().encode(JSON.stringify(image)), paste),
-    )
+    const begin = () => {
+      if (this.outgoing !== item || !this.active()) return
+      this.options.aim?.(id)
+      this.send(
+        clipFrame(OFFER, id, bytes.length, new TextEncoder().encode(JSON.stringify(image)), paste),
+      )
+    }
+    // A withdrawn prefix may need a fresh stream before even the target can be sent.
+    if (this.withdrawn) void this.withdrawn.then(begin)
+    else begin()
     return id
   }
   read(chunk: Uint8Array): void {
@@ -253,16 +267,18 @@ export class ClipTransfer {
       return
     }
     if (kind === CANCEL) {
-      if (this.incoming?.id === id || this.outgoing?.id === id) this.clear()
+      const out = this.outgoing
+      // Also withdraw a write stuck in the local transport. The peer has already
+      // cleared that id and will not answer another cancellation.
+      if (out?.id === id && out.offset !== 0 && out.offset < out.bytes.length) this.cancel()
+      else if (this.incoming?.id === id || out?.id === id) this.clear()
       return
     }
     if (kind === WANT) {
       const out = this.outgoing
       if (out?.id === id && out.offset === 0) {
         out.offset = -1
-        // During content transfer the receiver observes partial frames. A blocked
-        // writer cannot distinguish a slow drain from a stalled connection.
-        clearTimeout(this.idle)
+        this.renew()
         void this.transmit(out).catch(() => this.fail())
       }
       return
@@ -316,7 +332,7 @@ export class ClipTransfer {
       if (!current()) return
       at += length
       item.offset = at
-      if (at === item.bytes.length && this.options.waitForReceipt) this.renew()
+      this.renew()
       this.options.progress?.(at / item.bytes.length)
     }
     if (current() && !this.options.waitForReceipt) this.clear()
@@ -349,7 +365,13 @@ export class ClipTransfer {
   cancel(): void {
     const item = this.incoming ?? this.outgoing
     this.clear()
-    if (item && !this.closed) this.send(clipFrame(CANCEL, item.id))
+    if (item && !this.closed) {
+      const done = this.options.write(clipFrame(CANCEL, item.id)).catch(() => this.fail())
+      this.withdrawn = done
+      void done.then(() => {
+        if (this.withdrawn === done) this.withdrawn = undefined
+      })
+    }
   }
   close(): void {
     this.closed = true

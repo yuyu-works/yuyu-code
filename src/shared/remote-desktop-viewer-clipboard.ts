@@ -64,13 +64,19 @@ export class ViewerClipboard {
       this.focus++
   }
   lane(event: ClipEvent, write: ClipWrite): void {
+    if (event.viewerId === this.laneId && this.link) {
+      if (event.sent !== undefined) return this.link.sent(event.sent)
+      if (event.reopened) return this.link.reopened()
+    }
     if (event.open === true) {
       this.disconnect()
       this.laneId = event.viewerId
       this.link = new ClipTransfer({
         pace: this.pace,
         nextId: () => (this.nextImageId = (this.nextImageId + 1) >>> 0),
-        aim: this.deps.aim,
+        aim: (id) => {
+          if (this.offeredFocus === this.focus) this.deps.aim?.(id)
+        },
         active: this.deps.active,
         waitForReceipt: true,
         offered: () => {

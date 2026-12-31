@@ -311,6 +311,7 @@ export class ClipboardShare {
           if (pressing) await this.free()
         }),
     })
+    sink.clipSent = (id) => link.sent(id)
     const clip: HostClip = {
       link,
       blur: () => {

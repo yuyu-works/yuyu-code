@@ -1921,7 +1921,7 @@ export class RemoteDesktopHostService {
         const stream = acceptedStream
         if (pictures)
           pictures.push(data, (part, start) => stream.write(part, { start, sent: sink.picture }))
-        else if (channel === CLIP_CHANNEL) await writeClipFrame(stream, data)
+        else if (channel === CLIP_CHANNEL) await writeClipFrame(stream, data, sink.clipSent)
         else await stream.write(data)
       },
       close: (error) => {

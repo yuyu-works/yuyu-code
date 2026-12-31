@@ -467,7 +467,7 @@ export function bridgeRemoteDesktopDataLane(
       const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
         if (!pictures) {
           if (extra) {
-            void writeClipFrame(to, data)
+            void writeClipFrame(to, data, (id) => port.send({ type: 'lane.clipSent', id }))
               .then(() => {
                 if (!ended) port.send({ type: 'lane.written' })
               })

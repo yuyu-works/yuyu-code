@@ -36,7 +36,7 @@ const TRANSPORT_HIGH_WATER = BYTES_PER_FRAME * 4
 /** 底层通道适配接口，可对接 `Channel`、`DeviceChannel` 或内存测试管道。 */
 export interface StreamMuxTransport {
   sendJson(message: DataLaneControlMessage): Promise<void>
-  sendBytes(stream: number, data: Uint8Array): Promise<void>
+  sendBytes(stream: number, data: Uint8Array, start?: () => boolean): Promise<void>
   /** 可选：返回底层传输尚未发送出去的缓冲字节数。 */
   buffered?(): number
   /** 可选：等待底层传输缓冲排空。 */
@@ -153,6 +153,8 @@ interface StreamWriteOptions {
   signal?: AbortSignal
   /** After waiting for credit, a producer may withdraw a write before its first byte only. */
   start?(): boolean
+  /** At the transport queue, before each reserved slice. */
+  dequeue?(): boolean
   /** Bytes accepted by the transport, excluding writes withdrawn while waiting for credit. */
   sent?(bytes: number): void
 }
@@ -447,7 +449,18 @@ class MuxStreamImpl implements MuxStream {
         const slice = data.subarray(offset, offset + sendLen)
         this._sendCredit -= sendLen
         offset += sendLen
-        await this.mux.transport.sendBytes(this.id, slice)
+        const dequeue = options?.dequeue
+        if (dequeue) {
+          let withdrawn = false
+          await this.mux.transport.sendBytes(this.id, slice, () => {
+            withdrawn = this._closed || !dequeue()
+            return !withdrawn
+          })
+          if (withdrawn) {
+            this._sendCredit += sendLen
+            return
+          }
+        } else await this.mux.transport.sendBytes(this.id, slice)
         options?.sent?.(slice.byteLength)
       }
     }

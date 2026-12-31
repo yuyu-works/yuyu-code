@@ -21,56 +21,136 @@ const offer = (id: number, change = {}) =>
     ),
   )
 describe('rd/clip', () => {
-  it.each(['drain', 'credit', 'partial'])('withdraws a pending last frame at %s', async (stall) => {
+  it.each(['drain', 'credit', 'partial', 'queue'])(
+    'withdraws a pending last frame at %s',
+    async (stall) => {
+      const chunks: Uint8Array[] = []
+      let blocked = false,
+        released = false
+      const drained = Promise.withResolvers<void>()
+      const waiting = Promise.withResolvers<void>()
+      let server!: MuxStream
+      let opened = 0
+      const client = new StreamMux({
+        role: 'initiator',
+        transport: {
+          sendJson: async (msg) => {
+            queueMicrotask(() => host.handleJson(msg))
+          },
+          sendBytes: async (id, bytes, start) => {
+            if (stall === 'queue' && bytes[1] === 3) {
+              waiting.resolve()
+              await drained.promise
+            }
+            if (start && !start()) return
+            queueMicrotask(() => host.handleBytes(id, bytes.slice()))
+          },
+          buffered: () => (blocked ? 1e7 : 0),
+          drained: () => {
+            waiting.resolve()
+            return drained.promise
+          },
+        },
+      })
+      const host = new StreamMux({
+        role: 'responder',
+        transport: {
+          sendJson: async (msg) => {
+            queueMicrotask(() => client.handleJson(msg))
+          },
+          sendBytes: async (id, bytes) => {
+            queueMicrotask(() => client.handleBytes(id, bytes.slice()))
+          },
+        },
+        onIncoming: (req) => {
+          server = req.accept({ initWindow: stall === 'partial' ? 20 : 32 })
+          const receiver = server
+          server.onData((bytes) => {
+            chunks.push(bytes)
+            if (released) receiver.consume(bytes.length)
+          })
+        },
+      })
+      const lane = new ViewerClipLane(
+        'v',
+        (event) => {
+          if (event.open) opened++
+        },
+        (target, meta, initWindow) => client.openStream(target, { meta, initWindow }),
+      )
+      try {
+        lane.ready({
+          type: 'session.ready',
+          clipboard: true,
+          capabilities: ['clipboard.image'],
+        } as RemoteDesktopHostToViewerControl)
+        lane.video()
+        await vi.waitFor(() => expect(opened).toBe(1))
+        if (stall === 'credit') await lane.write('v', new Uint8Array(32))
+        blocked = stall === 'drain'
+        const last = lane.write('v', clipFrame(3, 7, 0, png))
+        if (blocked || stall === 'queue') await waiting.promise
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        const first = server
+        const stop = lane.write('v', clipFrame(4, 7))
+        released = true
+        blocked = false
+        drained.resolve()
+        if (stall === 'partial' || stall === 'credit') first.consume(stall === 'credit' ? 32 : 20)
+        await Promise.all([last, stop])
+        if (stall === 'partial') {
+          expect(first.closed).toBe(true)
+          await vi.waitFor(() => expect(opened).toBe(2))
+          expect(chunks.map((b) => b.length)).toEqual([20])
+          await lane.write('v', clipFrame(2, 8))
+          expect(chunks.at(-1)?.[1]).toBe(2)
+        } else {
+          expect(chunks.filter((b) => b[1] === 3)).toHaveLength(0)
+          expect(chunks.at(-1)?.[1]).toBe(4)
+          expect(opened).toBe(1)
+        }
+      } finally {
+        lane.close()
+        client.close()
+        host.close()
+      }
+    },
+  )
+  it('replaces a partial frame without dropping the new paste or reusing its old target', async () => {
+    const aims: number[] = []
     const chunks: Uint8Array[] = []
-    let blocked = false,
-      released = false
-    const drained = Promise.withResolvers<void>()
-    const waiting = Promise.withResolvers<void>()
-    let server!: MuxStream
-    let opened = 0
-    const client = new StreamMux({
-      role: 'initiator',
-      transport: {
-        sendJson: async (msg) => {
-          queueMicrotask(() => host.handleJson(msg))
-        },
-        sendBytes: async (id, bytes) => {
-          queueMicrotask(() => host.handleBytes(id, bytes.slice()))
-        },
-        buffered: () => (blocked ? 1e7 : 0),
-        drained: () => {
-          waiting.resolve()
-          return drained.promise
-        },
-      },
+    const viewer = new ViewerClipboard({
+      own: { read: async () => ({ kind: 'none' }), write: async () => {} },
+      aim: (id) => aims.push(id),
+      send() {},
+      type() {},
+      say() {},
     })
-    const host = new StreamMux({
-      role: 'responder',
-      transport: {
-        sendJson: async (msg) => {
-          queueMicrotask(() => client.handleJson(msg))
+    const open = vi.fn(async () => {
+      let closed: ((error: { code: string }) => void) | undefined
+      return {
+        onClose(fn: typeof closed) {
+          closed = fn
         },
-        sendBytes: async (id, bytes) => {
-          queueMicrotask(() => client.handleBytes(id, bytes.slice()))
+        onData() {},
+        async cancel(error: { code: string }) {
+          closed?.(error)
         },
-      },
-      onIncoming: (req) => {
-        server = req.accept({ initWindow: stall === 'partial' ? 20 : 32 })
-        const receiver = server
-        server.onData((bytes) => {
-          chunks.push(bytes)
-          if (released) receiver.consume(bytes.length)
-        })
-      },
+        async write(
+          bytes: Uint8Array,
+          options?: { signal: AbortSignal; sent?: (n: number) => void },
+        ) {
+          if (bytes[1] === 3 && options) {
+            chunks.push(bytes.subarray(0, 20))
+            options.sent?.(20)
+            await new Promise<void>((resolve) =>
+              options.signal.addEventListener('abort', () => resolve()),
+            )
+          } else chunks.push(bytes)
+        },
+      } as unknown as MuxStream
     })
-    const lane = new ViewerClipLane(
-      'v',
-      (event) => {
-        if (event.open) opened++
-      },
-      (target, meta, initWindow) => client.openStream(target, { meta, initWindow }),
-    )
+    const lane = new ViewerClipLane('v', (e) => viewer.lane(e, (id, b) => lane.write(id, b)), open)
     try {
       lane.ready({
         type: 'session.ready',
@@ -78,34 +158,72 @@ describe('rd/clip', () => {
         capabilities: ['clipboard.image'],
       } as RemoteDesktopHostToViewerControl)
       lane.video()
-      await vi.waitFor(() => expect(opened).toBe(1))
-      if (stall === 'credit') await lane.write('v', new Uint8Array(32))
-      blocked = stall === 'drain'
-      const last = lane.write('v', clipFrame(3, 7, 0, png))
-      if (blocked) await waiting.promise
-      await new Promise<void>((resolve) => setImmediate(resolve))
-      const first = server
-      const stop = lane.write('v', clipFrame(4, 7))
-      released = true
-      blocked = false
-      drained.resolve()
-      if (stall !== 'drain') first.consume(stall === 'credit' ? 32 : 20)
-      await Promise.all([last, stop])
-      if (stall === 'partial') {
-        expect(first.closed).toBe(true)
-        await vi.waitFor(() => expect(opened).toBe(2))
-        expect(chunks.map((b) => b.length)).toEqual([20])
-        await lane.write('v', clipFrame(2, 8))
-        expect(chunks.at(-1)?.[1]).toBe(2)
-      } else {
-        expect(chunks.filter((b) => b[1] === 3)).toHaveLength(0)
-        expect(chunks.at(-1)?.[1]).toBe(4)
-        expect(opened).toBe(1)
-      }
+      await vi.waitFor(() => expect(viewer.connected).toBe(true))
+      await viewer.pasteImage(new Blob([png]))
+      viewer.lane({ type: 'clip', viewerId: 'v', data: clipFrame(2, 1) }, (id, b) =>
+        lane.write(id, b),
+      )
+      await vi.waitFor(() => expect(chunks.length).toBe(2))
+      viewer.noteInput({ kind: 'key', code: 'ControlLeft', action: 'down' })
+      await viewer.pasteImage(new Blob([png]))
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(chunks.map((b) => b[1])).toEqual([1, 3, 1]))
+      expect(aims).toEqual([1, 2])
+      expect(viewer.connected).toBe(true)
     } finally {
       lane.close()
-      client.close()
-      host.close()
+    }
+  })
+  it.each(['cancel', 'stall'])('withdraws a blocked sender on peer %s', async (reason) => {
+    vi.useFakeTimers()
+    const gate = Promise.withResolvers<void>()
+    const chunks: number[] = []
+    const link = new ClipTransfer({
+      write: async (bytes) => {
+        chunks.push(bytes[1]!)
+        if (bytes[1] === 3) await gate.promise
+      },
+      image: async () => {},
+    })
+    try {
+      link.offer(png)
+      link.read(clipFrame(2, 1))
+      await vi.advanceTimersByTimeAsync(10)
+      if (reason === 'stall') await vi.advanceTimersByTimeAsync(30001)
+      else link.read(clipFrame(4, 1))
+      expect(chunks).toEqual([1, 3, 4])
+      expect(link.sending).toBeUndefined()
+    } finally {
+      gate.resolve()
+      link.close()
+      vi.useRealTimers()
+    }
+  })
+  it('extends the sender deadline only for drained content with the current number', async () => {
+    vi.useFakeTimers()
+    const gate = Promise.withResolvers<void>()
+    const link = new ClipTransfer({
+      write: async (b) => {
+        if (b[1] === 3) await gate.promise
+      },
+      image: async () => {},
+    })
+    try {
+      link.offer(png)
+      link.read(clipFrame(2, 1))
+      for (let i = 0; i < 3; i++) {
+        await vi.advanceTimersByTimeAsync(20000)
+        expect(link.sending).toBe(png)
+        link.sent(1)
+      }
+      await vi.advanceTimersByTimeAsync(20000)
+      link.sent(2)
+      await vi.advanceTimersByTimeAsync(10001)
+      expect(link.sending).toBeUndefined()
+    } finally {
+      gate.resolve()
+      link.close()
+      vi.useRealTimers()
     }
   })
   it('renews the idle deadline on partial content only for the current offset and id', async () => {
