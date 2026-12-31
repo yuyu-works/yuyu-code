@@ -251,7 +251,7 @@ struct InboxView: View {
       }
     } else {
       if let host = app.host(thread.hostId) {
-        app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
+        app.agentInbox.markRead(host: host, item: thread.latest)
       }
       route = .bot(BotRef(hostId: thread.hostId, botId: thread.sender.id))
     }

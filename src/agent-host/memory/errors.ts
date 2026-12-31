@@ -2,7 +2,15 @@ import type { PluginMemoryErrorCode } from '@shared/plugin-memory'
 import { translate, translateEnglish, type HostMessage } from '../i18n'
 
 export type MemoryErrorCode =
-  'invalid' | 'secret' | 'full' | 'not_found' | 'conflict' | 'off' | 'unavailable' | 'read_only'
+  | 'invalid'
+  | 'secret'
+  | 'full'
+  | 'not_found'
+  | 'conflict'
+  | 'stale'
+  | 'off'
+  | 'unavailable'
+  | 'read_only'
 
 /**
  * A refusal of Kettu's memory, whose message says why in words an agent or the user can act on.

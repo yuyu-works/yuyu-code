@@ -167,6 +167,38 @@ describe('OverviewPage render smoke', () => {
     vi.restoreAllMocks()
   })
 
+  it('protects only a failed overview note until cleared or delivered', async () => {
+    const session = useSessionsStore.getState().byId.running!
+    const send = vi.spyOn(notes, 'sendInboxNote').mockRejectedValue(new Error('offline'))
+    const note = renderHook(() => useInboxNote(session))
+    const edit = (text: string) => act(() => note.result.current.setDraft(text))
+    try {
+      edit('first')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      await act(async () => note.result.current.send())
+      expect(send).toHaveBeenCalledOnce()
+      expect(note.result.current.draft).toBe('first')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+      edit('later')
+      const arrived = send.mock.calls[0]![2]
+      if (typeof arrived !== 'function') throw new Error('Missing delivery callback')
+      act(() => arrived('first'))
+      expect(note.result.current.draft).toBe('later')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+      edit('')
+      edit('never sent')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      await act(async () => note.result.current.send())
+      const receipt = send.mock.calls[1]![2]
+      if (typeof receipt !== 'function') throw new Error('Missing delivery callback')
+      act(() => receipt('never sent'))
+      expect(note.result.current.draft).toBe('')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+    } finally {
+      edit('')
+    }
+  })
+
   it('keeps notes and a pending send across reader changes without clearing newer edits', async () => {
     const session = useSessionsStore.getState().byId.running!
     const receipt = Promise.withResolvers<void>()

@@ -330,7 +330,7 @@ import { withLocalProvider } from './team-isolation/local-provider'
 import { HtmlPreviews } from './html-preview'
 import { LiveActivityReport } from './live-activity'
 import { MediaService } from './media'
-import { MemoryService } from './memory/service'
+import { MemoryService, verifyMemoryEdit } from './memory/service'
 import { isMemoryToolName } from './memory/tools'
 import { catalogFile, MarketCatalogService } from './marketplace/catalog'
 import { bundlesFile, MarketBundlesService } from './marketplace/bundles'
@@ -11755,21 +11755,30 @@ export class AgentHost {
         log,
       )
       this.sessions.endStarts()
+      // A late close keeps running after the save stage. Wait for the same work at the end.
+      const threadsClosed = (async () => {
+        // Bot storage still uses the thread worker after a slow bot.json write.
+        // Leave at least a quarter of this stage for the database close.
+        await Promise.all([
+          runQuitStage(
+            [['saving the last Bot changes', () => botsSaved]],
+            (QUIT_LIMITS.saveMs * 3) / 4,
+            log,
+          ),
+          // Again, for an edit that came in while the artifact service stopped.
+          runQuitStage(
+            [['saving the last artifact edits', () => this.artifacts.flush()]],
+            LAST_EDITS_MS,
+            log,
+          ),
+        ])
+        this.artifacts.canvases.dropAll()
+        await this.threads?.close()
+      })()
+      const closeThreads: QuitStep = ['closing the thread database', () => threadsClosed]
       await runQuitStage(
         [
-          [
-            'closing the thread database',
-            async () => {
-              // Again, for an edit that came in while the artifact service stopped.
-              await runQuitStage(
-                [['saving the last artifact edits', () => this.artifacts.flush()]],
-                LAST_EDITS_MS,
-                log,
-              )
-              this.artifacts.canvases.dropAll()
-              await this.threads?.close()
-            },
-          ],
+          closeThreads,
           ['closing the usage database', () => this.usage.close()],
           ...this.stateFiles(),
         ],
@@ -11796,7 +11805,12 @@ export class AgentHost {
         log,
       )
       await runQuitStage(
-        [...this.stateFiles(), ['closing the process record', () => this.trees.close()]],
+        [
+          ...this.stateFiles(),
+          ['finishing Bot writes', () => botsSaved],
+          closeThreads,
+          ['closing the process record', () => this.trees.close()],
+        ],
         QUIT_LIMITS.finishMs,
         log,
       )
@@ -14507,8 +14521,11 @@ export class AgentHost {
       'memory.query': ({ scope, query, offset, limit }) =>
         memoryCall(() => memory.listPage(scope, { query, offset, limit })),
       'memory.get': ({ scope, id }) => memoryCall(() => memory.get(scope, id)),
-      'memory.save': ({ scope, id, draft }) =>
-        memoryCall(async () => (await memory.save(scope, id, draft, BY_USER)).entry),
+      'memory.save': ({ scope, id, draft, expectedFingerprint }) =>
+        memoryCall(async () => {
+          const verify = verifyMemoryEdit(expectedFingerprint)
+          return (await memory.save(scope, id, draft, BY_USER, verify)).entry
+        }),
       'memory.remove': ({ scope, id }) =>
         memoryCall(async () => {
           await memory.remove(scope, id, BY_USER)

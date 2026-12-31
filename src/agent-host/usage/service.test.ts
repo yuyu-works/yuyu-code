@@ -3,8 +3,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/thread'
+import { NO_USAGE } from '@shared/usage'
 import * as perf from '../perf'
 import { inUsageWorker } from '../testing/usage-worker'
+import type { SourceMap, SourceStats } from './db'
 import { UsageManager } from './manager'
 import type { LogReader, UsageRow } from './model'
 import type { UsageReply, UsageRequest } from './protocol'
@@ -744,27 +746,29 @@ describe('queued usage scans', () => {
 describe('UsageManager scan queue (#8706)', () => {
   /** A manager over a store whose scans finish only when told to. */
   function harness() {
-    const scans: { agents: AgentId[]; finish(): Promise<void> }[] = []
+    const stats: SourceStats[] = []
+    const changes: Promise<number>[] = []
+    const scans: { agents: AgentId[]; finish(found?: boolean): Promise<void> }[] = []
     let cancelRunning = (): void => {}
     const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
     const store = {
       ready: Promise.resolve('ok'),
-      stats: async () => [],
+      stats: async () => stats.slice(),
+      totals: async (_from: number, _to: number, sources: SourceMap) =>
+        sources.codex === 'log' ? [{ ...NO_USAGE, agentId: 'codex', input: 71 }] : [],
       cancel: async () => cancelRunning(),
       scan: ({ agents }: { agents: AgentId[] }) =>
         new Promise<ScanOutcome>((resolve) => {
-          const end = (cancelled: boolean): void =>
+          const end = (cancelled: boolean, found = true): void =>
             resolve({
               cancelled,
-              results: cancelled
-                ? []
-                : agents.map((agentId) => ({ agentId, found: true, error: null })),
+              results: cancelled ? [] : agents.map((agentId) => ({ agentId, found, error: null })),
             })
           cancelRunning = () => end(true)
           scans.push({
             agents,
-            finish: () => {
-              end(false)
+            finish: (found) => {
+              end(false, found)
               return settle()
             },
           })
@@ -784,13 +788,46 @@ describe('UsageManager scan queue (#8706)', () => {
       env: async () => ({}),
       isScratch: () => false,
       log: () => {},
-      changed: () => {},
+      changed: () => {
+        changes.push(manager.total(0, 2).then((answer) => answer.total))
+      },
       status: () => {},
     })
     const started = (count: number) => expect.poll(() => scans.length).toBe(count)
-    return { manager, scans, settle, started }
+    return { manager, scans, settle, started, stats, changes }
   }
   const ALL = ['claude-code', 'codex', 'opencode']
+
+  it('notifies again when the first Codex import switches sources after a batch', async () => {
+    const { manager, scans, started, stats, changes, settle } = harness()
+    try {
+      const empty = manager.syncAgents(['codex'])
+      await started(1)
+      await scans[0]!.finish(false)
+      await empty
+      expect(changes).toEqual([])
+
+      const importing = manager.syncAgents(['codex'])
+      await started(2)
+      stats.push({ agentId: 'codex', source: 'log', rows: 1, first: 1, last: 1 })
+      manager.rowsChanged()
+      await settle()
+      expect(manager.sources('computer').codex).toBe('kettu')
+      expect(await Promise.all(changes)).toEqual([0])
+      await scans[1]!.finish()
+      await importing
+      expect(manager.sources('computer').codex).toBe('log')
+      expect(await Promise.all(changes)).toEqual([0, 71])
+
+      const unchanged = manager.syncAgents(['codex'])
+      await started(3)
+      await scans[2]!.finish()
+      await unchanged
+      expect(await Promise.all(changes)).toEqual([0, 71])
+    } finally {
+      manager.stop()
+    }
+  })
 
   it('follows a running partial scan with one full scan, however many ask', async () => {
     const { manager, scans, started } = harness()

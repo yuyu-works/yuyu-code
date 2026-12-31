@@ -34,7 +34,7 @@ import {
   type TaskStepDraftMap,
   type TaskStepDraftVersionMap,
 } from '@shared/task-workbench'
-import type { TaskSummary, TaskView } from '@shared/workflow'
+import type { TaskSummary, TaskView, TaskWorktreeRemoved } from '@shared/workflow'
 import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import {
   buildWorkflowStepRows,
@@ -282,6 +282,46 @@ function arrivedSince(
   return current !== pending.before[taskId] ? current : undefined
 }
 
+function receiveResponse(pending: PendingRequest, view: TaskView): TaskView {
+  if (pending.closed || pending.removed.has(view.id)) return view
+  const state = useTasksStore.getState()
+  const arrived = arrivedSince(state, pending, view.id)
+  // Archiving can keep updatedAt, so the view that arrived during a tie wins.
+  if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
+  const summary = state.summaries[view.id]
+  if (summary && staleRunningTask(summary, view)) {
+    const current = state.views[view.id]
+    if (current?.status === 'cancelled') return current
+    // A list can report the stop first. Keep the history readable without reviving its needs.
+    const history: TaskView = { ...view, ...summary, needs: [], waiting: [] }
+    state.receive(history, pending.hostId)
+    return history
+  }
+  state.receive(view, pending.hostId)
+  return view
+}
+
+/** Keep the removal receipt even if a newer event invalidated its task snapshot. */
+export async function requestWorktreeRemoval(
+  hostId: string | null,
+  send: () => Promise<TaskWorktreeRemoved>,
+): Promise<TaskWorktreeRemoved> {
+  const pending = trackRequest(hostId)
+  try {
+    const result = await send()
+    if (
+      result.taskRemoved ||
+      pending.removed.has(result.task.id) ||
+      pending.closed ||
+      taskHost(result.task.id) !== hostId
+    )
+      return { ...result, taskRemoved: true }
+    return { ...result, task: receiveResponse(pending, result.task) }
+  } finally {
+    pendingRequests.delete(pending)
+  }
+}
+
 // Ordinary empty drafts are pruned by the shared helpers. A retry the user
 // explicitly emptied must stay empty until the need is submitted or dismissed.
 function editedNeedDrafts(
@@ -417,23 +457,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     const pending = trackRequest(hostId)
     try {
       const view = await send()
-      if (pending.closed || pending.removed.has(view.id)) return view
-      const arrived = arrivedSince(get(), pending, view.id)
-      // Some host changes, such as archiving, keep updatedAt, so on a tie the view that arrived
-      // while this request was pending wins.
-      if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
-      const { views, summaries } = get()
-      const summary = summaries[view.id]
-      if (summary && staleRunningTask(summary, view)) {
-        const current = views[view.id]
-        if (current?.status === 'cancelled') return current
-        // A list can report the stop first. Keep the history readable without reviving its needs.
-        const history: TaskView = { ...view, ...summary, needs: [], waiting: [] }
-        get().receive(history, hostId)
-        return history
-      }
-      get().receive(view, hostId)
-      return view
+      return receiveResponse(pending, view)
     } catch (error) {
       throw tooOldForTask(error)
     } finally {

@@ -5233,6 +5233,10 @@ describe('memory requests', () => {
       id: 'runs-tests',
       draft,
     })
+    const edit = { scope: project, id: 'runs-tests', draft, expectedFingerprint: 'b'.repeat(64) }
+    expect(posix['memory.save'](edit)).toEqual(edit)
+    rejects(() => posix['memory.save']({ ...edit, expectedFingerprint: 'not-a-digest' }))
+    rejects(() => posix['memory.save']({ ...edit, id: null }))
     rejects(() => posix['memory.save']({ scope: project, id: '../x', draft }))
     rejects(() =>
       posix['memory.save']({ scope: project, id: null, draft: { ...draft, title: ' ' } }),
