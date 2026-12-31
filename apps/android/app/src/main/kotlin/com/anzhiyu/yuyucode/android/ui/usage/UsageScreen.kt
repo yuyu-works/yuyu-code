@@ -529,6 +529,15 @@ fun UsageTabScreen(
     val accounts = accountRows(planCards, nowMs, targetHosts.any { it.isOnline && !it.hasAuthoritativeAgents } || syncing)
     val rows = orderedAccounts(accounts, plans, nowMs)
     val maxColumns = usageColumns()
+    val providers = remember(targetHosts, hostStatesKey, pinnedAgent) {
+        UsageProviders(if (pinnedAgent == null) targetHosts else emptyList(), states)
+    }
+    val knownCount = planCards.size.takeIf { it > 0 || targetHosts.all { host -> host.hasAuthoritativeAgents } }
+    val second = secondUsageTab(knownCount, providers.rows.size, prefs.getString("lastSecond", null) ?: "quota")
+    LaunchedEffect(second, knownCount) {
+        if (knownCount != null && pinnedAgent == null) prefs.edit().putString("lastSecond", second).apply()
+    }
+    val balanceOnly = second == "balance"
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
         if (online.isEmpty() || syncing) return
@@ -536,6 +545,7 @@ fun UsageTabScreen(
         scope.launch {
             try {
                 coordinator.refreshUsage(online, pinnedAgent, plans.visible.toSet())
+                providers.refresh(app)
                 app.showToast(trU(isZh, "Usage synced", "已同步最新用量与限额"))
             } finally {
                 syncing = false
@@ -561,11 +571,10 @@ fun UsageTabScreen(
     val listScrolled by rememberLazyListScrolledState(listState)
     val pastTabs by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
     LaunchedEffect(listScrolled, reportTopBarScrolled) { reportTopBarScrolled?.invoke(listScrolled) }
-    val balanceOnly = planCards.isEmpty() && targetHosts.isNotEmpty() && targetHosts.all { it.hasAuthoritativeAgents }
     val tabs = listOf(words("Usage statistics", "用量统计"),
         if (balanceOnly) words("Balance", "余额") else words("Plan quota", "套餐额度"))
     val tabIndex = if (quota) 1 else 0
-    val lastRead = if (quota) planCards.mapNotNull { it.readAt }.maxOrNull()
+    val lastRead = if (quota && balanceOnly) providers.lastRead else if (quota) planCards.mapNotNull { it.readAt }.maxOrNull()
         else pageState.cachedAt.values.maxOrNull() ?: statuses.mapNotNull { it.syncedAt }.maxOrNull()
     val subtitle = listOfNotNull(
         if (!quota && usageRange !in UsageRange.segments) formatDayRangeLabel(activeDayRange, isZh) else null,
@@ -688,7 +697,7 @@ fun UsageTabScreen(
             ) {
                 item(key = "usage_tabs") {
                     UsageSegments(tabs, tabIndex, Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
-                        tabs = true, badge = rows.count { it.account.kind == "need" }) {
+                        tabs = true, badge = if (balanceOnly) providers.page.needs else rows.count { it.account.kind == "need" }) {
                         quota = it == 1
                     }
                 }
@@ -710,7 +719,23 @@ fun UsageTabScreen(
                         }
                     }
                 }
-                if (subscriptionPlansEnabled && planCards.isEmpty()) {
+                balances(app, providers, balanceOnly,
+                    currentSnapshot.takeIf { model == null && project == null && window == null &&
+                        selectedScope == UsageScope.COMPUTER && !pageState.includesDisk },
+                    maxColumns, onNavigate) {
+                    selectAccount(null)
+                    model = null
+                    project = null
+                    metric = UsageMetric.COST
+                    cacheMetric = false
+                    usageRange = UsageRange.Days(30)
+                    quota = false
+                }
+                if (rows.isNotEmpty()) item("quota-note") {
+                    UsageCaption(words("Agents using API keys or custom providers only appear in usage statistics.",
+                        "用 API 密钥或自定义服务商的智能体没有套餐，只出现在用量统计里。"), Modifier.padding(20.dp), 12)
+                }
+                if (subscriptionPlansEnabled && planCards.isEmpty() && !balanceOnly) {
                     item(key = "plans_empty") {
                         val reading = loading || targetHosts.any { it.isOnline && !it.hasAuthoritativeAgents }
                         val message = when {

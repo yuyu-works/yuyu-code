@@ -606,6 +606,7 @@ fun SecondaryRouteHost(
             val host = resolveHost(route.hostId)
             if (host != null) {
                 ModelProvidersScreen(
+                    initialProviderId = route.providerId,
                     app = app,
                     host = host,
                     onBack = onBack,
