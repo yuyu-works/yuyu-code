@@ -80,7 +80,8 @@ export function needKey(line: NeedLine): string {
 // Only a Bot with no outstanding action can go straight to chat.
 export function inboxRowDetail(thread: InboxSenderThread): AgentInboxItem | undefined {
   const action = thread.waitingHandOff ?? thread.allItems.find(msg =>
-    msg.status === 'open' && (msg.options?.length ?? 0) > 0);
+    msg.status === 'open' && (msg.options?.length ?? 0) > 0 &&
+    (msg.kind === 'default_chosen' || msg.kind === 'failed' || msg.kind === 'report'));
   if (action) return action;
   if (thread.sender.kind === 'bot' && !thread.allItems.some(msg => msg.kind === 'hand_off' && msg.status === 'open')) {
     return undefined;

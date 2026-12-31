@@ -378,6 +378,7 @@ const choice = {
   options: [{ id: 'a', title: 'Plan A', recommended: true }, { id: 'b', title: 'Plan B' }],
 };
 const ask = { ...report, id: 'ask', title: 'Need help', kind: 'hand_off', renderKind: 'question', createdAt: at };
+const optionAsk = { ...ask, options: choice.options, createdAt: at + 1 };
 
 for (const [name, messages, detail, muted, keepDefault] of [
   ['plain report', [report]],
@@ -386,6 +387,9 @@ for (const [name, messages, detail, muted, keepDefault] of [
   ['latest choice', [choice, { ...report, createdAt: at }], 'choice'],
   ['return to recommended option', [choice], 'choice', false, true],
   ['open hand-off', [choice, ask], 'ask'],
+  ['muted hand-off with options opens report detail', [report, optionAsk], 'report', true],
+  ['muted hand-off with options yields to earlier choice', [report, optionAsk, { ...choice, createdAt: at }], 'choice', true],
+  ['waiting hand-off with options beats newer choice', [{ ...choice, createdAt: at + 2 }, optionAsk], 'ask'],
   ['answered choice', [report, { ...choice, status: 'done' }]],
   ['muted sender', [report, choice], 'choice', true],
   ['failure with options', [report, { ...choice, kind: 'failed', renderKind: 'decision' }], 'choice'],

@@ -181,7 +181,8 @@ internal fun resolveInboxTarget(
 }
 
 private val AgentInboxItem.isOpenChoice: Boolean
-    get() = status == AgentInboxStatus.OPEN && !options.isNullOrEmpty()
+    get() = status == AgentInboxStatus.OPEN && !options.isNullOrEmpty() &&
+        (kind == AgentInboxKind.DEFAULT_CHOSEN || kind == AgentInboxKind.FAILED || kind == AgentInboxKind.REPORT)
 
 /** Muting or deferring a message does not remove its actions. */
 internal fun InboxSenderThread.opensBotChat(): Boolean =

@@ -37,6 +37,9 @@ class InboxChoiceTest {
         kind = AgentInboxKind.DEFAULT_CHOSEN, renderKind = AgentInboxRenderKind.PICK,
         options = listOf(AgentInboxOption("a", "Plan A", recommended = true), AgentInboxOption("b", "Plan B")),
     )
+    private val optionHandOff = choice.copy(
+        id = "ask", title = "Need help", kind = AgentInboxKind.HAND_OFF, renderKind = AgentInboxRenderKind.QUESTION,
+    )
 
     private fun tap(items: List<AgentInboxItem>, detail: AgentInboxItem?, muted: Boolean = false) {
         val handler = Thread.getDefaultUncaughtExceptionHandler()
@@ -91,6 +94,21 @@ class InboxChoiceTest {
     @Test fun mutedSenderStillOpensChoice() = tap(listOf(report, choice), choice, muted = true)
     @Test fun answeredChoiceOpensBot() = tap(listOf(report, choice.copy(status = AgentInboxStatus.DONE)), null)
     @Test fun emptyOptionsOpenBot() = tap(listOf(report.copy(options = emptyList())), null)
+
+    @Test fun mutedHandOffWithOptionsOpensReportDetail() =
+        tap(listOf(report, optionHandOff), report, muted = true)
+
+    @Test fun mutedHandOffWithOptionsYieldsToEarlierChoice() =
+        tap(listOf(report, optionHandOff, choice.copy(createdAt = 0.0)), choice, muted = true)
+
+    @Test fun waitingHandOffWithOptionsBeatsNewerChoice() =
+        tap(listOf(choice.copy(createdAt = 2.0), optionHandOff), optionHandOff)
+
+    @Test fun deferredHandOffWithOptionsOpensReportDetail() =
+        tap(listOf(report, optionHandOff.copy(laterAt = System.currentTimeMillis() + 3_600_000.0)), report)
+
+    @Test fun dueHandOffWithOptionsOpensHandOff() =
+        tap(listOf(report, optionHandOff.copy(laterAt = System.currentTimeMillis().toDouble())), optionHandOff)
 
     @Test
     fun handOffTakesPriority() {
