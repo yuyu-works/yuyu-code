@@ -3704,57 +3704,48 @@ describe('RoutinesManager', () => {
         expect((await h.manager.list()).routines).toEqual([])
       })
 
-      it('are asked about after a run at work was stopped', async () => {
-        for (const written of [true, false]) {
-          const h: Harness = setup({
-            onStop: (sessionId) => void (written || h.held.delete(sessionId)),
-          })
-          const sessionId = await h.running()
-          h.held.add(sessionId) // it works
-          await h.manager.syncDeleteTemplate(ID)
-          expect(h.stoppedSessions).toEqual([sessionId])
-          expect([...h.keptSessions.keys()]).toEqual(written ? [sessionId] : [])
-          expect(h.deletedSessions).toEqual(written ? [] : [sessionId])
-          expect(h.store.runs.size).toBe(0)
-          h.manager.hooks.turnEnded(sessionId, ENDED)
-          await settle()
-          expect(h.store.runs.size).toBe(0)
-        }
+      it('keep a run that was still at work when deletion started', async () => {
+        const h = setup()
+        const sessionId = await h.running()
+        await h.manager.syncDeleteTemplate(ID)
+        expect(h.stoppedSessions).toEqual([sessionId])
+        expect([...h.keptSessions.keys()]).toEqual([sessionId])
+        expect(h.deletedSessions).toEqual([])
+        expect(h.store.runs.size).toBe(0)
+        h.manager.hooks.turnEnded(sessionId, ENDED)
+        await settle()
+        expect(h.store.runs.size).toBe(0)
       })
 
       it('end a stopped run as cancelled when the routine cannot go yet', async () => {
-        for (const written of [true, false]) {
-          const h = setup({ flushSessions: () => false })
-          const sessionId = await h.running()
-          if (written) h.held.add(sessionId)
-          await expect(h.manager.syncDeleteTemplate(ID)).rejects.toThrow()
-          await settle()
-          expect(h.shown.get(ID)).toMatchObject({
-            activeRun: null,
-            lastRun: { status: 'cancelled', sessionId: written ? sessionId : null },
-          })
-        }
+        const h = setup({ flushSessions: () => false })
+        const sessionId = await h.running()
+        await expect(h.manager.syncDeleteTemplate(ID)).rejects.toThrow()
+        await settle()
+        expect(h.shown.get(ID)).toMatchObject({
+          activeRun: null,
+          lastRun: { status: 'cancelled', sessionId },
+        })
       })
 
-      it('stay when their start is only over once the routine is gone', async () => {
-        for (const written of [true, false]) {
-          const start = deferred()
-          const h = setup({ onCreated: () => start.promise })
-          await h.manager.load()
-          await h.manager.runNow(ID)
-          await settle()
-          const [sessionId] = h.live
-          if (written) h.held.add(sessionId!)
-          await h.manager.syncDeleteTemplate(ID)
-          expect(h.createdRuns[0]?.signal?.aborted).toBe(!written)
-          expect(h.keptSessions.size).toBe(0)
-          expect(h.deletedSessions).toEqual(written ? [] : [sessionId])
-          start.resolve()
-          await settle()
-          expect([...h.keptSessions.keys()]).toEqual(written ? [sessionId] : [])
-          expect(h.live.size).toBe(0)
-          expect((await h.manager.list()).routines).toEqual([])
-        }
+      it('wait for a published start before keeping the session once', async () => {
+        const start = deferred()
+        const h = setup({ onCreated: () => start.promise })
+        await h.manager.load()
+        await h.manager.runNow(ID)
+        await settle()
+        const [sessionId] = h.live
+        const deleting = h.manager.syncDeleteTemplate(ID)
+        await settle()
+        expect(h.createdRuns[0]?.signal?.aborted).toBe(false)
+        expect(h.keptSessions.size).toBe(0)
+        expect(h.deletedSessions).toEqual([])
+        expect(h.store.runs.size).toBe(1)
+        start.resolve()
+        await deleting
+        expect([...h.keptSessions.keys()]).toEqual([sessionId])
+        expect(h.live.size).toBe(0)
+        expect((await h.manager.list()).routines).toEqual([])
       })
 
       it('stay when they could not be deleted, since nothing else lists them', async () => {
@@ -3808,7 +3799,8 @@ describe('RoutinesManager', () => {
         })
         h.held.add(await h.running())
         await h.manager.syncDeleteTemplate(ID)
-        expect(steps).toEqual(['stopped', 'cancelled', 'deleted'])
+        expect(steps).toEqual(['stopped', 'cancelled'])
+        expect(h.keptSessions.size).toBe(1)
       })
 
       it('are only asked about when their run ended before its start was over', async () => {

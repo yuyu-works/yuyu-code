@@ -27705,6 +27705,7 @@ export class SessionManager {
     language?: string,
     source?: TurnSource,
   ): Promise<void> {
+    const since = this.runRemovals.revision
     this.refuseWhileHeld()
     this.assertRegistered(sessionId)
     const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
@@ -27743,7 +27744,7 @@ export class SessionManager {
         live = await this.revive(sessionId)
         hold(live)
       }
-      const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+      const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
       if (cleanup) this.assertUserWritable(await cleanup)
       if (this.restartHoldsTurns(live) || this.outsideTurns.waitsForHelpers(live, {})) {
         await this.queue(sessionId, content, portId, device, undefined, { language, source })
@@ -28745,6 +28746,7 @@ export class SessionManager {
     device?: FromDevice,
     source?: TurnSource,
   ): Promise<void> {
+    const since = this.runRemovals.revision
     const { sessionId, agentId } = params
     const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
     if (keeping) this.assertUserWritable(await keeping)
@@ -28770,7 +28772,7 @@ export class SessionManager {
     }
     const roleTransition = await this.resolveRoleTransition(live.record, params.role)
     const danglingProvider = await this.isDanglingProvider(live.record)
-    const prepared = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+    const prepared = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
     if (prepared) this.assertUserWritable(await prepared)
     const { status } = live.thread.session
     const provider = this.providerFor(live.record, params)
@@ -28810,7 +28812,7 @@ export class SessionManager {
         await this.applyRewind(live, { skipDanglingProvider: true }).catch((error: unknown) => {
           throw agentError(error)
         })
-        const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+        const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
         if (cleanup) this.assertUserWritable(await cleanup)
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw busyError(live.thread.session.status)
@@ -28826,7 +28828,7 @@ export class SessionManager {
           activeHandoff,
           roleTransition,
         )
-        const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+        const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
         if (cleanup) this.assertUserWritable(await cleanup)
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw busyError(live.thread.session.status)
@@ -30199,6 +30201,7 @@ export class SessionManager {
     comments?: QueuedComments,
     options?: QueueOptions,
   ): Promise<{ itemId: string | null }> {
+    const since = this.runRemovals.revision
     this.refuseIfCannotSend(sessionId, {
       allowRecoverGoneWorktree: isOwnPrompt(options),
     })
@@ -30263,7 +30266,7 @@ export class SessionManager {
         await options.commentDelivery.beforeQueue()
         if (!this.isLiveCurrent(sessionId, live)) throw busyError(live.thread.session.status)
       }
-      const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+      const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
       if (cleanup) this.assertUserWritable(await cleanup)
       const isAutoReport = kettu === true && from?.ended !== undefined
       const { status, queue, queuePaused } = live.thread.session
@@ -31015,6 +31018,7 @@ export class SessionManager {
     byUser = false,
     options?: { quickReply?: true },
   ): Promise<QueueSteerOutcome> {
+    const since = this.runRemovals.revision
     while (live.queueMoveWrite) await live.queueMoveWrite
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
@@ -31063,7 +31067,7 @@ export class SessionManager {
         const offered = this.pluginMessages.offers(live, sent)
           ? await this.pluginMessages.offer(live, sent)
           : null
-        const preparing = byUser && this.runRemovals.beforeWrite(live.id, live)
+        const preparing = byUser && this.runRemovals.beforeWrite(live.id, live, since)
         if (preparing) this.assertUserWritable(await preparing)
         if (!stillQueued()) return 'cancelled'
         if (offered && 'held' in offered) {
@@ -31104,7 +31108,7 @@ export class SessionManager {
         // The user may have let the session do more while that was written.
         if (this.waitsForUser(live, item)) return 'promptRequired'
         const joins = await this.outsideTurns.join(live, item)
-        const cleanup = byUser && this.runRemovals.beforeWrite(live.id, live)
+        const cleanup = byUser && this.runRemovals.beforeWrite(live.id, live, since)
         if (cleanup) this.assertUserWritable(await cleanup)
         if (!stillQueued()) return 'cancelled'
         if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
@@ -31401,11 +31405,12 @@ export class SessionManager {
     live: Live,
     itemId: string,
   ): Promise<'steered' | 'interrupted' | 'queued'> {
+    const since = this.runRemovals.revision
     while (live.queueMoveWrite) await live.queueMoveWrite
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
     }
-    const keeping = this.runRemovals.beforeWrite(live.id, live)
+    const keeping = this.runRemovals.beforeWrite(live.id, live, since)
     if (keeping) this.assertUserWritable(await keeping)
     const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
     if (!hasPendingSwitch && this.deps.agents.status(live.record.agentId).capabilities.steering) {
@@ -31424,6 +31429,7 @@ export class SessionManager {
   async resumeQueue(sessionId: string): Promise<void>
   async resumeQueue(sessionId: string, options: { byUser: boolean }): Promise<boolean>
   async resumeQueue(sessionId: string, options?: { byUser?: boolean }): Promise<boolean | void> {
+    const since = this.runRemovals.revision
     const byUser = options?.byUser ?? true
     this.assertRegistered(sessionId)
     const keeping = byUser && this.runRemovals.beforeWrite(sessionId)
@@ -31443,7 +31449,7 @@ export class SessionManager {
     }
     if (live.record.botTurnRestore) await this.outsideTurns.restoreBotMode(live)
     while (live.queueMoveWrite) await live.queueMoveWrite
-    const cleanup = byUser && this.runRemovals.beforeWrite(sessionId, live)
+    const cleanup = byUser && this.runRemovals.beforeWrite(sessionId, live, since)
     if (cleanup) this.assertUserWritable(await cleanup)
     const cancelling = live.turn?.cancelRequested ? live.turn : null
     const { queuePaused, queue } = live.thread.session

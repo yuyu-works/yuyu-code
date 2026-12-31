@@ -413,7 +413,7 @@ it('keeps them as sessions of the user once another computer deletes the routine
   }
 })
 
-it('stops a run at work for that, and keeps its session once someone wrote in it', async () => {
+it('stops a run at work and keeps its session and queued messages', async () => {
   const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
   const { host, window } = started
   /** The session of a run that goes on until its routine is deleted elsewhere, after `during`. */
@@ -438,7 +438,7 @@ it('stops a run at work for that, and keeps its session once someone wrote in it
     return sessionId
   }
   const untouched = await cutShort(async () => {})
-  expect(host.host.sessions.has(untouched)).toBe(false)
+  expect(host.host.sessions.summary(untouched)).toMatchObject({ origin: 'user' })
 
   const ways = [
     (sessionId: string) =>
@@ -718,7 +718,7 @@ it.each(['kept', 'failed', 'stopped'])(
       checking.resolve()
       await resume.promise
       expect(record.id).toBe(root)
-      if (outcome !== 'kept') throw new Error('Interrupted')
+      if (outcome === 'failed') throw new Error('Interrupted')
       await narrow(record)
     })
     const deleting = Promise.allSettled([
@@ -733,6 +733,7 @@ it.each(['kept', 'failed', 'stopped'])(
       await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2), PATIENT)
       expect(revive).not.toHaveBeenCalled()
       if (outcome === 'stopped') {
+        await window.request('sessions.open', { sessionId: later })
         await routines.shutdown()
         expect(await sent).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }])
       }
@@ -748,6 +749,10 @@ it.each(['kept', 'failed', 'stopped'])(
       expect(results).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }])
       expect(await sent).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }])
       expect(revive).not.toHaveBeenCalled()
+      if (outcome === 'stopped') {
+        expect(sessions.summary(later).origin).toBe('routine')
+        expect((await window.request('routines.list', undefined)).routines).toHaveLength(1)
+      }
       if (outcome === 'failed') {
         await deleteElsewhere(started, routineId)
         expect(sessions.has(later)).toBe(false)
@@ -786,7 +791,7 @@ it.each(['kept', 'failed', 'stopped'])(
 
     const internals = sessions as unknown as {
       narrowMode(record: SessionRecord): Promise<void>
-      withCommand(...args: unknown[]): Promise<unknown>
+      withCommand(live: { id: string }, ...args: unknown[]): Promise<unknown>
       handOver(): void
       sendPrompt(): void
     }
@@ -798,12 +803,14 @@ it.each(['kept', 'failed', 'stopped'])(
     vi.spyOn(internals, 'narrowMode').mockImplementationOnce(async (record) => {
       checking.resolve()
       await finish.promise
-      if (outcome !== 'kept') throw new Error('Interrupted')
+      if (outcome === 'failed') throw new Error('Interrupted')
       await narrow(record)
     })
-    const command = vi.spyOn(internals, 'withCommand').mockImplementation(async (...args) => {
-      await prepared.promise
-      return prepare(...args)
+    const late = Promise.withResolvers<void>()
+    const command = vi.spyOn(internals, 'withCommand').mockImplementation(async (live, ...args) => {
+      const result = await prepare(live, ...args)
+      await (live.id === prompt && outcome !== 'kept' ? late.promise : prepared.promise)
+      return result
     })
     const handoff = vi.spyOn(internals, 'handOver')
     const sent = vi.spyOn(internals, 'sendPrompt')
@@ -830,6 +837,9 @@ it.each(['kept', 'failed', 'stopped'])(
     } finally {
       finish.resolve()
     }
+    // Command expansion may outlast the entire failed cleanup, including its waiters.
+    await deleting
+    late.resolve()
     const results = [...(await pending), ...(await actions)]
     if (outcome === 'kept') {
       expect(await deleting).toMatchObject([{ status: 'fulfilled' }])
@@ -927,6 +937,56 @@ it.each(['root', 'parent', 'failed'])(
       expect((await next.window.open(id)).session.origin).toBe('user')
       expect(modeOf(next.window, id)).toBe(!failed && id === besides ? 'read-only' : 'agent')
     }
+  },
+)
+
+it.each(['opened', 'unopened', 'retry'])(
+  'finishes a published start inside sync cleanup (%s)',
+  async (action) => {
+    const options = { userDataPath: await tempFolder('yuyu-starting-') }
+    const started = await start(options)
+    const { host, window } = started
+    const { sessions } = host.host
+    const routineId = await createRoutine(window)
+    const internals = sessions as unknown as {
+      applyStartOptions(live: { id: string }, ...args: unknown[]): Promise<unknown>
+    }
+    const startOptions = internals.applyStartOptions.bind(sessions)
+    const published = Promise.withResolvers<string>()
+    const finish = Promise.withResolvers<void>()
+    vi.spyOn(internals, 'applyStartOptions').mockImplementationOnce(async (live, ...args) => {
+      published.resolve(live.id)
+      await finish.promise
+      return startOptions(live, ...args)
+    })
+    await window.request('routines.runNow', { routineId })
+    const sessionId = await published.promise
+    const stopped = vi.spyOn(sessions, 'stopRun')
+    const keep = vi.spyOn(sessions, 'keepRun')
+    if (action === 'retry') keep.mockRejectedValueOnce(new Error('Cannot keep'))
+    const deleting = tryDelete(started, routineId)
+    const opening =
+      action === 'opened'
+        ? host.connect({ id: 'phone', name: 'Phone' }).request('sessions.open', { sessionId })
+        : null
+    try {
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(sessionId), PATIENT)
+      await stopped.mock.results[0]!.value
+      expect(keep).not.toHaveBeenCalled()
+    } finally {
+      finish.resolve()
+    }
+    if (opening) expect((await opening).session.id).toBe(sessionId)
+    if (action === 'retry') {
+      expect(await deleting).toBe('Cannot keep')
+      expect((await window.request('routines.list', undefined)).routines).toHaveLength(1)
+      await deleteElsewhere(started, routineId)
+    } else expect(await deleting).toBe('deleted')
+    expect(keep).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1)
+    expect(sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+    await host.stop()
+    const next = await start(options)
+    expect((await next.window.open(sessionId)).session.origin).toBe('user')
   },
 )
 

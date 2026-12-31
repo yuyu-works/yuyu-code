@@ -16,6 +16,12 @@ interface PendingRemoval {
 }
 
 export class RunRemovals {
+  private failures = 0
+
+  get revision(): number {
+    return this.failures
+  }
+
   private readonly pending = new Map<string, PendingRemoval>()
   private readonly watching = new Map<string, Set<PendingRemoval>>()
 
@@ -31,6 +37,7 @@ export class RunRemovals {
     this.watching.set(routineId, families)
     const finish = (succeeded: boolean) => {
       if (this.watching.get(routineId) !== families) return
+      if (!succeeded) this.invalidate(routineId, families)
       this.watching.delete(routineId)
       for (const state of families) this.release(state, succeeded && state.kept)
     }
@@ -38,6 +45,7 @@ export class RunRemovals {
   }
 
   cancel(): void {
+    for (const [id, families] of this.watching) this.invalidate(id, families)
     this.watching.clear()
     for (const state of this.pending.values()) this.release(state, false)
   }
@@ -47,12 +55,27 @@ export class RunRemovals {
     state.resolve(kept)
   }
 
+  /** A failed cleanup can start and finish inside one await, before a send can wait on
+   * it. Invalidate only preparations in those live sessions. New sends are unaffected. */
+  private invalidate(routineId: string, families: Set<PendingRemoval>): void {
+    const failed = ++this.failures
+    for (const live of this.live.values()) {
+      for (const key of this.ancestors(live.id)) {
+        const state = this.pending.get(key)
+        const record = this.live.get(key)?.record ?? this.stored.get(key)
+        if ((state && families.has(state)) || record?.routine?.routineId === routineId) {
+          live.failedRunCleanup = failed
+          break
+        }
+      }
+    }
+  }
+
   /** Look up the same ancestry as narrowBelow, including children left by an archive.
    * Only the run owns a wait. Child links can change at any time. */
   private find(id: string): PendingRemoval | undefined {
     if (this.pending.has(id) || !this.watching.size) return this.pending.get(id)
-    const ancestors = new Set([id])
-    for (const key of ancestors) {
+    for (const key of this.ancestors(id)) {
       const active = this.pending.get(key)
       if (active) return active
       const record = this.live.get(key)?.record ?? this.stored.get(key)
@@ -61,6 +84,15 @@ export class RunRemovals {
         this.begin(key)
         return this.pending.get(key)
       }
+    }
+  }
+
+  private *ancestors(id: string) {
+    const ancestors = new Set([id])
+    for (const key of ancestors) {
+      yield key
+      const record = this.live.get(key)?.record ?? this.stored.get(key)
+      if (!record) continue
       for (const parent of [record.parentId, record.formerParentId, record.startedBy]) {
         if (parent) ancestors.add(parent)
       }
@@ -103,7 +135,9 @@ export class RunRemovals {
   }
 
   /** Never act for the user with the permissions of a departing routine. */
-  beforeWrite(id: string, live?: Live): Promise<string> | undefined {
+  beforeWrite(id: string, live?: Live, since = this.failures): Promise<string> | undefined {
+    if ((live?.failedRunCleanup ?? 0) > since)
+      throw new HostError('busy', t('session.closing'), { reason: SESSION_CLOSING })
     return this.retain(id)?.finished.then((kept) => {
       if (
         !kept ||
