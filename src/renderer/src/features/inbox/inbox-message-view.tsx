@@ -404,11 +404,11 @@ export function InboxSenderTopBar({
           <InboxSenderMark sender={sender} size={17} botSize={22} />
         )}
       </span>
-      <span className="k-ib-top__name" dir="auto">
+      <span className="k-ib-top__name" dir="auto" title={sender.name}>
         {sender.name}
       </span>
       {subtitle && (
-        <span className="k-ib-top__sub" dir="auto">
+        <span className="k-ib-top__sub" dir="auto" title={subtitle}>
           {subtitle}
         </span>
       )}

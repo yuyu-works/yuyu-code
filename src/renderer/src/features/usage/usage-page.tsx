@@ -898,6 +898,7 @@ function PickerTrigger({
       type="button"
       className="k-u-qpick"
       aria-label={ariaLabel}
+      title={text}
       aria-expanded={open}
       aria-haspopup="menu"
       data-open={open || undefined}
