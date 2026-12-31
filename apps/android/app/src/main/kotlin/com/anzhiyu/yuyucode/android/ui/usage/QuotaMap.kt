@@ -13,7 +13,10 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,13 +42,32 @@ private data class Band(val agent: PageAgent, val y: Int, val height: Int, val c
 private fun MapHeading(
     hold: State<String?>, byId: Map<String, AccountRow>, available: Int, summary: String, left: Boolean,
 ) {
-    Box(Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
-        val held = hold.value?.let(byId::get)
-        if (held == null) UsageHeadline(words("$available ready", "$available 个能用"), summary)
-        else Column {
-            AccountName(held, Modifier.fillMaxWidth(), 18)
-            UsageCaption(listOfNotNull(held.account.fullest?.let { "${it.name} ${it.quotaText(left)}" },
-                held.message).joinToString(" · "), color = usageColors.status(held, Palette.colors.ink2))
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Reserve the same space for the summary and the reading, even as the finger crosses groups.
+        val scale = LocalDensity.current.fontScale
+        val lines = when {
+            maxWidth.value / scale < 230 -> 3
+            maxWidth.value / scale < 345 || !YuyuStrings.isChinese() -> 2
+            else -> 1
+        }
+        Box(Modifier.fillMaxWidth().height(((34 + 20 * lines) * scale).dp)) {
+            val held = hold.value?.let(byId::get)
+            if (held == null) UsageHeadline(words("$available ready", "$available 个能用"), summary)
+            else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AccountName(held, Modifier.fillMaxWidth(), 23, 24.dp)
+                val reading = held.account.fullest?.takeUnless { held.unavailable }?.let {
+                    if (it.displayPercent(left) == null) "${it.name} ${it.quotaText(left)}"
+                    else YuyuStrings.tf(if (left) "Plan: %@ left %@" else "Plan: %@ used %@", it.name, it.quotaText(left))
+                }
+                val detail = listOfNotNull(held.card.planTier, reading).joinToString(" · ")
+                val status = usageColors.status(held, Palette.colors.ink)
+                Text(buildAnnotatedString {
+                    append(detail)
+                    if (detail.isNotEmpty() && held.message.isNotEmpty()) append(words(", ", "，"))
+                    withStyle(SpanStyle(color = status, fontWeight = FontWeight.SemiBold)) { append(held.message) }
+                }, color = Palette.colors.ink3, fontSize = 14.sp, lineHeight = 20.sp,
+                    maxLines = lines, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -58,6 +80,7 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, ope
     val byId = remember(rows) { rows.associateBy { it.id } }
     val colors = usageColors
     val blue = listOf(.14f, .29f, .47f, .69f, 1f).map { colors.ring.copy(alpha = it) }
+    val ink = Palette.colors.ink
     val hold = remember { mutableStateOf<String?>(null) }
     val selected = rememberUpdatedState(filter)
     val current by rememberUpdatedState(byId)
@@ -135,6 +158,9 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, ope
                     } finally { hold.value = null }
                 }
             }) {
+                val held = hold.value
+                var outline: Rect? = null
+                var outlineRadius = CornerRadius.Zero
                 val pitch = if (fit == null) 0f else (fit.size + fit.gap).dp.toPx()
                 for (band in bands) {
                     val w = fit?.size?.dp?.toPx() ?: size.width / band.agent.count
@@ -150,6 +176,10 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, ope
                         }
                         val x = if (fit == null) i * w else i % fit.columns * pitch
                         val y = band.y.dp.toPx() + if (fit == null) 0f else i / fit.columns * pitch
+                        if (row.id == held) {
+                            outline = Rect(Offset(x, y), Size(w, h)).inflate(3.dp.toPx())
+                            outlineRadius = CornerRadius(radius.x + 2.4.dp.toPx())
+                        }
                         val alpha = if (selected.value == "all" || selected.value == a.kind) 1f else .15f
                         if (a.kind == "need" && fit != null) {
                             drawRoundRect(color, Offset(x, y), Size(w, h),
@@ -159,6 +189,10 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, ope
                                 cornerRadius = radius, alpha = alpha)
                         }
                     }
+                }
+                outline?.let {
+                    drawRoundRect(color = ink, topLeft = it.topLeft, size = it.size,
+                        cornerRadius = outlineRadius, style = Stroke(2.dp.toPx()))
                 }
             }
         }

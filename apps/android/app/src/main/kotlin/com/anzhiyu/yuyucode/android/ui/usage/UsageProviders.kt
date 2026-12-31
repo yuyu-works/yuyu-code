@@ -101,7 +101,8 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
         if (totals.isNotEmpty()) words(CountForms.english("Across %lld {account|accounts}", count), "$count 个账户加起来") else null,
         if (cost.isNotEmpty()) words("7-day daily average $cost", "最近 7 天平均每天花 $cost") else null,
     ).joinToString(" · ")
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        val inset = Modifier.padding(horizontal = 4.dp)
         if (totals.isNotEmpty()) {
             val secondary = Palette.colors.ink2
             Text(buildAnnotatedString {
@@ -109,9 +110,9 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
                 withStyle(SpanStyle(fontSize = 19.sp, color = secondary)) {
                     totals.drop(1).forEach { append(" + $it") }
                 }
-            }, style = usageNumber(27), color = Palette.colors.ink)
-            UsageCaption(subtitle)
-        } else UsageHeadline(caption, subtitle)
+            }, inset, style = usageNumber(27), color = Palette.colors.ink)
+            UsageCaption(subtitle, inset)
+        } else UsageHeadline(caption, subtitle, inset)
         if (title.kind == "metered") {
             val days = remember(page) { page?.recentDays(30).orEmpty() }
             val amounts = remember(days) { days.costs() }
@@ -125,8 +126,8 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
                         }
                         amounts.singleOrNull()?.let { amount ->
                             val values = days.map { it.parts.measure(UsageMeasure.COST, UsageScope.COMPUTER, amount.currency) }
-                            Box(Modifier.weight(1f).height(38.dp)) {
-                                MiniTrend(values, false, false, values.lastIndex, 220)
+                            Box(Modifier.weight(2f).height(38.dp), contentAlignment = Alignment.CenterEnd) {
+                                MiniTrend(values, false, false, values.lastIndex, 240)
                             }
                         }
                     }

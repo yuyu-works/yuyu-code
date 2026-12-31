@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -85,24 +84,28 @@ internal fun UsageFilterMenu(
         shape = RoundedCornerShape(21.dp), containerColor = usageColors.card) {
         @Composable
         fun option(icon: YuyuIcon, name: String, key: String, current: String? = null) {
-            DropdownMenuItem(text = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, fontSize = 15.sp, color = Palette.colors.ink)
-                    Spacer(Modifier.width(6.dp))
-                    if (current != null) Text(current, Modifier.weight(1f), fontSize = 13.sp,
-                        color = Palette.colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.End)
+            Row(Modifier.fillMaxWidth().clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                close()
+                if (key == "export") export?.invoke() else select(key)
+            }.heightIn(min = 44.dp).padding(horizontal = 16.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                YuyuIconView(icon, size = 19.dp, tint = Palette.colors.ink2)
+                Text(name, Modifier.padding(start = 10.dp), fontSize = 15.sp, color = Palette.colors.ink)
+                if (key != "export" && key != "hide") {
+                    Text(current.orEmpty(), Modifier.weight(1f).padding(horizontal = 6.dp), fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Normal, color = Palette.colors.ink3, maxLines = usageLineLimit,
+                        overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                    YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = Palette.colors.faint)
                 }
-            }, leadingIcon = { YuyuIconView(icon, size = 17.dp, tint = Palette.colors.ink2) },
-                onClick = { close(); if (key == "export") export?.invoke() else select(key) })
+            }
         }
         if (!pinned) {
-            option(YuyuIcon.Users, YuyuStrings.t("Agent"), "agent", agent ?: YuyuStrings.t("All agents"))
-            option(YuyuIcon.User, words("Account", "账号"), "account", account ?: "›")
+            option(YuyuIcon.Users, YuyuStrings.t("Agent"), "agent", agent)
+            option(YuyuIcon.User, words("Account", "账号"), "account", account)
         }
         option(YuyuIcon.Database, words("Source", "来源"), "source",
             if (source == UsageScope.KETTU) words("Yuyu Code only", "仅鱼鱼 Code") else words("Logs + Yuyu Code", "日志 + 鱼鱼 Code"))
-        if (hasWindows) option(YuyuIcon.Timer, words("Quota window", "额度窗口"), "window", window ?: "›")
+        if (hasWindows) option(YuyuIcon.Timer, words("Quota window", "额度窗口"), "window", window)
         HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = .5.dp, color = Palette.colors.line)
         option(if (hidden) YuyuIcon.EyeOff else YuyuIcon.Eye, if (hidden) words("Show account names", "显示账号名")
             else words("Hide account names", "隐藏账号名"), "hide")
@@ -113,12 +116,13 @@ internal fun UsageFilterMenu(
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun UsageChooser(
-    title: String, choices: List<Triple<String, String, String>>, recent: List<String>,
+    title: String, choices: List<Triple<String, String, String>>, recent: List<String>, recentNote: (String) -> String?,
     account: Boolean, selectedAccount: String?, clear: String, dismiss: () -> Unit, choose: (String?) -> Unit,
 ) {
     var search by remember { mutableStateOf("") }
     var family by remember { mutableStateOf<String?>(null) }
     val groups = remember(choices) { choices.groupBy { it.second } }
+    val families = remember(groups) { groups.keys.sortedByDescending { groups.getValue(it).size } }
     val groupView = account && choices.size > 16 && search.isEmpty() && family == null
     val filtered = remember(choices, search, family, groupView, recent) {
         if (groupView) recent.mapNotNull { id -> choices.find { it.first == id } }
@@ -141,12 +145,13 @@ internal fun UsageChooser(
                 { search = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp))
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp).navigationBarsPadding()) {
                 item {
-                    val action = Modifier.fillMaxWidth().clickable { choose(null) }.padding(vertical = 15.dp)
+                    val action = Modifier.fillMaxWidth().clickable { choose(null) }
+                        .heightIn(min = 54.dp).padding(vertical = 8.dp)
                     if (groupView) {
                         Row(action, verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            YuyuIconView(YuyuIcon.User, size = 24.dp, tint = Palette.colors.ink2)
-                            Text(clear, Modifier.weight(1f), color = Palette.colors.ink, fontWeight = FontWeight.SemiBold)
+                            YuyuIconView(YuyuIcon.User, size = 26.dp, tint = Palette.colors.ink2)
+                            Text(clear, Modifier.weight(1f), fontSize = 15.5.sp, color = Palette.colors.ink, fontWeight = FontWeight.SemiBold)
                             UsageCaption(choices.size.toString())
                             if (selectedAccount == null) YuyuIconView(YuyuIcon.Check, size = 16.dp, tint = usageColors.blue)
                         }
@@ -154,24 +159,38 @@ internal fun UsageChooser(
                     } else Text(clear, action, color = usageColors.blue, fontWeight = FontWeight.SemiBold)
                 }
                 if (groupView) {
-                    items(groups.keys.toList(), key = { "family:$it" }) { id ->
-                        Row(Modifier.fillMaxWidth().clickable { family = id }.padding(vertical = 13.dp),
+                    items(families, key = { "family:$it" }) { id ->
+                        Row(Modifier.fillMaxWidth().clickable { family = id }.heightIn(min = 54.dp).padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            AgentMark(id, size = 24.dp)
-                            Text(usageHarness(id), Modifier.weight(1f).padding(start = 10.dp),
+                            AgentMark(id, size = 26.dp)
+                            Text(usageHarness(id), Modifier.weight(1f).padding(start = 10.dp), fontSize = 15.5.sp,
                                 color = Palette.colors.ink, fontWeight = FontWeight.SemiBold)
                             UsageCaption(groups.getValue(id).size.toString())
                             YuyuIconView(YuyuIcon.ChevronRight, Modifier.padding(start = 10.dp), size = 16.dp, tint = Palette.colors.ink3)
                         }
-                        HorizontalDivider(Modifier.padding(start = 34.dp), thickness = .5.dp, color = Palette.colors.lineSubtle)
+                        HorizontalDivider(Modifier.padding(start = 36.dp), thickness = .5.dp, color = Palette.colors.lineSubtle)
                     }
-                    if (filtered.isNotEmpty()) item { UsageCaption(words("Recently viewed", "最近看过")) }
+                    if (filtered.isNotEmpty()) item {
+                        Text(words("Recently viewed", "最近看过"), Modifier.padding(top = 14.dp, bottom = 2.dp),
+                            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Palette.colors.ink3)
+                    }
                 }
                 items(filtered, key = { "choice:${it.first}" }) { (id, harness, name) ->
-                    Row(Modifier.fillMaxWidth().clickable { choose(id) }.padding(vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        AgentMark(harness, size = 23.dp)
-                        Text(name, Modifier.weight(1f).padding(start = 10.dp), color = Palette.colors.ink)
+                    if (groupView && id != filtered.first().first) {
+                        HorizontalDivider(Modifier.padding(start = 36.dp), thickness = .5.dp, color = Palette.colors.lineSubtle)
+                    }
+                    val action = Modifier.fillMaxWidth().clickable { choose(id) }
+                    Row(if (groupView) action.heightIn(min = 54.dp).padding(vertical = 6.dp)
+                        else action.padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AgentMark(harness, size = if (groupView) 26.dp else 23.dp)
+                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                            if (groupView) {
+                                Text(name, color = Palette.colors.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                                recentNote(id)?.takeIf { it.isNotBlank() }?.let {
+                                    Text(it, color = Palette.colors.ink3, fontSize = 12.5.sp, lineHeight = 16.sp)
+                                }
+                            } else Text(name, color = Palette.colors.ink)
+                        }
                         if (account && selectedAccount == id) YuyuIconView(YuyuIcon.Check, size = 16.dp, tint = usageColors.blue)
                     }
                 }

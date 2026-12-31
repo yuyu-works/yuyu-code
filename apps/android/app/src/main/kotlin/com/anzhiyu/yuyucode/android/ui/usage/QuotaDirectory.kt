@@ -75,6 +75,9 @@ private fun AttentionAction(app: AppModel, row: AccountRow, state: QuotaListStat
     }
 }
 
+internal val AccountRow.directoryNote: String
+    get() = listOfNotNull(card.planTier, date, card.listAccountLabel).distinct().joinToString(" · ")
+
 @Composable
 private fun DirectoryEntry(
     app: AppModel, row: AccountRow, left: Boolean, first: Boolean, last: Boolean,
@@ -106,7 +109,7 @@ private fun DirectoryEntry(
                         if (!extra.isNullOrBlank()) append(" · $extra")
                     }, fontSize = 13.sp, lineHeight = 17.sp, color = Palette.colors.ink3)
                 } else {
-                    val note = listOfNotNull(card.planTier, row.date, card.listAccountLabel).distinct().joinToString(" · ")
+                    val note = row.directoryNote
                     if (note.isNotBlank()) UsageCaption(note)
                 }
             }
@@ -114,16 +117,19 @@ private fun DirectoryEntry(
             else Column(Modifier.weight(.84f), horizontalAlignment = Alignment.End) {
                 val window = a.fullest
                 val color = usageColors.status(row, Palette.colors.ink)
+                val statusFirst = window == null || (a.kind in listOf("used", "early") && row.message.isNotBlank())
+                if (statusFirst) {
+                    Text(row.message, fontSize = 15.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End, color = color)
+                } else if (window != null) {
+                    Text(window.quotaText(left), style = usageNumber(16).copy(fontSize = 15.5.sp), color = color)
+                }
                 if (window != null) {
-                    val percent = window.quotaText(left)
-                    if (a.kind in listOf("used", "early") && row.message.isNotBlank()) {
-                        UsageCaption(row.message, color = color)
-                        UsageCaption("${window.name} $percent", size = 12)
-                    } else {
-                        UsageValue(percent, 16, color = color)
-                        UsageCaption(listOf(window.name, row.message).filter { it.isNotEmpty() }.joinToString(" · "), size = 12)
-                    }
-                } else UsageCaption(row.message)
+                    val note = if (statusFirst) "${window.name} ${window.quotaText(left)}"
+                        else listOf(window.name, row.message).filter { it.isNotEmpty() }.joinToString(" · ")
+                    Text(note, fontSize = 12.5.sp, lineHeight = 16.sp, color = Palette.colors.ink3,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                }
             }
         }
         if (!last) HorizontalDivider(thickness = .5.dp, color = Palette.colors.lineSubtle)
