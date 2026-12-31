@@ -77,19 +77,21 @@ interface RunSessionSource {
 }
 
 /** Collect stored and live sessions in the same order for local and synced deletions. */
-export async function collectRunSessions({
-  readPage,
-  liveSessionIds,
-}: RunSessionSource): Promise<Set<string>> {
-  const collected = new Set<string>()
+export async function collectRunSessions({ readPage, liveSessionIds }: RunSessionSource) {
+  const collected = new Map<string, 'inspect' | 'keep'>()
   let before: number | null = null
   for (;;) {
     const page = await readPage(before, RUNS_PAGE)
-    for (const run of page.runs) if (run.sessionId) collected.add(run.sessionId)
+    for (const { sessionId, status, endedAt, seen } of page.runs) {
+      if (!sessionId) continue
+      // Only completed, unseen runs are candidates for removal during sync.
+      if (status !== 'succeeded' || endedAt == null || seen) collected.set(sessionId, 'keep')
+      else if (!collected.has(sessionId)) collected.set(sessionId, 'inspect')
+    }
     if (page.older === null) break
     before = page.older
   }
-  for (const sessionId of liveSessionIds()) collected.add(sessionId)
+  for (const sessionId of liveSessionIds()) collected.set(sessionId, 'keep')
   return collected
 }
 
@@ -112,7 +114,7 @@ export async function deleteRoutineSessions(
     })
   }
 
-  await runBatch([...collected])
+  await runBatch([...collected.keys()])
   const stragglers = liveSessionIds().filter((sessionId) => !collected.has(sessionId))
   if (stragglers.length > 0) await runBatch(stragglers)
 }

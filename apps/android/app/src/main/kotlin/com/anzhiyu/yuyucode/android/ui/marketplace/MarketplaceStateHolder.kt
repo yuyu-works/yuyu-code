@@ -20,7 +20,9 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
+import com.anzhiyu.yuyucode.kit.client.WorkflowRemoval
 import com.anzhiyu.yuyucode.kit.model.AgentOwnPlugins
 import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
@@ -819,6 +821,18 @@ internal class MarketplaceStateHolder {
             }
         }
     }
+
+    suspend fun confirmWorkflowRemoval(
+        client: HostClient,
+        hostId: String,
+        removal: WorkflowRemoval,
+        current: WorkflowEntry?,
+    ): WorkflowRemoval.Outcome = runCatchingActive {
+        removal.confirm(client, hostId, current)
+    }.onFailure {
+        // A lost receipt can leave the same connection with a stale installed list.
+        if (removal.entry.workflow == null) markInstalledDirty()
+    }.getOrThrow()
 
     /** Flags that installed/connection state changed on a detail screen and should refresh silently on return. */
     fun markInstalledDirty() {

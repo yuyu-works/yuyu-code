@@ -130,6 +130,36 @@ describe('the other computers of a page', () => {
     })
   })
 
+  it('routes workflows.removeBroken to the selected computer with its original file and hash', async () => {
+    const { pool, link } = await open()
+    link.become(connected(studio))
+    const method = 'workflows.removeBroken'
+    const params = { workflowId: 'draft', file: '/flows/draft.yml', hash: 'b'.repeat(64) }
+    await expect(pool.api.request(STUDIO, method, params)).resolves.toBe(method + ' answered')
+    expect(link.asked).toEqual([[method, params]])
+  })
+
+  it('keeps the file selected for removal and stops when the computer lacks that method', async () => {
+    const { workflowRemoval, requestWorkflowRemoval } = await import('../lib/workflow-removal')
+    const { pool, link } = await open()
+    link.become(connected(studio))
+    const entry = { id: 'draft', workflow: null, file: '/flows/draft.yml', hash: 'a'.repeat(64) }
+    const target = workflowRemoval(entry)
+    entry.file = '/flows/draft.yaml'
+    entry.hash = 'b'.repeat(64)
+    vi.spyOn(link, 'request').mockRejectedValue({ code: 'unknown_method' })
+    const request = (method: string, params: unknown) => pool.request(STUDIO, method, params)
+    expect(await requestWorkflowRemoval(request, target)).toBe('unsupported')
+    expect(link.request).toHaveBeenCalledOnce()
+    expect(vi.mocked(link.request).mock.calls[0]?.slice(0, 2)).toEqual([
+      'workflows.removeBroken',
+      { workflowId: 'draft', file: '/flows/draft.yml', hash: 'a'.repeat(64) },
+    ])
+    const unknown = workflowRemoval({ ...entry, hash: '' })
+    expect(await requestWorkflowRemoval(request, unknown)).toBe('unidentified')
+    expect(link.request).toHaveBeenCalledOnce()
+  })
+
   it('refuses a method no window may ask another computer', async () => {
     const { pool, link } = await open()
     link.become(connected(studio))

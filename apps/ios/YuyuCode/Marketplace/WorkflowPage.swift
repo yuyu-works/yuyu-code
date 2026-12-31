@@ -28,7 +28,9 @@ struct WorkflowPage: View {
   }
 
   @State private var fileSheet: FileSheet?
-  @State private var removing = false
+  @State private var removing: WorkflowRemoval?
+  @State private var unsupportedRemovalHost: String?
+  @State private var removalTask: Task<Void, Never>?
   @State private var checking = false
   @State private var checked: String?
   /// What the computer keeps and how its servers are connected, for what it uses.
@@ -53,6 +55,16 @@ struct WorkflowPage: View {
         if let about = entry.shownDescription, !about.isEmpty { lead(about) }
         if entry.awaitsApproval && entry.workflow != nil { approval(entry) }
         if !entry.problems.isEmpty { problems(entry) }
+        if entry.workflow == nil, let error = library.error {
+          Section {
+            Text(verbatim: error).foregroundStyle(Palette.danger)
+            Button("Try again") { Task { await library.load() } }
+              .disabled(!host.state.isConnected || removalTask != nil)
+          }
+        }
+        if WorkflowRemoval.availability(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id) == .onComputer {
+          lead(yuyuVersionText("Remove this workflow file on that computer."))
+        }
         if let workflow = entry.workflow {
           steps(entry, workflow)
           uses(workflow)
@@ -135,12 +147,20 @@ struct WorkflowPage: View {
       }
     }
     .confirmationDialog(
-      Text("Delete \(entry?.shownName ?? "")?"), isPresented: $removing, titleVisibility: .visible
-    ) {
-      Button("Delete", role: .destructive) { remove() }
-    } message: {
-      Text("Its file and its pins are removed. Tasks already running through it carry on with their own copy.")
+      Text("Delete \(removing?.entry.shownName ?? "")?"),
+      isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+      titleVisibility: .visible, presenting: removing
+    ) { target in
+      Button("Delete", role: .destructive) { remove(target) }
+    } message: { target in
+      if target.entry.workflow == nil {
+        Text(verbatim: yuyuVersionText("Only this damaged workflow file will be removed."))
+      } else {
+        Text("Its file and its pins are removed. Tasks already running through it carry on with their own copy.")
+      }
     }
+    .onChange(of: [host.id, workflowId]) { cancelRemoval() }
+    .onDisappear { cancelRemoval() }
     .alert("Couldn't change the workflow", isPresented: Binding(get: { failure != nil }, set: { _ in failure = nil })) {
       Button("OK", role: .cancel) {}
     } message: {
@@ -330,12 +350,15 @@ struct WorkflowPage: View {
   /// Delete at the left, Approve at the right, while it waits for approval.
   private func approvalBar(_ entry: WorkflowEntry) -> some View {
     MarketBar {
-      Button {
-        removing = true
-      } label: {
-        Text("Delete").foregroundStyle(Palette.danger).frame(maxWidth: .infinity)
+      if canOfferRemoval(entry) {
+        Button {
+          openRemoval(entry)
+        } label: {
+          Text("Delete").foregroundStyle(Palette.danger).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.secondary(.large, fill: true))
+        .disabled(removalDisabled)
       }
-      .buttonStyle(.secondary(.large, fill: true))
       Button {
         approve(entry)
       } label: {
@@ -352,7 +375,7 @@ struct WorkflowPage: View {
         .frame(maxWidth: .infinity)
       }
       .buttonStyle(ApproveButtonStyle())
-      .disabled(approving || !host.state.isConnected)
+      .disabled(approving || !host.state.isConnected || removalTask != nil)
     }
     .yuyuProtectedSurface()
   }
@@ -699,11 +722,13 @@ struct WorkflowPage: View {
           entry.approval == .changed ? String(localized: "View changes") : String(localized: "View file"), icon: .doc
         ) { fileSheet = .current })
     }
+    guard canOfferRemoval(entry) else { return items }
     if !items.isEmpty { items.append(.line) }
     items.append(
-      .row(String(localized: "Delete…"), icon: .trash, danger: true, disabled: !host.state.isConnected) {
-        removing = true
-      })
+      .row(
+        String(localized: "Delete…"), icon: .trash, danger: true,
+        disabled: removalDisabled
+      ) { openRemoval(entry) })
     return items
   }
 
@@ -742,14 +767,49 @@ struct WorkflowPage: View {
     }
   }
 
-  private func remove() {
-    Task {
+  private func canOfferRemoval(_ entry: WorkflowEntry) -> Bool {
+    WorkflowRemoval.canRemove(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id)
+  }
+
+  private var removalDisabled: Bool {
+    !host.state.isConnected || host.wasRemoved || approving || removalTask != nil || removing != nil
+  }
+
+  private func openRemoval(_ entry: WorkflowEntry) {
+    guard !removalDisabled, entry.id == workflowId, canOfferRemoval(entry) else { return }
+    removing = WorkflowRemoval(hostID: host.id, entry: entry)
+  }
+
+  private func cancelRemoval() {
+    removing = nil
+    removalTask?.cancel()
+    removalTask = nil
+  }
+
+  private func remove(_ target: WorkflowRemoval) {
+    guard removalTask == nil, !host.wasRemoved, host.state.isConnected else { return }
+    removalTask = Task {
+      defer { if !Task.isCancelled { removalTask = nil } }
+      guard !Task.isCancelled else { return }
       do {
-        try await host.client.removeWorkflow(workflowId)
-        library.drop(workflowId)
-        dismiss()
+        let outcome = try await target.confirm(on: host.client, hostID: host.id, current: library.entry(workflowId))
+        guard !Task.isCancelled, !host.wasRemoved else { return }
+        switch outcome {
+        case .dismiss:
+          library.drop(workflowId)
+          dismiss()
+        case .refresh:
+          await library.load()
+        case .changed:
+          failure = yuyuVersionText("This workflow file has changed. Check it again.")
+          await library.load()
+        case .onComputer:
+          if target.entry.workflow == nil { unsupportedRemovalHost = host.id }
+        }
       } catch {
+        guard !Task.isCancelled else { return }
         failure = error.localizedDescription
+        if target.entry.workflow == nil { await library.load() }
       }
     }
   }

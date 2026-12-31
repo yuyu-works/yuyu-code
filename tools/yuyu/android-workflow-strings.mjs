@@ -117,6 +117,9 @@ const TEXT = [
   ['Change it', '改一下'],
 
   // Its page
+  ['Only this damaged workflow file will be removed.', '只移除这份损坏的工作流文件。'],
+  ['Remove this workflow file on that computer.', '请到那台电脑上清理这份工作流文件。'],
+  ['This workflow file has changed. Check it again.', '这份工作流文件已变化，请重新查看。'],
   ['No source recorded', '没有来源记录'],
   ['Original conversation deleted', '原会话已经删了'],
   ['Working on', '正在做'],

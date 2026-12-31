@@ -31,6 +31,24 @@ function rejects(run: () => unknown): void {
 }
 
 describe('createValidators', () => {
+  it('requires a workflow id, host file and content hash for workflows.removeBroken', () => {
+    const method = 'workflows.removeBroken'
+    expect(HOST_METHODS).toContain(method)
+    const params = { workflowId: 'notes', file: '/flows/notes.yaml', hash: 'a'.repeat(64) }
+    expect(posix[method](params)).toEqual(params)
+    const win = { ...params, file: 'C:\\flows\\notes.yml' }
+    expect(windows[method](win)).toEqual(win)
+    for (const invalid of [
+      { workflowId: '../notes' },
+      { file: 'notes.yaml' },
+      { file: '' },
+      { hash: '' },
+      { hash: 'z'.repeat(64) },
+    ]) {
+      rejects(() => posix[method]({ ...params, ...invalid }))
+    }
+  })
+
   it('has a validator for every method', () => {
     for (const validators of [posix, windows, posixV1, posixOff]) {
       expect(Object.keys(validators).sort()).toEqual([...HOST_METHODS].sort())
