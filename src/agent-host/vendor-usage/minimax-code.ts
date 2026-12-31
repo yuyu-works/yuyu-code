@@ -326,7 +326,7 @@ async function readRegionAccount(
     if (runtime.kind === 'found' && runtime.credential.mtimeMs > oauth.mtimeMs) {
       return runtime
     }
-    return { kind: 'error', error: oauth.error }
+    return oauth
   }
   if (runtime.kind === 'found' && oauth.kind === 'found') {
     const pick = isNewer(oauth.credential, runtime.credential)
@@ -356,7 +356,7 @@ async function resolveAccountCredential(
   if (envRegion) {
     const result = await readRegionAccount(dataDir, envRegion, now)
     if (result.kind === 'found') return result.credential
-    if (result.kind === 'error') throw result.error
+    if (result.kind === 'error' || result.kind === 'expired') throw result.error
     throw new SignInMissingError(VENDOR)
   }
 
@@ -367,7 +367,10 @@ async function resolveAccountCredential(
   let firstError: UsageReadError | null = null
   for (const [region, result] of results) {
     if (result.kind === 'found') found.set(region, result.credential)
-    else if (result.kind === 'error' && !firstError) firstError = result.error
+    else if (result.kind === 'error' || result.kind === 'expired') {
+      if (result.kind === 'expired' && region === preferredRegion) throw result.error
+      firstError ??= result.error
+    }
   }
 
   if (found.size === 1) {

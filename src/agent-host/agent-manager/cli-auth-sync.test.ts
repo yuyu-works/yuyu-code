@@ -50,7 +50,7 @@ import { readAuggieAccount } from '../vendor-usage/auggie'
 import { readKimiCodeUsage } from '../vendor-usage/kimi-code'
 import { readKiroUsage } from '../vendor-usage/kiro'
 import { readMiniMaxCodeUsage } from '../vendor-usage/minimax-code'
-import { RenewalDueError, SignInMissingError } from '../vendor-usage/stored-sign-in'
+import { RenewalDueError, SignInMissingError, UsageReadError } from '../vendor-usage/stored-sign-in'
 import { ZCodeConnection } from '../zcode/connection'
 import { ZCODE_DATA_BASE_DIR_VAR, zcodeCredentialsFile } from '../zcode/credentials'
 import { accountIdentityChanged, accountSnapshot } from './accounts'
@@ -753,6 +753,55 @@ describe('Batch 3 CLI harness auth and config sync', () => {
     await expect(readKiroUsage(place)).rejects.toThrow()
     expect(seenAuth).toEqual([])
   })
+
+  it.each([true, false])(
+    'keeps an expired MiniMax login in the configured region (renewable: %s)',
+    async (renewable) => {
+      const dir = await tempFolder('minimax-regions-')
+      const authHome = path.join(dir, 'auth')
+      const hash = createHash('sha256').update(`${authHome}\0mcode-public`).digest('base64url')
+      const now = Date.now()
+      const write = async (region: string, expiresAtMs: number) => {
+        const folder = path.join(authHome, 'prod', region, 'mcode-public')
+        await mkdir(folder, { recursive: true })
+        const record = {
+          accessToken: region,
+          refreshToken: renewable ? 'renew' : undefined,
+          expiresAtMs,
+        }
+        await writeFile(
+          path.join(folder, 'auth.json'),
+          JSON.stringify({
+            schemaVersion: 1,
+            records: { [`com.minimax.mcode.oauth.prod.${region}\0${hash}`]: record },
+          }),
+        )
+      }
+      await writeFile(path.join(dir, 'config.yaml'), 'region: cn\n')
+      await write('cn', now + 1000)
+      const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ model_remains: [{ current_interval_remaining_percent: 23 }] }),
+      )
+      const read = (at: number, region?: string) =>
+        readMiniMaxCodeUsage({
+          home: dir,
+          env: { MINIMAX_DATA_DIR: dir, MAVIS_REGION: region },
+          platform: 'linux',
+          now: at,
+          fetch,
+        })
+      const error = renewable ? RenewalDueError : UsageReadError
+      await expect(read(now + 2000)).rejects.toBeInstanceOf(error)
+      await write('en', now + 60000)
+      await read(now)
+      expect(fetch.mock.calls[0]?.[0]).toContain('www.minimaxi.com')
+      await expect(read(now + 2000, 'cn')).rejects.toBeInstanceOf(error)
+      await expect(read(now + 2000)).rejects.toBeInstanceOf(error)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      await read(now + 2000, 'en')
+      expect(fetch.mock.calls[1]?.[0]).toContain('platform.minimax.io')
+    },
+  )
 
   it('handles MiniMax 0.8.x expired OAuth with RenewalDueError and respects 0.8.x anonymous logout over older 0.7.x credentials', async () => {
     const dir = await tempFolder('kettu-minimax-v08-')
