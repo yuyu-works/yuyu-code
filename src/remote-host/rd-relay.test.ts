@@ -784,13 +784,9 @@ describe('the paired desktop relay path', () => {
       env.udp.node = node
       if (action === 'refuse' || action === 'silent') env.udp.answer = action
       if (action === 'rebind' || action === 'silent') {
-        // Native ICE and loopback I/O keep running. Only a port change simulates media silence.
-        vi.useFakeTimers({
-          toFake:
-            action === 'rebind'
-              ? ['setTimeout', 'clearTimeout', 'performance']
-              : ['setTimeout', 'clearTimeout'],
-        })
+        // Keep the 30 ms probe replies and the viewer's 25 ms threshold on the same
+        // clock. A real-time measurement can otherwise make the relay look too fast.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
         onTestFinished(() => {
           vi.useRealTimers()
         })
