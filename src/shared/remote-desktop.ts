@@ -531,6 +531,8 @@ export type RemoteDesktopHostToViewerControl =
 
 /** Control messages sent from the Remote Desktop program to host over `rd/control`. */
 export type RemoteDesktopPluginToHostControl =
+  | { type: 'capture.paused'; reason: 'locked' | 'unlocked' | 'sleep' | 'interrupted' | 'waiting' }
+  | { type: 'capture.resumed'; seq: number; locked: boolean }
   | {
       type: 'session.ready'
       viewerId: string

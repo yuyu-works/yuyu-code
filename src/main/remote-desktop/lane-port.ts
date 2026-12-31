@@ -22,6 +22,7 @@ export type RemoteDesktopLanePortMessage =
   | { type: 'lane.limits'; bitrateBps: number; fps: number }
   | { type: 'lane.rate'; bitrateBps?: number; fps?: number }
   | { type: 'lane.keyframe' }
+  | { type: 'lane.discardPictures' }
   | { type: 'lane.end' }
   | { type: 'lane.close'; error?: PortError }
   | { type: 'lane.ack'; ok: true }
@@ -37,6 +38,7 @@ export interface DataLaneOutputSink {
   limits?(quality: RemoteDesktopQuality): void
   side?(data: Uint8Array): void
   write(data: Uint8Array): Promise<void>
+  discardPictures?(): void
   close(error?: PortError): void
   bufferedBytes?(): number
 }
@@ -181,6 +183,11 @@ export function connectLanePort(
           port.send({ type: 'lane.data', data })
         })
       else port.send({ type: 'lane.data', data })
+    },
+    discardPictures: () => {
+      if (closed) return
+      pending.length = 0
+      if (!media || handshakeAckSent) port.send({ type: 'lane.discardPictures' })
     },
     close: (error) => {
       if (closed) return

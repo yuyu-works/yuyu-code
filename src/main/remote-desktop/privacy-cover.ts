@@ -77,6 +77,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
   private dirty = false
   // A missing acknowledgement cannot prove that the helper released input.
   private mayBeCovered = false
+  private confirmed = false
   private coverWrite: 'none' | 'previous' | 'current' = 'none'
   private hadCover = false
   private releaseLocked = false
@@ -115,6 +116,15 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
   get covered() {
     return this.target !== 'idle' || !!this.withdrawn
+  }
+  get canOperate(): boolean {
+    if (this.stopping || this.withdrawn || this.target === 'hold') return false
+    if (this.target === 'show') return this.confirmed && !this.pending && this.state === 'on'
+    return (
+      !!this.exempt ||
+      !(this.autoSetting ?? this.settings().privacyScreen) ||
+      !this.host?.viewers().some(controls)
+    )
   }
   get handlesLock() {
     if (this.target === 'release') return this.releaseLocked
@@ -236,13 +246,13 @@ export class PrivacyCover<V extends PrivacyViewer> {
       this.release()
     }
     this.sync()
-    if (changed && !disabled) this.refresh()
+    if (changed && !disabled) this.updateContent()
   }
 
   pass(next: PrivacyPass) {
     if (JSON.stringify(next) === JSON.stringify(this.access)) return
     this.access = next
-    this.refresh()
+    this.updateContent()
   }
 
   ready(v: V) {
@@ -344,7 +354,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
         if (this.coverWrite !== 'current' || this.stopping) return
         this.mayBeCovered = !released(state)
         this.version++
-        this.outcome(state.ok)
+        this.outcome(state.ok, state.displays)
       })
       const offInput = channel.onLocalInput(() => {
         if (this.stopping) return
@@ -365,8 +375,9 @@ export class PrivacyCover<V extends PrivacyViewer> {
     this.refresh()
   }
 
-  private outcome(ok: boolean) {
+  private outcome(ok: boolean, displays: number[] = []) {
     if (this.stopping) return
+    this.confirmed = ok && displays.length > 0 && !this.dirty
     if (this.mayBeCovered && ok) this.hadCover = true
     if (!this.mayBeCovered && this.target === 'hold') {
       if (this.hadCover) void this.lock(true)
@@ -395,6 +406,12 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
 
   refresh() {
+    this.confirmed = false
+    this.updateContent()
+  }
+
+  // A clock or overlay update keeps the previously painted panels in place.
+  private updateContent() {
     if (this.stopping || (this.target !== 'show' && this.target !== 'hold')) return
     clearTimeout(this.retry)
     if (this.state === 'failed') this.wait()
@@ -464,7 +481,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
           )
           this.clearMinute()
           if (content.clock)
-            this.minute = setTimeout(() => this.refresh(), 60000 - (Date.now() % 60000))
+            this.minute = setTimeout(() => this.updateContent(), 60000 - (Date.now() % 60000))
           this.coverWrite = 'current'
           this.mayBeCovered = true
           const result = await channel.set({
@@ -480,7 +497,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
           }
           if (this.dirty || version !== this.version) continue
           this.mayBeCovered = !released(result)
-          this.outcome(result.ok)
+          this.outcome(result.ok, result.displays)
         } catch {
           if (channel === this.channel && !this.dirty && version === this.version)
             this.outcome(false)

@@ -130,6 +130,10 @@ export class InputGate {
 
   constructor(private readonly apply: (message: Record<string, unknown>) => void) {}
 
+  discardPending(): void {
+    this.held.clear()
+  }
+
   reliable(message: Record<string, unknown>): void {
     if (message.n === undefined) return this.apply(message)
     const { n, ...control } = message

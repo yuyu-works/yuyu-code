@@ -671,6 +671,7 @@
   background: var(--bg-app);
 }
 
+.k-rd-overlay[data-locked],
 .k-rd-page[data-fullscreen] .k-rd-overlay:not([data-soft]) {
   background: var(--night);
 }

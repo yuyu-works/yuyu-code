@@ -8156,8 +8156,10 @@ describe('media controls on the video port', () => {
     rate = true,
     via: 'direct' | 'p2p' | 'relay' | 'rd-relay' = 'p2p',
     maxBitrateBps?: unknown,
+    capturePause = false,
   ) {
     const bridge = new MockPluginBridge()
+    Object.assign(bridge, { capturePause })
     if (rate) bridge.state.capabilities = ['video.rate']
     const service = new RemoteDesktopHostService({
       supported: true,
@@ -8182,7 +8184,7 @@ describe('media controls on the video port', () => {
           channel,
           {
             viewerId: id,
-            mode: 'view',
+            mode: capturePause ? 'control' : 'view',
             quality: 'auto',
             ...(media ? { media: true } : {}),
             ...(channel === 'rd/video' && maxBitrateBps !== undefined ? { maxBitrateBps } : {}),
@@ -8239,6 +8241,197 @@ describe('media controls on the video port', () => {
       hardwareEncoded: true,
       payload: Uint8Array.of(seq),
     })
+
+  it.each(['direct', 'rd-relay'] as const)(
+    'capture gate keeps partial video and late acknowledgements separate over %s',
+    async (via) => {
+      const { service, video, send, handle, replace } = await start(true, true, via, undefined, true)
+      onTestFinished(() => service.dispose())
+      const frames = () => video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
+      const key = () => send({ type: 'input', event: { kind: 'key', code: 'Enter', action: 'press' } })
+      const sent = () => handle.sentControls.filter((m) => m.type === 'input')
+      const ackFrame = (seq: number) => send({ type: 'video.ack', seq })
+      handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+      handle.emitVideo(picture('config', 1))
+      handle.emitVideo(picture('key', 2))
+      key()
+      expect(sent()).toEqual([])
+      expect(frames()).toEqual([])
+      handle.emitControl({ type: 'capture.resumed', seq: 2, locked: false })
+      expect(frames()).toEqual([picture('config', 1), picture('key', 2)])
+      ackFrame(1)
+      ackFrame(5)
+      key()
+      expect(sent()).toEqual([])
+      ackFrame(2)
+      key()
+      expect(sent()).toHaveLength(1)
+      const tail = picture('delta', 3)
+      handle.emitVideo(tail.subarray(0, 24))
+      service.onScreenLockChanged(true)
+      handle.emitVideo(tail.subarray(24))
+      handle.emitVideo(picture('config', 4))
+      handle.emitVideo(picture('key', 5))
+      handle.emitControl({ type: 'capture.paused', reason: 'locked' })
+      handle.emitControl({ type: 'capture.resumed', seq: 7, locked: true })
+      handle.emitVideo(picture('delta', 6))
+      handle.emitVideo(picture('key', 7))
+      ackFrame(7)
+      key()
+      expect(sent()).toHaveLength(1)
+      expect(frames()).toHaveLength(2)
+      handle.emitControl({ type: 'capture.paused', reason: 'locked' })
+      handle.emitControl({ type: 'capture.resumed', seq: 9, locked: true })
+      handle.emitVideo(picture('config', 8))
+      handle.emitVideo(picture('key', 9))
+      handle.emitVideo(picture('delta', 3))
+      expect(frames().slice(2)).toEqual([picture('config', 8), picture('key', 9)])
+      ackFrame(2)
+      key()
+      expect(sent()).toHaveLength(1)
+      handle.emitVideo(picture('delta', 10))
+      ackFrame(10)
+      service.onScreenLockChanged(true)
+      key()
+      expect(sent()).toHaveLength(2)
+      if (via === 'rd-relay') video.close()
+      await replace()
+      ackFrame(10)
+      key()
+      expect(sent()).toHaveLength(2)
+    },
+  )
+
+  it('capture gate drops a queued press across sleep and only releases the held modifier', async () => {
+    const { service, handle, send } = await start(true, true, 'direct', undefined, true)
+    onTestFinished(() => service.dispose())
+    const present = (seq: number) => {
+      handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+      handle.emitVideo(picture('jpeg', seq))
+      handle.emitControl({ type: 'capture.resumed', seq, locked: false })
+      send({ type: 'video.ack', seq })
+    }
+    const key = (code: string, action: string) => ({ type: 'input', event: { kind: 'key', code, action } })
+    const inputs = () => handle.sentControls.flatMap((m) =>
+      m.type === 'input' && m.event.kind === 'key' ? [[m.event.code, m.event.action]] : [],
+    )
+    present(1)
+    send(key('ShiftLeft', 'down'))
+    const writes = service['viewers'].get('rd_media')!.writes
+    const barrier = Promise.withResolvers<void>()
+    void writes.send(async () => {}, barrier.promise)
+    send(key('KeyA', 'press'))
+    handle.emitControl({ type: 'capture.paused', reason: 'sleep' })
+    send(key('KeyB', 'press'))
+    send(key('KeyC', 'up'))
+    present(2)
+    barrier.resolve()
+    await writes.drain()
+    expect(inputs()).toEqual([['ShiftLeft', 'down'], ['ShiftLeft', 'up']])
+    send(key('KeyD', 'press'))
+    expect(inputs().at(-1)).toEqual(['KeyD', 'press'])
+  })
+
+  it('capture gate waits for the helper pause across a fast system lock and unlock', async () => {
+    const { service, handle, video } = await start(true, true, 'direct', undefined, true)
+    onTestFinished(() => service.dispose())
+    handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+    service.onScreenLockChanged(true)
+    service.onScreenLockChanged(false)
+    handle.emitVideo(picture('jpeg', 1))
+    handle.emitControl({ type: 'capture.resumed', seq: 1, locked: false })
+    const frames = () => video.sent.filter((m) => m.type === 'lane.data')
+    expect(frames()).toEqual([])
+    handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+    handle.emitControl({ type: 'capture.resumed', seq: 2, locked: false })
+    handle.emitVideo(picture('jpeg', 2))
+    expect(frames()).toHaveLength(1)
+  })
+
+  it('keeps v1 video and input for an earlier Mac helper without capture notices', async () => {
+    const { service, handle, video, send } = await start(true, true, 'direct')
+    onTestFinished(() => service.dispose())
+    send({ type: 'session.takeOver' })
+    service.onScreenLockChanged(true)
+    handle.emitVideo(picture('jpeg', 1))
+    send({ type: 'input', event: { kind: 'key', code: 'Enter', action: 'press' } })
+    expect(video.sent.filter((m) => m.type === 'lane.data')).toHaveLength(1)
+    expect(handle.sentControls.filter((m) => m.type === 'input')).toHaveLength(1)
+  })
+
+  it('capture gate guards RPC on a locked connection and while the helper wakes', async () => {
+    const bridge = Object.assign(new MockPluginBridge(), { capturePause: true })
+    let locked = true
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      program: '/mock/bin',
+      bridge,
+      isScreenLocked: async () => locked,
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+    })
+    onTestFinished(() => service.dispose())
+    const open = async (deviceId: string, mode: 'control' | 'view') => {
+      const port = createMemoryPortPair()
+      service.connectRemotePort({ deviceId, deviceName: 'Phone', via: 'direct' }, port.host)
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode, codec: 'jpeg' })) as { viewerId: string }
+      const handle = bridge.viewerHandles.get(viewerId)!
+      handle.emitControl({
+        type: 'session.ready', viewerId, displays: TEST_DISPLAYS, activeDisplayIndex: 0,
+        codec: 'jpeg', hardware: false, width: 640, height: 480,
+      })
+      return {
+        handle,
+        frames: () => port.clientEvents.flatMap((m) => m.type === 'remoteDesktop.frame' ? [m.seq] : []),
+        inputs: () => handle.sentControls.filter((m) => m.type === 'input'),
+        ack: (seq: number) => port.rpc('remoteDesktop.ack', { viewerId, seq }),
+        key: () => port.rpc('remoteDesktop.input', { viewerId, event: { kind: 'text', text: 'x' } }),
+        notices: () => port.clientEvents.flatMap((m) => m.type === 'remoteDesktop.notice' ? [m.code] : []),
+      }
+    }
+    const a = await open('controller', 'control')
+    const b = await open('observer', 'view')
+    await a.key()
+    a.handle.emitVideo(picture('jpeg', 1))
+    expect(a.inputs()).toEqual([])
+    expect(a.frames()).toEqual([])
+    for (const v of [a, b]) {
+      v.handle.emitControl({ type: 'capture.paused', reason: 'locked' })
+      v.handle.emitVideo(picture('jpeg', 2))
+      v.handle.emitControl({ type: 'capture.resumed', seq: 2, locked: true })
+    }
+    expect(a.frames()).toEqual([2])
+    await b.ack(2)
+    await a.key()
+    expect(a.inputs()).toEqual([])
+    await a.ack(2)
+    await a.key()
+    expect(a.inputs()).toHaveLength(1)
+    service.onScreenLockChanged(true)
+    expect(a.notices().filter((code) => code === 'screen_locked')).toHaveLength(1)
+    a.handle.emitControl({ type: 'capture.paused', reason: 'sleep' })
+    await a.key()
+    a.handle.emitVideo(picture('jpeg', 3))
+    a.handle.emitControl({ type: 'capture.resumed', seq: 4, locked: true })
+    await a.ack(4)
+    a.handle.emitVideo(picture('jpeg', 4))
+    await a.key()
+    expect(a.frames()).toEqual([2, 4])
+    expect(a.inputs()).toHaveLength(1)
+    await a.ack(4)
+    await a.key()
+    expect(a.inputs()).toHaveLength(2)
+    locked = false
+    service.onScreenLockChanged(false)
+    a.handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+    a.handle.emitVideo(picture('jpeg', 5))
+    a.handle.emitControl({ type: 'capture.resumed', seq: 5, locked: false })
+    await a.key()
+    expect(a.inputs()).toHaveLength(2)
+    await a.ack(5)
+    await a.key()
+    expect(a.inputs()).toHaveLength(3)
+  })
 
   it.each([
     [false, true, 'direct'],

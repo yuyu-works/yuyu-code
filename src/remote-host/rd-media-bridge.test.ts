@@ -138,6 +138,27 @@ function bridge(
 }
 
 describe('reliable picture backlog', () => {
+  it.each(['direct', 'rd-relay'] as const)(
+    'ends only the partial video write on a capture pause over %s',
+    async (route) => {
+      const b = bridge(route === 'rd-relay')
+      const control = await b.open('rd/control', route)
+      const video = await b.open('rd/video', route)
+      const pending = Promise.withResolvers<void>()
+      video.stream.write = async (_, options) => {
+        if (options?.start?.()) await pending.promise
+      }
+      onTestFinished(() => {
+        pending.resolve()
+        b.off()
+      })
+      video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(picture('key', 3)) })
+      video.port.send({ type: 'lane.discardPictures' })
+      expect(video.stream.closed).toBe(true)
+      expect(control.stream.closed).toBe(false)
+    },
+  )
+
   it.each(['bytes', 'age'])(
     'sheds whole pictures on %s while control still flows',
     async (limit) => {

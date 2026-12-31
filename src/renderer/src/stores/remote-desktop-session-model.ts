@@ -1,4 +1,4 @@
-// Pure types and snapshot constructors for the global Remote Desktop viewer session pool.
+// Session types, decoder cleanup and snapshot constructors for the global Remote Desktop viewer session pool.
 
 import type { HostConnection } from '@shared/remote/hosts'
 import type {
@@ -101,6 +101,7 @@ export interface RemoteDesktopCanvasSink {
   audio?: Pick<import('../features/remote-desktop/viewer-sound').ViewerSound, 'attach' | 'receive'>
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
   interactive?: boolean
+  cover?(): void
   drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
   captureThumbnail?(): string | null
   resizeCanvas(width: number, height: number): void
@@ -138,8 +139,7 @@ export interface ManagedSession {
   lastKeyframeReqAt: number
   retryPicture?: ReturnType<typeof setTimeout>
   sleep: DisplaySleep
-  /** When the notice that the computer is locked came. */
-  lockedAt: number
+  unlocking?: boolean
   pingSeq: number
   privacyTimer?: ReturnType<typeof setTimeout>
   pingTimer: ReturnType<typeof setInterval> | null
@@ -286,5 +286,20 @@ export function createEmptyRemoteDesktopSnapshot(
     pauseExpiresAt: null,
     lastFrameDataUrl: null,
     lastConnection: null,
+  }
+}
+
+export function closeDecoder(entry: ManagedSession): void {
+  const decoder = entry.decoder
+  entry.decoder = null
+  entry.decoderNeedsKey = true
+  entry.decodeStartByTs.clear()
+  entry.deferredAcks.length = 0
+  if (decoder && decoder.state !== 'closed') {
+    try {
+      decoder.close()
+    } catch {
+      // Ignore already-closed decoder errors.
+    }
   }
 }

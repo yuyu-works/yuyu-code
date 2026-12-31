@@ -124,6 +124,7 @@ function coverState(msg: Record<string, unknown>): CoverState | null {
 export interface RemoteDesktopPluginBridge {
   /** Local to this program instance. Never include it in viewer capabilities. */
   readonly cover?: ScreenCover | undefined
+  readonly capturePause?: boolean
   readonly runState: NativePluginRunState
   readonly state: RemoteDesktopPluginState
   onStateChange(listener: (state: RemoteDesktopPluginState) => void): () => void
@@ -422,6 +423,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   private binding: NativePluginSocketBinding | null = null
   private starting: Promise<RemoteDesktopPluginState> | null = null
   private startedBinary: string | null = null
+  capturePause = false
   private currentCover?: ScreenCover
   private covered = false
   private lastCoverUpdate = 0
@@ -1009,6 +1011,10 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
     const msg = parsed.message
     if (msg.type === 'rd.ready') {
+      this.capturePause =
+        this.platform === 'darwin' &&
+        Array.isArray(msg.capabilities) &&
+        msg.capabilities.includes('capture.pause')
       if (Array.isArray(msg.capabilities) && msg.capabilities.includes('screen.cover')) {
         if (!this.currentCover) this.enableCover()
       } else this.clearCover('withdrawn')
@@ -1254,6 +1260,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   }
 
   private resetState(): void {
+    this.capturePause = false
     const empty = emptyPluginState()
     if (
       this._state.version === null &&

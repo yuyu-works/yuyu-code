@@ -41,6 +41,52 @@ const attention = (value: object): ChannelMessage => ({
 const expiry = (key: string, recovered?: string[]) =>
   attention({ kind: 'subscription-expiry', key, items: key ? [{ key }] : [], recovered })
 
+it('removes queued and replayable RPC pictures for one viewer on a capture pause', async () => {
+  const outbox = new Outbox({
+    acks: true,
+    limits: { inFlight: 1 },
+    dropped: () => {},
+    overflowed: () => {},
+  })
+  const frame = (viewerId: string, seq: number): ChannelMessage => ({
+    kind: 'json',
+    value: { type: 'event', event: { type: 'remoteDesktop.frame', viewerId, seq } },
+  })
+  const initial = fakeConnection()
+  outbox.attach(initial.connection)
+  await outbox.push(frame('a', 1))
+  await outbox.push(frame('a', 2))
+  await outbox.push(frame('b', 1))
+  expect(initial.sent).toHaveLength(1)
+  initial.sent[0]!.resolve()
+  outbox.detach()
+  await outbox.push({
+    kind: 'json',
+    value: { type: 'remoteDesktop.discardPictures', viewerId: 'a' },
+  })
+  expect(outbox.canResume(1)).toBe(true)
+  const resumed = fakeConnection()
+  outbox.attach(resumed.connection, 0)
+  expect(resumed.sent.map(({ message }) => message)).toEqual([frame('b', 1)])
+  resumed.sent[0]!.resolve()
+  outbox.ack(1)
+  await outbox.push(frame('a', 3))
+  expect(resumed.sent.map(({ message }) => message)).toEqual([frame('b', 1), frame('a', 3)])
+  outbox.close()
+})
+
+it('keeps the capture pause command local for a connection without receipts', () => {
+  const outbox = new Outbox({ acks: false, dropped: () => {}, overflowed: () => {} })
+  const peer = fakeConnection()
+  outbox.attach(peer.connection)
+  void outbox.push({
+    kind: 'json',
+    value: { type: 'remoteDesktop.discardPictures', viewerId: 'a' },
+  })
+  expect(peer.sent).toEqual([])
+  outbox.close()
+})
+
 it('cancels queued and unacknowledged tab picks only for the rebound session', async () => {
   const outbox = new Outbox({
     acks: true,

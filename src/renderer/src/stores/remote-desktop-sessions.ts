@@ -11,6 +11,7 @@ import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
 import type { ScreenChoice, ScreenHandover } from '@shared/screen-window'
 import {
+  closeDecoder,
   remoteDesktopLoss,
   isRemoteDesktopSessionAlive as isAlive,
   remoteDesktopRouteCopyKey,
@@ -113,8 +114,6 @@ export interface RemoteDesktopSessionsState {
 }
 
 const KEYFRAME_REQUEST_THROTTLE_MS = 300
-/** By then, pictures sent before the computer was locked have arrived and are drawn. */
-const LOCKED_STALE_PICTURE_MS = 3_000
 const RTT_PING_INTERVAL_MS = 2_000
 const CONNECT_TIMEOUT_MS = 30_000
 const FIRST_FRAME_TIMEOUT_MS = 15_000
@@ -299,6 +298,7 @@ function closeOpenActivity(entry: ManagedSession): void {
 }
 
 function thumbnail(entry: ManagedSession, provided?: string | null): string | null {
+  if (entry.snapshot.locked === 'dark') return null
   return provided || entry.sink?.captureThumbnail?.() || entry.snapshot.lastFrameDataUrl
 }
 
@@ -310,21 +310,6 @@ function lastConnectionPatch(
   if (connectedAt === null || !isRemoteDesktopSessionAlive(phase)) return {}
   return {
     lastConnection: { startedAt: connectedAt, endedAt: transport.now(), routeKind, closeReason },
-  }
-}
-
-function closeDecoder(entry: ManagedSession): void {
-  const decoder = entry.decoder
-  entry.decoder = null
-  entry.decoderNeedsKey = true
-  entry.decodeStartByTs.clear()
-  entry.deferredAcks.length = 0
-  if (decoder && decoder.state !== 'closed') {
-    try {
-      decoder.close()
-    } catch {
-      // Ignore already-closed decoder errors.
-    }
   }
 }
 
@@ -481,8 +466,8 @@ function clipboardOf(entry: () => ManagedSession, hostId: string | null): Deskto
   })
 }
 
-function releaseEntryInputs(entry: ManagedSession): void {
-  entry.clipboard.cancelInput()
+function releaseEntryInputs(entry: ManagedSession, all = false): void {
+  entry.clipboard.cancelInput(all)
   entry.moves.clear()
   entry.wheel?.stop()
   if (entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') {
@@ -529,7 +514,7 @@ function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void 
   const timeout = (): void => {
     if (entry.connectEpoch !== epoch) return
     const { phase, hasFirstFrame, attached, notice } = entry.snapshot
-    if (phase !== 'live' || hasFirstFrame || !attached || entry.documentHidden) return
+    if (phase !== 'live' || hasFirstFrame || !attached || entry.documentHidden || entry.snapshot.locked) return
     if (notice && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(notice.code) && !entry.sleep.waking) {
       entry.watchdogTimers = [setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS)]
       return
@@ -552,12 +537,25 @@ function recordDrop(entry: ManagedSession): void {
 
 function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, message: string): void {
   // Apart from the other notices: a display can fall asleep, and wake, while the computer is locked.
-  if (code === 'screen_locked' || code === 'screen_unlocked') {
-    if (code === 'screen_locked') {
-      entry.lockedAt = transport.monotonicMs()
-      entry.clipboard.cancelInput(true)
-    }
-    commitSnapshot(entry, { locked: code === 'screen_locked' ? 'dark' : null })
+  if (code === 'screen_locked') {
+    entry.unlocking = false
+    entry.jpeg = null
+    closeDecoder(entry)
+    clearWatchdogs(entry)
+    releaseEntryInputs(entry, true)
+    entry.sink?.cover?.()
+    commitSnapshot(entry, {
+      locked: 'dark',
+      resumingPreview: false,
+      lastFrameDataUrl: null,
+      heldFrame: false,
+      hasFirstFrame: false,
+    })
+    return
+  }
+  if (code === 'screen_unlocked') {
+    if (entry.snapshot.locked === 'dark') entry.unlocking = true
+    else commitSnapshot(entry, { locked: null })
     return
   }
   const shown = entry.snapshot.notice
@@ -595,8 +593,7 @@ function recordFrameMetrics(
       : prevRes
 
   const awake = entry.sleep.waking
-  const pictured =
-    entry.snapshot.locked === 'dark' && now - entry.lockedAt > LOCKED_STALE_PICTURE_MS
+  const pictured = entry.snapshot.locked === 'dark'
   if (awake) entry.sleep.clear()
   if (entry.watchdogTimers.length || entry.retryPicture !== undefined) clearWatchdogs(entry)
   entry.returning = false
@@ -615,7 +612,7 @@ function recordFrameMetrics(
     heldFrame: false,
     lastFrameDataUrl: null,
     ...(awake || entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
-    ...(pictured ? { locked: 'pictured' as const } : {}),
+    ...(pictured ? { locked: entry.unlocking ? null : ('pictured' as const) } : {}),
     resolution,
     ...metrics,
   })
@@ -1390,7 +1387,6 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     jpeg: null,
     lastKeyframeReqAt: 0,
     sleep: new DisplaySleep(),
-    lockedAt: 0,
     pingSeq: 1,
     pingTimer: null,
     connectTimer: null,
@@ -1622,7 +1618,7 @@ export function setRemoteDesktopLastFrame(
 ): void {
   if (!dataUrl) return
   const entry = getOrCreateEntry(hostId, hostName)
-  if (entry.snapshot.lastFrameDataUrl === dataUrl) return
+  if (entry.snapshot.locked === 'dark' || entry.snapshot.lastFrameDataUrl === dataUrl) return
   commitSnapshot(entry, { lastFrameDataUrl: dataUrl })
 }
 

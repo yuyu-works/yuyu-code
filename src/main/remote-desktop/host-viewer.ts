@@ -4,10 +4,12 @@ import type {
   RemoteDesktopHostToPluginControl,
   RemoteDesktopMode,
   RemoteDesktopQuality,
+  RemoteDesktopSessionStats,
   RemoteDesktopVideoPacket,
   RemoteDesktopVideoStreamDecoder,
 } from '@shared/remote-desktop'
 import type { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
+import type { CaptureGate } from './capture-gate'
 import type { ControlWrites } from './control-writes'
 import type { DataLaneOutputSink } from './lane-port'
 import type { RemoteDesktopPluginViewerStreams } from './plugin-bridge'
@@ -47,6 +49,7 @@ export interface ViewerRecord {
   readonly tookControl: boolean
   readonly portEntry: ClientPortEntry | null
   readonly pluginStreams: RemoteDesktopPluginViewerStreams
+  capture?: CaptureGate
   readonly videoDecoder: RemoteDesktopVideoStreamDecoder
   mode: RemoteDesktopMode
   quality: RemoteDesktopQuality
@@ -97,4 +100,26 @@ export interface ViewerRecord {
   /** True from a `no_active_display` notice until a display is back. */
   noActiveDisplayNotified?: boolean
   closing: boolean
+}
+
+export function viewerStats(msg: RemoteDesktopSessionStats): RemoteDesktopSessionStats {
+  return {
+    fps: msg.fps,
+    bitrateBps: msg.bitrateBps,
+    estimatedBandwidthBps: msg.estimatedBandwidthBps,
+    width: msg.width,
+    height: msg.height,
+    rttMs: msg.rttMs,
+    minRttMs: msg.minRttMs,
+    queueDelayMs: msg.queueDelayMs,
+    decodeMs: msg.decodeMs,
+    inFlightFrames: msg.inFlightFrames,
+    inFlightBytes: msg.inFlightBytes,
+    droppedFrames: msg.droppedFrames,
+    keyframesLastMinute: msg.keyframesLastMinute,
+    idrReasons: msg.idrReasons,
+    timing: msg.timing,
+    hardware: msg.hardware,
+    localCursor: msg.localCursor,
+  }
 }

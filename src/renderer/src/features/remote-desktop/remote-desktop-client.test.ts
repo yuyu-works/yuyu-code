@@ -1405,10 +1405,10 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
     notify('screen_locked')
     expect(session().locked).toBe('dark')
-    // A picture sent before the lock still arrives.
-    fakeNow += 500
+    // An immediate complete picture can be shown even on a static screen.
     await picture()
-    expect(session().locked).toBe('dark')
+    expect(session().locked).toBe('pictured')
+    notify('screen_locked')
     // The display sleeps and wakes while the computer stays locked.
     notify('display_asleep')
     expect(session()).toMatchObject({ locked: 'dark', notice: { code: 'display_asleep' } })
@@ -2386,6 +2386,35 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
+  it('covers the canvas and discards a pending decode until a new frame draws', async () => {
+    const t = await paintedSession()
+    const cover = vi.fn()
+    const drawFrame = vi.fn(() => false)
+    attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, cover, drawFrame })
+    setRemoteDesktopLastFrame('pointer', 'Mac', 'saved')
+    const pending = Promise.withResolvers<ImageBitmap>()
+    vi.stubGlobal('createImageBitmap', () => pending.promise)
+    t.frame(2)
+    t.control({ type: 'notice', code: 'screen_locked', message: '' })
+    expect(cover).toHaveBeenCalledOnce()
+    expect(t.snapshot()).toMatchObject({ locked: 'dark', lastFrameDataUrl: null, hasFirstFrame: false })
+    fakeNow += 5_000
+    const close = vi.fn()
+    pending.resolve({ width: 800, height: 600, close } as ImageBitmap)
+    await flushMicrotasks()
+    expect(close).toHaveBeenCalledOnce()
+    expect(drawFrame).not.toHaveBeenCalled()
+    await paint(t.fake)
+    expect(t.snapshot().locked).toBe('dark')
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([])
+    t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+    expect(t.snapshot().locked).toBe('dark')
+    drawFrame.mockReturnValue(true)
+    await paint(t.fake)
+    expect(t.snapshot()).toMatchObject({ locked: null, hasFirstFrame: true })
+  })
+
   it('blocks cached canvas input until a confirmed picture actually draws', async () => {
     const t = await paintedSession()
     const drawFrame = vi.fn(() => true)
@@ -2715,6 +2744,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     stale()
     expect(t.snapshot().clipboardNotice).toBeNull()
     t.lock(false)
+    await paint(t.fake)
     stale()
     expect(t.sent).toEqual([])
     expect(await t.transfers(1)).toBe(0)
@@ -2769,6 +2799,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       if (way === 'image') expect(read).toHaveBeenCalledOnce()
       t.lock(true)
       t.lock(false)
+      await paint(t.fake)
       inspect.resolve(t.selection)
       buffer.resolve(png.buffer)
       await vi.advanceTimersByTimeAsync(0)
@@ -2807,6 +2838,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.sent).toEqual([clipFrame(4, 2), clipFrame(4, 4)])
     expect(t.snapshot().clipboardNotice).toBeNull()
     t.lock(false)
+    await paint(t.fake)
     t.offer(6)
     t.accept('files')()
     expect(t.sent.at(-1)).toEqual(clipFrame(2, 6))
@@ -2839,7 +2871,10 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       if (way === 'view')
         t.control({ type: 'mode.changed', viewerId: 'v', mode: 'view', activeController: null })
       expect(t.snapshot().clipboardNotice).toBeNull()
-      if (way === 'lock') t.lock(false)
+      if (way === 'lock') {
+        t.lock(false)
+        await paint(t.fake)
+      }
       if (way === 'view')
         t.control({ type: 'mode.changed', viewerId: 'v', mode: 'control', activeController: null })
       stale()

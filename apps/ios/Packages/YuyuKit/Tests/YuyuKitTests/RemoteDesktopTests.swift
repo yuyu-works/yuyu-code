@@ -474,7 +474,8 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(Code.displayReady.effect(on: .screenLocked, message: "") == .keep)
     #expect(Code.displayReady.effect(on: .unknown, message: "") == .keep)
     #expect(Code.displayWaiting.endsWithPicture)
-    for code in [Code.screenLocked, .screenSaverProtected, .uipiBlocked, .permissionLost, .encoderFallback, .unknown] {
+    #expect(Code.screenLocked.endsWithPicture)
+    for code in [Code.screenSaverProtected, .uipiBlocked, .permissionLost, .encoderFallback, .unknown] {
       #expect(!code.endsWithPicture)
     }
 
