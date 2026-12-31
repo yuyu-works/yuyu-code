@@ -24,11 +24,13 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.ShareLogin
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
@@ -43,7 +45,10 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
+import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
 import com.anzhiyu.yuyucode.kit.model.PreparedInfo
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -55,6 +60,7 @@ import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import java.io.File
 import java.util.Calendar
 
 class NewSessionLogicTest {
@@ -812,12 +818,14 @@ class NewSessionLogicTest {
 
     private fun submitHostRig(
         agents: List<AgentStatus>,
+        hostKey: Byte = 0x2A,
         onSetConfigOption: suspend (JsonObject) -> Unit = {},
         onGitStatus: suspend (JsonObject) -> GitStatus? = { null },
         onUpload: suspend (name: String) -> Unit = {},
         onCreate: suspend (JsonObject) -> Unit = {},
     ): SubmitHostRig = SubmitHostRig(
         agents = agents,
+        hostKey = hostKey,
         onSetConfigOption = onSetConfigOption,
         onGitStatus = onGitStatus,
         onUpload = onUpload,
@@ -826,6 +834,7 @@ class NewSessionLogicTest {
 
     private inner class SubmitHostRig(
         private val agents: List<AgentStatus>,
+        hostKey: Byte,
         private val onSetConfigOption: suspend (JsonObject) -> Unit,
         private val onGitStatus: suspend (JsonObject) -> GitStatus?,
         private val onUpload: suspend (name: String) -> Unit,
@@ -841,7 +850,7 @@ class NewSessionLogicTest {
 
         val channel = FixtureChannel(fallback = ::answer)
         val host = HostModel(
-            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 0x2A }),
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { hostKey }),
             channel = channel,
             deviceCache = null,
             dispatcher = Dispatchers.Unconfined,
@@ -1038,6 +1047,110 @@ class NewSessionLogicTest {
             form.settleHost(candidate)
             form.settleHost(candidate, paired, rig.host)
             assertEquals("a", form.selectedHostId)
+        } finally {
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun wordsTypedOnTheOpenPageWaitForAManualComputerChoice(@TempDir folder: File) =
+        checkRemovedDraftHost(folder, restore = false)
+
+    @Test
+    fun editingAfterAManualSwitchDoesNotMoveTheDraftBackToItsOriginalComputer(@TempDir folder: File) =
+        checkRemovedDraftHost(folder, restore = true)
+
+    private fun checkRemovedDraftHost(folder: File, restore: Boolean) = runBlocking {
+        val agents = listOf(agent("codex", "Work"))
+        val a = submitHostRig(agents)
+        val b = submitHostRig(agents, hostKey = 0x2B)
+        val store = NewSessionDraftStore(folder)
+        val drafts = NewSessionDrafts(store, SubmitTestAttachmentStorage(), this)
+        val target = NewSessionTarget()
+        try {
+            a.loadInitial()
+            b.loadInitial()
+            val both = setOf(a.host.id, b.host.id)
+            if (restore) {
+                drafts.keep(
+                    "saved", target, "Earlier", emptyList(), emptyList(),
+                    NewSessionPlace(a.host.id, noProject = true), adding = false,
+                )
+            }
+            val opened = drafts.open(null, target)
+            assertEquals(restore, opened.restored)
+            val draft = opened.draft
+            val form = NewSessionFormState(
+                newSessionHostId(target, both, true, a.host.id, draft), null, true, agents.single().id, null,
+                draft.text, draft.pluginMentions, draft.documents,
+            )
+            if (restore) form.switchHost(b.host, a.host.id, a.host.state.value, b.host.state.value)
+            val owner = if (restore) b.host else a.host
+            val other = if (restore) a.host else b.host
+            val documents = if (restore) listOf(NewSessionDraftDocument("doc", "Notes")) else emptyList()
+            val text = if (restore) "Earlier and more" else "New words"
+            form.draftFieldValue = TextFieldValue(text)
+            form.documents = documents
+            fun save(paired: Set<String>): NewSessionDraft {
+                drafts.keep(
+                    draft.id, target, form.draftFieldValue.text, form.pendingPluginMentions, form.documents,
+                    form.draftPlace(paired), adding = false,
+                )
+                return requireNotNull(store.read(draft.id))
+            }
+            assertEquals(owner.id, save(both).place?.hostId)
+            store.removeHost(owner.id)
+            val remaining = setOf(other.id)
+            val candidate = newSessionHostId(target, remaining, true, other.id, draft)
+            assertEquals(other.id, candidate)
+            form.settleHost(candidate, remaining, other)
+            val kept = save(remaining)
+            assertNull(kept.place)
+            assertEquals(owner.id, form.selectedHostId)
+            assertEquals(documents, form.documents)
+            assertEquals(documents, kept.documents)
+            assertEquals(text, kept.text)
+
+            form.switchHost(other, null, null, other.state.value)
+            val moved = save(remaining)
+            assertEquals(other.id, moved.place?.hostId)
+            assertEquals(text, moved.text)
+        } finally {
+            store.stopWriting()
+            a.stop()
+            b.stop()
+        }
+    }
+
+    @Test
+    fun aRemovedComputerKeepsNonTextContentAndTargetedEntriesUntilAnExplicitSwitch() {
+        val rig = submitHostRig(emptyList())
+        try {
+            val host = rig.host
+            fun check(
+                target: NewSessionTarget = NewSessionTarget(),
+                attachments: NewSessionAttachmentsState = NewSessionAttachmentsState(),
+                edit: NewSessionFormState.() -> Unit = {},
+            ) {
+                val form = emptyForm()
+                form.settleHost("removed")
+                form.edit()
+                val paired = setOf(host.id)
+                form.settleHost(newSessionHostId(target, paired, true, host.id), paired, host, target, attachments)
+                assertEquals("removed", form.selectedHostId)
+            }
+            check { documents = listOf(NewSessionDraftDocument("doc", "Notes")) }
+            check { pendingPluginMentions = listOf(PluginMentionRef("plugin", "source", "id", "ref", "Item")) }
+            check(attachments = NewSessionAttachmentsState(processing = 1))
+            val image = SubmitTestAttachmentStorage().stage("image", "notes.png")
+            check(attachments = NewSessionAttachmentsState(items = listOf(image)))
+            check(NewSessionTarget(draftIsTyped = true))
+            check(NewSessionTarget(draft = "Shared note"))
+            check(NewSessionTarget(sharedFiles = listOf(SharedFile("/tmp/a", "a"))))
+            check(NewSessionTarget(shareLogin = ShareLogin(null)))
+            check(NewSessionTarget(carried = listOf(NewSessionDraftDocument("doc", "Notes"))))
+            check(NewSessionTarget(agentId = "codex"))
+            check(NewSessionTarget(projectPath = "/work/repo"))
         } finally {
             rig.stop()
         }
