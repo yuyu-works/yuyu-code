@@ -312,7 +312,7 @@ class BotAndSessionComposerParityTest {
         val channel = FixtureChannel()
             .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
             .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
-            .respondJson("host.info", """{"name":"Studio","version":"0.2.18","system":"macOS","updates":false}""")
+            .fail("host.info", "unavailable")
             .handle("bots.sendChat") {
                 sent.add(it)
                 YuyuJson.parseToJsonElement("""{"sessionId":"s","bot":{"id":"b","name":"Dev"}}""")
@@ -342,6 +342,7 @@ class BotAndSessionComposerParityTest {
                 assertEquals(ConfigValue.Text("spec"), resolveBotModeOption(
                     bot, group, emptyList(), options, before.preSessionPicks, before.agentId,
                 )?.value)
+                channel.respondJson("host.info", """{"name":"Studio","version":"0.2.18","system":"macOS","updates":false}""")
                 host.refreshUpdateStatus()
                 assertEquals("0.2.18", host.state.value.effectiveVersion)
                 var error: String? = null

@@ -1074,10 +1074,19 @@ class MarketUpdateAllTest {
 
         val marketScreen = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketplaceScreen.kt")
             .readText()
-        val afterSummary = marketScreen.substringAfter("result.summary?.let").substringBefore("} finally {")
+        val presentation = marketScreen.substringAfter("fun presentMarketUpdates(", "")
+            .substringBefore("\n}", "")
         assertTrue(
-            afterSummary.substringAfter("}").contains("reloadCore(refreshRemote = true)"),
-            "reloadCore should run even when result.summary is null",
+            presentation.substringAfter("result.summary?.let", "").substringAfterLast("}", "")
+                .contains("if (current()) refresh()"),
+            "Refresh should run even when result.summary is null",
+        )
+        val onResult = marketScreen.substringAfter("onResult = { result, current ->", "")
+            .substringBefore("onOpenImportAgents =", "")
+        assertTrue(
+            onResult.substringAfter("presentMarketUpdates(result, computer, current", "")
+                .contains("reloadCore(refreshRemote = true)"),
+            "The batch result should refresh remote marketplace data",
         )
     }
 

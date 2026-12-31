@@ -1229,7 +1229,7 @@ export class RoutinesManager {
         action === 'keep' ||
         (sessions.mustStay
           ? await sessions.mustStay(sessionId)
-          : (await sessions.settledRunHold?.(sessionId)) !== null)
+          : (await sessions.settledRunHold?.(sessionId)) != null)
       if (this.stopped) throw new HostError('busy', t('routines.stopping'))
       if (!stays && (await this.deleteSession(sessionId, true, guard))) return
       if (sessions.keep) {
