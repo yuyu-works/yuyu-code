@@ -16,7 +16,7 @@ import {
   usageCurrencies,
   shownBars,
 } from '@renderer/features/usage/model'
-import { QuotaView } from '@renderer/features/usage/plan-limits'
+import { QuotaToolbar, QuotaView } from '@renderer/features/usage/plan-limits'
 import { analyzeCardModel, type PlanQuotaState } from '@renderer/features/usage/use-plan-quota'
 import { cardRings, type UsageCard } from '@renderer/features/usage/plan-cards'
 import { AccountList } from '@renderer/features/usage/yuyu-list'
@@ -254,6 +254,31 @@ it('keeps an individual account as the legend target when selected', () => {
   expect(chart.bars).toBe(bars)
   expect(chart.series).toEqual(['codex~work'])
   expect(chart.labels).toBeNull()
+})
+
+it('clears a quota search when hiding account names', () => {
+  seedStores()
+  const quota = quotaFor(Array.from({ length: 25 }, (_, i) => account(i)))
+  const toggleNames = vi.fn()
+  function Toolbar() {
+    const board = useBoard(quota)
+    return (
+      <QuotaToolbar
+        quota={quota}
+        away={false}
+        hidden={false}
+        board={board}
+        toggleNames={toggleNames}
+      />
+    )
+  }
+  const { container, getByRole } = render(<Toolbar />)
+  const input = getByRole('searchbox') as HTMLInputElement
+  fireEvent.change(input, { target: { value: 'sample@example.org' } })
+  expect(input.value).toBe('sample@example.org')
+  fireEvent.click(container.querySelector('button.k-u-ibtn[aria-pressed]')!)
+  expect(toggleNames).toHaveBeenCalledOnce()
+  expect(input.value).toBe('')
 })
 
 it('clears both filters when switching to 24 cards and keeps them cleared at 25', () => {
