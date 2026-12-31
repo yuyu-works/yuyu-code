@@ -1,6 +1,7 @@
 // Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
 import { create } from 'zustand'
+import { isPageHidden } from '@renderer/lib/page-hidden'
 import {
   createViewerControl,
   ViewerAccess,
@@ -71,6 +72,7 @@ import {
   subscribeRemoteDesktop,
 } from '@renderer/features/remote-desktop/remote-desktop-client'
 import {
+  startPingLoop,
   clearPing,
   clearConnectTimer,
   clearPictureRetry,
@@ -114,7 +116,6 @@ export interface RemoteDesktopSessionsState {
 }
 
 const KEYFRAME_REQUEST_THROTTLE_MS = 300
-const RTT_PING_INTERVAL_MS = 2_000
 const CONNECT_TIMEOUT_MS = 30_000
 const FIRST_FRAME_TIMEOUT_MS = 15_000
 const MAX_RECENT_ACTIVITY = 12
@@ -476,21 +477,6 @@ function releaseEntryInputs(entry: ManagedSession, all = false): void {
   }
   for (const event of entry.keyTracker.releaseAll()) sendInputNow(entry, event)
   sendReleaseAllToEntry(entry)
-}
-
-function startPingLoop(entry: ManagedSession): void {
-  clearPing(entry)
-  if (!entry.binary) return
-  const binary = entry.binary
-  const sendPing = (): void => {
-    binary.send({
-      type: 'session.ping',
-      id: entry.pingSeq++,
-      sentAtMs: transport.monotonicMs(),
-    })
-  }
-  sendPing()
-  entry.pingTimer = setInterval(sendPing, RTT_PING_INTERVAL_MS)
 }
 
 function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
@@ -1428,6 +1414,8 @@ export function attachRemoteDesktopViewer(
   options?: RemoteDesktopAttachOptions,
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
+  const wasHidden = entry.documentHidden
+  entry.documentHidden = isPageHidden()
   const changed = entry.sink !== sink
   if (changed) {
     if (entry.sink) releaseEntryInputs(entry)
@@ -1478,12 +1466,13 @@ export function attachRemoteDesktopViewer(
       },
       { setLastActive: true },
     )
-    if (resume) {
-      upsertActivity(entry, 'live')
-      if (!entry.documentHidden) sendPause(entry, false)
-    }
+    if (resume) upsertActivity(entry, 'live')
     if (resume || phase === 'live') {
-      if (!entry.documentHidden) requestFreshKeyframe(entry, true)
+      if (entry.documentHidden) clearWatchdogs(entry)
+      else {
+        if (resume || wasHidden) sendPause(entry, false)
+        requestFreshKeyframe(entry, true)
+      }
       watchLive(entry)
     }
     attached()
@@ -1508,7 +1497,7 @@ function watchLive(entry: ManagedSession): void {
     return
   }
   applyHandoff(entry)
-  startPingLoop(entry)
+  startPingLoop(entry, () => transport.monotonicMs())
   const { hasFirstFrame, resumingPreview } = entry.snapshot
   if (entry.documentHidden) sendPause(entry, true)
   else if (!hasFirstFrame && !(resumingPreview && entry.watchdogTimers.length))
@@ -1744,9 +1733,14 @@ export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
 }
 
 /** Pauses or resumes video delivery when the browser tab or Electron window hides/shows. */
-export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: boolean): void {
+export function setRemoteDesktopDocumentHidden(
+  hostId: string | null,
+  hidden: boolean,
+  expectedSink?: RemoteDesktopCanvasSink,
+): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry || (entry.documentHidden === hidden && entry.cancelReturn === null)) return
+  if (!entry || (expectedSink && entry.sink !== expectedSink)) return
+  if (entry.documentHidden === hidden && entry.cancelReturn === null) return
   entry.documentHidden = hidden
   // Somebody looks again: the next try need not wait for its turn.
   if (!hidden && entry.cancelReturn) startConnection(entry, { automatic: true })
@@ -1757,7 +1751,7 @@ export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: bo
   }
   sendPause(entry, hidden)
   if (!hidden) {
-    requestFreshKeyframe(entry)
+    requestFreshKeyframe(entry, true)
     // A hidden page pauses the watchdog; re-arm it on return if no picture has arrived yet.
     if (!entry.snapshot.hasFirstFrame) {
       scheduleFirstFrameWatchdog(entry, entry.connectEpoch)

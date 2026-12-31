@@ -1129,7 +1129,7 @@ it.each([false, true])('offers the speaker before preferences load (saved: %s)',
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
     const visibility = vi.spyOn(sessions, 'setRemoteDesktopDocumentHidden')
     mount({ mode: 'view', ownLane: true, capabilities: [] })
-    expect(visibility).toHaveBeenCalledWith('studio', true)
+    expect(visibility).toHaveBeenCalledWith('studio', true, expect.any(Object))
     await settle()
     expect(screen.queryByRole('button', { name })).toBeNull()
     patch({ ownLane: false, capabilities: ['audio.listen'] })
@@ -1158,7 +1158,7 @@ it.each([false, true])('offers the speaker before preferences load (saved: %s)',
     fireEvent(document, new Event('visibilitychange'))
     hidden.mockReturnValue(true)
     fireEvent(document, new Event('visibilitychange'))
-    expect(visibility).toHaveBeenLastCalledWith('studio', true)
+    expect(visibility).toHaveBeenLastCalledWith('studio', true, sink)
     expect(close).not.toHaveBeenCalled()
     expect(resume).toHaveBeenCalledTimes(1)
     expect(listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
@@ -1303,6 +1303,28 @@ it('retains the painted frame and thumbnail across automatic reconnection', () =
   patch({ phase: 'live', heldFrame: false, hasFirstFrame: true })
   paint()
   expect(thumbnail).toHaveBeenCalledTimes(1)
+})
+
+it('applies current window visibility to the attached standalone canvas', () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const visibility = vi.spyOn(sessions, 'setRemoteDesktopDocumentHidden')
+  const target = {
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'view',
+    quality: 'auto',
+    routeKind: null,
+  } as const
+  render(
+    <TooltipProvider>
+      <ScreenRoot target={target} />
+    </TooltipProvider>,
+  )
+  const sink = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![2]
+  expect(visibility).toHaveBeenCalledWith('studio', true, sink)
+  hidden.mockReturnValue(false)
+  fireEvent(document, new Event('visibilitychange'))
+  expect(visibility).toHaveBeenLastCalledWith('studio', false, sink)
 })
 
 it('disconnects and reconnects in a standalone window without handing the screen back', () => {

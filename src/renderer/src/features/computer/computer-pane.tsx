@@ -1,3 +1,4 @@
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-hidden'
 import {
   useCallback,
   useEffect,
@@ -410,18 +411,15 @@ function RemoteScreenWatch({
       resizeCanvas,
     }
     attachRemoteDesktopViewer(hostId, hostName, sink, { initialMode: initialModeRef.current })
+    const onVisibility = (hidden: boolean) => setRemoteDesktopDocumentHidden(hostId, hidden, sink)
+    onVisibility(isPageHidden())
+    const off = subscribePageVisibility(onVisibility)
     return () => {
+      off()
       const thumbnail = captureCanvasThumbnail(drawnCanvasRef.current)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
   }, [hostId, hostName, drawFrameToCanvas, resizeCanvas])
-
-  // Pause video delivery while the window is hidden.
-  useEffect(() => {
-    const onVisibilityChange = () => setRemoteDesktopDocumentHidden(hostId, document.hidden)
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
-  }, [hostId])
 
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
   const prevControlKindRef = useRef<ActiveControl['kind']>(control.kind)

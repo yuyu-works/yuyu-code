@@ -4,6 +4,7 @@
 // suspends video streaming (`video.pause: true`, zero bandwidth) with a 5-minute keep-alive window
 // and resumes instantaneously on return. Explicit Disconnect tears down the connection cleanly.
 
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-hidden'
 import {
   useCallback,
   useEffect,
@@ -475,7 +476,8 @@ export function RemoteDesktopViewer({
     const img = new Image()
     img.onload = () => {
       if (cancelled || hasDrawnLiveFrameRef.current) return
-      if (useRemoteDesktopSessionsStore.getState().byKey[sessionKey]?.lastFrameDataUrl !== dataUrl) return
+      if (useRemoteDesktopSessionsStore.getState().byKey[sessionKey]?.lastFrameDataUrl !== dataUrl)
+        return
       const canvas = canvasRef.current
       if (!canvas) return
       const width = existing.resolution?.width || img.naturalWidth
@@ -520,6 +522,13 @@ export function RemoteDesktopViewer({
     }
     attachRemoteDesktopViewer(hostId, displayName, sink, attachRef.current)
 
+    // Listening follows the attached viewer, even when hidden.
+    const onVisibility = (hidden: boolean): void => {
+      if (hidden) resetImeSink()
+      setRemoteDesktopDocumentHidden(hostId, hidden, sink)
+    }
+    onVisibility(isPageHidden())
+    const off = subscribePageVisibility(onVisibility)
     const onBeforeUnload = (): void => {
       sound.attach(null)
       if (!onThumbnailRef.current) return
@@ -528,23 +537,13 @@ export function RemoteDesktopViewer({
     }
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => {
+      off()
       window.removeEventListener('beforeunload', onBeforeUnload)
       const thumbnail = captureThumbnail()
       if (thumbnail) onThumbnailRef.current?.(thumbnail)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
-  }, [hostId, displayName, drawFrameToCanvas, resizeCanvas, sound])
-
-  // Visibility pauses the picture only. Listening follows the attached viewer, even when hidden.
-  useEffect(() => {
-    const onVisibility = (): void => {
-      if (document.hidden) resetImeSink()
-      setRemoteDesktopDocumentHidden(hostId, document.hidden)
-    }
-    onVisibility()
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [hostId, resetImeSink])
+  }, [hostId, displayName, drawFrameToCanvas, resizeCanvas, sound, resetImeSink])
 
   useEffect(() => {
     window.addEventListener('blur', resetImeSink)

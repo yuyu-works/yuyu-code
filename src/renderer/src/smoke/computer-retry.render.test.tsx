@@ -1598,3 +1598,63 @@ it('resumes a paused page with a clear poster but waits for a real frame before 
     vi.useRealTimers()
   }
 })
+
+it.each([
+  ['pane', pane],
+  ['page', page],
+] as const)(
+  'resumes the %s after missing a visibility change while unmounted',
+  async (_, surface) => {
+    vi.useFakeTimers()
+    try {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      const t = mountPane('you', undefined, surface)
+      t.ready('control', myself)
+      await t.live()
+      hidden.mockReturnValue(true)
+      fireEvent(document, new Event('visibilitychange'))
+      t.view.rerender(<></>)
+      hidden.mockReturnValue(false)
+      t.send.mockClear()
+      t.view.rerender(surface)
+      expect(t.send).toHaveBeenCalledWith({ type: 'video.pause', paused: false })
+      expect(t.send).toHaveBeenCalledWith({ type: 'video.requestKeyframe' })
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(false)
+      t.input(false)
+      act(() => vi.advanceTimersByTime(15_001))
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.viewerError?.code).toBe(
+        'frame_timeout',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
+it.each([
+  ['pane', pane],
+  ['page', page],
+] as const)('keeps a %s mounted in the background paused until visible', async (_, surface) => {
+  vi.useFakeTimers()
+  try {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const t = mountPane('you', undefined, surface)
+    t.ready('control', myself)
+    await t.live()
+    t.view.rerender(<></>)
+    hidden.mockReturnValue(true)
+    t.send.mockClear()
+    t.view.rerender(surface)
+    act(() => vi.advanceTimersByTime(16_000))
+    expect(t.send).not.toHaveBeenCalledWith({ type: 'video.pause', paused: false })
+    expect(t.send).not.toHaveBeenCalledWith({ type: 'video.requestKeyframe' })
+    hidden.mockReturnValue(false)
+    fireEvent(document, new Event('visibilitychange'))
+    expect(t.send).toHaveBeenCalledWith({ type: 'video.pause', paused: false })
+    expect(t.send).toHaveBeenCalledWith({ type: 'video.requestKeyframe' })
+    await t.live(2)
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
+})

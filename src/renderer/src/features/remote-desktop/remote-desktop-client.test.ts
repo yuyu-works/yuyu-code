@@ -5327,6 +5327,22 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.session()).toMatchObject({ phase: 'connecting', heldFrame: false })
     })
 
+    it('resumes a hidden live sink on replacement and ignores its late visibility events', async () => {
+      const t = watch()
+      t.live('p2p')
+      await t.picture()
+      setRemoteDesktopDocumentHidden('host-1', true)
+      t.last().sent.length = 0
+      attachRemoteDesktopViewer('host-1', 'Mac', { ...t.sink })
+      expect(t.last().sent).toContainEqual({ type: 'video.pause', paused: false })
+      expect(t.last().sent).toContainEqual({ type: 'video.requestKeyframe' })
+      setRemoteDesktopDocumentHidden('host-1', true, t.sink)
+      expect(t.last().sent).not.toContainEqual({ type: 'video.pause', paused: true })
+      expect(t.session().hasFirstFrame).toBe(false)
+      await t.picture()
+      expect(t.session().hasFirstFrame).toBe(true)
+    })
+
     it('asks for no picture while the window is hidden, and at once when it is back', async () => {
       const t = watch()
       t.live('p2p')
