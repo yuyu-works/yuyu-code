@@ -41,7 +41,7 @@ import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { programDown } from './plugin-model'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import type { TileSubject } from './tile-art'
-import { listingOrigin, workflowState } from './workflow-model'
+import { brokenWorkflowFile, listingOrigin, workflowState } from './workflow-model'
 
 const tm = i18n.getFixedT(null, 'marketplace')
 
@@ -49,7 +49,13 @@ const tm = i18n.getFixedT(null, 'marketplace')
 export type ThingSource =
   | { kind: 'mcp'; server: MarketServer }
   | { kind: 'skill'; skill: MarketSkill; source: SkillSource | null }
-  | { kind: 'workflow'; listingId: string | null; entryId: string; removable: boolean }
+  | {
+      kind: 'workflow'
+      listingId: string | null
+      entryId: string
+      broken: ReturnType<typeof brokenWorkflowFile>
+      removable: boolean
+    }
   | { kind: 'plugin'; plugin: InstalledYuyuPlugin; source: PluginSource }
   | { kind: 'native'; id: NativePluginId }
 
@@ -292,6 +298,7 @@ function readHost(
         kind: 'workflow',
         listingId: origin?.listingId ?? null,
         entryId: entry.id,
+        broken: brokenWorkflowFile(entry),
         removable: entry.source !== LEGACY_OFFICIAL && entry.origin?.kind !== 'plugin',
       },
       page: origin

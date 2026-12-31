@@ -1301,6 +1301,10 @@
     "remove": {
       "menu": "删除",
       "title": "删除「{{name}}」？",
+      "onlyFile": "只删除损坏的文件 {{file}}。",
+      "remaining": "已删除损坏的文件，工作流库里还留有「{{name}}」的另一份副本。",
+      "unreadable": "无法确认这份文件，请重新查看工作流。",
+      "update": "请先更新那台电脑上的鱼鱼 Code，再删除损坏的工作流文件。",
       "confirm": "删除"
     },
     "approval": {

@@ -6,6 +6,7 @@ import type { Workflow } from '@shared/workflow'
 import { workflowYamlMinKettuVersion } from '@shared/workflow-parallel'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ListedFlowPage } from '@renderer/features/marketplace/market-listing-flow'
+import { removeBrokenWorkflow } from '@renderer/features/marketplace/workflow-actions'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { HostScopeContext, LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -107,6 +108,24 @@ afterEach(() => {
   useHostsStore.setState({ status: null, kept: [] })
   useWorkflowsStore.setState({ byHost: {} })
   vi.restoreAllMocks()
+})
+
+it('refreshes without falling back to a whole uninstall on an older host', async () => {
+  await applyLanguage('en')
+  const scope = remoteScope('studio', null, '0.2.18')
+  const load = vi.spyOn(useWorkflowsStore.getState(), 'load').mockResolvedValue()
+  vi.spyOn(scope.useMarketplaceStore.getState(), 'loadCommunityInstalled').mockResolvedValue()
+  const request = vi.mocked(scope.request)
+  request.mockRejectedValue(Object.assign(new Error('unsupported'), { code: 'unknown_method' }))
+  const broken = { file: '/flows/pair.yaml', hash: 'a'.repeat(64) }
+  await expect(removeBrokenWorkflow(scope, 'pair', broken)).rejects.toThrow()
+  expect(request.mock.calls).toEqual([
+    ['workflows.removeBroken', { workflowId: 'pair', ...broken }],
+  ])
+  await expect(removeBrokenWorkflow(scope, 'pair', { ...broken, hash: '' })).rejects.toThrow()
+  expect(request).toHaveBeenCalledOnce()
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(load).toHaveBeenCalledWith('studio')
 })
 
 describe.each([

@@ -9,7 +9,7 @@ import { settledVersion, type BatchUpdateOutcome } from '@shared/marketplace-upd
 import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry } from '@shared/workflow'
 import { toast } from '@renderer/components/ui/toast'
 import { downloadToastActions } from '@renderer/features/settings/proxy-action'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { otherHosts, resolveHostLabel, useHostsStore } from '@renderer/stores/hosts'
@@ -357,6 +357,27 @@ export async function duplicateWorkflow(
     toast(tm('toast.duplicateFailed', { error: errorMessage(error) }), undefined, {
       tone: 'warning',
     })
+  }
+}
+
+export async function removeBrokenWorkflow(
+  scope: HostScope,
+  workflowId: string,
+  broken: Pick<WireWorkflowEntry, 'file' | 'hash'>,
+): Promise<boolean> {
+  try {
+    const { file, hash } = broken
+    if (!file || !hash) throw new Error(tm('workflow.remove.unreadable'))
+    const { remaining } = await scope.request('workflows.removeBroken', { workflowId, file, hash })
+    return remaining
+  } catch (error) {
+    if (errorCode(error) === 'unknown_method') {
+      throw new Error(tm('workflow.remove.update'), { cause: error })
+    }
+    throw error
+  } finally {
+    await retryWorkflows(scope)
+    void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
   }
 }
 

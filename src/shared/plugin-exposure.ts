@@ -234,6 +234,7 @@ export const HOST_METHODS_OPEN = {
     'workflows.cancelPlan',
     'workflows.update',
     'workflows.remove',
+    'workflows.removeBroken',
     'workflows.pin',
     'workflows.setEnabled',
     'workflows.setSettings',

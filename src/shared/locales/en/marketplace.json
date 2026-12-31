@@ -1353,6 +1353,10 @@
     "remove": {
       "menu": "Delete",
       "title": "Delete “{{name}}”?",
+      "onlyFile": "Only the broken file {{file}} will be deleted.",
+      "remaining": "Deleted the broken file. Another copy of {{name}} is still in the library.",
+      "unreadable": "The file could not be identified. Check the workflow again.",
+      "update": "Update Yuyu Code on that computer to delete a broken workflow file.",
       "confirm": "Delete"
     },
     "approval": {

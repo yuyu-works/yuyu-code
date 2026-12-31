@@ -668,12 +668,42 @@ export class WorkflowLibrary {
     return this.queued(() => this.removeNow(workflowId))
   }
 
-  private async removeNow(workflowId: string): Promise<void> {
+  /** Only the broken copy the user saw. Never interpret a client path as a deletion target. */
+  removeBroken(workflowId: string, file: string, hash: string): Promise<{ remaining: boolean }> {
+    return this.queued(async () => {
+      this.checkRemovable(workflowId)
+      try {
+        const files = await this.matchingFilesStrict(workflowId)
+        const shown = await this.readOne(workflowId, files)
+        if (
+          !hash ||
+          shown.hash !== hash ||
+          shown.file !== file ||
+          shown.workflow ||
+          !shown.problems.length
+        ) {
+          throw new HostError('conflict', t('workflow.changedSinceDelete'))
+        }
+        await rm(shown.file)
+        const remaining = (await this.matchingFilesStrict(workflowId)).length > 0
+        if (!remaining) await this.clearRemovedWorkflow(workflowId)
+        return { remaining }
+      } finally {
+        this.deps.changed?.()
+      }
+    })
+  }
+
+  private checkRemovable(workflowId: string): void {
     if (!ID.test(workflowId)) throw notFound(t('workflow.notFound'))
     const origin = this.data.entries[workflowId]?.origin
     if (origin?.kind === 'plugin') {
       throw new HostError('restricted', t('plugins.fromPlugin', { plugin: origin.plugin }))
     }
+  }
+
+  private async removeNow(workflowId: string): Promise<void> {
+    this.checkRemovable(workflowId)
     const files = await this.matchingFilesStrict(workflowId)
     const displayed = files.length > 0 ? await this.readOne(workflowId, files) : null
     if (displayed !== null && displayed.workflow === null && displayed.problems.length > 0) {
@@ -694,6 +724,11 @@ export class WorkflowLibrary {
         await rm(file, { force: true })
       }
     }
+    await this.clearRemovedWorkflow(workflowId)
+    this.deps.changed?.()
+  }
+
+  private async clearRemovedWorkflow(workflowId: string): Promise<void> {
     await rm(this.approvedFileOf(workflowId), { force: true })
     await rm(this.pendingFileOf(workflowId), { force: true })
     await this.replaced.dropAll(workflowId)
@@ -701,7 +736,6 @@ export class WorkflowLibrary {
     delete this.data.entries[workflowId]
     delete this.data.pins[workflowId]
     this.save()
-    this.deps.changed?.()
   }
 
   setPin(
