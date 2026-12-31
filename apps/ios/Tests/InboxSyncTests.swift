@@ -36,10 +36,46 @@ extension ConnectionState {
 @Observable final class AppModel {
   var hosts: [HostModel] = []
   let agentInbox = AgentInboxStore()
+  enum Tab { case home }
+  enum Route: Equatable { case inboxDetail(InboxDetailRoute) }
+  var paths: [Tab: [Route]] = [:]
+  var opened: [String] = []
+  let usesSplitSelection = false
+  final class Owner { let isCurrent = true }
+  final class Account { var pairingAccount = Owner() }
+  let account = Account()
+  let knownHosts = NSObject()
+  func pairedBotHomeHost(_ id: String) -> HostModel? { hosts.first { $0.id == id } }
+  func replaceTop(_ route: Route) { paths[.home] = [route] }
+  func openExternalSession(hostId: String, sessionId: String, regular: Bool, revealRequestId: String?) {
+    opened.append(sessionId)
+    paths[.home] = []
+  }
+}
+
+final class InboxDetailPage {
+  let app: AppModel
+  var current: InboxDetailRoute
+  var isPageVisible = true
+  var loadingRoute: InboxDetailRoute?
+  var resolvedThread: InboxSenderThread? { app.agentInbox.state.detail(for: current)?.thread }
+
+  init(_ app: AppModel, _ route: InboxDetailRoute) {
+    self.app = app
+    current = route
+    app.paths[.home] = [.inboxDetail(route)]
+  }
+
+  func run() async {
+    await load()
+    changed(pendingDestination)
+  }
 }
 
 final class NotificationsModel {
   static let shared = NotificationsModel()
+  var signers: [String: HostModel] = [:]
+  func host(signedAs key: String) -> HostModel? { signers[key] }
   var passes = 0
   func keepPushHosts() { passes += 1 }
   func clearMessageNotifications(hostId: String, matching: InboxReadNotifications) async {}
@@ -84,8 +120,11 @@ private func message(_ id: String, later: Double? = nil, unread: Bool = false) -
     createdAt: id == "a" ? 1 : 2, updatedAt: 3, unread: unread, laterAt: later)
 }
 
-private func list(_ items: [AgentInboxItem]) throws -> JSONValue {
-  ["items": try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(items))]
+private func list(_ items: [AgentInboxItem], more: Bool = false) throws -> JSONValue {
+  [
+    "items": try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(items)),
+    "nextCursor": more ? "next" : .null,
+  ]
 }
 
 @Test(arguments: [300_000.0, -300_000.0], [true, false])
@@ -194,4 +233,62 @@ func manualUnreadCancelsOnlyItsSavedRead(listFailed: Bool, replyFirst: Bool) asy
   #expect(restart.state.items["mac/a"]?.item == a)
   await other.refresh(hosts: [mac])
   #expect(other.sent == ["mac/a/false"])
+}
+
+@Test(arguments: [1, 2], ["failure", "left", "resumed", "found", "absent", "offline", "switched"])
+func coldTapResolvesAfterListOrFailure(page: Int, scenario: String) async throws {
+  let app = AppModel()
+  let mac = HostModel("mac")
+  app.hosts = [mac]
+  let key = UUID().uuidString
+  NotificationsModel.shared.signers[key] = mac
+  defer { NotificationsModel.shared.signers[key] = nil }
+  let tap = PushNotice(host: key, hostName: "Mac", tag: "s", kind: .turnEnded, sessionId: "s", inboxItemId: "a")
+  let route = try #require(tap.inboxRoute(on: mac.id, in: app.agentInbox.state))
+  let detail = InboxDetailPage(app, route)
+  var a = message("a", unread: true)
+  a.autoArchiveSummary = true
+  let b = message("b", unread: true)
+  mac.page = { number in
+    if number < page { return try list([b], more: true) }
+    switch scenario {
+    case "found": return try list([a])
+    case "absent": return try list([])
+    case "resumed":
+      if number > page { return try list([a]) }
+      mac.welcomeGeneration += 1
+    case "offline": mac.state = .reconnecting
+    case "left":
+      app.paths[.home] = []
+      detail.isPageVisible = false
+    case "switched": app.account.pairingAccount = AppModel.Owner()
+    default: break
+    }
+    throw URLError(.timedOut)
+  }
+  await detail.run()
+  #expect(detail.loadingRoute == nil)
+  #expect(mac.pages == (scenario == "resumed" ? page + 1 : page))
+  if scenario == "failure" || scenario == "absent" {
+    #expect(app.opened == ["s"])
+    #expect(app.paths[.home]?.isEmpty == true)
+  } else {
+    #expect(app.opened.isEmpty)
+  }
+  if scenario == "found" || scenario == "resumed" {
+    #expect(app.paths[.home] == [.inboxDetail(.message(hostId: mac.id, itemId: "a", sessionId: "s"))])
+  }
+  if scenario == "failure" || scenario == "left" || scenario == "offline" {
+    #expect(!app.agentInbox.state.loadedHosts.contains(mac.id))
+    mac.state = .connected
+    mac.page = { _ in try list([a, b]) }
+    if scenario == "offline" {
+      await detail.run()
+      #expect(app.paths[.home] == [.inboxDetail(.message(hostId: mac.id, itemId: "a", sessionId: "s"))])
+    } else {
+      await app.agentInbox.refresh(hosts: [mac])
+      detail.changed(tap.inboxRoute(on: mac.id, in: app.agentInbox.state))
+      #expect(app.paths[.home]?.isEmpty == true)
+    }
+  }
 }

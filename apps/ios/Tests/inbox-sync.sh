@@ -38,7 +38,8 @@ fi
   echo 'final class AgentInboxStore: StoreFixture {'
   sed -n '
     /^  private(set) var state = AgentInboxReducerState()/,/^  }/p
-    /private var loadingHosts:/p
+    /^  enum ListResult /p
+    /private var loadingHosts:/,/^  @ObservationIgnored private var lastRemovals:/ { /lastRemovals/!p; }
     /^  func applyEvent(hostId:/,/^  }/p
     /^  func removeHost(/,/^  }/p
     /^  func syncClocks(/,/^  }/p
@@ -46,6 +47,19 @@ fi
     /^  func isSending(/,/^  }/p
     /^  func refresh(hosts:/,/^  \/\/ MARK: - Read State Actions/p
   ' YuyuCode/Overview/AgentInboxStore.swift
+  echo '}'
+  page=YuyuCode/Overview/InboxDetailPage.swift
+  echo 'extension InboxDetailPage {
+  func changed(_ destination: InboxDetailRoute?) {'
+  sed -n '/^    \.onChange(of: pendingDestination,/,/^    }/ { /^    \.onChange/d; p; }' "$page"
+  echo '  func load() async {'
+  sed -n '
+    /^    \.task(id: missingLoadKey)/,/^    }/ { /^    \.task/d; p; }
+    /^  private func resolvePending(/,/^  }/p
+    /^  private var pendingDestination:/,/^  }/p
+    /^  private var missingHost:/,/^  }/p
+    /^  private var missingLoadKey:/,/^  }/p
+  ' "$page"
   echo '}'
 } > "$work/Inbox.swift"
 

@@ -88,22 +88,33 @@ struct InboxDetailPage: View {
       syncAutoRead()
     }
     .onChange(of: pendingDestination, initial: true) { _, destination in
-      guard case .pendingSummary(let hostId, let notice) = current, destination != current,
-        app.paths[.home]?.last == .inboxDetail(current),
-        let host = app.pairedBotHomeHost(hostId), NotificationsModel.shared.host(signedAs: notice.host) === host
-      else { return }
-      if let destination {
-        app.replaceTop(.inboxDetail(destination))
-      } else if let session = notice.sessionId {
-        app.openExternalSession(
-          hostId: hostId, sessionId: session, regular: app.usesSplitSelection, revealRequestId: notice.requestId)
-      }
+      resolvePending(destination)
     }
     .task(id: missingLoadKey) {
       guard let route = missingLoadKey, let host = missingHost else { return }
       loadingRoute = route
       defer { if loadingRoute == route { loadingRoute = nil } }
-      await app.agentInbox.refresh(hosts: [host])
+      let owner = app.account.pairingAccount
+      let store = app.knownHosts
+      guard await app.agentInbox.refreshForDetail(on: host) == .failed,
+        !Task.isCancelled, isPageVisible, current == route, pendingDestination == route,
+        app.knownHosts === store, app.account.pairingAccount === owner, owner.isCurrent,
+        app.pairedBotHomeHost(host.id) === host
+      else { return }
+      resolvePending(nil)
+    }
+  }
+
+  private func resolvePending(_ destination: InboxDetailRoute?) {
+    guard case .pendingSummary(let hostId, let notice) = current, destination != current,
+      app.paths[.home]?.last == .inboxDetail(current),
+      let host = app.pairedBotHomeHost(hostId), NotificationsModel.shared.host(signedAs: notice.host) === host
+    else { return }
+    if let destination {
+      app.replaceTop(.inboxDetail(destination))
+    } else if let session = notice.sessionId {
+      app.openExternalSession(
+        hostId: hostId, sessionId: session, regular: app.usesSplitSelection, revealRequestId: notice.requestId)
     }
   }
 

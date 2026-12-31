@@ -59,8 +59,11 @@ final class AgentInboxStore {
     }
   }
 
+  enum ListResult { case loaded, failed, cancelled }
+
   /// Hosts currently syncing `agentInbox.list`, avoiding redundant duplicate calls.
-  @ObservationIgnored private var loadingHosts: [String: (request: UUID, generation: Int, task: Task<Void, Never>)] = [:]
+  @ObservationIgnored private var loadingHosts:
+    [String: (request: UUID, generation: Int, task: Task<ListResult, Never>)] = [:]
   @ObservationIgnored private var lastRemovals: [String: AgentInboxRemoveSenderResult] = [:]
 
   private func owns(_ host: HostModel) -> Bool {
@@ -214,11 +217,15 @@ final class AgentInboxStore {
   /// Overview, Inbox and reconnects all need the same full list, including finished messages.
   func refresh(hosts: [HostModel]) async {
     let reads = hosts.compactMap { requestRefresh(on: $0) }
-    for read in reads { await read.value }
+    for read in reads { _ = await read.value }
+  }
+
+  func refreshForDetail(on host: HostModel) async -> ListResult {
+    await requestRefresh(on: host)?.value ?? .cancelled
   }
 
   /// Closing the view that started a shared request must not cancel a reconnect waiting on it.
-  private func requestRefresh(on host: HostModel) -> Task<Void, Never>? {
+  private func requestRefresh(on host: HostModel) -> Task<ListResult, Never>? {
     let id = host.id
     guard owns(host), host.state.isConnected else { return nil }
     if let loading = loadingHosts[id] {
@@ -231,7 +238,7 @@ final class AgentInboxStore {
     return task
   }
 
-  private func refresh(host: HostModel, request: UUID) async {
+  private func refresh(host: HostModel, request: UUID) async -> ListResult {
     let id = host.id
     defer {
       if loadingHosts[id]?.request == request { loadingHosts[id] = nil }
@@ -241,9 +248,9 @@ final class AgentInboxStore {
       loadingHosts[id]?.generation = generation
       let start = state
       let response = try? await host.client.agentInboxListResponse(status: .all, finished: true)
-      guard !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected else { return }
+      guard !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected else { break }
       if host.welcomeGeneration != generation { continue }
-      guard let response else { return }
+      guard let response else { return .failed }
       let previous = state
       state.clockOffsets[id] = host.clock.offset
       state.applyRefresh(hostId: id, response: response, since: start, offline: offlineReads(id))
@@ -253,8 +260,9 @@ final class AgentInboxStore {
       }
       // Never replay a batch. Only the original unread versions confirmed by this list qualify.
       for item in state.takeDeferredReads(hostId: id) { sendRead(host: host, item: item, unread: false) }
-      return
+      return .loaded
     }
+    return .cancelled
   }
 
   // MARK: - Read State Actions
