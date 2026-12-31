@@ -1611,6 +1611,41 @@ it.each(['page', 'pane'])(
   },
 )
 
+it.each([
+  ['pane', pane, 'Try again'],
+  ['page', page, 'Reconnect'],
+] as const)(
+  'keeps the %s covered until a picture or retry after sleep and unlock',
+  async (_, surface, retry) => {
+    vi.useFakeTimers()
+    try {
+      const t = mountPane('you', undefined, surface)
+      t.ready('control', myself)
+      await t.live()
+      const notify = (
+        code: 'screen_locked' | 'screen_unlocked' | 'display_asleep',
+        afterSeq?: number,
+      ) =>
+        act(() =>
+          t.emit({ type: 'control', message: { type: 'notice', code, message: '', afterSeq } }),
+        )
+      // The lock picture beat its notice. No more video arrives after the display sleeps.
+      notify('screen_locked', t.lastSeq() - 1)
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.locked).toBe('pictured')
+      notify('display_asleep')
+      expect(t.view.container.querySelector('.k-rd-overlay')?.textContent).toMatch(/asleep/)
+      notify('screen_unlocked')
+      expect(t.view.queryByText(/asleep/)).toBeNull()
+      expect(t.view.container.querySelector('.k-rd-overlay[data-locked]')).toBeTruthy()
+      act(() => vi.advanceTimersByTime(15_000))
+      fireEvent.click(t.view.getByRole('button', { name: retry }))
+      expect(t.opens).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
 it('offers to reconnect over the last picture in the computer pane', async () => {
   const t = mountPane('you')
   t.ready('control', myself)

@@ -198,6 +198,19 @@ export interface RemoteDesktopAttachOptions extends ScreenChoice {
   replaces?: string
 }
 
+export function syncNativeCursor(entry: ManagedSession): void {
+  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
+  entry.pointer.attach(
+    phase === 'live' &&
+      mode === 'control' &&
+      entry.sink?.interactive !== false &&
+      hasFirstFrame &&
+      !cursorIncluded
+      ? entry.sink?.canvas?.style
+      : undefined,
+  )
+}
+
 /** Sizes a canvas that shows nothing yet; one with a picture takes the size of the next one. */
 export function fitCanvas(entry: ManagedSession, width: number, height: number): void {
   const { hasFirstFrame, heldFrame } = entry.snapshot
@@ -305,7 +318,7 @@ export function createEmptyRemoteDesktopSnapshot(
 
 // The cover stays up after unlock until a fresh picture actually reaches the canvas.
 export function awaitingUnlockPicture(entry: ManagedSession): boolean {
-  return entry.snapshot.locked === 'dark' && entry.snapshot.unlocking === true
+  return entry.snapshot.unlocking === true
 }
 
 export function canReportCaptureFailure(entry: ManagedSession): boolean {
@@ -313,14 +326,14 @@ export function canReportCaptureFailure(entry: ManagedSession): boolean {
   return phase === 'live' && attached && !entry.documentHidden && (!locked || !!unlocking)
 }
 
-export function waitingForPicture(entry: ManagedSession): boolean {
+export function waitingForPicture(entry: ManagedSession, includeLocked = false): boolean {
   const { phase, attached, hasFirstFrame, locked } = entry.snapshot
   return (
     phase === 'live' &&
     attached &&
     !entry.documentHidden &&
     !hasFirstFrame &&
-    (locked !== 'dark' || entry.snapshot.unlocking === true)
+    (includeLocked || locked !== 'dark' || awaitingUnlockPicture(entry))
   )
 }
 

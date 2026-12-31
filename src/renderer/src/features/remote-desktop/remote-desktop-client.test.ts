@@ -2546,13 +2546,14 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     (code) => {
       const t = lockViewer()
       t.lock(0)
-      t.control({ type: 'notice', code, message: '' })
+      if (code === 'permission_lost') t.control({ type: 'notice', code, message: '' })
       t.unlock()
+      if (code === 'display_asleep') t.control({ type: 'notice', code, message: '' })
       t.advance(16_000)
       setRemoteDesktopDocumentHidden('pointer', true)
       setRemoteDesktopDocumentHidden('pointer', false)
       t.advance(16_000)
-      expect(t.requests()).toHaveLength(0)
+      expect(t.requests()).toHaveLength(code === 'display_asleep' ? 1 : 0)
       expect(t.snapshot()).toMatchObject({ phase: 'live', locked: 'dark', notice: { code } })
     },
   )
@@ -2837,6 +2838,114 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.snapshot().notice).toBeNull()
     },
   )
+
+  function sleepingViewer(mode: 'control' | 'view' = 'control') {
+    const t = cursorSession(mode)
+    const sleep = () => t.control({ type: 'notice', code: 'display_asleep', message: '' })
+    const lock = (afterSeq?: number) =>
+      t.control({ type: 'notice', code: 'screen_locked', afterSeq, message: '' })
+    const unlock = () => t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+    const wake = () => sendRemoteDesktopInput('pointer', enter)
+    const requests = () => t.fake.sent.filter((m) => m.type === 'video.requestKeyframe').length
+    const advance = async (ms: number) => {
+      fakeNow += ms
+      await vi.advanceTimersByTimeAsync(ms)
+    }
+    sleep()
+    return { ...t, sleep, lock, unlock, wake, requests, advance }
+  }
+
+  it('replaces sleep with a numbered lock and requests the lock picture once', async () => {
+    const t = sleepingViewer()
+    t.lock(7)
+    t.sleep()
+    t.wake()
+    expect(t.inputs()).toEqual([enter])
+    const before = t.requests()
+    t.lock(9)
+    expect(t.snapshot()).toMatchObject({ locked: 'dark', notice: null })
+    expect(t.requests()).toBe(before + 1)
+    await t.advance(15_000)
+    expect(t.snapshot().phase).toBe('live')
+    t.frame(9)
+    await flushMicrotasks()
+    expect(t.snapshot().locked).toBe('dark')
+    t.frame(10)
+    await flushMicrotasks()
+    expect(t.snapshot()).toMatchObject({ locked: 'pictured', notice: null })
+  })
+
+  it.each(['control', 'view'] as const)(
+    'gives a full deadline after sleep and unlock in %s mode',
+    async (mode) => {
+      const t = sleepingViewer(mode)
+      t.lock(7)
+      t.sleep()
+      t.wake()
+      t.lock(9)
+      await t.advance(20_000)
+      const before = t.requests()
+      t.unlock()
+      expect(t.snapshot()).toMatchObject({ locked: 'dark', notice: null })
+      expect(t.requests()).toBe(before + 1)
+      await t.advance(1499)
+      expect(t.requests()).toBe(before + 1)
+      await t.advance(1)
+      expect(t.requests()).toBe(before + 2)
+      await t.advance(2500)
+      expect(t.requests()).toBe(before + 3)
+      await t.advance(10_999)
+      expect(t.snapshot().phase).toBe('live')
+      await t.advance(1)
+      expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+    },
+  )
+
+  it('keeps the wake cooldown across a numbered lock followed by sleep', async () => {
+    const t = sleepingViewer()
+    t.wake()
+    await t.advance(2000)
+    t.lock(7)
+    t.sleep()
+    await t.advance(2999)
+    t.wake()
+    expect(t.inputs()).toEqual([enter])
+    expect(t.snapshot().notice?.code).toBe('display_asleep')
+    await t.advance(1)
+    t.wake()
+    expect(t.inputs()).toEqual([enter, enter])
+  })
+
+  it('keeps a legacy sleeping lock wakeable until unlock', async () => {
+    const t = sleepingViewer()
+    t.lock()
+    expect(t.snapshot()).toMatchObject({ locked: 'dark', notice: { code: 'display_asleep' } })
+    t.wake()
+    expect(t.inputs()).toEqual([enter])
+    const before = t.requests()
+    t.unlock()
+    expect(t.snapshot().notice).toBeNull()
+    expect(t.requests()).toBe(before + 1)
+    await t.advance(15_000)
+    expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+  })
+
+  it('clears sleep on unlock even without a second numbered lock', async () => {
+    const t = sleepingViewer()
+    t.lock(7)
+    t.sleep()
+    const before = t.requests()
+    t.unlock()
+    expect(t.snapshot()).toMatchObject({ locked: 'dark', notice: null })
+    expect(t.requests()).toBe(before + 1)
+    t.wake()
+    expect(t.inputs()).toEqual([])
+    t.frame(8)
+    await flushMicrotasks()
+    expect(t.snapshot()).toMatchObject({ locked: null, hasFirstFrame: true })
+    await t.advance(15_000)
+    expect(t.snapshot().phase).toBe('live')
+  })
 
   it('allows wake input through the lock cover only while asleep', async () => {
     const t = await paintedSession()

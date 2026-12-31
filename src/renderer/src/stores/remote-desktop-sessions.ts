@@ -17,6 +17,7 @@ import {
   closeDecoder,
   fitCanvas,
   lockedPicture,
+  syncNativeCursor,
   pictureSuspended,
   waitingForPicture,
   remoteDesktopLoss,
@@ -180,19 +181,6 @@ export const {
   takeOverRemoteDesktopSession,
   toggleRemoteDesktopReadOnly,
 } = viewerControl
-
-function syncNativeCursor(entry: ManagedSession): void {
-  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
-  entry.pointer.attach(
-    phase === 'live' &&
-      mode === 'control' &&
-      entry.sink?.interactive !== false &&
-      hasFirstFrame &&
-      !cursorIncluded
-      ? entry.sink?.canvas?.style
-      : undefined,
-  )
-}
 
 export function setRemoteDesktopCanvasInteractive(
   hostId: string,
@@ -420,7 +408,9 @@ function sendInputToEntry(entry: ManagedSession, event: RemoteDesktopInputEvent)
     if (
       entry.connectEpoch === epoch &&
       generation === entry.clipboard.generation &&
-      controlled(entry.hostId, event) === entry
+      controlled(entry.hostId, event) === entry &&
+      (entry.snapshot.notice?.code !== 'display_asleep' ||
+        entry.sleep.takeWake(event, transport.monotonicMs()))
     )
       return sendInputNow(entry, roundedPosition(event))
   }
@@ -527,7 +517,7 @@ type ViewerNotice = Extract<RemoteDesktopHostToViewerControl, { type: 'notice' }
 function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): void {
   const { code, message, afterSeq } = event
   if (!isRemoteDesktopNoticeCode(code)) return
-  // Apart from the other notices: a display can fall asleep, and wake, while the computer is locked.
+  const asleep = entry.snapshot.notice?.code === 'display_asleep'
   if (code === 'screen_locked') {
     entry.afterSeq = afterSeq
     if (afterSeq === undefined) {
@@ -537,14 +527,21 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
     }
     clearWatchdogs(entry)
     releaseEntryInputs(entry, true)
-    return commitSnapshot(entry, lockedPicture(entry, afterSeq))
+    // Only a numbered host reports sleep again if the display is still off.
+    if (asleep) entry.sleep.clear()
+    commitSnapshot(entry, {
+      ...lockedPicture(entry, afterSeq),
+      ...(asleep ? { notice: null } : {}),
+    })
+    if (asleep && waitingForPicture(entry, true)) requestFreshKeyframe(entry, true)
+    return
   }
   if (code === 'screen_unlocked') {
-    if (entry.afterSeq === undefined || entry.snapshot.locked !== 'dark')
-      return commitSnapshot(entry, { locked: null })
-    if (entry.snapshot.unlocking) return
-    commitSnapshot(entry, { unlocking: true })
+    if (!asleep && entry.snapshot.hasFirstFrame) return commitSnapshot(entry, { locked: null })
+    if (!asleep && awaitingUnlockPicture(entry)) return
+    if (asleep) entry.sleep.clear()
     clearWatchdogs(entry)
+    commitSnapshot(entry, { unlocking: true, ...(asleep ? { notice: null } : {}) })
     return recoverDisplay(entry)
   }
   const shown = entry.snapshot.notice
@@ -553,13 +550,14 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
   if (code === 'capture_failed' && !canReportCaptureFailure(entry)) return
   if (code === 'display_asleep' || code === 'capture_failed') {
     releaseEntryInputs(entry)
-    if (awaitingUnlockPicture(entry)) clearWatchdogs(entry)
+    if (code === 'display_asleep' || awaitingUnlockPicture(entry)) clearWatchdogs(entry)
     else clearPictureRetry(entry)
     entry.jpeg = null
     entry.decodeStartByTs.clear()
     if (code === 'display_asleep') entry.sleep.start(nowMonotonicUs())
     else entry.sleep.clear()
-    commitSnapshot(entry, { notice, hasFirstFrame: false })
+    const cover = code === 'display_asleep' && entry.snapshot.locked === 'pictured'
+    commitSnapshot(entry, { notice, hasFirstFrame: false, ...(cover ? { locked: 'dark' } : {}) })
     return
   }
   if (code === 'permission_lost' || code === 'no_active_display') releaseEntryInputs(entry)
@@ -593,8 +591,9 @@ function recordFrameMetrics(
 
   const awake = entry.sleep.waking || entry.snapshot.notice?.code === 'capture_failed'
   const pictured =
-    entry.snapshot.locked === 'dark' &&
-    (entry.afterSeq !== undefined || now - entry.lockedAt > 3_000)
+    awaitingUnlockPicture(entry) ||
+    (entry.snapshot.locked === 'dark' &&
+      (entry.afterSeq !== undefined || now - entry.lockedAt > 3_000))
   if (awake) entry.sleep.clear()
   if (entry.watchdogTimers.length || entry.retryPicture !== undefined) clearWatchdogs(entry)
   entry.returning = false
