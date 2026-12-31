@@ -104,6 +104,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChanges
 import com.anzhiyu.yuyucode.kit.model.BotChatLevelSelectionAction
 import com.anzhiyu.yuyucode.kit.model.BotChannelMode
+import com.anzhiyu.yuyucode.kit.model.BotChannelView
 import com.anzhiyu.yuyucode.kit.model.BotCheckFolderResult
 import com.anzhiyu.yuyucode.kit.model.BotCollab
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
