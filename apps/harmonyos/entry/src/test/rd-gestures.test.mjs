@@ -1024,3 +1024,98 @@ test('pointer mode delivers the pointer position before pressing down to drag', 
     t.mock.timers.reset();
   }
 });
+
+test('external mouse carries matching click counts for consecutive presses on a counting host', t => {
+  const { g, events, keys, wait } = setup(t, true, true);
+  const clickAt = (p, button = 'left', hold = 40) => {
+    g.mouse(p, button, true);
+    wait(hold);
+    g.mouse(p, button, false);
+  };
+  const buttonEvents = () => events.filter(e => e.kind === 'mouseButton');
+
+  // Double-click and triple-click within 500 ms and 4 vp, with small jitter and moves in between.
+  keys.tap('meta', 0);
+  clickAt(point(200, 200));
+  wait(120);
+  g.mouse(point(202, 201));
+  clickAt(point(203, 202)); // distance = hypot(3, 2) ~= 3.6 <= 4
+  wait(120);
+  clickAt(point(204, 200)); // distance = 4 <= 4
+  assert.deepEqual(
+    buttonEvents().map(e => [e.button, e.action, e.clicks, e.modifiers]),
+    [
+      ['left', 'down', 1, ['meta']],
+      ['left', 'up', 1, undefined],
+      ['left', 'down', 2, ['meta']],
+      ['left', 'up', 2, undefined],
+      ['left', 'down', 3, ['meta']],
+      ['left', 'up', 3, undefined],
+    ],
+  );
+
+  // Over 500 ms resets to 1.
+  events.length = 0;
+  wait(501);
+  clickAt(point(200, 200));
+  assert.deepEqual(buttonEvents().map(e => [e.action, e.clicks]), [['down', 1], ['up', 1]]);
+
+  // Over 4 vp away resets to 1.
+  events.length = 0;
+  wait(100);
+  clickAt(point(205, 200));
+  assert.deepEqual(buttonEvents().map(e => [e.action, e.clicks]), [['down', 1], ['up', 1]]);
+
+  // Different button resets the row, and right button counts its own consecutive clicks.
+  events.length = 0;
+  wait(100);
+  clickAt(point(205, 200), 'right');
+  wait(100);
+  clickAt(point(205, 200), 'right');
+  wait(100);
+  clickAt(point(205, 200), 'left');
+  assert.deepEqual(
+    buttonEvents().map(e => [e.button, e.action, e.clicks]),
+    [
+      ['right', 'down', 1],
+      ['right', 'up', 1],
+      ['right', 'down', 2],
+      ['right', 'up', 2],
+      ['left', 'down', 1],
+      ['left', 'up', 1],
+    ],
+  );
+
+  // Drag keeps the same count on down and release (even out of bounds) and caps rapid clicks at 9.
+  events.length = 0;
+  wait(100);
+  g.mouse(point(205, 200), 'left', true);
+  g.mouse(point(260, 200));
+  g.mouse(point(420, 200), 'left', false);
+  assert.deepEqual(buttonEvents().map(e => [e.action, e.clicks]), [['down', 2], ['up', 2]]);
+
+  events.length = 0;
+  g.wheel(point(200, 200), 0, 10);
+  for (let i = 1; i <= 11; i++) {
+    clickAt(point(200, 200), 'left', 10);
+    wait(10);
+  }
+  const downs = buttonEvents().filter(e => e.action === 'down').map(e => e.clicks);
+  const ups = buttonEvents().filter(e => e.action === 'up').map(e => e.clicks);
+  assert.deepEqual(downs, [1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9]);
+  assert.deepEqual(ups, downs);
+});
+
+test('external mouse omits click counts when the host does not count clicks', t => {
+  const { g, events, wait } = setup(t, true, false);
+  g.mouse(center, 'left', true);
+  wait(30);
+  g.mouse(center, 'left', false);
+  wait(100);
+  g.mouse(center, 'left', true);
+  wait(30);
+  g.mouse(center, 'left', false);
+  const buttons = events.filter(e => e.kind === 'mouseButton');
+  assert.equal(buttons.length, 4);
+  assert.ok(buttons.every(e => e.clicks === undefined));
+});

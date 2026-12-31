@@ -26,6 +26,7 @@ const BUTTON_HOLD = 180;
 const BUTTON_WINDOW = 250;
 // Computers take two presses this close for a double click.
 const BUTTON_ROW = 500;
+const MOUSE_ROW_DISTANCE = 4;
 const SLOP = 6;
 // A second finger this soon after the first makes it one of two. Until then the first one moves nothing.
 const JOIN_TIME = 100;
@@ -33,6 +34,13 @@ const JOIN_TIME = 100;
 const GLIDE_STEP = 16;
 
 type ButtonEvent = Extract<RemoteDesktopInputEvent, { kind: 'mouseButton' }> & TrackpadPoint;
+
+interface MouseClickRow {
+  button: RemoteDesktopMouseButton;
+  at: TrackpadPoint;
+  time: number;
+  count: number;
+}
 
 // With direct touch the finger is the pointer, except for the on-screen mouse buttons, which act at the pointer.
 // A viewer follows the computer's own, unless the picture has it.
@@ -117,6 +125,7 @@ export class RemoteDesktopGestures {
   // How many clicks there were in a row, and the first of them.
   private clicks = 0;
   private first?: ButtonEvent;
+  private mouseClick?: MouseClickRow;
   private holdTimer = -1;
   private buttonTimer = -1;
   private buttonAgain = false;
@@ -285,11 +294,34 @@ export class RemoteDesktopGestures {
     this.stopGlide();
     if (!this.control || (!this.inside(point) && !this.dragging)) return;
     this.absolute(point);
-    if (button) this.button(button, down ? 'down' : 'up');
+    if (!button) return;
+    if (!down) {
+      this.button(button, 'up');
+      return;
+    }
+    if (!this.counts) {
+      this.button(button, 'down');
+      return;
+    }
+    if (this.buttons.has(button)) return;
+    const now = Date.now();
+    const prev = this.mouseClick;
+    const follows = prev !== undefined && prev.button === button &&
+      now >= prev.time && now - prev.time <= BUTTON_ROW &&
+      distance(prev.at, point) <= MOUSE_ROW_DISTANCE;
+    const count = follows ? Math.min(REMOTE_DESKTOP_MAX_CLICKS, prev.count + 1) : 1;
+    this.mouseClick = {
+      button,
+      at: follows ? prev.at : { x: point.x, y: point.y },
+      time: now,
+      count,
+    };
+    this.button(button, 'down', count, follows);
   }
 
   wheel(point: TrackpadPoint, deltaX: number, deltaY: number): void {
     this.stopGlide();
+    this.mouseClick = undefined;
     if (!this.control || !this.inside(point) || (!deltaX && !deltaY)) return;
     const p = this.target(point);
     this.sink.input({ kind: 'wheel', deltaX, deltaY, x: p.x, y: p.y });
@@ -298,6 +330,7 @@ export class RemoteDesktopGestures {
   // The on-screen wheel. Taking hold of it scrolls by nothing yet, but ends a glide.
   scroll(deltaY: number): void {
     this.stopGlide();
+    this.mouseClick = undefined;
     if (!this.control || !deltaY) return;
     this.sink.input({ kind: 'wheel', deltaX: 0, deltaY, x: this.viewport.cursorX, y: this.viewport.cursorY });
   }
@@ -313,6 +346,7 @@ export class RemoteDesktopGestures {
       return;
     }
     this.stopGlide();
+    this.mouseClick = undefined;
     if (!this.control) return;
     // The button goes down where a finger just took the pointer.
     this.goAhead();
@@ -371,6 +405,7 @@ export class RemoteDesktopGestures {
   }
 
   pinch(point: TrackpadPoint, factor: number, dx = 0, dy = 0): void {
+    this.mouseClick = undefined;
     this.update(this.viewport.applyPinchZoom(factor,
       (point.x - this.picture.x) / this.picture.width, (point.y - this.picture.y + this.lift) / this.picture.height,
       dx / this.picture.width, dy / this.picture.height));
@@ -381,6 +416,7 @@ export class RemoteDesktopGestures {
     this.clearHold();
     this.clearClick();
     this.clearButton();
+    this.mouseClick = undefined;
     if (this.toldTimer !== -1) clearTimeout(this.toldTimer);
     this.toldTimer = -1;
     // What it still waited for is dropped.
@@ -507,6 +543,7 @@ export class RemoteDesktopGestures {
   }
 
   private begin(point: TrackpadPoint, caught: boolean): void {
+    this.mouseClick = undefined;
     this.second = this.clickTimer !== -1 && !this.clickByButton && distance(this.origin, point) < 36;
     if (this.second) this.clearClick();
     else this.flushClick();
