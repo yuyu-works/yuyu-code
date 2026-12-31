@@ -466,6 +466,8 @@ sealed class RemoteDesktopInputEvent {
         val action: RemoteDesktopKeyAction = RemoteDesktopKeyAction.PRESS,
         val modifiers: List<RemoteDesktopModifier> = emptyList(),
     ) : RemoteDesktopInputEvent() {
+        internal var stroke: RemoteDesktopPhysicalKeys.Stroke? = null
+
         override fun toJson(): JsonObject = buildJsonObject {
             put("kind", "key")
             put("code", code)
@@ -877,6 +879,8 @@ class RemoteDesktopInputCoalescer {
 
     /** Bind discrete events and flushed moves to this period of control before joining the FIFO. */
     fun message(event: RemoteDesktopInputEvent) = synchronized(lock) { pending.message(event) }
+
+    fun withdrawUnsentKeys(): Set<String> = synchronized(lock) { pending.withdrawUnsentKeys() }
 
     private var pendingMove: RemoteDesktopInputEvent.MouseMove? = null
     private var pendingRel: RemoteDesktopInputEvent.MouseMoveRel? = null

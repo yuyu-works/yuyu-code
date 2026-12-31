@@ -124,6 +124,12 @@ class RemoteDesktopMouse(
         previous = 0
     }
 
+    /** Invalidate gestures still waiting for a lift or a timeout on this screen. */
+    fun interrupt() {
+        revision++
+        reset()
+    }
+
     fun reset() {
         cancel()
         x = Float.NaN
@@ -154,7 +160,8 @@ class RemoteDesktopMouse(
             if (drag || kind == Kind.SCROLL || buttons and (RIGHT or MIDDLE) != 0) press = null
         }
         if (kind == Kind.EXIT) {
-            leave()
+            // A synthesized hover exit before a second click has no held buttons.
+            if (pressing) cancel() else leave()
             return viewport
         }
         val added = buttons and previous.inv() and ALL

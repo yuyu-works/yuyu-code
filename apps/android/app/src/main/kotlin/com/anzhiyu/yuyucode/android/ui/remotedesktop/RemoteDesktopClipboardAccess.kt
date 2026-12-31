@@ -10,11 +10,19 @@ import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 
 internal class RemoteDesktopClipboardAccess(
+    private val releaseInputs: () -> Unit,
     val loseFocus: () -> Unit,
     private val interrupt: () -> Unit,
 ) : ViewTreeObserver.OnWindowFocusChangeListener {
+    private var focused = true
+    val acceptsInput get() = focused && allowed
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
-        if (!hasFocus) loseFocus()
+        focused = hasFocus
+        if (!hasFocus) {
+            loseFocus()
+            releaseInputs()
+        }
     }
 
     @Composable
@@ -38,12 +46,18 @@ internal class RemoteDesktopClipboardAccess(
     fun updateLock(value: Boolean, current: () -> Boolean) {
         blockedNow = current
         locked = value
-        if (value) interrupt()
+        if (value) {
+            interrupt()
+            releaseInputs()
+        }
     }
 
     fun setLocalViewOnly(value: Boolean) {
         viewOnly = value
-        if (value) interrupt()
+        if (value) {
+            interrupt()
+            releaseInputs()
+        }
     }
 }
 

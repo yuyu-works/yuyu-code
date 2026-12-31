@@ -129,6 +129,7 @@ internal fun RemoteDesktopKeyboard(
     onModifiersChange: (StickyModifierState) -> Unit,
     onKey: (String, List<RemoteDesktopModifier>) -> Unit,
     onText: (String) -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
     onHide: () -> Unit,
 ) {
     val haptics = rememberYuyuHaptics()
@@ -171,6 +172,7 @@ internal fun RemoteDesktopKeyboard(
         modifier = Modifier.takeOfferedKeys(),
         suggestions = false,
         onComposingChange = { typing.letters = it },
+        onFocusChanged = onFocusChanged,
     )
 
     // A key that is held goes on with the modifiers it began with, though its first press uses them up.

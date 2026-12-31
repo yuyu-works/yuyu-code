@@ -255,11 +255,7 @@ fun RemoteDesktopScreen(
 
     val latestCanControl = rememberUpdatedState(canControl)
     val latestIsMac = rememberUpdatedState(isMacHost)
-    val input = remember(controller) {
-        RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendScreenInput).apply {
-            onDeferredClick = controller.clipboardAccess.loseFocus
-        }
-    }
+    val input = controller.screenInput
     // It slows down like the lists of this device. That goes by dp, so it takes no density.
     val scroll = remember(controller) { RemoteDesktopScroll(SplineBasedFloatDecayAnimationSpec(Density(1f))) }
 
@@ -268,7 +264,12 @@ fun RemoteDesktopScreen(
     }
 
     DisposableEffect(controller) {
+        input.onReset = {
+            scroll.stop()
+            stickyModifiers = StickyModifierState()
+        }
         onDispose {
+            input.onReset = {}
             controller.closeAndRelease()
         }
     }
@@ -336,9 +337,7 @@ fun RemoteDesktopScreen(
     fun sendKey(key: RemoteKey, withArmed: Boolean = true) {
         scroll.stop()
         val armed = if (withArmed) stickyModifiers.activeModifiers() else emptyList()
-        input.send(
-            RemoteDesktopInputEvent.Key(code = key.code, modifiers = (armed + key.modifiers).distinct()),
-        )
+        input.send(key.press(armed))
         if (withArmed) stickyModifiers = stickyModifiers.consumeOneShot()
     }
 
@@ -378,7 +377,7 @@ fun RemoteDesktopScreen(
             else -> {
                 voice.cancel()
                 voicePreview = null
-                input.openKeyboard(controller::releasePhysicalKeys) { keyboardOpen = true }
+                controller.openKeyboard { keyboardOpen = true }
             }
         }
     }
@@ -820,6 +819,7 @@ fun RemoteDesktopScreen(
                             stickyModifiers = stickyModifiers.consumeOneShot()
                         }
                     },
+                    onFocusChanged = controller::onKeyboardFocusChanged,
                     onHide = { keyboardOpen = false },
                 )
             }

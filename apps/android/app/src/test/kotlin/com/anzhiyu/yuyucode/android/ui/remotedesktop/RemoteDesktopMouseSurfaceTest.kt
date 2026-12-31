@@ -181,7 +181,8 @@ class RemoteDesktopMouseSurfaceTest {
             when {
                 generic -> assertTrue(surface.buttonEvent(event))
                 action == MotionEvent.ACTION_SCROLL || action == MotionEvent.ACTION_HOVER_MOVE ||
-                    action == MotionEvent.ACTION_HOVER_ENTER -> activity.dispatchGenericMotionEvent(event)
+                    action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_EXIT ->
+                    activity.dispatchGenericMotionEvent(event)
                 else -> activity.dispatchTouchEvent(event)
             }
         } finally {
@@ -410,6 +411,37 @@ class RemoteDesktopMouseSurfaceTest {
         assertEquals(listOf(DOWN, UP), edges.map { it.action })
         assertTrue(edges.last().x == null && edges.last().y == null)
         assertEquals(0.75f, view.cursorX, 0.0001f)
+    }
+
+    @Test
+    fun openingTheKeyboardPreservesTheSecondMouseDownAndDrag() = scene {
+        leftClick()
+        dispatch(MotionEvent.ACTION_DOWN, 200f, MotionEvent.BUTTON_PRIMARY)
+        dispatch(MotionEvent.ACTION_MOVE, 250f, MotionEvent.BUTTON_PRIMARY)
+        screenInput.openKeyboard({}) { area.value = area.value.copy(clearBottom = 300f) }
+        idle()
+        assertTrue(screenInput.mouse.pressing)
+        dispatch(MotionEvent.ACTION_MOVE, 300f, MotionEvent.BUTTON_PRIMARY)
+        dispatch(MotionEvent.ACTION_UP, 300f)
+        val buttons = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP, DOWN, UP), buttons.map { it.action })
+        assertEquals(listOf(1, 1, 2, 2), buttons.map { it.clicks })
+        assertEquals(MouseMove(0.75, 0.5), sent.filterIsInstance<MouseMove>().last())
+    }
+
+    @Test
+    fun holdingShiftAcrossMouseExitKeepsTheNextClickModified() = scene {
+        val shift = KeyEvent.META_SHIFT_ON
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 100f, meta = shift)
+        dispatch(MotionEvent.ACTION_HOVER_EXIT, 100f, meta = shift)
+        assertFalse(surface.overPicture)
+        dispatch(MotionEvent.ACTION_HOVER_ENTER, 300f, meta = shift)
+        dispatch(MotionEvent.ACTION_DOWN, 300f, MotionEvent.BUTTON_PRIMARY, shift)
+        dispatch(MotionEvent.ACTION_UP, 300f, meta = shift)
+        val buttons = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP), buttons.map { it.action })
+        assertEquals(listOf(RemoteDesktopModifier.SHIFT), buttons.first().modifiers)
+        assertTrue(sent.none { it is Key })
     }
 
     @Test

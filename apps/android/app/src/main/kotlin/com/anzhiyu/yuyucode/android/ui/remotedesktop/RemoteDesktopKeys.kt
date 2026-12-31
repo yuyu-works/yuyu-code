@@ -3,12 +3,19 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import android.view.KeyEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhysicalKeys
 
 /** A key of the computer, by its W3C `KeyboardEvent.code`, and the modifiers held with it. */
 internal data class RemoteKey(
     val code: String,
     val modifiers: List<RemoteDesktopModifier> = emptyList(),
-)
+    val stroke: RemoteDesktopPhysicalKeys.Stroke? = null,
+) {
+    fun press(armed: List<RemoteDesktopModifier> = emptyList()): RemoteDesktopInputEvent.Key {
+        val keys = (armed + modifiers).distinct()
+        return stroke?.press(code, keys) ?: RemoteDesktopInputEvent.Key(code, modifiers = keys)
+    }
+}
 
 internal enum class RemoteDesktopShortcut { ALL_WINDOWS, DESKTOP, COPY, PASTE, UNDO, SWITCH_APP }
 

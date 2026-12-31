@@ -58,7 +58,6 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopLatency
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenEventBuffer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
@@ -90,6 +89,8 @@ internal interface RemoteDesktopBinarySessionHandle {
     val clipPath: RemoteDesktopClipPath?
     val canSwitchNode: Boolean get() = !isClosed
     fun send(message: RemoteDesktopViewerToHostControl)
+    fun sendInput(queue: RemoteDesktopInputCoalescer, event: RemoteDesktopInputEvent) =
+        send(RemoteDesktopViewerToHostControl.Input(event))
     fun close()
 }
 
@@ -109,6 +110,8 @@ internal class RealRemoteDesktopBinarySessionHandle(
     override val clipPath get() = delegate.clipPath
     override val canSwitchNode: Boolean get() = delegate.canSwitchNode
     override fun send(message: RemoteDesktopViewerToHostControl) = delegate.send(message)
+    override fun sendInput(queue: RemoteDesktopInputCoalescer, event: RemoteDesktopInputEvent) =
+        delegate.send(queue.message(event))
     override fun close() = delegate.close()
 }
 
@@ -188,8 +191,7 @@ internal class RemoteDesktopSessionController(
     private var trace: RdDesktopTrace? = null
     private var displayGeneration = 0
     private val captures = RemoteDesktopCaptureClock(elapsedRealtimeNanos)
-    private val heldButtons = LinkedHashSet<RemoteDesktopMouseButton>()
-    private val heldKeys = LinkedHashSet<String>()
+    private val held = RemoteDesktopHeldInputs()
     private val claim = RemoteDesktopControlClaim()
     private var nodeDeclined = false
     private var changes: Job? = null
@@ -247,7 +249,10 @@ internal class RemoteDesktopSessionController(
         )
     }
 
-    val clipboardAccess = RemoteDesktopClipboardAccess({ clipboard?.loseFocus() }) { clipboard?.interrupt() }
+    val clipboardAccess = RemoteDesktopClipboardAccess(::releaseHeldInputs, { clipboard?.loseFocus() }) { clipboard?.interrupt() }
+    val screenInput = RemoteDesktopInput(scope, { uiState.value.takesClicks }, ::sendScreenInput).apply {
+        onDeferredClick = clipboardAccess.loseFocus
+    }
 
     private var lastKeyframeReqAtMs: Long? = null
     private var pictureGeneration: Long = 0L
@@ -533,12 +538,12 @@ internal class RemoteDesktopSessionController(
     }
 
     val acceptsPointer: Boolean
-        get() = !stopped && !pausedByLifecycle && _uiState.value.canControl &&
+        get() = !stopped && !pausedByLifecycle && clipboardAccess.acceptsInput && _uiState.value.canControl &&
             (binarySession?.let { !it.isClosed && it.pendingMode != RemoteDesktopMode.VIEW } ?: usingLegacyRpc)
 
     /** A pause or handoff may already have released the screen's button. */
     fun sendScreenInput(event: RemoteDesktopInputEvent) {
-        if (event is RemoteDesktopInputEvent.MouseButton && event.isRelease() && event.button !in heldButtons) return
+        if (event.isRelease() && !held.contains(event)) return
         sendInput(event)
     }
 
@@ -546,7 +551,7 @@ internal class RemoteDesktopSessionController(
     fun sendInput(event: RemoteDesktopInputEvent) {
         if (stopped) return
         val state = _uiState.value
-        if (!state.canControl || binarySession?.pendingMode == RemoteDesktopMode.VIEW) {
+        if (!state.canControl || !clipboardAccess.acceptsInput || binarySession?.pendingMode == RemoteDesktopMode.VIEW) {
             if (event.isRelease() && canSendRelease(state, event)) {
                 dispatchSingleInput(event)
             }
@@ -1644,58 +1649,35 @@ internal class RemoteDesktopSessionController(
         val hasTransport = (bin != null && !bin.isClosed) ||
             (usingLegacyRpc && state.viewerId != null)
         if (!hasTransport) return false
-        if (state.mode == RemoteDesktopMode.CONTROL) return true
-        return when (event) {
-            is RemoteDesktopInputEvent.MouseButton -> event.button in heldButtons
-            is RemoteDesktopInputEvent.Key -> event.code in heldKeys
-            else -> false
-        }
-    }
-
-    private fun trackHeldInput(event: RemoteDesktopInputEvent) {
-        when (event) {
-            is RemoteDesktopInputEvent.MouseButton -> when (event.action) {
-                RemoteDesktopMouseAction.DOWN -> heldButtons.add(event.button)
-                RemoteDesktopMouseAction.UP -> heldButtons.remove(event.button)
-                else -> Unit
-            }
-            is RemoteDesktopInputEvent.Key -> when (event.action) {
-                RemoteDesktopKeyAction.DOWN -> heldKeys.add(event.code)
-                RemoteDesktopKeyAction.UP -> heldKeys.remove(event.code)
-                else -> Unit
-            }
-            else -> Unit
-        }
+        return state.mode == RemoteDesktopMode.CONTROL || held.contains(event)
     }
 
     private fun releaseHeldInputs() {
-        val buttons = heldButtons.toList()
         inputFlushJob?.cancel()
         inputFlushJob = null
         inputCoalescer.reset()
-        heldButtons.clear()
-        for (button in buttons) dispatchSingleInput(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP))
+        screenInput.reset()
+        held.releaseButtons(::dispatchSingleInput)
         releasePhysicalKeys()
     }
 
     fun releasePhysicalKeys() {
-        val keys = heldKeys.toList()
-        heldKeys.clear()
-        for (code in keys.asReversed()) dispatchSingleInput(RemoteDesktopInputEvent.Key(code, RemoteDesktopKeyAction.UP))
+        screenInput.physicalKeys.withdraw()
+        held.releaseKeys(inputCoalescer.withdrawUnsentKeys(), ::dispatchSingleInput)
     }
 
     private fun dispatchSingleInput(event: RemoteDesktopInputEvent) {
         val bin = binarySession
         if (bin != null && !bin.isClosed) {
             if (bin.pendingMode == RemoteDesktopMode.VIEW && !event.isRelease()) return
-            trackHeldInput(event)
+            held.track(event)
             clipboard?.noteInput(event)
-            bin.send(inputCoalescer.message(event))
+            bin.sendInput(inputCoalescer, event)
             return
         }
         val vid = _uiState.value.viewerId ?: return
         if (usingLegacyRpc) {
-            trackHeldInput(event)
+            held.track(event)
             scope.launch {
                 runCatching { host.remoteDesktop.input(vid, event) }
             }

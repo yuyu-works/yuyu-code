@@ -5,10 +5,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_MAX_CLICKS
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhysicalKeys
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -38,6 +40,8 @@ internal class RemoteDesktopInput(
 
     // Some touchpads use a finger tool with a mouse source. Set during the initial event pass.
     var touchpadSample = false
+    val physicalKeys = RemoteDesktopPhysicalKeys()
+    var onReset: () -> Unit = {}
 
     /** Only a completed tap on a computer without click counts can still be waiting. */
     var finishPictureTap: (() -> Unit)? = null
@@ -158,7 +162,7 @@ internal class RemoteDesktopInput(
     fun release(button: RemoteDesktopMouseButton, source: Source, x: Double? = null, y: Double? = null) {
         val sources = held[button] ?: return
         if (!sources.remove(source) || sources.isNotEmpty()) return
-        settle()
+        if (source != Source.MOUSE) settle()
         val movedByMouse = source == Source.PICTURE && mouse.pointing
         if (!movedByMouse && x != null && y != null) {
             lastX = x
@@ -219,6 +223,22 @@ internal class RemoteDesktopInput(
         }
     }
 
+    /** The controller releases the wire state separately. Do not settle a click during a reset. */
+    fun reset() {
+        physicalKeys.reset()
+        onReset()
+        wait?.cancel()
+        finishPictureTap = null
+        clicked = null
+        pressing = null
+        presses = null
+        lastX = null
+        lastY = null
+        held.clear()
+        heldClicks.clear()
+        mouse.interrupt()
+    }
+
     fun openKeyboard(releaseKeys: () -> Unit, show: () -> Unit) {
         finishPictureTap?.invoke()
         // Only settle a lifted on-screen mouse key. A key still held is not a click.
@@ -274,5 +294,45 @@ internal class RemoteDesktopInput(
 
         /** Equivalent normalized displacement bound for absolute [RemoteDesktopInputEvent.MouseMove] events. */
         const val DOUBLE_PRESS_NORM_DISTANCE: Double = 0.01
+    }
+}
+
+/** The host sees one button even while it has several owners on the phone. */
+internal class RemoteDesktopHeldInputs {
+    private val buttons = LinkedHashSet<RemoteDesktopMouseButton>()
+    private val keys = LinkedHashSet<String>()
+
+    fun contains(event: RemoteDesktopInputEvent): Boolean = when (event) {
+        is RemoteDesktopInputEvent.MouseButton -> event.button in buttons
+        is RemoteDesktopInputEvent.Key -> event.code in keys
+        else -> false
+    }
+
+    fun track(event: RemoteDesktopInputEvent) {
+        when (event) {
+            is RemoteDesktopInputEvent.MouseButton -> when (event.action) {
+                RemoteDesktopMouseAction.DOWN -> buttons.add(event.button)
+                RemoteDesktopMouseAction.UP -> buttons.remove(event.button)
+                else -> Unit
+            }
+            is RemoteDesktopInputEvent.Key -> when (event.action) {
+                RemoteDesktopKeyAction.DOWN -> keys.add(event.code)
+                RemoteDesktopKeyAction.UP -> keys.remove(event.code)
+                else -> Unit
+            }
+            else -> Unit
+        }
+    }
+
+    fun releaseButtons(send: (RemoteDesktopInputEvent) -> Unit) {
+        val held = buttons.toList()
+        buttons.clear()
+        for (button in held) send(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP))
+    }
+
+    fun releaseKeys(unsent: Set<String>, send: (RemoteDesktopInputEvent) -> Unit) {
+        val held = keys.filterNot { it in unsent }
+        keys.clear()
+        for (code in held.asReversed()) send(RemoteDesktopInputEvent.Key(code, RemoteDesktopKeyAction.UP))
     }
 }

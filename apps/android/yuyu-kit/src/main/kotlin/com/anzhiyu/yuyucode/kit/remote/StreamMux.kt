@@ -145,7 +145,11 @@ class MuxStream internal constructor(
     suspend fun write(data: ByteArray) = write(data, null)
 
     /** Optional frame boundary for callers that can withdraw a write while it waits for credit. */
-    internal class Frame(val permitted: suspend () -> Boolean) {
+    internal class Frame(
+        // A non-suspending decision made under the transport's send lock, after any other writers.
+        val claim: (() -> Boolean)? = null,
+        val permitted: suspend () -> Boolean,
+    ) {
         val written = CompletableDeferred<Unit>()
         @Volatile var submittingTail = false
         var partial = false
@@ -187,10 +191,11 @@ class MuxStream internal constructor(
                     } else {
                         val sent = mux.transport.sendBytesIf(id, slice) {
                             if (offset == data.size) frame.submittingTail = true
-                            frame.written.isActive
+                            frame.written.isActive && frame.claim?.invoke() != false
                         }
                         if (!sent) {
                             applyRemoteCredit(reserved)
+                            frame.written.cancel()
                             return
                         }
                         frame.partial = offset < data.size

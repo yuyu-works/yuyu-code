@@ -19,6 +19,13 @@ import com.anzhiyu.yuyucode.android.system.CLIPBOARD_EXTRA_IS_SENSITIVE
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.ClipImage
+import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Key
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseButton
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
+import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
@@ -175,7 +182,7 @@ class RemoteDesktopClipEntryTest {
     }
 
     private fun sendKey(key: RemoteKey) {
-        controller.sendInput(RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers))
+        controller.screenInput.send(key.press())
     }
 
     private fun panel(mac: Boolean = false) =
@@ -498,6 +505,169 @@ class RemoteDesktopClipEntryTest {
         assertEquals(RemoteDesktopViewerToHostControl.Input(up).toJson(), nextControl())
         sendKey(RemoteKey("KeyC"))
         assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyC")).toJson(), nextControl())
+    }
+
+    private fun hardware(code: Int, action: Int, repeat: Int = 0) {
+        val key = KeyEvent(1L, 2L, action, code, repeat, 0, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        assertTrue(controller.externalKeyEvent(key, false, ::sendKey))
+    }
+
+    private suspend fun expectInput(event: RemoteDesktopInputEvent) {
+        assertEquals(RemoteDesktopViewerToHostControl.Input(event).toJson(), nextControl())
+    }
+
+    @Test
+    fun keyboardModeThenFieldFocusDropsOnlyUnpairedKeysDuringRead() = keyboardDuringRead(true)
+
+    @Test
+    fun fieldFocusThenKeyboardModeDropsOnlyUnpairedKeysDuringRead() = keyboardDuringRead(false)
+
+    private fun keyboardDuringRead(modeFirst: Boolean) = desktop { request ->
+        requireNotNull(request).accept()
+        val input = controller.screenInput
+        val shift = Key("ShiftLeft", RemoteDesktopKeyAction.DOWN)
+        input.send(shift)
+        expectInput(shift)
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "first"
+        panel()
+        until { blocked.isCompleted }
+        duringRead = {
+            hardware(KeyEvent.KEYCODE_A, KeyEvent.ACTION_DOWN)
+            hardware(KeyEvent.KEYCODE_A, KeyEvent.ACTION_UP)
+            paired.forEach(input::send)
+            hardware(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_DOWN)
+            hardware(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_DOWN, repeat = 1)
+            input.send(Key("NumpadEnter", RemoteDesktopKeyAction.DOWN))
+            var shown = false
+            if (!modeFirst) controller.onKeyboardFocusChanged(true)
+            controller.openKeyboard { shown = true }
+            if (modeFirst) controller.onKeyboardFocusChanged(true)
+            assertTrue(shown)
+            hardware(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_DOWN, repeat = 2)
+            hardware(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_UP)
+            input.send(Key("NumpadEnter", RemoteDesktopKeyAction.UP))
+        }
+        text = "second"
+        phone.stamp++
+        panel()
+        release.complete(Unit)
+        sendKey(RemoteKey("KeyC"))
+        assertEquals("first", nextControl().str("text"))
+        expectInput(Key("KeyA"))
+        for (event in paired) expectInput(event)
+        expectInput(shift.copy(action = RemoteDesktopKeyAction.UP))
+        assertEquals("second", nextControl().str("text"))
+        expectInput(Key("KeyC"))
+    }
+
+    private var pointer = TrackpadViewportState()
+    private fun mouse(kind: Kind, mask: Int, x: Float, shift: Boolean = false) {
+        val area = DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f)
+        val input = controller.screenInput
+        pointer = input.mouse.handle(
+            kind, mask, x, 200f, 10L, pointer, area, controller.acceptsPointer, input.takesClicks(),
+            modifiers = if (shift) listOf(RemoteDesktopModifier.SHIFT) else emptyList(),
+            beforeTakeover = input.finishPictureTap,
+        )
+    }
+
+    @Test
+    fun keyboardHandoffKeepsTheDragUntilTheActualMouseUp() = desktop { request ->
+        requireNotNull(request).accept()
+        mouse(Kind.BUTTON, 1, 100f)
+        expectInput(MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.DOWN, 0.25, 0.5))
+        mouse(Kind.MOVE, 1, 200f)
+        controller.openKeyboard { assertTrue(controller.screenInput.mouse.pressing) }
+        controller.onKeyboardFocusChanged(true)
+        mouse(Kind.MOVE, 1, 300f)
+        mouse(Kind.BUTTON, 0, 300f)
+        sendKey(RemoteKey("KeyC"))
+        expectInput(MouseMove(0.75, 0.5))
+        expectInput(MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.UP))
+        expectInput(Key("KeyC"))
+    }
+
+    @Test
+    fun mouseExitAndCancellationReleaseOnlyTheMouseAndKeepShift() = desktop { request ->
+        requireNotNull(request).accept()
+        val input = controller.screenInput
+        val shift = Key("ShiftLeft", RemoteDesktopKeyAction.DOWN)
+        input.send(shift)
+        expectInput(shift)
+        for (exit in listOf(true, false)) {
+            mouse(Kind.BUTTON, 2, 100f, shift = true)
+            if (exit) mouse(Kind.EXIT, 2, 100f) else input.mouse.cancel()
+            assertFalse(input.mouse.pressing)
+            mouse(Kind.BUTTON, 0, 100f)
+            mouse(Kind.ENTER, 0, 300f, shift = true)
+            mouse(Kind.BUTTON, 1, 300f, shift = true)
+            mouse(Kind.BUTTON, 0, 300f)
+            val modifiers = listOf(RemoteDesktopModifier.SHIFT)
+            expectInput(MouseButton(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.DOWN, 0.25, 0.5, modifiers))
+            expectInput(MouseButton(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.UP))
+            expectInput(MouseMove(0.75, 0.5))
+            expectInput(MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.DOWN, 0.75, 0.5, modifiers))
+            expectInput(MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.UP))
+        }
+        val up = shift.copy(action = RemoteDesktopKeyAction.UP)
+        input.send(up)
+        expectInput(up)
+        sendKey(RemoteKey("KeyC"))
+        expectInput(Key("KeyC"))
+    }
+
+    @Test
+    fun mouseExitAndReentryKeepAnOfferedImageOnItsOriginalTarget() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        mouse(Kind.BUTTON, 2, 100f)
+        expectInput(MouseButton(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.DOWN, 0.25, 0.5))
+        physical()
+        assertEquals("clipboard.target", nextControl().str("type"))
+        assertEquals(1, expect(clip, 1, 1).getShort(2).toInt())
+        mouse(Kind.EXIT, 2, 100f)
+        mouse(Kind.ENTER, 0, 300f)
+        expectInput(MouseButton(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.UP))
+        hostFrame(clip, 2, 1)
+        var event: MuxStreamEvent? = null
+        until {
+            ui.testScheduler.advanceTimeBy(4L)
+            event = clip.events.tryReceive().getOrNull()
+            event != null
+        }
+        val data = (event as MuxStreamEvent.Data).data
+        clip.consume(data.size)
+        val content = ByteBuffer.wrap(data)
+        assertEquals(3, content.get(1).toInt())
+        assertEquals(1, content.getInt(4))
+        assertEquals(1, opens)
+    }
+
+    @Test
+    fun realWindowBlurReleasesHeldKeysAndButtonsAndDropsQueuedClicks() = desktop { request ->
+        requireNotNull(request).accept()
+        val input = controller.screenInput
+        val shift = Key("ShiftLeft", RemoteDesktopKeyAction.DOWN)
+        input.send(shift)
+        mouse(Kind.BUTTON, 2, 100f)
+        expectInput(shift)
+        expectInput(MouseButton(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.DOWN, 0.25, 0.5))
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        paired.forEach(input::send)
+        until { blocked.isCompleted }
+        loseAndRegainFocus()
+        assertFalse(input.mouse.pressing)
+        mouse(Kind.BUTTON, 0, 100f)
+        input.send(shift.copy(action = RemoteDesktopKeyAction.UP))
+        sendKey(RemoteKey("KeyC"))
+        release.complete(Unit)
+        expectInput(MouseButton(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.UP))
+        expectInput(shift.copy(action = RemoteDesktopKeyAction.UP))
+        expectInput(Key("KeyC"))
     }
 
     @Test
