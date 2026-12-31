@@ -91,13 +91,22 @@ internal class ErrandPlace(
  */
 @Composable
 internal fun TeamErrandPages(app: AppModel, activity: AppCompatActivity) {
-    val errand = app.teams.errand.collectAsState().value ?: return
+    val errand = app.teams.errand.collectAsState().value
+    if (errand == null) {
+        if (app.teams.updatePrompt || app.hostedTeams.updatePrompt) TeamUpdateDialog(app)
+        return
+    }
     val ui by app.state.collectAsState()
     val server = ui.activeInstance
     val known = app.teamsOn(server) ?: return
     val view = known.teams.firstOrNull { it.id == errand.team }
     if (view == null) {
         if (known.isLoaded) LaunchedEffect(errand) { app.teams.leave() }
+        return
+    }
+    if (view.updateRequired) {
+        // Removing the step from composition also ends its device and approval polls.
+        TeamUpdateDialog(app, app.teams::leave)
         return
     }
     val line = app.activeTeamLine(known)

@@ -1,3 +1,4 @@
+import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
 import type { AccountStatus } from '@shared/account'
 import { HostedTeamGate, requestHostedTeams } from '@shared/hosted-team-gate'
 import type { Account } from '../account'
@@ -44,8 +45,14 @@ export class HostedTeams {
         options.update(saved)
       },
       changed: (access, list) => {
-        if (!access) this.retire()
-        else this.getManager(list).accountsChanged()
+        if (!access) {
+          // Discovery cannot revoke an explicit invitation that is still being checked.
+          if (!this.gate.updateRequired) this.retire()
+        } else {
+          const manager = this.getManager(list)
+          if (this.gate.updateRequired) manager.updates.require(OFFICIAL_INSTANCE_ID)
+          manager.accountsChanged()
+        }
         options.changed(this.status(options.status()))
       },
     })
@@ -74,6 +81,9 @@ export class HostedTeams {
   }
 
   focus(): Promise<void> {
+    if (this.manager?.updates.listRequired(OFFICIAL_INSTANCE_ID)) {
+      return Promise.resolve()
+    }
     if (this.id && !this.options.token()) {
       this.waitingForToken = true
       return Promise.resolve()
@@ -100,7 +110,11 @@ export class HostedTeams {
     ) {
       throw new Error('Team action unavailable')
     }
-    return this.getManager()
+    const manager = this.getManager()
+    if (action === 'invite' && this.gate.updateRequired && !this.gate.access) {
+      manager.updates.require(OFFICIAL_INSTANCE_ID)
+    }
+    return manager
   }
 
   joined(manager: TeamManager): void {

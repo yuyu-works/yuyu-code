@@ -1919,6 +1919,8 @@ struct Index {
         share: (text: string): Promise<boolean> => this.shareTeamText(text),
         copy: (text: string): void => copyPlainText(text),
         openTeam: (id: string, page: '' | 'devices'): void => this.openFlowTeam(id, page),
+        openUpdates: (): void => this.openUpdates(),
+        listNeedsUpdate: (): boolean => this.teamState?.updateRequired === true,
         hasComputers: (): boolean => this.store.hosts.length > 0,
         showComputers: (): void => {
           this.clearRoutes();
@@ -3110,7 +3112,9 @@ struct Index {
   }
 
   onTeamsChanged(): void {
-    if (!TEAM_INSTANCES && this.teamFlowServerId && !this.teamState?.hosted) this.teamFlows?.close();
+    if (!TEAM_INSTANCES && this.teamFlowServerId && !this.teamState?.hosted && !this.teamState?.updateRequired) {
+      this.teamFlows?.close();
+    }
     this.teamFlows?.update();
     if (this.teamInFrontId().length > 0 && this.store.showsOnboarding) {
       // Whoever is in a team is not new here, also without a computer.
@@ -4960,6 +4964,7 @@ struct Index {
         },
         onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(
           route.teamId ?? '', page, id, route.teamPage === 'project' ? route.teamItemId ?? '' : ''),
+        onOpenUpdates: (): void => this.openUpdates(),
         onOpenWaiting: (id: string): void => this.openWaitingDevice(route.teamId ?? '', id),
         onRevoke: (id: string): void => this.openDeviceRevoke(route.teamId ?? '', id),
       });
@@ -5817,6 +5822,10 @@ struct Index {
             },
             onAddComputer: (): void => {
               this.store.openPairingSheet();
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenUpdates: (): void => {
+              this.openUpdates();
               this.dismissDrawerIfCompactSplit();
             },
             onOpenBots: (): void => {
