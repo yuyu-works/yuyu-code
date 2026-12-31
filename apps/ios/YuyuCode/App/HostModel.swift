@@ -3132,6 +3132,19 @@ final class HostModel: Identifiable {
     await read.value
   }
 
+  /// A push or a provider edit can replace the reading while the request is in flight.
+  func refreshUsageBalance(_ provider: HostModelProvider) async -> Bool {
+    let generation = welcomeGeneration
+    guard state.isConnected else { return false }
+    let answer = try? await client.refreshProviderBalance(provider.id)
+    guard !Task.isCancelled, !wasRemoved, generation == welcomeGeneration,
+      let index = providers.firstIndex(where: { $0.id == provider.id })
+    else { return false }
+    let reading = UsagePageRules.refreshedBalance(answer, previous: provider.balance)
+    if providers[index] == provider { providers[index].balance = reading }
+    return reading.error?.isEmpty != false
+  }
+
   /// Refreshes cached model providers from `providers.list`.
   func refreshProviders() async {
     guard state.isConnected, let loaded = try? await client.listProviders() else { return }

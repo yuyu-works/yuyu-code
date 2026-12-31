@@ -64,6 +64,20 @@ extension UsagePageRules {
     return Money(kind: amount <= 0 ? "out" : "amount", amount: amount, currency: balance.currency)
   }
 
+  /// A failed RPC leaves the previous amount and its original timestamp together.
+  public static func refreshedBalance(
+    _ answer: HostProviderBalance?, previous: HostProviderBalance?
+  ) -> HostProviderBalance {
+    if let answer, answer.error?.isEmpty != false,
+      answer.total?.isFinite == true || answer.unlimited == true
+    {
+      return answer
+    }
+    var failed = (answer?.total != nil ? answer : previous ?? answer) ?? HostProviderBalance(total: nil, currency: "")
+    failed.error = answer?.error.flatMap { $0.isEmpty ? nil : $0 } ?? "unavailable"
+    return failed
+  }
+
   public struct Sum: Decodable, Equatable, Sendable {
     public let currency: String
     public let amount: Double
@@ -113,7 +127,7 @@ extension UsagePageRules {
       }
     }
     func title() -> BalanceTitle {
-      let balances = sums { $0.amount ?? $0.old }
+      let balances = sums { $0.amount }
       let limits = balances.isEmpty ? sums { $0.kind == "quota" ? $0.left : nil } : []
       if out + keys > 0 {
         let amounts = balances.isEmpty ? limits : balances

@@ -48,6 +48,33 @@ import Testing
     #expect(UsagePageRules.balancePage([provider, wallet]).title.sums?.first?.amount == 30)
   }
 
+  @Test func failedRefreshDoesNotLookCurrent() throws {
+    let stale = HostProviderBalance(total: 30, currency: "CNY", fetchedAt: 1200, error: "timeout")
+    let provider = UsagePageRules.Provider(id: "demo", local: false, reader: "deepseek", balance: stale)
+    let page = UsagePageRules.balancePage([provider])
+    #expect(page.title.sums?.isEmpty != false)
+    let reading = UsagePageRules.money(provider)
+    #expect(reading.old == 30 && reading.at == 1200)
+  }
+
+  @Test func transportFailureKeepsTheOriginalReadingTime() {
+    let original = HostProviderBalance(total: 30, currency: "CNY", fetchedAt: 1200)
+    let timeout = HostProviderBalance(total: nil, currency: "CNY", fetchedAt: 1700, error: "timeout")
+    for reply in [nil, timeout] {
+      let stale = UsagePageRules.refreshedBalance(reply, previous: original)
+      #expect(stale.error != nil && stale.total == 30 && stale.fetchedAt == 1200)
+      #expect(UsagePageRules.refreshedBalance(original, previous: stale) == original)
+    }
+  }
+
+  @Test func singleProviderFailureReachesUsagePage() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: root.appendingPathComponent("YuyuCode/Usage/UsageModel.swift"), encoding: .utf8)
+    #expect(!model.contains("_ = try? await host.client.refreshProviderBalance"))
+    #expect(model.contains("failedProviders"))
+  }
+
   @Test func providerBalances() throws {
     let cases = try Fixture.load().balances
     #expect(cases.count == 25)
@@ -68,7 +95,11 @@ import Testing
         #expect(page.title.out == item.want.title.out, "\(item.name)")
         #expect(page.title.key == item.want.title.key, "\(item.name)")
         #expect(page.title.sums?.map(\.currency) == ["CNY", "USD"])
-        #expect(page.title.sums?.map(\.amount) == [23.15, 12.3])
+        #expect(page.title.sums?.map(\.amount) == [0, 12.3])
+      } else if item.want.title.kind == "sum", item.want.title.failed > 0 {
+        // The shared fixture includes an old balance in the current total.
+        #expect(page.title.sums?.map(\.amount) == [86.4])
+        #expect(page.title.failed == 1)
       } else {
         #expect(page.title == item.want.title, "\(item.name)")
       }

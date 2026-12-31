@@ -117,7 +117,7 @@ public struct UsageBalanceAccounts: Sendable {
         showHost: (names[key.name]?.count ?? 0) > 1)
     }
     let unique = order.compactMap { accounts[$0] }
-    let wallets = unique.filter { $0.reading.amount != nil || $0.reading.old != nil }
+    let wallets = unique.filter { $0.reading.amount != nil }
     let groupsByService = Dictionary(grouping: wallets, by: \.service)
     let ambiguous = Set(
       groupsByService.compactMap { service, group in
@@ -126,7 +126,7 @@ public struct UsageBalanceAccounts: Sendable {
     hasSeparateBalances = !ambiguous.isEmpty
     let totals = unique.compactMap { source -> UsagePageRules.Money? in
       let value = source.reading
-      if ambiguous.contains(source.service), value.amount != nil || value.old != nil { return nil }
+      if ambiguous.contains(source.service), value.amount != nil { return nil }
       return value
     }
     let page = UsagePageRules.balancePage(cards: cards.map { (id: $0.id, value: $0.reading) }, totals: totals)
@@ -134,7 +134,7 @@ public struct UsageBalanceAccounts: Sendable {
     self.page = page
     accountCount = totals.count { reading in
       if page.title.kind == "keys" { return (reading.left ?? 0) > 0 }
-      return (reading.amount ?? reading.old ?? 0) > 0
+      return (reading.amount ?? 0) > 0
     }
   }
 }
