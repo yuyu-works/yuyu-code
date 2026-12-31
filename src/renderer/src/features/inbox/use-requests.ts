@@ -24,6 +24,8 @@ import {
   entryToInboxItem,
   hasOwnTaskNeed,
   isEntryWaiting,
+  isDismissed,
+  permissionKey,
   isHostRequestsBucketFresh,
   isReplicaFresh,
   pickFresherRequestEntry,
@@ -34,6 +36,8 @@ import {
   type InboxEntryItem,
   type InboxRequestItem,
 } from './requests-model'
+
+export { isDismissed } from './requests-model'
 
 interface SessionRequestsBucket {
   dismissed?: ReadonlySet<string>
@@ -76,7 +80,7 @@ interface InboxRequestsStore {
 }
 
 let requestQueue = createConcurrencyQueue(6)
-const inFlight = new Map<string, { revision: string }>()
+const inFlight = new Map<string, { revision: string; departed: Set<string> }>()
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const retryAttempts = new Map<string, number>()
 const optimisticTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -232,6 +236,7 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
       const bucket = s.bySession[sessionId]
       const waiting = suggestion.answer.kind === 'waiting'
       if (waiting) {
+        inFlight.get(sessionId)?.departed.delete(suggestion.id)
         const idx = bucket?.suggestions.findIndex((item) => item.id === suggestion.id) ?? -1
         if (bucket && idx >= 0 && bucket.suggestions[idx]!.answer.kind === 'waiting') {
           const suggestions = [...bucket.suggestions]
@@ -252,10 +257,10 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
           versions: nextVersions,
         }
       }
-      inFlight.delete(sessionId)
-      if (!bucket || !bucket.suggestions.some((item) => item.id === suggestion.id)) {
-        return s
-      }
+      // Only this read may still report the old waiting state. A later read
+      // can legitimately return the same suggestion after reconsideration.
+      inFlight.get(sessionId)?.departed.add(suggestion.id)
+      if (!bucket?.suggestions.some((item) => item.id === suggestion.id)) return s
       return {
         bySession: {
           ...s.bySession,
@@ -323,7 +328,7 @@ function fetchSessionRequests(
     if (bucket?.signature.startsWith(`${revision}:`)) return
     clearSessionRetry(sessionId)
   }
-  const read = { revision }
+  const read = { revision, departed: new Set<string>() }
   const current = () => inFlight.get(sessionId) === read && inboxRequestCurrent(sessionId, version)
   inFlight.set(sessionId, read)
   void requestQueue.enqueue(
@@ -333,7 +338,9 @@ function fetchSessionRequests(
         const result = await host('sessions.requests', { sessionId })
         if (!current()) return
         clearSessionRetry(sessionId)
-        const suggestions = result.suggestions ?? []
+        const suggestions = (result.suggestions ?? []).filter(
+          (item) => item.answer.kind !== 'waiting' || !read.departed.has(item.id),
+        )
         const receive = useSuggestionsStore.getState().receive
         for (const suggestion of suggestions) {
           if (!current()) return
@@ -410,7 +417,7 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   if (newTurn || becameWaiting) {
     store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: true })
   } else if (prev.permissionCount !== permissionCount) {
-    store.invalidateSession(summary.id)
+    store.invalidateSession(summary.id, { bumpVersion: false })
   }
 }
 
@@ -644,7 +651,7 @@ function requestSnapshot({ sessionId, entryId, entry }: InboxEntryItem) {
   const bucketEntry = bucket?.entries.find((candidate) => candidate.id === entryId)
   const version = inbox.versions[sessionId] ?? 0
   const live = bucketEntry
-    ? pickFresherRequestEntry(bucketEntry, replicaEntry)
+    ? pickFresherRequestEntry(bucketEntry, replicaEntry, bucket, version)
     : shouldIncludeReplicaOnlyEntry(
           bucket,
           isReplicaFresh(current),
@@ -727,12 +734,13 @@ export function dismissStaleRequest(
 ): void {
   const store = useInboxRequestsStore.getState()
   const summary = useSessionsStore.getState().byId[sessionId]
-  const bucket = store.bySession[sessionId]
   if (!summary || summary.archivedAt !== null || userWaitingCount(summary) <= 0 || !entryId) {
     store.invalidateSession(sessionId, { clearBucket: true, bumpVersion: true })
     return
   }
-  if (bucket || requestId) {
+  useInboxRequestsStore.setState((state) => {
+    const bucket = state.bySession[sessionId]
+    if (!bucket && !requestId) return state
     const current = bucket ?? {
       signature: '',
       entries: [],
@@ -746,24 +754,9 @@ export function dismissStaleRequest(
     const entries = current.entries.filter(
       (entry) => entry.id !== entryId || (requestId && !isDismissed(entry, dismissed)),
     )
-    // This edits the displayed bucket, even while its replacement is being fetched.
-    useInboxRequestsStore.setState((s) => ({
-      bySession: { ...s.bySession, [sessionId]: { ...current, entries, dismissed } },
-    }))
-  }
+    return { bySession: { ...state.bySession, [sessionId]: { ...current, entries, dismissed } } }
+  })
   store.invalidateSession(sessionId, { clearBucket: false, bumpVersion: true })
-}
-
-// A tool can replace its permission in place, and a Bot can post the same request on a new card.
-function permissionKey(entryId: string, requestId: string, version?: number): string {
-  return JSON.stringify([entryId, requestId, version])
-}
-
-export function isDismissed(entry: ThreadEntry, dismissed?: ReadonlySet<string>): boolean {
-  if (!dismissed?.size || (entry.kind !== 'tool' && entry.kind !== 'bot_work_request')) return false
-  if (!entry.permission) return false
-  const { requestId, version } = entry.permission
-  return dismissed.has(permissionKey(entry.id, requestId, version))
 }
 
 function hostKeyFor(

@@ -1133,9 +1133,9 @@ async function fetchRange(
       : firstRecord?.key === key && firstRecord.scope === filters.scope
         ? firstRecord.at
         : null
-  for (const { last } of offline) {
-    if (last.summary.first !== null)
-      first = Math.min(first ?? last.summary.first, last.summary.first)
+  for (const { hostId, last } of offline) {
+    const at = last.byHost.summaries.get(hostId)!.first
+    if (at !== null) first = Math.min(first ?? at, at)
   }
   for (let pass = 0; ; pass++) {
     const range = rangeOf(filters.range, today, first)
@@ -1166,18 +1166,14 @@ async function fetchRange(
     })
     if (id !== request) return null
     for (const { hostId, last } of offline) {
-      // Never relabel a breakdown or combine day indexes from different spans.
-      if (
-        last.range.from !== range.from ||
-        last.range.to !== range.to ||
-        last.starts.length !== starts.length ||
-        !last.starts.every((at, i) => starts[i] === at)
-      )
-        continue
+      const hours = hourly ? (last.byHost.hours.get(hostId) ?? null) : null
+      if (hourly && !hours) continue
+      const summary = keptPages.offlineSummary(hostId, last, range, starts)
+      if (!summary) continue
       answers.push({
         hostId,
-        summary: last.byHost.summaries.get(hostId)!,
-        hours: last.byHost.hours.get(hostId) ?? null,
+        summary,
+        hours,
         // The cutoff belongs to yesterday alone. Today's reading is still useful.
         before:
           sameTime && last.compare.kind === 'sameTime' && last.compare.range.to === sameTime.to
