@@ -7,6 +7,7 @@ import {
   currentCryptoPrimitives, encodeBase64Url, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
 import * as viewer from '../main/ets/state/RemoteDesktopViewer.ts';
+import { RemoteDesktopGestures } from '../main/ets/state/RemoteDesktopGestures.ts';
 import {
   DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer,
 } from '../main/ets/state/RemoteDesktopViewer.ts';
@@ -184,6 +185,45 @@ test('the name of the controlling device goes away when that device leaves', asy
   assert.equal(f.state.owner, 'Tablet');
   status(null);
   assert.deepEqual([f.state.owner, f.state.control], ['', false]);
+});
+
+test('legacy desktop mouse holds are released before retirement and never replayed on reconnect', async t => {
+  for (const how of ['background', 'cut', 'view']) {
+    const f = fixture(t, 'direct', '1.1.0');
+    await f.start();
+    const mouse = new RemoteDesktopGestures({
+      input: event => f.viewer.input(event), release: () => f.viewer.release(),
+      held() {}, toggleChrome() {}, changed() {},
+    });
+    mouse.layout(400, 400, 640, 480);
+    mouse.mode(false, true, false);
+    const at = { x: 120, y: 200 };
+    mouse.mouse(at, 'right', true);
+    mouse.mouse(at, 'right', false);
+    mouse.wheel(at, 0, 40);
+    assert.deepEqual(f.sent('input'), []);
+    f.frame(1);
+    f.presented();
+    mouse.mouse(at, 'right', true);
+    mouse.mouse(at, 'middle', true);
+    mouse.wheel(at, -40, 40);
+    if (how === 'view') f.viewer.setMode('view');
+    else f.viewer.disconnected(how);
+    mouse.mode(false, false, false);
+    mouse.mouse(at, 'right', false);
+    await setImmediate();
+    const events = f.sent('input').map(packet => packet.event);
+    assert.deepEqual(events.filter(e => e.kind === 'mouseButton').map(e => [e.button, e.action, e.clicks]), [
+      ['right', 'down', undefined], ['middle', 'down', undefined], ['right', 'up', undefined], ['middle', 'up', undefined],
+    ]);
+    assert.deepEqual(events.find(e => e.kind === 'wheel'), { kind: 'wheel', x: 0.3, y: 0.5, deltaX: -40, deltaY: 40 });
+    assert.equal(f.sent('releaseAll').length, 0);
+    const next = fixture(t, 'direct', '1.1.0', f.choices);
+    await next.start();
+    next.frame(1);
+    next.presented();
+    assert.deepEqual(next.sent('input'), []);
+  }
 });
 
 test('older plugins receive key ups in reverse order before display selection and stale frames stay hidden', async t => {

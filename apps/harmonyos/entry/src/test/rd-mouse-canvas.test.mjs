@@ -201,3 +201,19 @@ test('mouse drag, extra button, out-of-bounds release and unplug travel through 
   assert.equal(f.buttons()[2].x, 1);
   assert.equal(f.hidden, false);
 });
+
+test('button snapshots recover a second press and a release missed while crossing a toolbar', t => {
+  const f = screen(t);
+  f.mouse('Press', a, 'Left');
+  f.mouse('Move', b, undefined, { pressedButtons: [MouseButton.Left, MouseButton.Right] });
+  f.mouse('Press', b, 'Right');
+  f.root().onHover[0](false);
+  f.mouse('Move', b, undefined, { pressedButtons: [MouseButton.Left] });
+  assert.deepEqual(f.buttons().map(e => [e.button, e.action]), [
+    ['left', 'down'], ['right', 'down'], ['right', 'up'],
+  ]);
+  f.mouse('Release', b, 'Right');
+  f.mouse('Release', b, 'Left');
+  assert.equal(f.buttons().length, 4);
+  assert.equal(f.buttons().at(-1).button, 'left');
+});

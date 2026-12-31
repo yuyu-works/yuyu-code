@@ -141,3 +141,20 @@ test('edge speed increases toward the edge and a resize can end it without anoth
   assert.equal(sent.length, before);
   assert.equal(g.mouseOver, true);
 });
+
+test('closing the keyboard restores the pan limits after chasing the bottom edge', t => {
+  const { g, wait } = fixture(t);
+  g.pinch(center, 2);
+  const edge = { x: 200, y: 293 };
+  g.mouse(edge);
+  g.mode(false, true, true, false, true);
+  g.keyboardArea(352);
+  for (let i = 0; i < 50; i++) wait(16);
+  assert.ok(g.viewport.panY > 0.75);
+  g.mode(false, true, false, false, true);
+  g.keyboardArea(400);
+  assert.equal(g.lift, 0);
+  assert.equal(g.viewport.panY, 0.75);
+  assert.deepEqual(g.cursor(), edge);
+  assert.equal(g.zoomed().y + g.zoomed().height, 400);
+});

@@ -337,7 +337,15 @@ export struct RemoteDesktopCanvas {
     if (event.action === MouseAction.Move || event.action === MouseAction.ENTER_WINDOW ||
       event.action === MouseAction.Hover) {
       if (device !== this.axisDevice) this.axes?.reset();
-      this.gestures.mouse(point, undefined, undefined, device, flags);
+      let pressed: RemoteDesktopMouseButton[] | undefined = undefined;
+      if (event.action === MouseAction.Move && event.pressedButtons !== undefined) {
+        pressed = [];
+        for (const value of event.pressedButtons) {
+          const held = mouseButton(value);
+          if (held) pressed.push(held);
+        }
+      }
+      this.gestures.mouse(point, undefined, undefined, device, flags, pressed);
     } else if (event.action === MouseAction.Press || event.action === MouseAction.Release) {
       const button = mouseButton(event.button);
       if (!button) return;

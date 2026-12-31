@@ -173,16 +173,22 @@ export class RemoteDesktopGestures {
     this.desktopWidth = videoWidth;
     this.desktopHeight = videoHeight;
     this.picture = picture;
-    const viewport = this.viewport.withFrame({
-      left: (free.x - picture.x) / picture.width, top: (free.y - picture.y) / picture.height,
-      right: (free.x + free.width - picture.x) / picture.width,
-      bottom: (free.y + free.height - picture.y) / picture.height,
-    });
+    const viewport = this.framed();
     // Turning the phone must not leave the pointer out of sight.
     if (this.mouseOver) {
       this.viewport = viewport;
       this.reprojectMouse();
     } else this.update(!stays && this.pad && this.control ? viewport.withEdgeFollowPan() : viewport);
+  }
+
+  private framed(): TrackpadViewport {
+    const free = this.free;
+    const picture = this.picture;
+    return this.viewport.withFrame({
+      left: (free.x - picture.x) / picture.width, top: (free.y - picture.y) / picture.height,
+      right: (free.x + free.width - picture.x) / picture.width,
+      bottom: (free.y + free.height - picture.y) / picture.height,
+    });
   }
 
   mode(trackpad: boolean, control: boolean, ime: boolean, buttons = false, counts = false): void {
@@ -362,12 +368,15 @@ export class RemoteDesktopGestures {
   }
 
   keyboardArea(visible: number): void {
+    const previous = this.keyboardBottom;
     this.keyboardBottom = this.ime && visible > 0 ? Math.max(0, visible - DESKTOP_KEY_ROW) : Infinity;
     // Re-evaluate avoidance once on a keyboard change. Repeatedly applying it
     // on each pan tick would lift the picture away from the mouse.
+    if (this.keyboardBottom > previous) this.viewport = this.framed();
     if (!this.ime) this.lift = 0;
     else if (this.mousePoint && visible > 0) this.lift = desktopLift(this.mousePoint.y, this.zoomed(), visible);
-    this.reprojectMouse();
+    if (this.mouseOver) this.reprojectMouse();
+    else if (this.keyboardBottom > previous) this.sink.changed();
   }
 
   mouseLeave(): void {
@@ -425,11 +434,21 @@ export class RemoteDesktopGestures {
   }
 
   mouse(point: TrackpadPoint, button?: RemoteDesktopMouseButton, down?: boolean, device = -1,
-    flags: RemoteDesktopModifier[] = []): void {
+    flags: RemoteDesktopModifier[] = [], pressed?: RemoteDesktopMouseButton[]): void {
     if (!this.control || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
     if (button && !down && (device !== this.mouseDevice || !this.hardware.has(button))) return;
     if (!button && this.ignoreEcho && this.mouseDevice === device && this.lastMouse &&
         distance(this.lastMouse, point) < 0.5) return;
+    // A second button can change during a drag without another press
+    // callback. Never begin a drag from a hover over a new target.
+    const snapshot = device === this.mouseDevice && this.hardware.size ? pressed : undefined;
+    if (snapshot) {
+      for (const held of Array.from(this.hardware)) {
+        if (snapshot.includes(held)) continue;
+        this.hardware.delete(held);
+        this.button(held, 'up');
+      }
+    }
     if (!this.hit(point) && (!this.hardware.size || device !== this.mouseDevice || down)) {
       if (this.mouseDevice === device) this.mouseLeave();
       return;
@@ -437,12 +456,21 @@ export class RemoteDesktopGestures {
     this.takeMouse(point, device);
     this.absolute(point);
     this.followEdge();
-    if (!button) return;
+    if (!button) {
+      if (snapshot && this.mouseOver) {
+        for (const held of snapshot) this.mouseDown(point, held, flags);
+      }
+      return;
+    }
     if (!down) {
       this.hardware.delete(button);
       this.button(button, 'up');
       return;
     }
+    this.mouseDown(point, button, flags);
+  }
+
+  private mouseDown(point: TrackpadPoint, button: RemoteDesktopMouseButton, flags: RemoteDesktopModifier[]): void {
     if (this.hardware.has(button)) return;
     this.hardware.add(button);
     const modifiers = desktopMouseModifiers(this.keys.pressedCodes(), flags, this.mac);
