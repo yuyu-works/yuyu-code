@@ -4,6 +4,8 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, ownAnswers } from '../main/ets/state/HostSessions.ts';
 import { deliverOverviewDecisionNote } from '../main/ets/state/OverviewDecisionNote.ts';
+import * as need from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
+import { needWords } from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import { openApp } from './app-store.mjs';
 
 const item = (id, extra = {}) => ({
@@ -70,6 +72,148 @@ test('a direct computer still signals a waiting hand-off at its deadline after a
   assert.notEqual(store.agentInboxState, afterSwitch);
   assert.equal(kit.inboxTabDot(store.inboxThreads()), 'waiting');
   assert.equal(store.inboxThreads()[0].waitingHandOff.id, 'a');
+});
+
+const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', {
+  ...kit, ...need, needWords, ...load('components/OverviewReviewTypes.ets', kit),
+  ...load('theme/WorkflowStrings.ets', kit), buildUnifiedReviewItems: () => [], TEAM_INSTANCES: false,
+});
+
+function switchingInbox(t) {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const signedIn = id => ({ status: 'signedIn', reading: { account: { id } } });
+  const accountSession = { state: signedIn('A') };
+  const deadlines = new Map();
+  const { store } = openApp(new Map(), {
+    accountSession, relayRegions: { accountChanged() {} }, shownHostName: h => h.name,
+    setTimeout(run, ms) {
+      const timer = setTimeout(run, ms);
+      deadlines.set(timer, { run, at: Date.now() + ms });
+      return timer;
+    },
+  });
+  store.signedInAccount = 'A';
+  store.hosts = [];
+  store.connections.clear();
+  store.clients.clear();
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.closePairingSheet = store.refreshDevices = store.connectDeferredPairs = () => {};
+  store.syncSelection = store.updateUsageHosts = () => {};
+  const page = Object.assign(new YuyuNeedPage.struct(), { store });
+  function add(id, account, delay, offline = false) {
+    const host = { id, name: id, account, addresses: [], route: 'direct' };
+    store.savedHosts.set(id, host);
+    store.hosts.push({ id, name: id, signal: offline ? 'offline' : 'connected', connection: offline ? 'offline' : 'direct' });
+    const link = new kit.HostLink({}, { getAccount: () => accountSession.state.reading?.account.id }, {
+      onState: (signal, reason) => store.showHost(host, signal, reason),
+    });
+    Object.assign(link, { host, welcomed: true, signal: 'connected' });
+    if (!offline) store.connections.set(id, { accountChanged: () => link.accountChanged(), setForeground() {} });
+    const handoff = item('same', { title: id, kind: 'hand_off', unread: false, laterAt: now + delay });
+    store.agentInboxState = kit.applyAgentInboxList(store.agentInboxState, id, [handoff], [{ kind: 'bot', id: 'muted' }]);
+    store.agentInboxChanged();
+    return link;
+  }
+  function change(id) {
+    accountSession.state = id ? signedIn(id) : { status: 'signedOut' };
+    store.accountChanged();
+  }
+  return { store, now, add, change, messages: () => page.read().messages, timer: () => deadlines.get(store.inboxTimer) };
+}
+
+test('an account change keeps only the direct computer’s messages, read markers and mutes', t => {
+  const { store, add, change, messages, timer, now } = switchingInbox(t);
+  add('H', 'A', 1000);
+  add('D', undefined, 2000);
+  const before = store.agentInboxState;
+  const revision = store.agentInboxRevision;
+  change('B');
+  assert.equal(store.hostById('H').connectionReason, 'other_account');
+  assert.equal(store.hostById('D').signal, 'connected');
+  const after = store.agentInboxState;
+  assert.deepEqual(Object.keys(after.byKey), ['D/same']);
+  assert.deepEqual(after.loadedHosts, { D: true });
+  assert.deepEqual([...after.mutedByHost.keys()], ['D']);
+  assert.equal(after.byKey['D/same'], before.byKey['D/same']);
+  assert.equal(after.mutedByHost.get('D'), before.mutedByHost.get('D'));
+  assert.deepEqual(messages().map(row => row.hostId), ['D']);
+  assert.equal(store.agentInboxRevision, revision + 1);
+  assert.equal(timer().at, now + 2000);
+});
+
+test('only the retained hand-off refreshes the inbox and its badge at the second deadline', t => {
+  const { store, add, change, messages } = switchingInbox(t);
+  add('H', 'A', 1000);
+  add('D', undefined, 2000);
+  change('B');
+  const revision = store.agentInboxRevision;
+  for (const elapsed of [999, 1, 999]) {
+    t.mock.timers.tick(elapsed);
+    assert.equal(store.agentInboxRevision, revision);
+    assert.equal(kit.inboxTabDot(store.inboxThreads()), 'none');
+  }
+  t.mock.timers.tick(1);
+  assert.equal(store.agentInboxRevision, revision + 1);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'waiting');
+  assert.deepEqual(messages().map(row => [row.hostId, row.status]), [['D', needWords('en').waiting]]);
+  assert.equal(store.inboxTimer, -1);
+});
+
+test('offline pairings follow their saved owner without a connection callback', t => {
+  const { store, add, change, timer, now } = switchingInbox(t);
+  add('H', 'A', 1000, true);
+  add('other', 'A', 1500, true);
+  add('mine', 'B', 2000, true);
+  const revision = store.agentInboxRevision;
+  change('B');
+  assert.equal(store.agentInboxRevision, revision + 1);
+  assert.deepEqual(store.agentInboxState.loadedHosts, { mine: true });
+  assert.deepEqual([...store.agentInboxState.mutedByHost.keys()], ['mine']);
+  assert.equal(timer().at, now + 2000);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(store.inboxThreads().map(row => row.hostId), ['mine']);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'waiting');
+});
+
+test('successive account changes and a foreground return keep just the current deadline', t => {
+  const { store, add, change, timer, now, messages } = switchingInbox(t);
+  add('H', 'A', 1000);
+  add('D', undefined, 3000);
+  const first = timer();
+  change('B');
+  add('next', 'B', 2000);
+  const second = timer();
+  change('C');
+  const revision = store.agentInboxRevision;
+  first.run();
+  second.run();
+  assert.equal(store.agentInboxRevision, revision);
+  assert.equal(timer().at, now + 3000);
+  store.setForeground(false);
+  t.mock.timers.setTime(now + 3001);
+  store.setForeground(true);
+  assert.equal(store.agentInboxRevision, revision + 1);
+  assert.deepEqual(messages().map(row => row.hostId), ['D']);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'waiting');
+  assert.equal(store.inboxTimer, -1);
+});
+
+test('an explicit account refusal clears an unbound inbox even without a saved owner', t => {
+  const { store, add, change } = switchingInbox(t);
+  add('H', undefined, 1000).refusedAccount = 'B';
+  change('B');
+  assert.equal(store.hostById('H').connectionReason, 'other_account');
+  assert.equal(store.inboxTimer, -1);
+  assert.deepEqual(store.inboxThreads(), []);
+});
+
+test('a signed-out direct connection retains its paired hand-off', t => {
+  const { store, add, change } = switchingInbox(t);
+  add('H', 'A', 1000);
+  change();
+  t.mock.timers.tick(1000);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'waiting');
 });
 
 test('Later reports a move only when the sender actually moves back', async t => {
