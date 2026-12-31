@@ -678,6 +678,92 @@ it.each([true, false])(
   },
 )
 
+it.each(['moved', 'left', 'switch'] as const)(
+  'blocks %s writes until the family loses inherited access',
+  async (action) => {
+    const started = await start(CODEX)
+    const { host, window } = started
+    const routineId = await createRoutine(window, FULL_ACCESS)
+    const root = await runsOf(started, routineId).run('pinned')
+    await window.request('sessions.pin', { sessionId: root, pinned: true })
+    const folder = await realpath(await tempFolder('yuyu-moved-'))
+    const below = await startBelow(started, root, folder)
+    const child = action === 'switch' ? below.besides : below.byHand
+    if (action === 'moved')
+      await window.request('sessions.setTopLevel', { sessionId: child, topLevel: true })
+    if (action === 'left')
+      await window.request('sessions.archive', { sessionId: below.elsewhere, subSessions: false })
+    await window.open(child)
+    expect(modeOf(window, child)).toBe('agent-full-access')
+    const internal = host.host.sessions as unknown as {
+      narrowMode(record: SessionRecord): Promise<void>
+      sendPrompt(live: { id: string }): void
+      beginHandoff(live: { id: string }): unknown
+      runRemovals: { beforeWrite(id: string): Promise<void> | undefined }
+    }
+    const narrow = internal.narrowMode.bind(internal)
+    const sent = vi.spyOn(internal, 'sendPrompt')
+    const handoff = vi.spyOn(internal, 'beginHandoff')
+    const waiting = vi.spyOn(internal.runRemovals, 'beforeWrite')
+    for (const success of [false, true]) {
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      vi.spyOn(internal, 'narrowMode').mockImplementationOnce(async (record) => {
+        entered.resolve()
+        await release.promise
+        if (!success) throw new Error('cannot keep')
+        await narrow(record)
+      })
+      const deleting = tryDelete(started, routineId)
+      await entered.promise
+      const sending =
+        action === 'switch'
+          ? window.request('sessions.switchAgent', {
+              sessionId: child,
+              agentId: 'codex',
+              content: [{ type: 'text', text: 'After removal' }],
+            })
+          : send(window, child, 'After removal')
+      let settled = false
+      const outcome = sending
+        .then(
+          () => host.host.sessions.summary(root).origin,
+          (error: unknown) => error,
+        )
+        .finally(() => {
+          settled = true
+        })
+      try {
+        await vi.waitFor(
+          () =>
+            expect(
+              settled || waiting.mock.results.some((result) => result.value !== undefined),
+            ).toBe(true),
+          PATIENT,
+        )
+        expect(sent).not.toHaveBeenCalled()
+        expect(handoff).not.toHaveBeenCalled()
+        expect(settled).toBe(false)
+      } finally {
+        release.resolve()
+        await deleting
+        await outcome
+      }
+      expect(await deleting).toBe(success ? 'deleted' : 'cannot keep')
+      if (!success) {
+        expect(await outcome).toMatchObject({ code: 'busy' })
+        expect(sent).not.toHaveBeenCalled()
+        waiting.mockClear()
+      } else {
+        expect(await outcome).toBe('user')
+        expect(sent).toHaveBeenCalledOnce()
+        await window.open(child)
+        expect(modeOf(window, child)).toBe('agent')
+      }
+    }
+  },
+)
+
 it('keeps a run opened during history inspection before the phone reports it shown', async () => {
   const started = await start({})
   const { host, window } = started
@@ -1277,6 +1363,11 @@ it('has the lower access on disk before the routine goes', async () => {
   // Threads are stored some time after they change, which this host does not live to see.
   const second = await start({ ...options, sessionTimings: { checkpointMs: 3_600_000 } })
   for (const sessionId of [pinned, below]) await write(second.window, sessionId, 'Go on')
+  // The resumed run may already be read-only. Removing the routine must never widen it.
+  const current = modeOf(second.window, pinned)
+  expect(['read-only', 'agent', 'agent-full-access']).toContain(current)
+  expect(modeOf(second.window, below)).toBe('agent-full-access')
+  const expected = current === 'read-only' ? 'read-only' : 'agent'
   await deleteElsewhere(second, routineId)
   const left = await tempFolder('yuyu-kept-runs-crash-')
   await cp(userDataPath, left, { recursive: true, filter: (file) => !file.endsWith('.tmp') })
@@ -1285,7 +1376,7 @@ it('has the lower access on disk before the routine goes', async () => {
   expect((await window.request('routines.list', undefined)).routines).toEqual([])
   for (const sessionId of [pinned, below]) {
     await window.open(sessionId)
-    expect(modeOf(window, sessionId)).toBe('agent')
+    expect(modeOf(window, sessionId)).toBe(sessionId === pinned ? expected : 'agent')
   }
 })
 

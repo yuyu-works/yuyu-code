@@ -18,8 +18,96 @@ interface PendingRemoval {
 export class RunRemovals {
   private readonly pending = new Map<string, PendingRemoval>()
 
+  private readonly removingRoutines = new Map<string, Map<string, RunRemoval | null>>()
+
+  constructor(
+    private readonly records: ReadonlyMap<string, SessionRecord>,
+    private readonly live: ReadonlyMap<string, Live>,
+    private readonly family: (id: string) => SessionRecord[],
+  ) {}
+
+  /** Reserve each family before the first await, including the time spent reading history. */
+  beginRoutineRemoval(routineId: string): () => void {
+    if (this.removingRoutines.has(routineId)) throw new Error('Routine removal already in progress')
+    const guards = new Map<string, RunRemoval | null>()
+    this.removingRoutines.set(routineId, guards)
+    const finish = () => {
+      this.removingRoutines.delete(routineId)
+      for (const guard of guards.values()) guard?.end()
+    }
+    try {
+      for (const record of this.records.values()) this.reserveRunRemoval(record)
+      for (const live of this.live.values()) this.reserveRunRemoval(live.record)
+      return finish
+    } catch (error) {
+      finish()
+      throw error
+    }
+  }
+
+  private reserveRunRemoval(record: SessionRecord): void {
+    if (record.origin !== 'routine' || !record.routine) return
+    const guards = this.removingRoutines.get(record.routine.routineId)
+    if (!guards || guards.has(record.id)) return
+    const family = this.family(record.id)
+    guards.set(record.id, this.begin(record.id, family))
+  }
+
+  beginRunRemoval({ id: sessionId, routine }: SessionRecord): RunRemoval {
+    const family = this.family(sessionId)
+    const guards = routine && this.removingRoutines.get(routine.routineId)
+    const guard = guards?.get(sessionId)
+    if (!guards || !guard) return this.begin(sessionId, family)
+    guard.include(family)
+    // The individual cleanup now owns the guard, even if the batch fails.
+    guards.set(sessionId, null)
+    return guard
+  }
+
+  /** Drops what a run or a session it started was allowed to do unasked, besides its mode. */
+  dropGivenAccess(record: SessionRecord): void {
+    delete record.permissionPolicy
+    delete record.sessionAlwaysAllow
+    delete record.modeChosen
+    const live = this.live.get(record.id)
+    if (!live) return
+    live.routineScope = null
+    live.routineMode = null
+    live.routineReadRoots = []
+    live.startedMode = null
+    live.taskPermission = null
+    live.sessionAlwaysAllow = false
+  }
+
+  /**
+   * Leaves the sessions started below a run, at any depth, only the permissions of those the user
+   * starts themselves, except for the ones in `going`, which are deleted with it.
+   */
+  async forEachBelow(
+    runId: string,
+    going: readonly SessionRecord[],
+    narrow: (id: string) => Promise<void>,
+  ): Promise<void> {
+    const done = new Set(going.map((record) => record.id))
+    for (;;) {
+      // A session can start another until it has lost the inherited permissions.
+      const below = startedBelow(runId, this.records, this.live.values())
+      const state = this.pending.get(runId)
+      if (state)
+        this.include(
+          state,
+          below.map((id) => ({ id })),
+        )
+      const id = below.find((id) => !done.has(id))
+      if (id === undefined) return
+      done.add(id)
+      await narrow(id)
+    }
+  }
+
   /** A newly started or moved session is still part of the same permission change. */
   includeChild(record: SessionRecord): void {
+    if (this.removingRoutines.size) this.reserveRunRemoval(record)
     if (!this.pending.size || this.pending.has(record.id)) return
     for (const id of [record.parentId, record.startedBy, record.formerParentId]) {
       const state = id && this.pending.get(id)
@@ -58,6 +146,17 @@ export class RunRemovals {
     })
   }
 
+  private include(state: PendingRemoval, records: readonly { id: string }[]): void {
+    for (const { id } of records) {
+      const other = this.pending.get(id)
+      if (other && other !== state) throw new Error('Run removal already in progress')
+    }
+    for (const { id } of records) {
+      state.members.add(id)
+      this.pending.set(id, state)
+    }
+  }
+
   begin(id: string, children: readonly { id: string }[] = []) {
     const { promise: finished, resolve } = Promise.withResolvers<boolean>()
     const state: PendingRemoval = {
@@ -69,14 +168,8 @@ export class RunRemovals {
       finished,
     }
     const include = (records: readonly { id: string }[]) => {
-      for (const { id } of records) {
-        const other = this.pending.get(id)
-        if (other && other !== state) throw new Error('Run removal already in progress')
-      }
-      for (const { id } of records) {
-        state.members.add(id)
-        this.pending.set(id, state)
-      }
+      const below = startedBelow(id, this.records, this.live.values())
+      this.include(state, [...records, ...below.map((id) => ({ id }))])
     }
     include([{ id }, ...children])
     return {

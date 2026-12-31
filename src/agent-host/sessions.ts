@@ -1269,7 +1269,7 @@ import {
   runAccessReduced,
   runConfig,
 } from './sessions/routine-access'
-import { RunRemovals, startedBelow, takenOver, type RunRemoval } from './sessions/run-removals'
+import { RunRemovals, takenOver, type RunRemoval } from './sessions/run-removals'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -1795,8 +1795,10 @@ export class SessionManager {
   private readonly branchSwitches = new Map<string, Promise<void>>()
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
   private readonly turnUndos = new Map<string, Promise<void>>()
-  private readonly runRemovals = new RunRemovals()
-  private readonly removingRoutines = new Map<string, Map<string, RunRemoval | null>>()
+  private readonly runRemovals = new RunRemovals(this.records, this.live, (id) => [
+    ...this.descendants(id),
+    ...this.cascadeDescendants(id),
+  ])
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
   /** Called once no archive, close or delete of the session is under way any more. */
@@ -3321,10 +3323,7 @@ export class SessionManager {
   }
 
   private indexRecordLinks(record: SessionRecord): void {
-    if (this.removingRoutines.size) {
-      this.reserveRunRemoval(record)
-      this.runRemovals.includeChild(record)
-    }
+    this.runRemovals.includeChild(record)
     this.syncRecordWaitingDecision(record)
     this.syncSessionBusy(record.id)
     this.syncSessionIndex(record)
@@ -10003,7 +10002,7 @@ export class SessionManager {
         )
           return
         if (!runAccessReduced(live, access)) return
-        this.dropGivenAccess(record)
+        this.runRemovals.dropGivenAccess(record)
         await this.stopRun(live.id)
         if (this.live.get(live.id) !== live || !managedRun(record)) return
         if (!live.turn) await this.restoreRoutine(live, true)
@@ -10058,7 +10057,7 @@ export class SessionManager {
     delete record.botResumedAt
     delete record.botWorkScope
     delete record.botWorkPermission
-    this.dropGivenAccess(record)
+    this.runRemovals.dropGivenAccess(record)
     if (live) {
       live.routineUserTakenOver = false
       delete live.startSignal
@@ -10070,44 +10069,16 @@ export class SessionManager {
     this.updateBadge()
   }
 
-  /** Drops what a run or a session it started was allowed to do unasked, besides its mode. */
-  private dropGivenAccess(record: SessionRecord): void {
-    delete record.permissionPolicy
-    delete record.sessionAlwaysAllow
-    delete record.modeChosen
-    const live = this.live.get(record.id)
-    if (!live) return
-    live.routineScope = null
-    live.routineMode = null
-    live.routineReadRoots = []
-    live.startedMode = null
-    live.taskPermission = null
-    live.sessionAlwaysAllow = false
-  }
-
-  /**
-   * Leaves the sessions started below a run, at any depth, only the permissions of those the user
-   * starts themselves, except for the ones in `going`, which are deleted with it.
-   */
   private async narrowBelow(runId: string, going: readonly SessionRecord[] = []): Promise<void> {
-    const done = new Set(going.map((record) => record.id))
-    for (;;) {
-      // Found again after each, since one that still had its access may have started another.
-      const below = startedBelow(runId, this.records, this.live.values())
-      for (const id of below) {
-        if (!done.has(id) && this.has(id)) this.runRemovals.includeChild(this.recordOf(id))
-      }
-      const id = below.find((id) => !done.has(id))
-      if (id === undefined) return
-      done.add(id)
+    await this.runRemovals.forEachBelow(runId, going, async (id) => {
       while (this.isTeardownPending(id)) await this.teardownEnd(id)
       await this.settled(id)
-      if (!this.has(id)) continue
+      if (!this.has(id)) return
       const record = this.recordOf(id)
       await this.narrowMode(record)
-      this.dropGivenAccess(record)
+      this.runRemovals.dropGivenAccess(record)
       this.saveRecord(id)
-    }
+    })
   }
 
   /**
@@ -28783,6 +28754,8 @@ export class SessionManager {
     source?: TurnSource,
   ): Promise<void> {
     const { sessionId, agentId } = params
+    const keeping = this.runRemovals.beforeWrite(sessionId)
+    if (keeping) await keeping
     // Not the current agent's checks: a session whose agent was removed or turned off goes on so.
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
@@ -28805,6 +28778,9 @@ export class SessionManager {
     }
     const roleTransition = await this.resolveRoleTransition(live.record, params.role)
     const danglingProvider = await this.isDanglingProvider(live.record)
+    // Removal can also begin during the asynchronous handoff checks.
+    const pending = this.runRemovals.beforeWrite(sessionId)
+    if (pending) await pending
     const { status } = live.thread.session
     const provider = this.providerFor(live.record, params)
     const providerChanged =
@@ -48769,43 +48745,12 @@ export class SessionManager {
     )
   }
 
-  /** Reserve each family before the first await, including the time spent reading history. */
   beginRoutineRemoval(routineId: string): () => void {
-    if (this.removingRoutines.has(routineId)) throw new Error('Routine removal already in progress')
-    const guards = new Map<string, RunRemoval | null>()
-    this.removingRoutines.set(routineId, guards)
-    const finish = () => {
-      this.removingRoutines.delete(routineId)
-      for (const guard of guards.values()) guard?.end()
-    }
-    try {
-      for (const record of this.records.values()) this.reserveRunRemoval(record)
-      for (const live of this.live.values()) this.reserveRunRemoval(live.record)
-      return finish
-    } catch (error) {
-      finish()
-      throw error
-    }
-  }
-
-  private reserveRunRemoval(record: SessionRecord): void {
-    if (record.origin !== 'routine' || !record.routine) return
-    const guards = this.removingRoutines.get(record.routine.routineId)
-    if (!guards || guards.has(record.id)) return
-    const family = [...this.descendants(record.id), ...this.cascadeDescendants(record.id)]
-    guards.set(record.id, this.runRemovals.begin(record.id, family))
+    return this.runRemovals.beginRoutineRemoval(routineId)
   }
 
   beginRunRemoval(sessionId: string): RunRemoval {
-    const family = this.descendants(sessionId)
-    const routine = this.recordOf(sessionId).routine
-    const guards = routine && this.removingRoutines.get(routine.routineId)
-    const guard = guards?.get(sessionId)
-    if (!guards || !guard) return this.runRemovals.begin(sessionId, family)
-    guard.include(family)
-    // The individual cleanup now owns the guard, even if the batch fails.
-    guards.set(sessionId, null)
-    return guard
+    return this.runRemovals.beginRunRemoval(this.recordOf(sessionId))
   }
 
   /** Keep the whole run when any session in it is in use or cannot be checked. */
