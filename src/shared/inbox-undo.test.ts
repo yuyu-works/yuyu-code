@@ -160,6 +160,59 @@ describe('InboxUndoQueue', () => {
     expect(onError).toHaveBeenCalledWith(err)
   })
 
+  it('reports a failed first reply even if the last reply succeeds during close', async () => {
+    const queue = new InboxUndoQueue()
+    const onError = vi.fn(() => queue.restoreInput('first', 1))
+    const action = { meta: null, onUndo: vi.fn(), onError }
+    queue.schedule({
+      ...action,
+      id: 'first',
+      commit: async () => {
+        throw new Error('offline')
+      },
+    })
+    queue.schedule({ ...action, id: 'second', commit: async () => {} })
+    await expect(queue.flushBeforeClose()).resolves.toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    queue.editRestoredInput('first', undefined)
+    queue.schedule({ ...action, id: 'retry', commit: async () => {} })
+    await expect(queue.flushBeforeClose()).resolves.toBe(true)
+  })
+
+  it('signals new work even while an older reply is still in flight', async () => {
+    const queue = new InboxUndoQueue()
+    const seen: boolean[] = []
+    queue.subscribeWork((pending) => seen.push(pending))
+    const first = Promise.withResolvers<void>()
+    const base = { meta: null, onUndo: vi.fn(), onError: vi.fn() }
+    queue.schedule({ ...base, id: 'a', commit: () => first.promise })
+    queue.schedule({ ...base, id: 'b', commit: async () => {} })
+    expect(seen).toEqual([true, true])
+    first.resolve()
+    await queue.flushBeforeClose()
+    expect(seen).toEqual([true, true, false])
+  })
+
+  it('keeps the restored reply registered if it fails before the exit flush', async () => {
+    const queue = new InboxUndoQueue()
+    const seen: boolean[] = []
+    queue.subscribeWork((pending) => seen.push(pending))
+    const base = { id: 'a', meta: null, onUndo: vi.fn(), onError: () => queue.restoreInput('a', 1) }
+    queue.schedule({
+      ...base,
+      commit: async () => {
+        throw new Error('offline')
+      },
+    })
+    await queue.flushNow()
+    expect(seen).toEqual([true])
+    await expect(queue.flushBeforeClose()).resolves.toBe(false)
+    queue.schedule({ ...base, commit: async () => {} })
+    queue.editRestoredInput('a', undefined)
+    await expect(queue.flushBeforeClose()).resolves.toBe(true)
+    expect(seen).toEqual([true, true, false])
+  })
+
   it('tracks hasPendingWork continuously across armed and in-flight states', async () => {
     const queue = new InboxUndoQueue<{ label: string }>(INBOX_UNDO_MS)
     const transitions: boolean[] = []
