@@ -163,6 +163,42 @@ class RemoteDesktopLayoutTest {
     }
 
     @Test
+    fun latencyAvoidsTheFinalPictureIncludingPanZoomAndKeyboardShift() {
+        val compact = remoteDesktopLayout(input(320f, 568f).copy(showShortcuts = true))
+        val hit = Rect(8f, 1f, 62f, 49f)
+        val picture = compact.picture
+        assertTrue(compact.fitsLatency(hit, picture, true))
+        val zoomed = TrackpadViewportState(zoom = 2f)
+        assertFalse(compact.fitsLatency(hit, zoomed.drawn(picture), true))
+        assertTrue(compact.fitsLatency(hit, zoomed.copy(panY = 0.25f).drawn(picture), true))
+        val shift = keyboardShift(0f, picture, picture.center.y, 0f, 200f, 28f)
+        assertFalse(compact.fitsLatency(hit, picture.translate(0f, -shift), true))
+        for (control in compact.targets.values + checkNotNull(compact.shortcuts)) {
+            assertFalse(compact.fitsLatency(control, Rect.Zero, true))
+        }
+    }
+
+    @Test
+    fun ordinaryLatencyNeedsEnoughRoomForTheEntireHitTarget() {
+        for ((width, height, mouse) in listOf(
+            Triple(320f, 568f, true), Triple(360f, 400f, false), Triple(800f, 820f, true),
+        )) {
+            val layout = remoteDesktopLayout(input(width, height, 1024 to 768).copy(
+                showShortcuts = true, showMouseKeys = mouse,
+            ))
+            assertTrue(layout.latency == null)
+            assertFalse(layout.fitsLatency(Rect(8f, 1f, 62f, 49f), layout.picture, mouse))
+        }
+        val narrow = input(771f, 360f, fontScale = RemoteDesktopMetrics.MAX_FONT_SCALE).copy(showShortcuts = true)
+        val layout = remoteDesktopLayout(narrow)
+        assertTrue(layout.shortcuts == null)
+        assertTrue(layout.fitsLatency(Rect(8f, 1f, 62f, 49f), layout.picture, true))
+        assertFalse(layout.fitsLatency(Rect(8f, 8f, 220f, 76f), layout.picture, true))
+        val resized = remoteDesktopLayout(input(736f, 360f).copy(showShortcuts = true))
+        assertFalse(resized.fitsLatency(Rect(8f, 1f, 62f, 49f), resized.picture, true))
+    }
+
+    @Test
     fun shortcutRailNeeds66FreeDpAndUprightWheelStaysPutWhenClear() {
         fun rail(width: Float) = remoteDesktopLayout(input(width, 360f).copy(showShortcuts = true)).shortcuts
         assertTrue(rail(771f) == null)

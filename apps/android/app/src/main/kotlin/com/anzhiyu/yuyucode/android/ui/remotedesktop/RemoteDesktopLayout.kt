@@ -99,6 +99,10 @@ internal data class RemoteDesktopLayout(
 ) {
     fun showsShortcuts(drawn: Rect): Boolean = shortcuts != null && (!sideways || !drawn.overlaps(shortcuts))
 
+    fun fitsLatency(hit: Rect, drawn: Rect, mouseKeysShown: Boolean): Boolean =
+        !hit.overlaps(drawn) && !hit.overlaps(toolbar) && shortcuts?.overlaps(hit) != true &&
+            (!mouseKeysShown || MouseControls.none { targets[it]?.overlaps(hit) == true })
+
     /** [clear] in the terms of a zoomed picture, which can bring each of its edges there. */
     val viewportArea: TrackpadViewportArea
         get() = if (picture.isEmpty) {

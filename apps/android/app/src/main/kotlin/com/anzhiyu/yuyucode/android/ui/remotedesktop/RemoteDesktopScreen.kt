@@ -89,10 +89,12 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -514,9 +516,6 @@ fun RemoteDesktopScreen(
         val stripVisible by remember(host.id, layout) {
             derivedStateOf { layout.showsShortcuts(viewport.drawn(layout.picture)) }
         }
-        val latencyVisible by remember(host.id, layout) {
-            derivedStateOf { layout.latency?.overlaps(viewport.drawn(layout.picture)) != true }
-        }
         val floatingKeys by remember(host.id, layout) {
             derivedStateOf { layout.floating(viewport.drawn(layout.picture)) }
         }
@@ -625,26 +624,29 @@ fun RemoteDesktopScreen(
             val toastShown by remember(app) {
                 app.state.map { it.toast != null }.distinctUntilChanged()
             }.collectAsState(initial = false)
-            if (delayText != null && latencyVisible) {
+            if (delayText != null) {
                 val poor = session.poorNetwork && !session.reconnecting
                 val slot = layout.latency
-                val position = if (slot != null) Modifier.placeAt(slot) else Modifier
-                    .align(AbsoluteAlignment.TopLeft)
-                    .absolutePadding(left = (placement.insetLeft + 8).dp, top = (insetTop + 8).dp)
-                    .widthIn(max = 212.dp)
-                Text(
-                    text = delayText,
-                    color = if (poor) Color(0xFF4B3200) else HudInk,
-                    style = if (slot != null) sideStyle else YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                    modifier = position
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
-                        .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
-                        .then(
-                            if (slot != null) Modifier.wrapContentHeight().padding(horizontal = 3.dp)
-                            else Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        ),
-                )
+                val shifted = layout.picture.translate(0f, -shift / density.density)
+                LatencyPosition(
+                    desktop = layout,
+                    mouseKeysShown = canControl && mouseKeysShown && !keyboardOpen && !voiceShown,
+                    drawn = { if (session.hasRenderedVideo) viewport.drawn(shifted) else Rect.Zero },
+                ) {
+                    Text(
+                        text = delayText,
+                        color = if (poor) Color(0xFF4B3200) else HudInk,
+                        style = if (slot != null) sideStyle else YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
+                            .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
+                            .then(
+                                if (slot != null) Modifier.wrapContentHeight().padding(horizontal = 3.dp)
+                                else Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            ),
+                    )
+                }
             }
             val banners = bannerBounds(placement, layout, panelOpen)
             Banners(
@@ -1063,6 +1065,38 @@ private fun RemoteDesktopChrome(content: @Composable () -> Unit) {
         ),
     ) {
         YuyuProtectedSurface(content)
+    }
+}
+
+/** Measure the padded label, but leave it unplaced and out of hit testing when it would intercept a tap. */
+@Composable
+private fun LatencyPosition(
+    desktop: RemoteDesktopLayout,
+    mouseKeysShown: Boolean,
+    drawn: () -> Rect,
+    content: @Composable () -> Unit,
+) {
+    val minimum = LocalViewConfiguration.current.minimumTouchTargetSize
+    Layout(content = content, modifier = Modifier.fillMaxSize()) { children, constraints ->
+        val slot = desktop.latency
+        val x = (slot?.left ?: (desktop.clear.left + 8f)).dp.roundToPx()
+        val y = (slot?.top ?: (desktop.clear.top + 8f)).dp.roundToPx()
+        val label = children.single().measure(
+            if (slot != null) Constraints.fixed(slot.width.dp.roundToPx(), slot.height.dp.roundToPx())
+            else Constraints(maxWidth = 212.dp.roundToPx()),
+        )
+        // Compose extends a small clickable symmetrically beyond its painted background.
+        val extraX = (minimum.width.toPx() - label.width).coerceAtLeast(0f) / 2f
+        val extraY = (minimum.height.toPx() - label.height).coerceAtLeast(0f) / 2f
+        val hit = Rect(
+            (x - extraX) / density, (y - extraY) / density,
+            (x + label.width + extraX) / density, (y + label.height + extraY) / density,
+        )
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            if (x + label.width <= constraints.maxWidth && y + label.height <= constraints.maxHeight &&
+                desktop.fitsLatency(hit, drawn(), mouseKeysShown)
+            ) label.place(x, y)
+        }
     }
 }
 
