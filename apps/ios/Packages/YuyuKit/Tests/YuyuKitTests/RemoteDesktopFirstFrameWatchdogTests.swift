@@ -292,6 +292,72 @@ private final class VirtualWatchdogClock: Sendable {
     #expect(timeouts.count == 1)
   }
 
+  @Test(arguments: [("B", 1), ("A", 2)])
+  @MainActor func replacementGetsItsOwnFirstFrameDeadline(viewerId: String, generation: Int) async {
+    let clock = VirtualWatchdogClock()
+    let watchdog = clock.makeWatchdog()
+    var current = ("A", 1)
+    var requests: [String] = []
+    var timeouts: [String] = []
+
+    @MainActor func ready(_ id: String, _ gen: Int) {
+      current = (id, gen)
+      guard !watchdog.isArmed(viewerId: id, generation: gen) else { return }
+      watchdog.arm(
+        viewerId: id, generation: gen,
+        isStillValid: { current == (id, gen) },
+        onRequestKeyframe: { requests.append(id) },
+        onTimeout: { _ in timeouts.append(id) })
+    }
+
+    ready("A", 1)
+    await clock.advance(by: .seconds(1))
+    ready(viewerId, generation)
+    await clock.advance(by: .milliseconds(1499))
+    #expect(requests.isEmpty)
+    await clock.advance(by: .milliseconds(1))
+    #expect(requests == [viewerId])
+    await clock.advance(by: .milliseconds(2500))
+    #expect(requests == [viewerId, viewerId])
+    await clock.advance(by: .milliseconds(10999))
+    #expect(timeouts.isEmpty)
+    await clock.advance(by: .milliseconds(1))
+    #expect(timeouts == [viewerId])
+    #expect(watchdog.phase == .timedOut(viewerId: viewerId, generation: generation, reason: .frameTimeout))
+  }
+
+  @Test @MainActor func repeatedReadyKeepsTheOriginalDeadline() async {
+    let clock = VirtualWatchdogClock()
+    let watchdog = clock.makeWatchdog()
+    var requests = 0
+    var timeouts = 0
+    @MainActor func ready() {
+      guard !watchdog.isArmed(viewerId: "B", generation: 1) else { return }
+      watchdog.arm(
+        viewerId: "B", generation: 1,
+        onRequestKeyframe: { requests += 1 },
+        onTimeout: { _ in timeouts += 1 })
+    }
+    ready()
+    await clock.advance(by: .seconds(1))
+    ready()
+    await clock.advance(by: .seconds(14))
+    #expect(requests == 2 && timeouts == 1)
+  }
+
+  @Test func legacyFallbackNeedsATimerEvenOnTheSameDisplay() throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    let ready = try #require(RemoteDesktopHostToViewerControl(json: ["type": "session.ready", "viewerId": "A"]))
+    _ = screen.receive(ready, foreground: true)
+    let open = try JSONValue.object(["viewerId": "B"]).decode(as: RemoteDesktopOpenResult.self)
+    let fallback = screen.open(open, foreground: true)
+    #expect(fallback.armWatchdog)
+    #expect(!fallback.clearPicture && !fallback.requestPicture)
+    #expect(!screen.open(open, foreground: false).armWatchdog)
+    screen.rendered()
+    #expect(!screen.open(open, foreground: true).armWatchdog)
+  }
+
   @Test @MainActor func reconnectMidFlightRestarts15SecondCountdownFromScratch() async {
     let clock = VirtualWatchdogClock()
     let watchdog = clock.makeWatchdog()
