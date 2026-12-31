@@ -535,7 +535,7 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
       ...lockedPicture(entry, afterSeq),
       ...(asleep ? { notice: null } : {}),
     })
-    if (asleep && waitingForPicture(entry, true)) requestFreshKeyframe(entry, true)
+    if (asleep && waitingForPicture(entry)) requestFreshKeyframe(entry, true)
     return
   }
   if (code === 'screen_unlocked') {

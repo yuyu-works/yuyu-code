@@ -326,15 +326,9 @@ export function canReportCaptureFailure(entry: ManagedSession): boolean {
   return phase === 'live' && attached && !entry.documentHidden && (!locked || !!unlocking)
 }
 
-export function waitingForPicture(entry: ManagedSession, includeLocked = false): boolean {
-  const { phase, attached, hasFirstFrame, locked } = entry.snapshot
-  return (
-    phase === 'live' &&
-    attached &&
-    !entry.documentHidden &&
-    !hasFirstFrame &&
-    (includeLocked || locked !== 'dark' || awaitingUnlockPicture(entry))
-  )
+export function waitingForPicture(entry: ManagedSession): boolean {
+  const { phase, attached, hasFirstFrame } = entry.snapshot
+  return phase === 'live' && attached && !entry.documentHidden && !hasFirstFrame
 }
 
 export function displayUnavailable(entry: ManagedSession): boolean {
