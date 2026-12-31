@@ -1859,6 +1859,11 @@ export interface ProviderModel {
 }
 
 export interface ProviderBalance {
+  fetchedAt?: number;
+  limit?: number;
+  unlimited?: boolean;
+  toppedUp?: number;
+  granted?: number;
   amount?: number;
   currency?: string;
   total?: number;
@@ -1912,6 +1917,11 @@ export function consoleInText(name: string, language: string): string {
 }
 
 export interface HostModelProvider {
+  /** Only for matching synchronized copies in memory. */
+  last4?: string;
+  currency?: string;
+  balanceReader?: string;
+  isLocal?: boolean;
   id: string;
   icon?: string;
   name: string;

@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseHostModelProvider } from '../main/ets/state/ProvidersProtocol.ts';
+import { emptyParts } from '../main/ets/state/UsageTypes.ts';
+import { ProviderBoard } from '../main/ets/yuyu/parity/ProviderBoard.ts';
+import { usageWords } from '../main/ets/yuyu/parity/YuyuUsageText.ts';
+
+function board(copies, language = 'en') {
+  const hosts = [], providers = {}, bindings = {};
+  for (const [host, options] of Object.entries(copies)) {
+    const { preset = 'demo', name = 'Demo', suffix = '4321', endpoint, online = true,
+      total = 10, currency = 'USD', at = 1, error, unread, limit, configured } = options;
+    hosts.push({ id: host, name: 'Computer ' + host, online });
+    const id = options.id ?? 'provider-' + host;
+    providers[host] = [parseHostModelProvider({
+      id, name, presetId: preset, endpoints: { chat: endpoint }, key: { set: true, last4: suffix },
+      balanceSpec: { reader: 'demo' }, currency: configured,
+      balance: unread ? undefined : { total, currency, limit, error, fetchedAt: at, updatedAt: 100 - at },
+    })];
+    const config = { bindings: [{ providerId: id }] };
+    bindings[host] = { common: config, [host]: config };
+  }
+  return new ProviderBoard(hosts, providers, bindings, null, language);
+}
+
+test('synced balances use the latest success, union agents and target the right computer', () => {
+  const copies = { a: {}, b: { at: 2, total: 24 }, c: { at: 3, error: 'offline' } };
+  const data = board(copies);
+  assert.equal(data.cards.length, 1);
+  const [row] = data.cards;
+  assert.equal(row.read.amount, 24);
+  assert.equal(row.host, 'b');
+  assert.equal(row.key, 'provider-b');
+  assert.equal(row.hostName, '');
+  assert.deepEqual(row.agents, ['common', 'a', 'b', 'c']);
+  assert.deepEqual(data.page.title.sums, [{ currency: 'USD', amount: 24 }]);
+  assert.equal(data.note, '1 account');
+  assert.doesNotMatch(JSON.stringify(data), /4321/);
+  copies.b.online = false;
+  copies.c.online = false;
+  const [fallback] = board(copies).cards;
+  assert.equal(fallback.host, 'a');
+  assert.equal(fallback.key, 'provider-a');
+  assert.equal(fallback.read.amount, 24);
+});
+
+test('all failures keep the newest stale balance or invalid key only once', () => {
+  const copies = { a: { total: 11, at: 4, error: 'timeout', online: false }, b: { error: 'offline' } };
+  const stale = board(copies);
+  assert.equal(stale.page.title.failed, 1);
+  assert.equal(stale.cards[0].read.old, 11);
+  assert.equal(stale.cards[0].host, 'b');
+  copies.a.error = '(HTTP 401)';
+  const invalid = board(copies);
+  assert.equal(invalid.page.needs, 1);
+  assert.equal(invalid.heading, '1 needs attention');
+  assert.equal(invalid.note, '1 invalid key');
+});
+
+test('different display names keep separate cards but share one total and one account', () => {
+  const data = board({ a: {}, b: { name: 'Work', total: 15, at: 2 }, c: { name: 'Work', error: 'timeout' } });
+  assert.deepEqual(data.cards.map(row => row.read.amount), [10, 15]);
+  assert.deepEqual(data.cards.map(row => row.hostName), ['', '']);
+  assert.deepEqual(data.page.title.sums, [{ currency: 'USD', amount: 15 }]);
+  assert.equal(data.note, '1 account');
+  const capped = board({ a: { limit: 20 }, b: { name: 'Work', at: 2, limit: 20, total: 3 } });
+  assert.equal(capped.page.title.kind, 'keys');
+  assert.equal(capped.page.title.sums[0].amount, 3);
+});
+
+test('only distinct accounts with matching names get computer labels', () => {
+  const data = board({ a: {}, b: { suffix: 'abcd' }, c: { preset: 'other' }, d: { currency: 'CNY' },
+    e: { suffix: null }, f: { id: 'same', suffix: '' }, g: { id: 'same', suffix: ' ' }, h: { name: 'Extra', suffix: '' } });
+  assert.deepEqual(data.cards.map(row => row.hostName), [...'abcdefg'].map(id => 'Computer ' + id).concat(''));
+  assert.deepEqual(data.page.title.sums.map(sum => sum.amount), [10, 70]);
+  assert.equal(data.note, '8 accounts');
+});
+
+test('custom providers match by known hostname only and never by a preset of that name', () => {
+  const data = board({ a: { preset: null, endpoint: 'https://API.example.org/v1' },
+    b: { preset: null, endpoint: 'https://api.example.org:8443/v2', at: 2, total: 8 },
+    c: { preset: null, endpoint: 'https://other.example.org/v1' },
+    d: { preset: null }, e: { preset: null }, f: { preset: 'api.example.org' } });
+  assert.equal(data.cards.length, 5);
+  assert.equal(data.cards[0].host, 'b');
+  assert.equal(data.page.title.sums[0].amount, 48);
+});
+
+test('a loading copy uses the known currency regardless of order and never replaces a reading', () => {
+  const ready = { total: 0, online: false };
+  const loading = { unread: true };
+  for (const copies of [{ a: loading, b: ready }, { b: ready, a: loading }]) {
+    const data = board(copies);
+    assert.equal(data.cards.length, 1);
+    assert.equal(data.cards[0].host, 'a');
+    assert.equal(data.cards[0].read.kind, 'out');
+    assert.equal(data.page.needs, 1);
+  }
+  assert.equal(board({ a: { ...loading, configured: 'CNY' }, b: ready }).cards.length, 2);
+});
+
+test('English counts agree with singular subjects and Chinese labels stay unchanged', () => {
+  assert.equal(usageWords('en').needsAttention(1), '1 account needs attention');
+  assert.equal(usageWords('en').needsAttention(2), '2 accounts need attention');
+  assert.equal(usageWords('en').accounts(1), '1 account');
+  assert.equal(usageWords('en').search(1), 'Search 1 account');
+  assert.equal(usageWords('en').requests(1), '1 request');
+  assert.equal(usageWords('zh-CN').search(1), '搜 1 个账号');
+  assert.equal(board({ a: {} }, 'zh-CN').note, '1 个账户加起来');
+});
+
+test('metered spending plots thirty complete days without mixing currencies', () => {
+  const stats = {
+    today: 30, calendar: { add: (delta, day) => day + delta },
+    starts: Array.from({ length: 32 }, (_, i) => i), summary: { days: [] },
+  };
+  const add = (day, currency, cost) => stats.summary.days.push({ day, agentId: 'agent',
+    parts: { ...emptyParts(), currencies: [{ currency, cost, cacheSaved: 0 }] } });
+  const metered = () => new ProviderBoard([{ id: 'a', online: true }],
+    { a: [{ id: 'api', enabled: true, name: 'API' }] }, {}, stats);
+  add(0, 'USD', 10);
+  add(1, 'CNY', 3);
+  add(30, 'CNY', 2);
+  add(30, 'CNY', 4);
+  const data = metered();
+  assert.equal(data.month, '¥9.00');
+  assert.deepEqual(data.monthCosts, [3, ...Array(28).fill(0), 6]);
+  add(2, 'USD', 1);
+  assert.equal(metered().month, '¥9.00 + $1.00');
+  assert.deepEqual(metered().monthCosts, []);
+  stats.starts = stats.starts.slice(2);
+  assert.equal(metered().month, '');
+  assert.deepEqual(metered().monthCosts, []);
+});

@@ -1,3 +1,4 @@
+import { usageNumberFont, usageTracking } from '../theme/UsageNumbers';
 import type { ThemePalette } from '../theme/Palette';
 import { UsageFormat, usageText } from './UsageFormat';
 import { usageScaleTop } from './UsageStats';
@@ -41,6 +42,7 @@ export function usageChartColors(palette: ThemePalette): UsageChartColors {
 
 @Component
 export struct UsageBarChart {
+  @Prop @Watch('redraw') axisSize: number = 11;
   @Prop @Watch('redraw') bars: UsageTrendBar[] = [];
   @Prop @Watch('redraw') series: string[] = [];
   @Prop @Watch('redraw') colors: string[] = [];
@@ -74,7 +76,8 @@ export struct UsageBarChart {
     const values = this.bars.map((bar: UsageTrendBar): number => this.shownTotal(bar));
     const most = values.reduce((peak: number, value: number): number => Math.max(peak, value), 0);
     const top = usageScaleTop(most);
-    ctx.font = '11vp sans-serif';
+    ctx.font = this.axisSize + 'vp ' + usageNumberFont();
+    ctx.letterSpacing = usageTracking(this.axisSize) + 'vp';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     ctx.lineWidth = 0.5;
@@ -86,6 +89,8 @@ export struct UsageBarChart {
       const value = top * (1 - line / 2);
       ctx.fillText(value === 0 ? '0' : UsageFormat.axisValue(value, this.kind, this.language, this.dollar), left - 6, y, left - 8);
     }
+    ctx.font = '11vp sans-serif';
+    ctx.letterSpacing = '0vp';
     const step = plotWidth / Math.max(1, this.bars.length);
     const peak = values.indexOf(most);
     const chartColors = usageChartColors(this.palette);
