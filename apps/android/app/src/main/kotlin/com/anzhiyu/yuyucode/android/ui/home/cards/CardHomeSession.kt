@@ -14,6 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,6 +44,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
+import com.anzhiyu.yuyucode.kit.model.homeCommand
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
 
@@ -52,10 +56,10 @@ internal fun CardHomeSession(
     modifier: Modifier,
 ) {
     val node = row.node
-    val subtitle = listOfNotNull(
-        row.subtitle(state.nowMs), (row.project?.displayName ?: row.bot?.bot?.name)?.takeIf { pinned },
+    val subtitle = row.statusLine(state.nowMs).withContext(
+        (row.project?.displayName ?: row.bot?.bot?.name)?.takeIf { pinned },
         node.hostState.name.takeIf { pinned && !state.grouped },
-    ).joinToString(" · ")
+    )
     CardHomeControls(row, state, modifier) { onOpen, onLongClick ->
         CardSessionTree(
             node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
@@ -79,7 +83,7 @@ internal fun CardHomeSession(
 internal fun CardSessionTree(
     node: HomeNode,
     title: String,
-    subtitle: String,
+    subtitle: HomeCardLine,
     agent: String,
     waiting: Int,
     running: Boolean,
@@ -137,7 +141,9 @@ internal fun CardSessionTree(
     EnsureExpandedTaskSessionsLoaded(node, expanded = open, online = node.host.isOnline)
     val hasAgents = !batch && agents.isNotEmpty()
     HomeSessionCard(
-        title = title, subtitle = subtitle, agentId = agent, modifier = modifier,
+        title = title, subtitle = subtitle.text, agentId = agent, modifier = modifier,
+        progress = subtitle.progress, spokenSubtitle = subtitle.spoken,
+        inlineStep = run != null && unfolds && tagTitle == null,
         onClick = onOpen, onLongClick = onLongClick, waiting = if (unseen) 0 else waiting, running = running && !unseen,
         unread = if (open) node.ownUnread else unread, stacked = batch, tone = tone, dimmed = offline,
         mark = {
@@ -266,7 +272,8 @@ private fun ChildLine(
             )
             if (!detail.isNullOrBlank()) {
                 Text(
-                    detail, Modifier.padding(start = 7.dp).widthIn(max = 112.dp), fontSize = 13.sp,
+                    homeCommand(detail), Modifier.padding(start = 7.dp).widthIn(max = 112.dp)
+                        .clearAndSetSemantics { text = AnnotatedString(detail) }, fontSize = 13.sp,
                     color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }

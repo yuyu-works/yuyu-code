@@ -298,7 +298,7 @@ test('a waiting sender opens the unanswered hand-off ahead of a later report', t
   assert.deepEqual(opened, [['a', 'msg:a/ask']]);
 });
 
-test('sender read follows foreground and explicit unread until a newer message arrives', async t => {
+test('sender read follows foreground and leaves a new message unread while the original is open', async t => {
   const writes = [];
   const { page, store } = mount(t, {
     hosts: [host('a')], markInboxThread: async (thread, unread) => { writes.push([thread.latest.id, unread]); return true; },
@@ -318,7 +318,7 @@ test('sender read follows foreground and explicit unread until a newer message a
   store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'a',
     { item: { ...report('Newer'), createdAt: 3, id: 'after' } });
   page.sync();
-  assert.deepEqual(writes.at(-1), ['after', false]);
+  assert.deepEqual(writes, [['m', false], ['m', true]]);
 });
 
 test('complete individual requests can be allowed once without granting a list or batch action', t => {

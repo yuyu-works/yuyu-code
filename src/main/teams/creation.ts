@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto'
 import { deviceID, digest, generateDevice, type Keys } from '@shared/team-crypto/suite'
 import {
   buildTeamGenesisCommit,
   bytesToUuid,
   generateUuidV4,
+  type CreateProjectInput,
+  type CreateProjectResult,
   type CreateTeamInput,
   fromBase64,
   toBase64,
@@ -19,6 +22,7 @@ import {
   type StoredTeamSecrets,
 } from './storage'
 import { currentSync } from './sync-scope'
+import { matchesProjectDraft } from './form-drafts'
 
 // Only the signed request and the new device's keys survive a restart. Neither
 // the recovery code nor any credentials for the server belong in this record.
@@ -32,6 +36,66 @@ export interface Creation {
 
 function account({ instanceUuid, origin, accountId }: TeamTransportContext) {
   return JSON.stringify([instanceUuid, origin, accountId])
+}
+
+// An edited form and a newly generated code must still reconcile the previous POST first.
+// The vault already scopes this record to one server, account and team.
+export async function projectAttempt(
+  input: CreateProjectInput,
+  team: { ctx: TeamTransportContext; secrets: StoredTeamSecrets },
+  options: TeamManagerOptions,
+  page?: object,
+) {
+  if (!(await matchesProjectDraft(options, input, team, page))) return null
+  const { secrets } = team
+  const projectId = secrets.pendingProject?.projectId ?? generateUuidV4()
+  const publications = secrets.pendingProject?.publications ?? []
+  const token = input.enableProjectRecovery ? input.recoveryDraftToken : undefined
+  const { attemptId } = input
+  const known = attemptId && secrets.completedProjectAttempts?.[attemptId]
+  const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex')
+  const metadata = createHash('sha256')
+    .update(JSON.stringify([input.name.trim(), input.description?.trim() || '']))
+    .digest('hex')
+  return {
+    projectId,
+    publications,
+    token,
+    completed: known && {
+      projectId: known.projectId,
+      previous: true as const,
+      ...(token && known.tokenHash !== tokenHash(token) && { unusedCode: true as const }),
+    },
+    record(target: StoredTeamSecrets, hash: string) {
+      publications.push({ hash, metadata, token, attemptId })
+      target.pendingProject = { projectId, publications }
+    },
+    confirm(
+      target: StoredTeamSecrets,
+      published: { attemptId?: string; token?: string } = { attemptId, token },
+    ) {
+      const id = published.attemptId ?? attemptId
+      if (id) {
+        const receipts = (target.completedProjectAttempts ??= {})
+        receipts[id] = {
+          projectId,
+          ...(published.token && { tokenHash: tokenHash(published.token) }),
+        }
+      }
+      delete target.pendingProject
+    },
+    result(published: (typeof publications)[number]): CreateProjectResult {
+      const previous =
+        (published.attemptId && published.attemptId !== attemptId) ||
+        published.metadata !== metadata ||
+        published.token !== token
+      return {
+        projectId,
+        ...(previous && { previous: true }),
+        ...(token && published.token !== token && { unusedCode: true }),
+      }
+    },
+  }
 }
 
 export function storedCommit({

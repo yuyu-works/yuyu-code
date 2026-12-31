@@ -171,6 +171,15 @@ export interface StoredTeamSecrets {
   approverChallenges: Record<string, StoredApproverChallenge>
   inviteSecrets: Record<string, StoredInviteSecret>
   pendingTransferAccept: StoredPendingTransferAccept | null
+  /** Only publication fingerprints and opaque draft IDs, never a recovery code or its seed. */
+  pendingProject?: {
+    projectId: string
+    publications: { hash: string; metadata: string; token?: string; attemptId?: string }[]
+  }
+  /** Local receipts used by other windows that still have the creation draft open. */
+  completedProjectAttempts?: Record<string, { projectId: string; tokenHash?: string }>
+  /** Highest withdrawal PUT confirmed here, even if its follow-up sync was offline. */
+  writtenWithdrawals?: Record<string, number>
   /** Keep the current device intact until a receipt or the verified chain confirms the replacement. */
   pendingRecovery?: StoredPendingRecovery
   /** Saved with the recovered device. Even an empty reply needs a fresh task check. */
@@ -510,7 +519,8 @@ export const formDraftFile = teamFile(
       return null
     }
     const read = await readTeamFile(file, (entry) => typeof entry.ciphertext === 'string')
-    if (read === 'missing' || read === 'damaged') return null
+    if (read === 'damaged') throw new TeamFileUnreadableError('Damaged team draft')
+    if (read === 'missing') return null
     const saved = await unseal(cipher, read.ciphertext as string)
     // A later edit in a reopened form belongs to a different submission.
     if (discard && values && saved === JSON.stringify(values)) await rm(file, { force: true })

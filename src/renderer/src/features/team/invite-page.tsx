@@ -714,6 +714,17 @@ function InviteFlow({ initialLink }: InvitePageProps) {
         primary: pasteAgain,
       }
     }
+    if (err.teamErrorCode === 'client_upgrade_required' || err.code === 'client_upgrade_required') {
+      return {
+        title: t('teamInstances.home.upgradeTitle'),
+        body: tw('teamWorkspace.errors.client_upgrade_required'),
+        primary: (
+          <Button size="md" onClick={() => openSettings('about')}>
+            {t('teamInstances.common.checkForUpdates')}
+          </Button>
+        ),
+      }
+    }
     if (err.teamErrorCode === 'anchor_mismatch') {
       return {
         title: tw('teamWorkspace.inviteExtra.errAnchorMismatchTitle'),

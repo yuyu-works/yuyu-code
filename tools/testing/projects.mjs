@@ -101,6 +101,8 @@ export const INTEGRATION_TESTS = [
   'src/renderer/src/smoke/find-marks.test.ts',
   // Changes the process's time zone, which only takes effect outside a worker thread.
   'src/renderer/src/stores/usage-isolation.test.ts',
+  // A worker thread's larger stack can hide an argument overflow when exporting 150,000 cells.
+  'src/shared/sheet-csv.test.ts',
   'src/terminal-host/shell.test.ts',
 ]
 
@@ -214,6 +216,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/sharing/index.test.ts',
   'src/main/sync/multi-relay-sync.test.ts',
   'src/main/system-model.test.ts',
+  'src/main/teams/hosted.test.ts',
   'src/main/teams/long-record.test.ts',
   'src/main/terminal-host.test.ts',
   'src/main/tray-panel.test.ts',
@@ -281,6 +284,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/usage/plan-limits.test.ts',
   'src/renderer/src/lib/workflow-host-save.test.ts',
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
+  'src/renderer/src/smoke/doc-quote-highlight.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/bots-targets-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',

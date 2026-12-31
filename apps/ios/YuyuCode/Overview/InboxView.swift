@@ -146,7 +146,7 @@ struct InboxSenderInfo {
 }
 
 /// The Inbox tab: one row per sender across all paired computers, newest first.
-/// Tapping a Bot opens its main chat; tapping any other sender pushes its message page.
+/// Bot conversations with an open hand-off stay in the Inbox.
 /// Requests stay in the request bar and are not mixed into this list.
 struct InboxView: View {
   @Environment(AppModel.self) private var app
@@ -227,8 +227,10 @@ struct InboxView: View {
     switch first {
     case .inboxDetail(.sender(let hostId, let sender)):
       return hostId == thread.hostId && sender == thread.sender
-    case .inboxDetail(.message(let hostId, let itemId, _)):
-      return hostId == thread.hostId && thread.allItems.contains { $0.id == itemId }
+    case .inboxDetail(.message(let hostId, let itemId, _, let sender)):
+      guard hostId == thread.hostId else { return false }
+      if let sender { return sender == thread.sender }
+      return thread.allItems.contains { $0.id == itemId }
     case .bot(let ref):
       return thread.sender.kind == .bot && ref.hostId == thread.hostId && ref.botId == thread.sender.id
     case .botChat(let route):
@@ -240,22 +242,18 @@ struct InboxView: View {
 
   private func open(_ thread: InboxSenderThread) {
     let route: AppRoute
-    if thread.latest.autoArchiveSummary == true {
-      route = .inboxDetail(
-        .message(hostId: thread.hostId, itemId: thread.latest.id, sessionId: thread.latest.sessionId))
-    } else if thread.sender.kind == .bot {
-      if let host = app.host(thread.hostId) {
-        app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
-      }
-      route = .bot(BotRef(hostId: thread.hostId, botId: thread.sender.id))
-    } else {
-      if inSplitList && isSelected(thread),
-        thread.allItems.contains(where: \.unread),
-        let host = app.host(thread.hostId)
+    if let detail = thread.inboxRoute() {
+      route = .inboxDetail(detail)
+      if case .sender = detail, inSplitList, app.paths[.home]?.first == route,
+        thread.allItems.contains(where: \.unread), let host = app.host(thread.hostId)
       {
         app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
       }
-      route = .inboxDetail(.sender(hostId: thread.hostId, sender: thread.sender))
+    } else {
+      if let host = app.host(thread.hostId) {
+        app.agentInbox.markRead(host: host, item: thread.latest)
+      }
+      route = .bot(BotRef(hostId: thread.hostId, botId: thread.sender.id))
     }
     if inSplitList {
       app.openInPlace(route)
@@ -317,7 +315,8 @@ private struct InboxSenderRow: View {
   var body: some View {
     let info = InboxSenderInfo.resolve(thread: thread, in: app)
     let reply = app.agentInbox.replies(for: thread).last
-    let isFreshOrWaiting = thread.hasUnread || thread.hasWaitingHandOff
+    let indicator = thread.indicator(nowMs: app.agentInbox.deferrals.nowMs)
+    let isFreshOrWaiting = indicator != .none
     let isSessionArchived =
       reply == nil && InboxArchiveState.isSessionArchived(summary: info.summary, item: thread.latest)
     let timestamp = info.host?.clock.local(thread.sortTimestamp) ?? thread.sortTimestamp
@@ -359,7 +358,7 @@ private struct InboxSenderRow: View {
                 .fixedSize()
             }
 
-            trailingMark
+            trailingMark(indicator)
           }
         }
       }
@@ -370,7 +369,7 @@ private struct InboxSenderRow: View {
     }
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
-    .accessibilityValue(accessibilityStatus)
+    .accessibilityValue(accessibilityStatus(indicator))
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
       if thread.supportsSenderActions {
         SwipeButton(title: Text("Remove"), icon: .trash, color: Palette.dangerStrong, action: onRemove)
@@ -385,11 +384,12 @@ private struct InboxSenderRow: View {
     .contextMenu {
       Button(action: onToggleUnread) {
         Label {
-          thread.hasUnread ? Text("Mark as read") : Text("Mark as unread")
+          indicator == .unread ? Text("Mark as read") : Text("Mark as unread")
         } icon: {
-          Image(icon: thread.hasUnread ? .circle : .mailOpen)
+          Image(icon: indicator == .unread ? .circle : .mailOpen)
         }
       }
+      .disabled(indicator != .unread && app.agentInbox.isSending(hostId: thread.hostId, itemId: thread.latest.id))
       if thread.supportsSenderActions {
         Button(action: onToggleMute) {
           Label {
@@ -439,14 +439,14 @@ private struct InboxSenderRow: View {
   }
 
   @ViewBuilder
-  private var trailingMark: some View {
-    if thread.hasWaitingHandOff || thread.hasUnread {
-      (thread.hasWaitingHandOff ? Text("Needs you") : Text("Unread"))
+  private func trailingMark(_ indicator: InboxTabDot) -> some View {
+    if indicator != .none {
+      (indicator == .waiting ? Text("Needs you") : Text("Unread"))
         .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-        .foregroundStyle(thread.hasWaitingHandOff ? Palette.att : Palette.primaryInk)
+        .foregroundStyle(indicator == .waiting ? Palette.att : Palette.primaryInk)
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(thread.hasWaitingHandOff ? Palette.attTint : Palette.primaryBg, in: Capsule())
+        .background(indicator == .waiting ? Palette.attTint : Palette.primaryBg, in: Capsule())
         .fixedSize()
         .accessibilityHidden(true)
     } else if thread.isMuted {
@@ -456,9 +456,9 @@ private struct InboxSenderRow: View {
     }
   }
 
-  private var accessibilityStatus: Text {
-    if thread.hasWaitingHandOff { return Text("Something waits for you") }
-    if thread.hasUnread { return Text("Unread") }
+  private func accessibilityStatus(_ indicator: InboxTabDot) -> Text {
+    if indicator == .waiting { return Text("Something waits for you") }
+    if indicator == .unread { return Text("Unread") }
     if thread.isMuted { return Text("Muted") }
     return Text(verbatim: "")
   }
