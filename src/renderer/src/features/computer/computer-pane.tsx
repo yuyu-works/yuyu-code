@@ -46,6 +46,7 @@ import { useSessionView } from '@renderer/features/session/use-thread'
 import { useRemotePointer } from '@renderer/features/remote-desktop/remote-pointer'
 import { CaptureFailure } from '@renderer/features/remote-desktop/capture-failure'
 import { ClipboardBanner } from '@renderer/features/remote-desktop/clipboard-banner'
+import { LockOverlay } from '@renderer/features/remote-desktop/lock-overlay'
 import { useFileConfirmation } from '@renderer/features/remote-desktop/use-file-confirmation'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -477,6 +478,8 @@ function RemoteScreenWatch({
   const confirmation = useFileConfirmation(imeRef)
   const handleKey = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
+      const onBar = confirmation.contains(event.target as Node)
+      if (!onBar && event.target !== imeRef.current && event.target !== canvasRef.current) return
       const down = event.type === 'keydown'
       if (!interactiveRef.current || confirmation.local(event)) return
       const intercept = sendRemoteDesktopKeyEvent(
@@ -549,7 +552,6 @@ function RemoteScreenWatch({
       ((!session?.locked || session.unlocking) && session?.notice?.code === 'capture_failed'))
       ? session.notice
       : null
-  const cover = asleep ? 'displayAsleep' : 'locked'
   const showCover = asleep || lockedDark || !!failure
   const awaitsFrame = !showErrorState && !showCover && !session?.hasFirstFrame
   const waitingMessage =
@@ -574,7 +576,7 @@ function RemoteScreenWatch({
     >
       {interactive && (
         <ClipboardBanner
-          confirmationRef={confirmation.bind}
+          confirmation={confirmation}
           canvas={canvasRef}
           hostId={hostId}
           host={hostName}
@@ -638,7 +640,7 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
-          {showCover && (
+          {(asleep || failure) && (
             <div
               className="k-rd-overlay"
               data-locked={lockedDark || undefined}
@@ -658,21 +660,14 @@ function RemoteScreenWatch({
                 />
               ) : (
                 <div className="k-rd-empty">
-                  <h2>{trd(`viewer.${cover}.title`)}</h2>
-                  {asleep ? (
-                    interactive && <p>{trd('viewer.displayAsleep.wakeHint')}</p>
-                  ) : (
-                    <p>
-                      {trd(
-                        session?.lockAfterSeq === undefined
-                          ? 'viewer.locked.summary'
-                          : 'viewer.locked.waiting',
-                      )}
-                    </p>
-                  )}
+                  <h2>{trd('viewer.displayAsleep.title')}</h2>
+                  {interactive && <p>{trd('viewer.displayAsleep.wakeHint')}</p>}
                 </div>
               )}
             </div>
+          )}
+          {lockedDark && !asleep && !failure && (
+            <LockOverlay compact afterSeq={session.lockAfterSeq} unlocking={session.unlocking} />
           )}
           {showStatus && (
             <p className="kp-cwin-line" role="status">

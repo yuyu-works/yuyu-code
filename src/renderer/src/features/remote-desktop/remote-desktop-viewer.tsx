@@ -100,6 +100,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { CaptureFailure } from './capture-failure'
 import { ClipboardBanner } from './clipboard-banner'
+import { LockOverlay } from './lock-overlay'
 import { useFileConfirmation } from './use-file-confirmation'
 import { ViewerCursor } from './watched-cursor'
 import { ReadOnlyTag } from './read-only-tag'
@@ -1543,11 +1544,6 @@ export function RemoteDesktopViewer({
           </AlertDialog>
         )}
         <div className="k-rd-banners">
-          {draggingFiles && canDrop() && (
-            <div className="k-rd-banner" role="status">
-              {t('viewer.clipboard.dropHint')}
-            </div>
-          )}
           {canListen && speaker.error && (
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">
@@ -1646,7 +1642,7 @@ export function RemoteDesktopViewer({
             canvas={canvasRef}
             hostId={hostId}
             host={displayName}
-            confirmationRef={confirmation.bind}
+            confirmation={confirmation}
           />
         </div>
 
@@ -1678,6 +1674,11 @@ export function RemoteDesktopViewer({
           data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
           onFocus={handleStageFocus}
         >
+          {draggingFiles && canDrop() && (
+            <div className="k-rd-banner k-rd-drop-hint" role="status">
+              {t('viewer.clipboard.dropHint')}
+            </div>
+          )}
           <div
             className="k-rd-viewport"
             data-rd-screen={sessionKey}
@@ -1831,21 +1832,7 @@ export function RemoteDesktopViewer({
           )}
 
           {lockedDark && (
-            <div className="k-rd-overlay" data-locked role="status">
-              <div className="k-rd-empty">
-                <span className="k-rd-empty__icon" aria-hidden>
-                  <Icon icon={SquareLock02Icon} size={18} />
-                </span>
-                <h2>{t('viewer.locked.title')}</h2>
-                <p>
-                  {t(
-                    session?.lockAfterSeq === undefined
-                      ? 'viewer.locked.summary'
-                      : 'viewer.locked.waiting',
-                  )}
-                </p>
-              </div>
-            </div>
+            <LockOverlay afterSeq={session?.lockAfterSeq} unlocking={session?.unlocking} />
           )}
 
           {screenSaver && (
