@@ -8,7 +8,7 @@ import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { t } from './i18n'
 import type { MarketKeys } from './market-keys'
-import type { SettingsStore } from './settings'
+import type { McpEditWrite, SettingsStore } from './settings'
 import { SettingsError, validateSettingsPatch, type MergeOptions } from './settings-schema'
 
 export interface SettingsOwner {
@@ -51,7 +51,17 @@ export function applySettingsChange(
   }
   return publish(() => {
     beforeWrite?.()
-    return settings.update(patch, options)
+    if (
+      !isRecord(patch) ||
+      !isRecord(patch.marketplace) ||
+      !patch.marketplace.mcpEdit ||
+      patch.marketplace.mcpExpectedRevision !== undefined
+    ) {
+      return settings.update(patch, options)
+    }
+    const write: McpEditWrite = {}
+    const next = settings.update(patch, options, write)
+    return write.inputs ? write.inputs.then(() => settings.get()) : next
   })
 }
 

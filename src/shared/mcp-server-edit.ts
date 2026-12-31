@@ -8,6 +8,8 @@ import type { McpSwitches } from './mcp-switch'
 import { canonicalJson } from './mcp-tool-schema'
 import { withoutOldDigests } from './yuyu/mcp-key-targets'
 
+export const MCP_INPUT_SAVE_FAILED = 'MCP input changes could not be saved.'
+
 export interface McpProjectsEdit {
   id: string
   expected: string

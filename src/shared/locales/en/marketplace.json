@@ -4256,6 +4256,8 @@
       "doneNoteHeld": "Undo within 10 minutes brings it back as it was",
       "restored": "Restored {{name}}",
       "restoreFailed": "Could not restore {{name}}: {{error}}",
+      "inputsNotSaved": "The server list was updated, but changes to its inputs could not be saved.",
+      "serverChanged": "The server changed or was removed. Check its current settings.",
       "botLoses": "“{{name}}” loses it",
       "twoBotsLose": "“{{name}}” and “{{other}}” lose it",
       "botsLose_one": "{{count}} Bot loses it",

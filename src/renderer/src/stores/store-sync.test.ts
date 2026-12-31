@@ -17087,7 +17087,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     })
 
-    async function restoreReservedServer(editProjects: boolean) {
+    async function restoreReservedServer(
+      editProjects: boolean,
+      failure?: 'remove' | 'undo' | 'changed',
+    ) {
       const { applyListEdit } = await import('@shared/settings')
       const { botToolOf, editBotTools } = await import('@shared/bot-tools')
       const { mcpProjectRevision } = await import('@shared/mcp-server-edit')
@@ -17119,6 +17122,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ...settings.marketplace,
         mcp: editProjects ? [server, other] : [server],
       }
+      const inputSave = failure === 'undo' || failure === 'changed' ? deferred<void>() : null
+      const saveError = 'MCP input changes could not be saved.'
+      const { i18n } = await import('@renderer/lib/i18n')
+      const t = i18n.getFixedT(null, 'marketplace')
+      let attempts = 0
       useSettingsStore.setState({
         settings: { ...settings, marketplace },
         async update(patch) {
@@ -17133,6 +17141,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           if (!edit) throw new Error('Expected an MCP edit')
           const mcp = applyListEdit(current.mcp, edit)
           useSettingsStore.setState({ settings: { ...settings, marketplace: { ...current, mcp } } })
+          if (edit.remove && failure === 'remove') throw new Error(saveError)
+          if (edit.put?.[0]?.id === server.id && ++attempts === 1) await inputSave?.promise
         },
       })
       const item = botToolOf('mcp', server)
@@ -17151,15 +17161,57 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await actions.uninstallServer(LOCAL_SCOPE, server.id)
       expect(servers()).toEqual(editProjects ? [other] : [])
       expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+      if (failure === 'remove') {
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![2]).toEqual({
+          tone: 'warning',
+          description: t('get.uninstall.inputsNotSaved'),
+        })
+      }
       const undo = toastMock.mock.calls[0]![1] as { onClick: () => void }
       const scoped = { ...other, projects }
       if (editProjects) {
         expect(await actions.setServerProjects(LOCAL_SCOPE, other, projects)).toBe(true)
         expect(servers()).toEqual([scoped])
       }
+      toastMock.mockClear()
       undo.onClick()
       await vi.advanceTimersByTimeAsync(0)
       expect(servers()).toEqual(editProjects ? [scoped, server] : [server])
+      if (inputSave) {
+        expect(toastMock).not.toHaveBeenCalled()
+        inputSave.reject(new Error(`Error invoking remote method 'settings:update': ${saveError}`))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock).toHaveBeenCalledWith(
+          t('get.uninstall.restoreFailed', {
+            name: server.title,
+            error: t('get.uninstall.inputsNotSaved'),
+          }),
+          expect.objectContaining({ label: i18n.t('common:actions.retry') }),
+          { tone: 'warning' },
+        )
+        expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+        const retry = toastMock.mock.calls[0]![1] as { onClick: () => void }
+        const replacement = { ...server, spec: makeOAuthCatalogServer().spec }
+        if (failure === 'changed') {
+          useSettingsStore.setState({
+            settings: { ...settings, marketplace: { ...marketplace, mcp: [replacement] } },
+          })
+        }
+        toastMock.mockClear()
+        retry.onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        if (failure === 'changed') {
+          expect(attempts).toBe(1)
+          expect(servers()).toEqual([replacement])
+          expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+          expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'warning' })
+          return
+        }
+        expect(attempts).toBe(2)
+      }
+      expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'success' })
       expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([item])
     }
 
@@ -17169,6 +17221,18 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
     it('restores a reserved server and its Bot tool after a project scope change', async () => {
       await restoreReservedServer(true)
+    })
+
+    it('warns on a partial MCP removal and keeps Undo available', async () => {
+      await restoreReservedServer(false, 'remove')
+    })
+
+    it('retries MCP inputs before restoring the Bot tool and reporting success', async () => {
+      await restoreReservedServer(false, 'undo')
+    })
+
+    it('keeps a changed server when retrying a failed MCP input save', async () => {
+      await restoreReservedServer(false, 'changed')
     })
 
     it('initializes connections on marketConnectionChanged when null without marking connectionsLoaded and keeps visitAuxiliary eligible', async () => {

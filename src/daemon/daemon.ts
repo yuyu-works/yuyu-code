@@ -1148,6 +1148,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       },
       log: createLogger('market-keys'),
     })
+    settings.bindMarketKeys(marketKeys)
     marketKeysToFlush = marketKeys
     const sshSecrets = await SshSecretsStore.load({
       file: sshSecretsFile(options.dataPath),
@@ -1195,10 +1196,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         `Could not initialize headless native plugins: ${error instanceof Error ? error.message : String(error)}`,
       )
     })
-    recovery.onChange((_, changed, uninstalled) => {
-      configSync?.localChanged()
-      if (changed.has('marketplace')) marketKeys.prune(uninstalled)
-    })
+    recovery.onChange(() => configSync?.localChanged())
     // 采集静态系统与运行用户信息，供 remote-host 在 Welcome 中随 daemon 元数据一并上报。
     const daemonOs = await nodeSystemReleaseForRun().catch(() => process.platform)
     const daemonUser = (() => {

@@ -40,6 +40,8 @@ import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import type { McpProjects } from '@shared/mcp-insight'
 import {
   applyMarketServerChange,
+  MCP_INPUT_SAVE_FAILED,
+  mcpProjectRevision,
   mcpProjectsEdit,
   type MarketServerChangeResult,
 } from '@shared/mcp-server-edit'
@@ -316,8 +318,16 @@ export async function uninstallServer(
 ): Promise<void> {
   const server = keptServers(scope).find((s) => s.id === id)
   if (!server) return
-  await editServers(scope, { remove: [id] })
+  let saveError: Error | undefined
+  try {
+    await editServers(scope, { remove: [id] })
+  } catch (e) {
+    if (!errorMessage(e).endsWith(MCP_INPUT_SAVE_FAILED)) throw e
+    // The server was removed. Its Bot links must go too, and Undo is still available.
+    saveError = new Error(t('get.uninstall.inputsNotSaved'))
+  }
   const giveBack = await takeFromBots(scope, 'mcp', server)
+  if (options?.quiet && saveError) throw saveError
   if (options?.quiet) return
   const name = () => serverTitle(scope, server)
   toast(
@@ -325,22 +335,38 @@ export async function uninstallServer(
     t(server.spec.type === 'http' ? 'market.get.removed' : 'market.get.gone', {
       name: name(),
     }),
-    {
-      label: t('get.ready.undo'),
-      onClick: () =>
-        void editServers(scope, { put: [server] })
-          .then(giveBack)
-          .then(() =>
-            toast(t('market.get.back', { name: name() }), undefined, {
-              tone: 'success',
-            }),
-          )
-          .catch((e: unknown) =>
-            warn(t('get.uninstall.restoreFailed', { name: name(), error: errorMessage(e) })),
-          ),
-    },
-    { tone: 'success', description: t('get.uninstall.doneNoteHeld') },
+    { label: t('get.ready.undo'), onClick: () => void restoreServer(scope, server, giveBack) },
+    saveError
+      ? { tone: 'warning', description: saveError.message }
+      : { tone: 'success', description: t('get.uninstall.doneNoteHeld') },
   )
+}
+
+async function restoreServer(
+  scope: HostScope,
+  server: MarketServer,
+  giveBack: () => Promise<void>,
+  retry = false,
+): Promise<void> {
+  const name = serverTitle(scope, server)
+  const failed = (error: string) => t('get.uninstall.restoreFailed', { name, error })
+  const current = keptServers(scope).find((s) => s.id === server.id)
+  if (current ? mcpProjectRevision(current) !== mcpProjectRevision(server) : retry) {
+    warn(failed(t('get.uninstall.serverChanged')))
+    return
+  }
+  try {
+    await editServers(scope, { put: [server] })
+    await giveBack()
+    toast(t('market.get.back', { name }), undefined, { tone: 'success' })
+  } catch (e) {
+    const message = errorMessage(e)
+    if (message.endsWith(MCP_INPUT_SAVE_FAILED)) {
+      warnRetry(failed(t('get.uninstall.inputsNotSaved')), () =>
+        void restoreServer(scope, server, giveBack, true),
+      )
+    } else warn(failed(message))
+  }
 }
 
 /** The agents a server goes to, for a check against one agent. */
