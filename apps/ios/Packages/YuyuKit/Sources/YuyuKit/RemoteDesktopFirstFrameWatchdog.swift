@@ -161,8 +161,12 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   public mutating func open(_ result: RemoteDesktopOpenResult, foreground: Bool, atUs: Int64 = 0) -> Change {
-    update(result.displays, index: result.activeDisplayIndex, foreground: foreground, atUs: atUs,
+    var change = update(
+      result.displays, index: result.activeDisplayIndex, foreground: foreground, atUs: atUs,
       explicitList: result.hasDisplayList)
+    // A legacy open can replace a ready binary viewer without changing displays.
+    change.armWatchdog = foreground && needsPicture
+    return change
   }
 
   public mutating func selected(_ result: RemoteDesktopSelectDisplayResult, foreground: Bool, atUs: Int64 = 0) -> Change {
@@ -542,10 +546,18 @@ public final class RemoteDesktopFirstFrameWatchdog {
   public var phase: RemoteDesktopFirstFrameWatchdogState.Phase { state.phase }
   public var isArmed: Bool { state.isArmed }
 
+  public func isArmed(viewerId: String, generation: Int) -> Bool {
+    if case .armed(viewerId, generation, _, _) = state.phase { return true }
+    return false
+  }
+
   /// A resumed display gets its own full deadline, even if Wake already started a timer.
-  public func prepareToArm(for display: RemoteDesktopDisplaySwitch, recovered: Bool = false) -> Bool {
+  public func prepareToArm(
+    for display: RemoteDesktopDisplaySwitch, viewerId: String, generation: Int, recovered: Bool = false
+  ) -> Bool {
     if recovered { close() }
-    return display.needsPicture && !display.missing && !isArmed && (display.unavailable == nil || display.wakeSent)
+    return display.needsPicture && !display.missing && !isArmed(viewerId: viewerId, generation: generation)
+      && (display.unavailable == nil || display.wakeSent)
   }
 
   /// Starts or restarts the first-frame countdown for `(viewerId, generation)`.

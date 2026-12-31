@@ -456,6 +456,29 @@ import Testing
     #expect(screen.send(.buttons([])).count == 1)
   }
 
+  @Test(arguments: [true, false], [Pointer.Button.left, .right])
+  func dragMotionKeepsScrollingUntilRelease(discrete: Bool, button: Pointer.Button) {
+    var screen = Screen()
+    let clicks = button == .left ? 1 : nil
+    let moved = Point(x: 201, y: 100)
+    let more = Pointer.Action.scroll(dx: 0, dy: 8, discrete: discrete, began: false)
+    #expect(
+      screen.send(.buttons([button], taps: 1)) == [
+        .mouseButton(button: button, action: .down, x: 0.5, y: 0.5, clicks: clicks)
+      ])
+    #expect(
+      screen.send(.scroll(dx: 0, dy: 8, discrete: discrete, began: true)) == [
+        .wheel(deltaX: 0, deltaY: -16, x: 0.5, y: 0.5)
+      ])
+    #expect(screen.send(.buttons([button]), at: moved) == [.mouseMove(x: 0.5025, y: 0.5)])
+    #expect(screen.send(more, at: moved) == [.wheel(deltaX: 0, deltaY: -16, x: 0.5025, y: 0.5)])
+    #expect(
+      screen.send(.buttons([]), at: moved) == [
+        .mouseButton(button: button, action: .up, x: 0.5025, y: 0.5, clicks: clicks)
+      ])
+    #expect(screen.send(more, at: moved).isEmpty)
+  }
+
   @Test func queuedWheelStepsStayWithinTheHostLimit() {
     var screen = Screen()
     var queue = RemoteDesktopInputQueue()

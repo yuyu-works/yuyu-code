@@ -2256,11 +2256,12 @@ final class RemoteDesktopStream {
   }
 
   private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int, recovered: Bool = false) {
-    guard sceneActive, !pausedByScene, firstFrameWatchdog.prepareToArm(for: displaySwitch, recovered: recovered)
+    guard sceneActive, !pausedByScene,
+      firstFrameWatchdog.prepareToArm(
+        for: displaySwitch, viewerId: targetViewerId, generation: gen, recovered: recovered)
     else { return }
     firstFrameWatchdog.arm(
-      viewerId: targetViewerId,
-      generation: gen,
+      viewerId: targetViewerId, generation: gen,
       isStillValid: { [weak self] in
         guard let self else { return false }
         return self.generation == gen && self.viewerId == targetViewerId
