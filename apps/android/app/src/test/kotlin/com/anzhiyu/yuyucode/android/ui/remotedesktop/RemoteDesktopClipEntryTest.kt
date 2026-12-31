@@ -1184,6 +1184,34 @@ class RemoteDesktopClipEntryTest {
         )
     }
 
+    private fun pasteBetweenMouseClicks(clicks: Boolean) = desktop(clicks = clicks) { request ->
+        requireNotNull(request).accept()
+        text = "between"
+        val left = RemoteDesktopMouseButton.LEFT
+        suspend fun click(count: Int) {
+            mouse(Kind.BUTTON, 1, 100f)
+            mouse(Kind.BUTTON, 0, 100f)
+            val told = count.takeIf { clicks }
+            expectInput(MouseButton(left, RemoteDesktopMouseAction.DOWN, 0.25, 0.5, clicks = told))
+            expectInput(MouseButton(left, RemoteDesktopMouseAction.UP, clicks = told))
+        }
+        click(1)
+        physical()
+        assertEquals(text, nextControl().str("text"))
+        click(1)
+        // Without a paste in between, the next one still makes a double click of the last two.
+        click(2)
+        if (!clicks) expectInput(MouseButton(left, RemoteDesktopMouseAction.DOUBLE_CLICK, 0.25, 0.5))
+        sendKey(RemoteKey("KeyC"))
+        expectInput(Key("KeyC"))
+    }
+
+    @Test
+    fun aPasteBetweenTwoMouseClicksKeepsBothSingle() = pasteBetweenMouseClicks(clicks = true)
+
+    @Test
+    fun aPasteBetweenTwoMouseClicksMakesNoDoubleClickOnAnOlderHost() = pasteBetweenMouseClicks(clicks = false)
+
     @Test
     fun keyboardHandoffKeepsTheDragUntilTheActualMouseUp() = desktop { request ->
         requireNotNull(request).accept()

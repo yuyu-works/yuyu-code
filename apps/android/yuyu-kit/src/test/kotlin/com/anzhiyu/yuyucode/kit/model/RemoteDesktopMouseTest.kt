@@ -124,6 +124,28 @@ class RemoteDesktopMouseTest {
     }
 
     @Test
+    fun endingTheClicksStartsTheNextOneOverButKeepsAPressThatIsStillDown() {
+        fun down(time: Long, clicks: Boolean) = point(Kind.BUTTON, 1, time = time, clicks = clicks)
+        fun up(time: Long, clicks: Boolean) = point(Kind.BUTTON, time = time, clicks = clicks)
+        for (clicks in listOf(true, false)) {
+            mouse.reset()
+            sent.clear()
+            down(0, clicks)
+            up(50, clicks)
+            mouse.endClicks()
+            down(100, clicks)
+            mouse.endClicks()
+            up(150, clicks)
+            if (clicks) assertEquals(listOf(1, 1, 1, 1), buttons.map { it.clicks })
+            else assertEquals(listOf(DOWN, UP, DOWN, UP), buttons.map { it.action })
+            down(200, clicks)
+            up(250, clicks)
+            if (clicks) assertEquals(listOf(2, 2), buttons.takeLast(2).map { it.clicks })
+            else assertEquals(listOf(DOWN, UP, DOUBLE_CLICK), buttons.takeLast(3).map { it.action })
+        }
+    }
+
+    @Test
     fun legacyTapToleratesJitterButNeverRejoinsADragOrMovingPicture() {
         fun down() = point(Kind.BUTTON, 1, clicks = false)
         fun up() = point(Kind.BUTTON, clicks = false)
