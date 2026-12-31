@@ -304,6 +304,10 @@ function Spend({ data }: { data: Wallets }) {
   )
 }
 
+export function walletTotal(totals: Wallets['totals']) {
+  return totals.sums.map((v) => amount(v.amount, v.currency)).join(' + ')
+}
+
 export function WalletStrip({ data }: { data: Wallets }) {
   const host = useHostName()
   const { t } = useTranslation('usage')
@@ -315,8 +319,7 @@ export function WalletStrip({ data }: { data: Wallets }) {
         <span className="y-meta">
           {data.needs
             ? y('usagePage.attention', { n: data.needs })
-            : data.totals.sums.map((v) => amount(v.amount, v.currency)).join(' + ') ||
-              y('usagePage.metered')}
+            : walletTotal(data.totals) || y('usagePage.metered')}
         </span>
       </header>
       <div className="k-u-card y-wallet-strip">

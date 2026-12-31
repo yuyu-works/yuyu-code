@@ -755,9 +755,6 @@
 .k-u__top-end :is(.k-u-qpick, .k-u-achip) {
   max-width: min(190px, 20vw);
 }
-.y-usage-title {
-  flex-shrink: 0;
-}
 .y-cards .y-end .k-sub-more {
   opacity: 0;
 }

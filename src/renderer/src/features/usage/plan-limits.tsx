@@ -124,7 +124,7 @@ interface CardFailureSummary {
   learnMoreUrl: string | null
 }
 
-function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureSummary {
+export function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureSummary {
   const classified = classifyQuotaReadError(card.limitsError ?? card.externalSource?.error, {
     action: card.limitsErrorAction,
     harnessId: card.harnessId,

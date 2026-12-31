@@ -7,19 +7,26 @@ import { mountGuard, seedStores, settle } from './fixtures'
 
 afterEach(() => cleanup())
 
-it.each(['en', 'zh-CN'] as const)('switches usage tabs from the title in %s', async (locale) => {
+it.each(['en', 'zh-CN'] as const)('switches the usage summary cards in %s', async (locale) => {
   seedStores()
   applyLanguage(locale)
   setUsageView('usage')
   const guard = mountGuard()
   try {
     const { container } = render(<UsagePage />, guard.rootOptions)
-    const [stats, quota] = container.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    const [stats, quota] = container.querySelectorAll<HTMLButtonElement>('.k-u-tiles [role="tab"]')
+    const panel = container.querySelector('[role="tabpanel"]')!
+    expect(stats!.getAttribute('aria-controls')).toBe(panel.id)
+    expect(quota!.getAttribute('aria-controls')).toBe(panel.id)
     stats!.focus()
-    for (const target of [quota!, stats!]) {
-      fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
+    for (const [target, key] of [
+      [quota!, 'ArrowRight'],
+      [stats!, 'ArrowLeft'],
+    ] as const) {
+      fireEvent.keyDown(document.activeElement!, { key })
       await settle()
       expect(document.activeElement).toBe(target)
+      expect(panel.getAttribute('aria-labelledby')).toBe(target.id)
       expect(target.getAttribute('aria-selected')).toBe('true')
     }
     guard.expectNoCrash('Usage')
