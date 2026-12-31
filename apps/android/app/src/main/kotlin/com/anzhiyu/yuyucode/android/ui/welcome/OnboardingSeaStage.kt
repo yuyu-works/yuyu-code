@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -96,12 +98,15 @@ internal fun computeSeaImagePlacement(
 
     when (scene) {
         OnboardingSeaScene.Arrive -> {
-            // Match height (or width on wider viewports), allowing mild horizontal framing room
-            // on taller phones so the orange boat (x = 0.663, sail y = 0.512..0.61) centers cleanly.
-            drawWidth = max(coverWidth, min(1.50f * containerWidthPx, containerHeightPx * 1.85f))
+            // Center the boat on phones and portrait tablets. Limit zoom on short landscapes.
+            drawWidth = max(coverWidth, min(1.50f * containerWidthPx, containerHeightPx * 3.3f))
             val drawHeight = drawWidth / ONBOARDING_SEA_ASPECT
             rawOffsetX = 0.50f * containerWidthPx - 0.663f * drawWidth
-            rawOffsetY = 0.56f * containerHeightPx - 0.56f * drawHeight
+            // Leave space above the sail for the greeting and below the hull for the page edge.
+            rawOffsetY = min(
+                0.535f * containerHeightPx - 0.512f * drawHeight,
+                0.78f * containerHeightPx - 0.615f * drawHeight,
+            )
         }
 
         OnboardingSeaScene.Light -> {
@@ -248,6 +253,15 @@ internal fun OnboardingSeaStage(
             )
         }
 
+        // Only the water along the bottom meets the page. Keep the foreground cards crisp.
+        val page = Palette.colors.app
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(height * 0.18f)
+                .background(Brush.verticalGradient(listOf(page.copy(alpha = 0f), page))),
+        )
         content()
     }
 }

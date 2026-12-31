@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.welcome
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
+import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.Manifest
@@ -195,7 +196,7 @@ private val EaseOutQuint = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
  * Kettu Android onboarding flow aligned 1:1 with `g13-system` hi-fi screens and iOS PR #222.
- * Features the paper-snow stage, Source Serif 4 titles, localized step pager, Kettu blue toggles,
+ * Features the sea illustrations, Source Serif 4 titles, localized step pager, Kettu blue toggles,
  * 3x3 DotMatrix loading indicators, and thumb-reachable footer actions.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -405,12 +406,6 @@ fun WelcomeScreen(
             val screenHeightDp = LocalConfiguration.current.screenHeightDp
             val hasComputers = !accountComputers.isNullOrEmpty() || ui.hosts.isNotEmpty()
             val paired = ui.hosts.isNotEmpty()
-            val stageHeight = welcomeStageHeight(
-                step = step,
-                hasComputers = hasComputers,
-                paired = paired,
-                screenHeightDp = screenHeightDp,
-            )
             AnimatedContent(
                 targetState = step,
                 transitionSpec = {
@@ -420,7 +415,8 @@ fun WelcomeScreen(
             ) { currentStep ->
                 OnboardingSeaStage(
                     scene = welcomeSeaScene(currentStep, paired = paired),
-                    height = stageHeight,
+                    // The outgoing painting keeps its own crop until it finishes fading out.
+                    height = welcomeStageHeight(currentStep, hasComputers, paired, screenHeightDp),
                 ) {
                     when (currentStep) {
                         WelcomeStep.Welcome -> WelcomeStageArt()
@@ -776,10 +772,16 @@ private fun BoxScope.WelcomeStageArt() {
                 )
             }
         } else {
-            val tileSize = if (maxWidth < 350.dp) 44.dp else 48.dp
+            val tileSize = when {
+                maxHeight < 216.dp -> 32.dp
+                maxWidth < 350.dp || maxHeight < 248.dp -> 40.dp
+                else -> 48.dp
+            }
             val topEdge = (maxHeight * 0.04f).coerceIn(8.dp, 16.dp)
             val secondTileStart = (maxWidth * 0.34f - tileSize / 2).coerceAtLeast(20.dp + tileSize + 12.dp)
-            val bubbleTop = (maxHeight * 0.33f).coerceIn(76.dp, 112.dp)
+            // The boat is positioned in the full painting, but the tiles start below the status bar.
+            val aboveSail = (maxHeight - rememberTopSafeInsetDp()) / 2 - 36.dp
+            val bubbleTop = minOf(maxHeight * 0.30f, aboveSail, 108.dp).coerceAtLeast(topEdge + tileSize + 4.dp)
 
             FloatingAgentTile(
                 agentId = "claude-code",
@@ -804,7 +806,7 @@ private fun BoxScope.WelcomeStageArt() {
                 size = tileSize,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 20.dp, top = 50.dp),
+                    .padding(end = if (maxWidth < 350.dp) 14.dp else 20.dp, top = 52.dp),
             )
             FloatingAgentTile(
                 agentId = "gemini",
@@ -820,7 +822,7 @@ private fun BoxScope.WelcomeStageArt() {
                 shadowElevation = 6.dp,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = 20.dp + tileSize + 10.dp, top = bubbleTop, end = 16.dp)
+                    .padding(start = 20.dp + tileSize + 10.dp, top = bubbleTop, end = tileSize + 28.dp)
                     .border(0.5.dp, colors.line, bubbleShape),
             ) {
                 Text(
@@ -844,14 +846,14 @@ private fun BoxScope.ChooseStageArt() {
             .fillMaxSize()
             .topSafeInsetPadding(),
     ) {
-        val tileSize = if (maxHeight < 140.dp) 40.dp else 46.dp
+        val tileSize = if (maxHeight < 185.dp) 40.dp else 46.dp
         FloatingIconTile(
             icon = YuyuIcon.Laptop,
             angle = -6f,
             size = tileSize,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 66.dp, top = 8.dp),
+                .padding(start = (maxWidth * 0.28f).coerceAtLeast(66.dp), top = 8.dp),
         )
         FloatingIconTile(
             icon = YuyuIcon.Server,
