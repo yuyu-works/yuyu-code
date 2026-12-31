@@ -794,6 +794,85 @@ describe('takeover context before dispatch', () => {
     expect(h.claudePrompts[2]!.text).not.toContain('New memory')
   })
 
+  it('delivers queued phone input once after two stops at attachments', async () => {
+    const h = await createSwitchBackHarness({ memoryText: 'Remember the map' })
+    const id = await h.start('pi')
+    const waiting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    vi.spyOn(h.sessions.pluginMessages, 'attachments').mockImplementationOnce(async () => {
+      waiting.resolve()
+      await release.promise
+      return { blocks: message('late attachment'), attached: [] }
+    })
+    await h.sessions.switchAgent(
+      { ...claude, sessionId: id, content: message('never sent') },
+      'win',
+    )
+    await waiting.promise
+    h.sessions.watch(id, 'phone')
+    h.sessions.show([id], 'phone')
+    const send = () =>
+      h.sessions.queue(
+        id,
+        message('phone reply'),
+        'phone',
+        { id: 'phone', name: 'Phone' },
+        undefined,
+        { requestId: 'from-phone', source: 'user' },
+      )
+    const queued = await send()
+    expect(queued.itemId).toBeTruthy()
+    expect(await send()).toEqual(queued)
+    await Promise.all([h.sessions.cancel(id), h.sessions.cancel(id)])
+    release.resolve()
+    await h.sessions.resumeQueue(id)
+    await vi.waitFor(() => expect(h.claudePrompts).toHaveLength(1))
+    await h.ready(id)
+    await h.prompt(id, 'one more')
+    expect(h.claudePrompts).toHaveLength(2)
+    for (const text of ['first question', 'Remember the map', 'phone reply']) {
+      expect(h.claudePrompts[0]!.text.split(text)).toHaveLength(2)
+      expect(h.claudePrompts[1]!.text).not.toContain(text)
+    }
+    expect(h.claudePrompts[0]!.text).not.toContain('never sent')
+    expect(h.claudePrompts.every(({ text }) => !text.includes('late attachment'))).toBe(true)
+  })
+
+  it.each([true, false])('shares pending history after two stops (%s)', async (accepted) => {
+    const h = await createSwitchBackHarness({ memoryText: 'Remember the map' })
+    const id = await h.start('pi')
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<boolean>()
+    const inject = vi.fn(async () => {
+      started.resolve()
+      return finish.promise
+    })
+    h.codexConnection.injectHistory = inject
+    await h.sessions.switchAgent({ ...codex, sessionId: id, content: message('never sent') }, 'win')
+    await started.promise
+    await Promise.all([h.sessions.cancel(id), h.sessions.cancel(id)])
+    const entered = Promise.withResolvers<void>()
+    const prepare = h.sessions['prepareCarry'].bind(h.sessions)
+    h.sessions['prepareCarry'] = (...args) => {
+      const result = prepare(...args)
+      entered.resolve()
+      return result
+    }
+    const sending = h.prompt(id)
+    await entered.promise
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    finish.resolve(accepted)
+    await sending
+    await h.prompt(id, 'again')
+    expect(inject).toHaveBeenCalledTimes(1)
+    expect(h.codexPrompts).toHaveLength(2)
+    expect(h.codexPrompts[0]!.text.includes('first question')).toBe(!accepted)
+    expect(h.codexPrompts[0]!.text).toContain('Remember the map')
+    expect(h.codexPrompts[0]!.text).not.toContain('never sent')
+    expect(h.codexPrompts[1]!.text).not.toContain('first question')
+    expect(h.codexPrompts[1]!.text).not.toContain('Remember the map')
+  })
+
   it('keeps only memory pending after the agent accepted native history', async () => {
     const h = await createSwitchBackHarness({ memoryText: 'Remember the map' })
     const id = await h.start('pi')

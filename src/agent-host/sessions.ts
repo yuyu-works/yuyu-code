@@ -974,6 +974,7 @@ import {
   type SilentStallState,
   type ProactiveCompactRun,
   elapsedCancelMs,
+  injectOnce,
   waitForPiStop,
   resetWaitSegment,
   type TurnCancelTrace,
@@ -29576,19 +29577,15 @@ export class SessionManager {
     }
     if (!carried) return { consume }
     if (connection.injectHistory) {
-      const injected = await connection
-        .injectHistory(acpSessionId, carried.messages)
-        .catch((error: unknown) => {
+      const send = () =>
+        connection.injectHistory!(acpSessionId, carried.messages).catch((error: unknown) => {
           this.deps.diagnostics.log(
             'warn',
             `Could not add the earlier conversation to ${live.id}: ${agentError(error).message}`,
           )
           return false
         })
-      if (injected) {
-        consume()
-        return {}
-      }
+      if (await injectOnce(live, carry, send, consume)) return {}
     }
     return { prefix: { type: 'text', text: `${carried.text}\n\n` }, consume }
   }

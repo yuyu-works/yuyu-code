@@ -56,7 +56,7 @@ import type { AgyAutoCompactState } from '../acp/agy-compact'
 import type { BackgroundCompactTrigger } from './compact-usage'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
 import type { ModeRank, StartedScope } from '../started-mode'
-import type { SessionRecord } from '../storage'
+import type { PendingCarry, SessionRecord } from '../storage'
 import type { MarkerSuggestStatus } from '../next-message-marker'
 import type { ToolActivity } from '../session-activity'
 import type { TurnScope } from '../session-updates'
@@ -638,6 +638,14 @@ export interface Live {
   historyGeneration: number
   /** A memory switch or compaction invalidates even a preamble still being prepared. */
   memoryRevision?: number
+  /** Stop can end the turn before the agent answers the history write. */
+  injecting?: {
+    record: SessionRecord
+    carry: PendingCarry
+    generation: number
+    sessionId: string
+    result: Promise<boolean>
+  }
   /** Set while the session's tree closes, so no late update brings a child back. */
   closing: boolean
   /** Set while a native branch switch is in progress for this session. */
@@ -1190,4 +1198,33 @@ export function botPreparedKey(params: {
 export function localCardTime(live: Live, id: string, at?: number): number | undefined {
   const position = live.positions.get(id)
   return !live.replaying && position !== undefined && position >= live.historyTo ? at : undefined
+}
+
+/** A second prompt for the same takeover must wait for the first write's actual result. */
+export function injectOnce(
+  live: Live,
+  carry: PendingCarry,
+  send: () => Promise<boolean>,
+  consume: () => void,
+): Promise<boolean> {
+  const { injecting, record, handoffGeneration: generation } = live
+  const sessionId = record.acpSessionId
+  if (
+    injecting?.carry === carry &&
+    injecting.record === record &&
+    injecting.generation === generation &&
+    injecting.sessionId === sessionId
+  ) {
+    return injecting.result
+  }
+  const result = send()
+    .then((accepted) => {
+      if (accepted) consume()
+      return accepted
+    })
+    .finally(() => {
+      if (live.injecting?.result === result) delete live.injecting
+    })
+  live.injecting = { record, carry, generation, sessionId, result }
+  return result
 }
