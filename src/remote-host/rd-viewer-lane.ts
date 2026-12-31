@@ -7,6 +7,7 @@ import type { PortError } from '@shared/port-rpc'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_MEDIA_FEATURE,
+  MEDIA_ACK_INTERVAL_MS,
   REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
@@ -59,6 +60,7 @@ export class HostViewer {
   private switched?: (path: 'direct' | 'node') => void
   private back?: (reason: BackReason) => void
   private lastAck?: number
+  private readonly keyAcks = new Set<number>()
   /** What was said before the control stream was there. */
   private readonly unsent: RemoteDesktopViewerToHostControl[] = []
   private grant?: (granted: boolean) => void
@@ -96,6 +98,11 @@ export class HostViewer {
             this.lastAck = -Infinity
             this.switched(this.media?.viaNode ? 'node' : 'direct')
             this.switched = undefined
+          }
+          if (packet.kind === 'key' && this.lastAck !== undefined) {
+            this.keyAcks.add(packet.seq)
+            if (this.keyAcks.size > MAX_UNSENT)
+              this.keyAcks.delete(this.keyAcks.values().next().value!)
           }
           this.events.packet(packet)
         },
@@ -135,6 +142,7 @@ export class HostViewer {
           this.switched = undefined
           this.back = undefined
           this.lastAck = undefined
+          this.keyAcks.clear()
           resolve(reason)
         }
         media.connect(stream, connection)
@@ -223,7 +231,11 @@ export class HostViewer {
     if (message.type === 'video.pause') this.media?.setHidden(message.paused)
     if (message.type === 'video.ack' && this.lastAck !== undefined) {
       const now = performance.now()
-      if (message.decodeMs === undefined || now - this.lastAck < 500) return
+      if (
+        !this.keyAcks.delete(message.seq) &&
+        (message.decodeMs === undefined || now - this.lastAck < MEDIA_ACK_INTERVAL_MS)
+      )
+        return
       this.lastAck = now
     }
     if (!this.control) {

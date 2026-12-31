@@ -1,4 +1,5 @@
 import {
+  MEDIA_ACK_INTERVAL_MS,
   REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   type RemoteDesktopHostToPluginControl,
 } from '@shared/remote-desktop'
@@ -17,6 +18,7 @@ export class VideoDelivery {
   private blocked = false
   private draining = false
   private media = false
+  private firstAck?: ReturnType<typeof setTimeout>
   private timeout?: ReturnType<typeof setTimeout>
   private negotiateUntil?: number
   private slow = false
@@ -36,11 +38,23 @@ export class VideoDelivery {
 
   setMedia(open: boolean): void {
     this.media = open
+    if (!open) this.cancelMediaRetry()
     if (open) {
       this.clear()
       this.negotiateUntil = 0
       this.blocked = this.draining = this.slow = false
     }
+  }
+
+  // Older viewers throttle the first acknowledgement as well as later decode samples.
+  waitForMediaAck(): void {
+    if (!this.media) return
+    this.firstAck = setTimeout(this.requestKey, MEDIA_ACK_INTERVAL_MS)
+    this.firstAck.unref?.()
+  }
+
+  cancelMediaRetry(): void {
+    clearTimeout(this.firstAck)
   }
 
   private clear(): void {
@@ -58,6 +72,7 @@ export class VideoDelivery {
   }
 
   close(): void {
+    this.cancelMediaRetry()
     this.clear()
     if (this.slow) this.rate?.({ type: 'video.rate' })
     this.slow = false

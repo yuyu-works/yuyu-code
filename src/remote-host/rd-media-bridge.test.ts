@@ -695,7 +695,7 @@ it('restores reliable backlog and every ack on fallback', async () => {
     viewer.write({ type: 'video.ack', seq: 3 })
     viewer.write(timed)
     viewer.write({ ...timed, decodeMs: 3 })
-    expect(acks).toEqual([encodeRemoteDesktopControlMessage(timed)])
+    expect(acks).toEqual([encodeRemoteDesktopControlMessage({ type: 'video.ack', seq: 3 })])
     await stop()
     expect(await back).toBe('closed')
     expect(b.messages.slice(-3)).toEqual([{ type: 'lane.rate' }, high, { type: 'lane.keyframe' }])

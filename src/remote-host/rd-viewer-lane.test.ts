@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { RemoteDesktopControlDecoder } from '@shared/remote-desktop'
+import { encodeRemoteDesktopVideoFrame, RemoteDesktopControlDecoder } from '@shared/remote-desktop'
+import type { MuxStream } from '@shared/remote/stream-mux'
+import { MediaHost } from './rd-media/host'
+import { MEDIA_CHANNEL, systemClock } from './rd-media/line'
+import { path, signals } from './rd-media/testing'
 import { HostViewer } from './rd-viewer-lane'
 import { Host, Line, RTT } from './rd-viewer-session.test-host'
 
@@ -8,6 +12,81 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+})
+
+it('passes the first ack of each new media key and still throttles ordinary frames', async () => {
+  const line = new Line(new Host(), 'lan-direct')
+  const { link, peers } = path(systemClock)
+  link.loss = 0
+  const connection = { peers, stun: [] }
+  const stream = signals()
+  const open = line.openStream.bind(line)
+  line.openStream = async (target, meta) =>
+    target.kind === 'plugin' && target.channel === MEDIA_CHANNEL
+      ? (stream.viewer as unknown as MuxStream)
+      : open(target, meta)
+  const media = new MediaHost({ writeVideo: vi.fn(), target: vi.fn(), requestKey: vi.fn() })
+  const shown: number[] = []
+  const viewer = new HostViewer(
+    'test',
+    line,
+    {
+      control: vi.fn(),
+      packet({ seq, kind }) {
+        if (kind === 'config') return
+        shown.push(seq)
+        // A late decode from the preceding stream must not consume the new key's first ack.
+        if (seq === 4) viewer.write({ type: 'video.ack', seq: 2, decodeMs: 120 })
+        viewer.write({ type: 'video.ack', seq })
+        viewer.write({ type: 'video.ack', seq, decodeMs: 3 })
+      },
+      closed: vi.fn(),
+      warn: vi.fn(),
+    },
+    connection,
+  )
+  const send = (kind: 'config' | 'key' | 'delta', seq: number) =>
+    media.video(
+      encodeRemoteDesktopVideoFrame({
+        kind,
+        seq,
+        displayIndex: 0,
+        width: 64,
+        height: 48,
+        cursorIncluded: false,
+        hardwareEncoded: true,
+        timestampUs: seq * 1000,
+        payload: Uint8Array.of(seq),
+      }),
+    )
+  try {
+    const opened = viewer.openControl({ mode: 'control' }, viewer.signal)
+    await vi.advanceTimersByTimeAsync(RTT)
+    await opened
+    media.connect(stream.host, connection)
+    void viewer.openMedia(vi.fn())
+    await vi.advanceTimersByTimeAsync(150)
+    send('config', 1)
+    send('key', 2)
+    await vi.advanceTimersByTimeAsync(120)
+    media.discardPictures()
+    send('config', 3)
+    send('key', 4)
+    await vi.advanceTimersByTimeAsync(300)
+    send('delta', 5)
+    await vi.advanceTimersByTimeAsync(300)
+    send('delta', 6)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(shown).toEqual([2, 4, 5, 6])
+    expect(line.host.viewers.get('test')!.read.filter((m) => m.type === 'video.ack')).toEqual([
+      { type: 'video.ack', seq: 2 },
+      { type: 'video.ack', seq: 4 },
+      { type: 'video.ack', seq: 6, decodeMs: 3 },
+    ])
+  } finally {
+    viewer.close()
+    media.close()
+  }
 })
 
 it('holds just the latest move while a control write is pending and never passes a click', async () => {

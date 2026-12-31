@@ -8157,6 +8157,7 @@ describe('media controls on the video port', () => {
     via: 'direct' | 'p2p' | 'relay' | 'rd-relay' = 'p2p',
     maxBitrateBps?: unknown,
     capturePause = false,
+    isScreenLocked?: () => Promise<boolean>,
   ) {
     const bridge = new MockPluginBridge()
     Object.assign(bridge, { capturePause })
@@ -8166,6 +8167,7 @@ describe('media controls on the video port', () => {
       platform: 'darwin',
       program: '/mock/bin',
       bridge,
+      isScreenLocked,
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
     })
     const viewerId = 'rd_media'
@@ -8396,6 +8398,140 @@ describe('media controls on the video port', () => {
     second.emitVideo(picture('jpeg', 2, 2))
     expect(video.sent.at(-1)).toEqual({ type: 'lane.data', data: picture('jpeg', 2) })
     expect(other.sent.at(-1)).toEqual({ type: 'lane.data', data: picture('jpeg', 2, 2) })
+  })
+
+  it.each(['resume', 'takeover', 'reattach'] as const)(
+    'requests one media key for a quiet legacy controller after %s and waits for its ack',
+    async (event) => {
+      const { service, handle, video, send } = await start(true, true, 'direct', undefined, true)
+      onTestFinished(() => service.dispose())
+      video.receive(rate)
+      const pause = () => handle.emitControl({ type: 'capture.paused', reason: 'interrupted' })
+      const resume = (seq: number) =>
+        handle.emitControl({ type: 'capture.resumed', seq, locked: false })
+      const key = (seq: number) => {
+        handle.emitVideo(picture('config', seq - 1))
+        handle.emitVideo(picture('key', seq))
+      }
+      const requests = () =>
+        handle.sentControls.filter((m) => m.type === 'video.requestKeyframe').length
+      const click = () => {
+        send({ type: 'input', event: { kind: 'mouseButton', button: 'left', action: 'down' } })
+        return handle.sentControls.filter((m) => m.type === 'input').length
+      }
+      pause()
+      resume(2)
+      key(2)
+      send({ type: 'video.ack', seq: 2, decodeMs: 3 })
+      if (event === 'resume') {
+        pause()
+        resume(4)
+      } else if (event === 'takeover') {
+        send({ type: 'session.setMode', mode: 'view' })
+        await vi.waitFor(() =>
+          expect(handle.sentControls).toContainEqual({ type: 'session.setMode', mode: 'view' }),
+        )
+        send({ type: 'session.setMode', mode: 'control' })
+        await vi.waitFor(() =>
+          expect(handle.sentControls).toContainEqual({ type: 'session.setMode', mode: 'control' }),
+        )
+      } else {
+        send({ type: 'video.pause', paused: true })
+        send({ type: 'video.pause', paused: false })
+        await vi.waitFor(() =>
+          expect(handle.sentControls).toContainEqual({ type: 'video.pause', paused: false }),
+        )
+      }
+      vi.useFakeTimers()
+      try {
+        await vi.advanceTimersByTimeAsync(120)
+        const before = requests()
+        key(4)
+        await vi.advanceTimersByTimeAsync(300)
+        handle.emitVideo(picture('delta', 5))
+        send({ type: 'video.ack', seq: 2 })
+        expect(click()).toBe(0)
+        await vi.advanceTimersByTimeAsync(199)
+        expect(requests()).toBe(before)
+        await vi.advanceTimersByTimeAsync(10)
+        expect(requests()).toBe(before + 1)
+        expect(click()).toBe(0)
+        key(7)
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(requests()).toBe(before + 1)
+        expect(click()).toBe(0)
+        send({ type: 'video.ack', seq: 7, decodeMs: 3 })
+        expect(click()).toBe(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each([
+    'ack',
+    'switch viewer',
+    'switch video',
+    'pause',
+    'sleep',
+    'end media',
+    'close',
+  ] as const)('cancels the pending media key request on %s', async (event) => {
+    const { service, handle, video, send, replace } = await start(
+      true,
+      true,
+      'direct',
+      undefined,
+      true,
+    )
+    onTestFinished(() => service.dispose())
+    vi.useFakeTimers()
+    try {
+      video.receive(rate)
+      handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+      handle.emitControl({ type: 'capture.resumed', seq: 2, locked: false })
+      handle.emitVideo(picture('config', 1))
+      handle.emitVideo(picture('key', 2))
+      if (event === 'ack') send({ type: 'video.ack', seq: 2 })
+      if (event === 'switch viewer') send({ type: 'session.setMode', mode: 'view' })
+      if (event === 'switch video') await replace()
+      if (event === 'pause') send({ type: 'video.pause', paused: true })
+      if (event === 'sleep') handle.emitControl({ type: 'capture.paused', reason: 'sleep' })
+      if (event === 'end media') video.receive({ type: 'lane.rate' })
+      if (event === 'close') await service.disconnectByOwner()
+      await vi.advanceTimersByTimeAsync(20)
+      const count = () =>
+        handle.sentControls.filter((m) => m.type === 'video.requestKeyframe').length
+      const before = count()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(count()).toBe(before)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes a capture pair when the initial lock query spans deltas', async () => {
+    const answer = Promise.withResolvers<boolean>()
+    const { handle, service, video } = await start(
+      true,
+      true,
+      'direct',
+      undefined,
+      true,
+      () => answer.promise,
+    )
+    onTestFinished(() => service.dispose())
+    handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+    handle.emitControl({ type: 'capture.resumed', seq: 2, locked: false })
+    handle.emitVideo(picture('config', 1))
+    handle.emitVideo(picture('key', 2))
+    handle.emitVideo(picture('delta', 3))
+    handle.emitVideo(picture('delta', 4))
+    const frames = () => video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
+    expect(frames()).toHaveLength(0)
+    answer.resolve(false)
+    await vi.waitFor(() => expect(frames()).toEqual([picture('config', 1), picture('key', 2)]))
+    expect(handle.sentControls.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(1)
   })
 
   it('capture gate drops a queued press across sleep and only releases the held modifier', async () => {

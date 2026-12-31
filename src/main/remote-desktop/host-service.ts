@@ -3035,7 +3035,7 @@ export class RemoteDesktopHostService {
       else enqueueRpcVideoPacket(viewer, packet, requestKey, (event) => this.emitToViewer(viewer, event))
     }
     if (this.bridge.capturePause) {
-      viewer.capture = new CaptureGate(viewer, () => this.screenLock.locked, output)
+      viewer.capture = new CaptureGate(viewer, () => this.screenLock.locked, output, requestKey)
     }
     viewer.pluginStreams.onControl((msg) => {
       if (viewer.closing) return
@@ -4164,6 +4164,7 @@ export class RemoteDesktopHostService {
   }
 
   private releaseTrackedKeys(viewer: ViewerRecord, changing = true): Promise<void> | undefined {
+    if (viewer.mode === 'view') viewer.capture?.resetInput()
     if (changing) {
       viewer.inputTarget = {}
       viewer.pluginStreams.cancelPendingInput?.()

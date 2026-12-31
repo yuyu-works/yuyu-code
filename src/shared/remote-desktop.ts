@@ -132,6 +132,7 @@ export const REMOTE_DESKTOP_CAPABILITIES = [
  */
 export const REMOTE_DESKTOP_REPLACES_FEATURE = 'remote-desktop-replaces'
 export const REMOTE_DESKTOP_MEDIA_FEATURE = 'remote-desktop-media'
+export const MEDIA_ACK_INTERVAL_MS = 500
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number]
 
 export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const

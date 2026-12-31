@@ -29,6 +29,7 @@ export class CaptureGate {
     private readonly viewer: ViewerRecord,
     private readonly locked: () => boolean | null,
     private readonly output: Output,
+    private readonly requestKey: () => void,
   ) {}
 
   get live(): boolean {
@@ -40,6 +41,7 @@ export class CaptureGate {
   }
 
   resetInput(): void {
+    this.viewer.dataLaneVideo?.delivery?.cancelMediaRetry()
     this.paired = false
     this.sent.clear()
     this.acknowledged = false
@@ -107,6 +109,7 @@ export class CaptureGate {
     this.first = this.config = this.resume = undefined
     if (first.packet.kind === 'key' && config) this.output(config.packet, config.bytes)
     if (this.live) this.output(first.packet, first.bytes)
+    if (this.live && this.newest > resume.seq) this.requestKey()
   }
 
   receive(chunk: Uint8Array): boolean {
@@ -138,11 +141,14 @@ export class CaptureGate {
     if (packet.kind !== 'delta') this.paired = true
     if (!this.paired || this.viewer.mode !== 'control' || this.viewer.paused) return
     // Mobile viewers can acknowledge a batch with its last sequence.
+    if (!this.sent.size) this.viewer.dataLaneVideo?.delivery?.waitForMediaAck()
     this.sent.add(packet.seq)
     if (this.sent.size > 1024) this.sent.delete(this.sent.values().next().value!)
   }
 
   ack(seq: number): void {
-    if (this.live && this.sent.has(seq)) this.acknowledged = true
+    if (!this.live || !this.sent.has(seq)) return
+    this.acknowledged = true
+    this.viewer.dataLaneVideo?.delivery?.cancelMediaRetry()
   }
 }
