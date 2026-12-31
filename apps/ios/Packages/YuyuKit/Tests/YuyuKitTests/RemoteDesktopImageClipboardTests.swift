@@ -1004,6 +1004,65 @@ private let png = Data(
     #expect(host.offers.isEmpty)
   }
 
+  @Test func pointerExitPreservesCompleteInputPairsWhileReading() async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.board.releaseText(); host.close() }
+    try await host.open()
+    host.board.text = ""
+    host.board.alternate = ""
+    host.board.holdAlternate = true
+    host.pasteFromPanel()
+    try await eventually { host.board.waitingTexts.count == 1 }
+    host.device.pause()
+    host.key(.down, [.meta], code: "KeyC")
+    host.key(.up, [], code: "KeyC")
+    var buttons = RemoteDesktopMouseButtons()
+    let point = RemoteDesktopViewport.Point(x: 0.25, y: 0.5)
+    for action in [RemoteDesktopInputEvent.MouseAction.down, .up, .click, .down] {
+      let event = buttons.event(.left, action, at: point, modifiers: &host.sticky, canControl: true)
+      host.session.send(.input(try #require(event)))
+    }
+    host.key(.down, [.meta], code: "KeyC")
+    let releases = buttons.releaseAll(at: point) + host.keys.releaseAll()
+    #expect(releases.count == 2)
+    for release in releases { host.session.send(.input(release)) }
+    #expect(host.keys.releaseAll().isEmpty && buttons.releaseAll(at: point).isEmpty)
+    host.device.resume()
+    try await host.flushInput()
+    let down = RemoteDesktopInputEvent.key(code: "KeyC", action: .down, modifiers: [.meta])
+    let up = RemoteDesktopInputEvent.key(code: "KeyC", action: .up)
+    let press = RemoteDesktopInputEvent.mouseButton(button: .left, action: .down, x: point.x, y: point.y)
+    let lift = RemoteDesktopInputEvent.mouseButton(button: .left, action: .up, x: point.x, y: point.y)
+    let click = RemoteDesktopInputEvent.mouseButton(button: .left, action: .click, x: point.x, y: point.y)
+    let expected = [down, up, press, lift, click, press, down, lift, up, .text("fence")]
+    #expect(host.messages.compactMap { $0["event"] } == expected.map { $0.json })
+    host.board.releaseText()
+    try await eventually { host.offers.count == 1 }
+    #expect(!host.offers[0].paste)
+  }
+
+  @Test(arguments: [true, false])
+  func ordinaryReleasesDoNotRetargetAnExpiredRead(blur: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.board.releaseText(); host.close() }
+    try await host.open()
+    host.key(.down, [.meta], code: "KeyC")
+    host.board.text = ""
+    host.board.alternate = "too late"
+    host.board.holdAlternate = true
+    host.pasteFromPanel()
+    try await eventually { host.board.waitingTexts.count == 1 }
+    for release in host.keys.releaseAll() { host.session.send(.input(release)) }
+    host.session.send(.input(.mouseMove(x: 0.2, y: 0.5)))
+    if blur { host.phone.lostFocus() }
+    try await eventually { host.offers.count == 1 }
+    #expect(host.offers[0].paste == !blur)
+    host.board.releaseText()
+    try await host.flushInput()
+    #expect(host.keyEvents.count == 2 && host.keyEvents.last?["action"] == "up")
+    #expect(!host.messages.contains { $0["type"] == "clipboard" })
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [
