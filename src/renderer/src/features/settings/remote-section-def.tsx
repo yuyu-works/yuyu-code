@@ -14,8 +14,8 @@ import {
 } from '@renderer/stores/remote-data-services'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
-import { DevicePage } from './remote-device'
 import { DirectPortField, FoundAddresses, ListenPlaces, OwnAddresses } from './remote-direct'
 import {
   ActiveUserForwardsRow,
@@ -36,6 +36,10 @@ import { PRO_RELAY } from '@shared/yuyu/features'
 import { hasRelayRegionChoice, showRelayRegions } from '@shared/remote/relay-ui-model'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
+
+const DevicePage = lazyPart(() =>
+  import('./remote-device').then((m) => ({ default: m.DevicePage })),
+)
 import {
   AddDeviceButton,
   DeviceRow,

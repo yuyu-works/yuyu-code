@@ -122,6 +122,7 @@ import {
   type SkillsCatalogFile,
 } from './skill-catalog-file'
 import { recoverSkillFolders, writeSyncedFiles } from './skill-folders'
+import { BYTES_PER_MB, formatSkillBytes } from './skill-bytes'
 import { matchesSyncedSource, saveSourceDigest } from './skill-source'
 import {
   SkillDownloads,
@@ -1472,7 +1473,10 @@ export class MarketSkillsService {
    */
   async checkSkillUpdates(ids?: readonly string[]): Promise<SkillUpdatesResult> {
     const kept = this.deps.settings()
-    const wanted = ids?.length ? kept.filter((skill) => ids.includes(skill.id)) : [...kept]
+    // Scheduled/batch checks skip disabled skills; explicit single-item checks still inspect them.
+    const wanted = ids?.length
+      ? kept.filter((skill) => ids.includes(skill.id))
+      : kept.filter((skill) => skill.on)
     const updates: Record<string, SkillUpdateInfo> = {}
     // 同一仓库只请求一次 GitHub HEAD，避免触发 API 限流。
     const repoHeads = new Map<string, Promise<{ commit: string | null; error?: string }>>()
@@ -3130,22 +3134,6 @@ async function writeFiles(dir: string, files: SkillFiles): Promise<void> {
 }
 
 const TOP_OVERSIZED_FILES = 3
-const BYTES_PER_MB = 1024 * 1024
-
-function formatSkillBytes(bytes: number, minDisplayMb?: number): string {
-  if (bytes >= BYTES_PER_MB) {
-    const mb = bytes / BYTES_PER_MB
-    const fixed = mb.toFixed(1)
-    if (minDisplayMb !== undefined && Number(fixed) <= minDisplayMb) {
-      return `${(Math.ceil(mb * 10) / 10).toFixed(1)} MB`
-    }
-    return `${fixed} MB`
-  }
-  if (bytes >= 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`
-  }
-  return `${bytes} B`
-}
 
 /** A local folder's files, skipping ignored entries, refusing links, and stopping at the limits. */
 async function readFolder(root: string, limits = SKILL_LIMITS): Promise<SkillFiles> {
