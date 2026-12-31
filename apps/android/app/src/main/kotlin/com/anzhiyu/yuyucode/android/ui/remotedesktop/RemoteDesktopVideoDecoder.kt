@@ -192,7 +192,7 @@ private class AndroidMediaCodecInstance(
     }
 }
 
-private object AndroidMediaCodecFactory : VideoCodecFactory {
+internal object AndroidMediaCodecFactory : VideoCodecFactory {
     override fun createAndStart(surface: DecoderSurface, config: VideoCodecConfig): VideoCodecInstance? {
         val androidSurface = (surface as? AndroidDecoderSurface)?.surface ?: return null
         var instance: MediaCodec? = null

@@ -1,0 +1,301 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package com.anzhiyu.yuyucode.android.ui.remotedesktop
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.kit.core.HostChannel
+import com.anzhiyu.yuyucode.kit.core.HostEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
+import com.anzhiyu.yuyucode.kit.remote.HostReach
+import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+
+// ==================== Test Doubles ====================
+
+internal class InlineDecoderExecutor : DecoderExecutor {
+    private val queue = ArrayDeque<Runnable>()
+    private var running = false
+    private var quit = false
+
+    override val isCurrentThread: Boolean
+        get() = running
+
+    override fun post(task: Runnable): Boolean {
+        if (quit) return false
+        queue.addLast(task)
+        drain()
+        return true
+    }
+
+    override fun postAtFrontOfQueue(task: Runnable): Boolean {
+        if (quit) return false
+        queue.addFirst(task)
+        drain()
+        return true
+    }
+
+    override fun removeCallbacks(task: Runnable) {
+        queue.remove(task)
+    }
+
+    override fun quitSafely() {
+        quit = true
+        queue.clear()
+    }
+
+    private fun drain() {
+        if (running) return
+        running = true
+        try {
+            while (queue.isNotEmpty()) {
+                queue.removeFirst().run()
+            }
+        } finally {
+            running = false
+        }
+    }
+}
+
+internal class FakeBinarySession(
+    override val viewerId: String,
+    val openParams: RemoteDesktopBinaryOpenParams,
+) : RemoteDesktopBinarySessionHandle {
+    private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
+    override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = eventChannel
+
+    val sentMessages = CopyOnWriteArrayList<RemoteDesktopViewerToHostControl>()
+
+    @Volatile
+    private var closed: Boolean = false
+    override val isClosed: Boolean get() = closed
+    var deciding = false
+    override val canSwitchNode: Boolean get() = !closed && !deciding
+
+    override var pendingMode: RemoteDesktopMode? = null
+    override var closeReason: String? = null
+
+    fun emit(event: RemoteDesktopBinaryInbound) {
+        if (closed) return
+        when (val message = (event as? RemoteDesktopBinaryInbound.Control)?.message) {
+            is RemoteDesktopHostToViewerControl.ModeChanged -> pendingMode = message.mode
+            is RemoteDesktopHostToViewerControl.SessionClosed -> closeReason = message.reason
+            else -> if (event is RemoteDesktopBinaryInbound.Closed) closeReason = event.reason
+        }
+        eventChannel.trySend(event)
+        if (closeReason != null) close()
+    }
+
+    override val viewerToReplace: String get() = openParams.replaces ?: viewerId
+
+    override fun send(message: RemoteDesktopViewerToHostControl) {
+        if (!closed) {
+            sentMessages.add(message)
+        }
+    }
+
+    override fun close() {
+        if (!closed) {
+            closed = true
+            eventChannel.close()
+        }
+    }
+}
+
+internal class FakeRemoteTransport(
+    var blockedRdRelay: Boolean = false,
+) : RemoteDesktopRemoteTransport {
+    override val connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Online)
+    val reachFlow = MutableStateFlow<HostReach?>(null)
+    override val reachState: Flow<HostReach?> get() = reachFlow
+
+    override val sessions = MutableStateFlow<Int?>(null)
+    var readiness = RemoteChannel.DesktopReadiness.READY
+    override suspend fun readiness() = readiness
+    val openedSessions = CopyOnWriteArrayList<FakeBinarySession>()
+    val closeP2pCount = AtomicInteger(0)
+    private val nextSessionIndex = AtomicInteger(1)
+
+    override fun isOnBlockedRdRelay(): Boolean = blockedRdRelay
+
+    override fun closeP2pConnections() {
+        closeP2pCount.incrementAndGet()
+    }
+
+    override fun openBinarySession(params: RemoteDesktopBinaryOpenParams): RemoteDesktopBinarySessionHandle {
+        val idx = nextSessionIndex.getAndIncrement()
+        return FakeBinarySession(viewerId = "rd_test_$idx", openParams = params).also {
+            openedSessions.add(it)
+        }
+    }
+}
+
+internal class FakeHostChannel : HostChannel {
+    private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 64)
+    override val events: Flow<HostEvent> = _events
+
+    private val callCounts = ConcurrentHashMap<String, AtomicInteger>()
+    private val handlers = ConcurrentHashMap<String, suspend (Int, JsonObject) -> JsonElement?>()
+    val pauseCalls = CopyOnWriteArrayList<Pair<String, Boolean>>()
+
+    fun handle(method: String, handler: suspend (Int, JsonObject) -> JsonElement?): FakeHostChannel {
+        handlers[method] = handler
+        return this
+    }
+
+    fun count(method: String): Int = callCounts[method]?.get() ?: 0
+
+    fun emit(payload: JsonObject) {
+        _events.tryEmit(HostEvent(name = "event", payload = payload))
+    }
+
+    override suspend fun request(method: String, params: JsonObject): JsonElement? {
+        val call = callCounts.computeIfAbsent(method) { AtomicInteger(0) }.incrementAndGet()
+        if (method == "remoteDesktop.pause") {
+            val vid = params["viewerId"]?.toString()?.trim('"') ?: ""
+            val paused = params["paused"]?.toString() == "true"
+            pauseCalls.add(vid to paused)
+            return buildJsonObject { put("paused", paused) }
+        }
+        handlers[method]?.let { return it(call, params) }
+        return when (method) {
+            "sessions.list", "projects.list", "agents.list", "agents.options", "tasks.list", "providers.list" ->
+                buildJsonArray {}
+            "projects.noProject", "agentProviders.listAll", "sessions.show" -> buildJsonObject {}
+            "bots.list" -> buildJsonObject { put("bots", buildJsonArray {}) }
+            else -> JsonNull
+        }
+    }
+}
+
+internal class ControllerHarness(
+    val host: HostModel,
+    val transport: FakeRemoteTransport?,
+    val channel: FakeHostChannel,
+    val controllerScope: CoroutineScope,
+    val controller: RemoteDesktopSessionController,
+) {
+    fun tearDown() {
+        controller.closeAndRelease()
+        controllerScope.cancel()
+        host.stop()
+    }
+}
+
+internal fun TestScope.createHarness(
+    useBinaryTransport: Boolean = true,
+    blockedRdRelay: Boolean = false,
+    channel: FakeHostChannel = FakeHostChannel(),
+    codecFactory: VideoCodecFactory = VideoCodecFactory { _, config -> RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024) },
+    phoneClipboard: RemoteDesktopPhoneClipboard? = null,
+    confirm: suspend (String) -> Boolean = { false },
+): ControllerHarness {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val host = HostModel(
+        knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 0x11 }),
+        channel = channel,
+        deviceCache = null,
+        dispatcher = dispatcher,
+    )
+    val transport = if (useBinaryTransport) FakeRemoteTransport(blockedRdRelay = blockedRdRelay) else null
+    val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+    val controller = RemoteDesktopSessionController(
+        host = host,
+        scope = controllerScope,
+        onRemoteCursorUpdate = {},
+        onToast = {},
+        confirmRdRelay = confirm,
+        remoteTransport = transport,
+        mainExecutor = { it() },
+        elapsedRealtimeMs = { testScheduler.currentTime },
+        elapsedRealtimeNanos = { testScheduler.currentTime * 1_000_000L },
+        decoderExecutor = InlineDecoderExecutor(),
+        codecFactory = codecFactory,
+        phoneClipboard = phoneClipboard,
+    )
+    controller.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+    return ControllerHarness(
+        host = host,
+        transport = transport,
+        channel = channel,
+        controllerScope = controllerScope,
+        controller = controller,
+    )
+}
+
+internal fun sampleSessionReady(
+    viewerId: String = "rd_ready_1",
+    mode: RemoteDesktopMode = RemoteDesktopMode.CONTROL,
+    capabilities: List<String> = emptyList(),
+) =
+    RemoteDesktopHostToViewerControl.SessionReady(
+        viewerId = viewerId,
+        mode = mode,
+        displays = listOf(RemoteDesktopDisplay(id = 1, index = 0, name = "Main", width = 1920, height = 1080, primary = true)),
+        activeDisplayIndex = 0,
+        codec = RemoteDesktopCodec.H264,
+        hardware = true,
+        width = 1920,
+        height = 1080,
+        activeController = null,
+        agentOperator = null,
+        capabilities = capabilities,
+    )
+
+internal fun TestScope.bringToLive(
+    session: FakeBinarySession,
+    routeKind: RemoteDesktopRouteKind,
+    viewerId: String = session.viewerId,
+    ready: RemoteDesktopHostToViewerControl.SessionReady = sampleSessionReady(viewerId),
+) {
+    session.emit(RemoteDesktopBinaryInbound.Control(ready))
+    session.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, routeKind))
+    runCurrent()
+}
+
+internal fun TestScope.notify(h: ControllerHarness, code: String, message: String = "") {
+    h.transport!!.openedSessions.last().emit(
+        RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.Notice(code = code, message = message)),
+    )
+    runCurrent()
+}
+
+internal fun legacyOpen(id: String) = buildJsonObject {
+    put("viewerId", id)
+    put("mode", "control")
+    put("displays", buildJsonArray {})
+    put("activeDisplayIndex", 0)
+    put("codec", "h264")
+    put("hardwareEncoder", true)
+    put("width", 1920)
+    put("height", 1080)
+}

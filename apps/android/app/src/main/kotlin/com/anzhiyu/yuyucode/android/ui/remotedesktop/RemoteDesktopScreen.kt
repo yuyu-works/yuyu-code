@@ -336,7 +336,7 @@ fun RemoteDesktopScreen(
                     session.phase is RemoteDesktopSessionUiState.Phase.Restricted -> connectionSummary(session)
                 session.phase !is RemoteDesktopSessionUiState.Phase.Live || session.reconnecting ->
                     YuyuStrings.t("Wait until the computer is connected.")
-                !session.hasCurrentPicture && session.noticeCode != "display_asleep" ->
+                !session.hasCurrentPicture ->
                     YuyuStrings.t("Waiting for video stream…")
                 localTouchLocked -> YuyuStrings.t("View only is on. Turn it off in Controls.")
                 otherController != null ->
@@ -532,7 +532,7 @@ fun RemoteDesktopScreen(
 
             // 2. Mouse keys, out of the way of whatever else opens at the bottom.
             ChromeVisibility(
-                canControl && mouseKeysShown && session.hasCurrentPicture && !panelOpen && !keyboardOpen && !voiceShown,
+                canControl && mouseKeysShown && !panelOpen && !keyboardOpen && !voiceShown,
             ) {
                 RemoteDesktopMouseKeys(
                     layout = layout,
@@ -626,6 +626,9 @@ fun RemoteDesktopScreen(
                     hostName = hostUi.name,
                     onClose = ::closeSessionAndExit,
                     onReconnect = { controller.reconnect(bypassBackoff = true) },
+                    onWake = if (session.canWake(localTouchLocked)) {
+                        { controller.wakeDisplay(localTouchLocked) }
+                    } else null,
                     switchFailure = {
                         session.previousNode?.let { previous ->
                             Text(YuyuStrings.t("Couldn’t switch nodes."), style = YuyuType.facts, color = HudInk)
@@ -1106,6 +1109,7 @@ private fun AmberBanner(icon: YuyuIcon, text: String, onDismiss: (() -> Unit)? =
 @Composable
 private fun PhaseOverlay(
     app: AppModel,
+    onWake: (() -> Unit)?,
     session: RemoteDesktopSessionUiState,
     hostName: String,
     onClose: () -> Unit,
@@ -1126,8 +1130,12 @@ private fun PhaseOverlay(
             is RemoteDesktopSessionUiState.Phase.Reconnecting -> Unit
 
             is RemoteDesktopSessionUiState.Phase.Live ->
-                if (!session.hasRenderedVideo && !session.reconnecting) {
-                    ConnectingOverlayCard(text = YuyuStrings.t("Waiting for video stream…"))
+                if (onWake != null || (!session.hasRenderedVideo && !session.reconnecting)) {
+                    ConnectingOverlayCard(text = YuyuStrings.t("Waiting for video stream…")) {
+                        if (onWake != null) {
+                            YuyuButton(text = YuyuStrings.t("Shift"), icon = YuyuIcon.Sun, onClick = onWake)
+                        }
+                    }
                 }
 
             is RemoteDesktopSessionUiState.Phase.Paused -> {
@@ -1249,6 +1257,7 @@ private fun RelayConsentDialog(name: String, onAnswer: (Boolean) -> Unit) {
 private fun ConnectingOverlayCard(
     text: String,
     modifier: Modifier = Modifier,
+    actions: @Composable () -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -1268,6 +1277,7 @@ private fun ConnectingOverlayCard(
             color = HudInk,
             textAlign = TextAlign.Center,
         )
+        actions()
     }
 }
 

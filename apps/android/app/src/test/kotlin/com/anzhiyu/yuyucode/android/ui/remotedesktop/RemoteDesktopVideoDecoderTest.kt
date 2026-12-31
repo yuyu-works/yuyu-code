@@ -20,7 +20,7 @@ class RemoteDesktopVideoDecoderTest {
 
     // ==================== Helpers & Test Doubles ====================
 
-    private class FakeSurface(
+    internal class FakeSurface(
         override var isValid: Boolean = true,
     ) : DecoderSurface
 
@@ -129,13 +129,13 @@ class RemoteDesktopVideoDecoderTest {
         }
     }
 
-    private data class QueuedInput(
+    internal data class QueuedInput(
         val index: Int,
         val size: Int,
         val isKeyFrame: Boolean,
     )
 
-    private class FakeCodecInstance(
+    internal class FakeCodecInstance(
         val config: VideoCodecConfig,
         slotCount: Int = 4,
         private val inputCapacity: Int = config.maxInputSize ?: 64 * 1024,
