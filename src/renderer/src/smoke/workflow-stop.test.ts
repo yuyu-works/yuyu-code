@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadState, ToolEntry } from '@shared/thread'
 import type { RoundView, TaskView, WorkflowSuggestion } from '@shared/workflow'
 import { shouldHideCancelledTaskDelivery } from '../features/session/entries/workflow-tools'
@@ -321,48 +321,50 @@ describe('workflow-choice mode lifecycle', () => {
     })
   })
 
-  it('opens in normal chat mode even when legacy storage recorded workflow mode and workflow choice', () => {
+  it('prefers explicit modes and falls back to a remembered workflow for older projects', () => {
     const legacyStorage: Record<string, unknown> = {
-      'workflow-choice': { '/repo/app': 'wf-ship' },
-      'workflow-mode': { '/repo/app': 'workflow' },
+      'workflow-choice': { '/repo/app': 'wf-ship', '/repo/old': 'wf-review' },
+      'workflow-mode': { '/repo/app': 'chat', '/repo/other': 'workflow' },
       'workflow-recent': ['wf-ship'],
     }
     const initial = createInitialWorkflowChoiceState(<T>(key: string, fallback: T): T =>
       key in legacyStorage ? (legacyStorage[key] as T) : fallback,
     )
-    expect(initial.modes).toEqual({})
-    expect(initial.chosen).toEqual({ '/repo/app': 'wf-ship' })
-    expect(initial.selections).toEqual({
-      '/repo/app': { kind: 'library', workflowId: 'wf-ship' },
+    expect(initial.modes).toEqual({
+      '/repo/app': 'chat',
+      '/repo/old': 'workflow',
+      '/repo/other': 'workflow',
     })
+    expect(initial.chosen).toEqual(legacyStorage['workflow-choice'])
+    expect(initial.selections['/repo/app']).toEqual({ kind: 'library', workflowId: 'wf-ship' })
     expect(initial.recentIds).toEqual(['wf-ship'])
   })
 
-  it('preserves unsent workflow mode in memory and resets only the started project back to chat after launch', () => {
-    chooseWorkflow('/repo/alpha', 'wf-review')
-    chooseWorkflowSelection('/repo/beta', { kind: 'library', workflowId: 'wf-ship' })
-    // Unsent selections stay in workflow mode across page switches.
-    expect(useWorkflowChoice.getState().modes['/repo/alpha']).toBe('workflow')
-    expect(useWorkflowChoice.getState().modes['/repo/beta']).toBe('workflow')
-
-    // Starting a workflow in /repo/alpha returns /repo/alpha to chat while keeping the chosen
-    // workflow remembered and leaving /repo/beta's unsent workflow mode intact.
-    taskStarted('/repo/alpha')
-    expect(useWorkflowChoice.getState().modes['/repo/alpha']).toBe('chat')
-    expect(useWorkflowChoice.getState().chosen['/repo/alpha']).toBe('wf-review')
-    expect(useWorkflowChoice.getState().selections['/repo/alpha']).toEqual({
-      kind: 'library',
-      workflowId: 'wf-review',
+  it('keeps each project mode after launch and reload', () => {
+    const saved = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      setItem: (key: string, value: string) => saved.set(key, value),
+      getItem: (key: string) => saved.get(key) ?? null,
     })
-    expect(useWorkflowChoice.getState().modes['/repo/beta']).toBe('workflow')
-
-    // Manually switching back to workflow mode still remembers wf-review.
-    chooseNewSessionMode('/repo/alpha', 'workflow')
-    expect(useWorkflowChoice.getState().modes['/repo/alpha']).toBe('workflow')
-    expect(useWorkflowChoice.getState().selections['/repo/alpha']).toEqual({
-      kind: 'library',
-      workflowId: 'wf-review',
-    })
+    try {
+      chooseWorkflow('/repo/alpha', 'wf-review')
+      expect(JSON.parse(saved.get('workflow-mode') ?? '{}')).toEqual({ '/repo/alpha': 'workflow' })
+      chooseWorkflowSelection('/repo/beta', { kind: 'library', workflowId: 'wf-ship' })
+      expect(JSON.parse(saved.get('workflow-mode') ?? '{}')).toMatchObject({
+        '/repo/beta': 'workflow',
+      })
+      chooseNewSessionMode('/repo/beta', 'chat')
+      taskStarted('/repo/alpha')
+      const modes = { '/repo/alpha': 'workflow', '/repo/beta': 'chat' }
+      expect(useWorkflowChoice.getState().modes).toEqual(modes)
+      expect(createInitialWorkflowChoiceState()).toMatchObject({
+        modes,
+        chosen: { '/repo/alpha': 'wf-review', '/repo/beta': 'wf-ship' },
+        selections: { '/repo/alpha': { kind: 'library', workflowId: 'wf-review' } },
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

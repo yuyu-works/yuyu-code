@@ -1341,7 +1341,8 @@ function WorkflowStepComposer({
       } else {
         const sent = await retriggerStepWithDraft(
           targetHostId,
-          targetTaskId,
+          task,
+          view,
           targetStepId,
           liveDraft,
           sentTextVersion,

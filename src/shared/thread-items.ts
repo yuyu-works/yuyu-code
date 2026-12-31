@@ -10,7 +10,7 @@
 // k SSH command that succeeded (folds with the ones next to it), K SSH command that runs, failed or
 // was stopped (a row of its own, never folded),
 // i agent/extension info notice (folds alongside turn work, stays top-level when standalone),
-// b legacy background-ended notice (splits rounds in turnsOf, renders no divider row),
+// b line that opens a round set off by background work that ended,
 // o anything else (warnings, errors, Kettu notices, questions, cards -- never folded).
 
 const HIDDEN = /[nvxd]/g
@@ -384,12 +384,6 @@ function buildSegmentItems(
         if (closing) push(closing, i, i + 1)
         continue
       }
-    }
-    // Legacy background-ended notices still divide rounds in turnsOf(), but render no divider row.
-    if (signature[i] === 'b') {
-      const closing = after.get(i)
-      if (closing) push(closing, i, i + 1)
-      continue
     }
     // Compactions in a row read as one divider: the latest stands for them all.
     if (signature[i] === 'p' && signature[i + 1] === 'p') continue

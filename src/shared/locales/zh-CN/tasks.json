@@ -713,6 +713,7 @@
     "collabNotePlaceholder": "可选：留给下一步的交接摘要…",
     "retriggerPlaceholder": "输入新指令或补充材料，重新触发「{{step}}」…",
     "retriggerButton": "带着这段输入重新触发此节点",
+    "retriggerChanged": "工作流有变化，请核对这一步后再重新运行。",
     "retriggerSuccess": "已重新触发「{{step}}」",
     "retriggerHint": "将以这段输入重跑「{{step}}」并刷新后续链路",
     "sendToStepPlaceholder": "给正在做的「{{step}}」补一句…",

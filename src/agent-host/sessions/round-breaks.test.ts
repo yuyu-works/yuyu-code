@@ -73,7 +73,7 @@ const OTHER: MapperEffect = { kind: 'roundResumed', background: false }
 const STARTED: MapperEffect = { kind: 'agentTurn', phase: 'started' }
 
 describe('rounds the agent starts by itself (#10219)', () => {
-  it('ends the reply without inserting a background divider when a run goes on after it', () => {
+  it('ends the reply and marks the continuation once when background work ends', () => {
     const s = session()
     s.user('u1')
     s.turn(false)
@@ -83,7 +83,7 @@ describe('rounds the agent starts by itself (#10219)', () => {
     expect(s.rows()).toEqual(['u1', 't1', 'report'])
     s.work('t2')
     s.say('ack')
-    expect(s.rows()).toEqual(['u1', 't1', 'report', 'end', 't2', 'ack'])
+    expect(s.rows()).toEqual(['u1', 't1', 'report', 'end', 'background', 't2', 'ack'])
     expect(threadEntries(s.live.thread)[3]).toMatchObject({ kind: 'turn_end', after: 'report' })
   })
 
@@ -110,7 +110,7 @@ describe('rounds the agent starts by itself (#10219)', () => {
     expect(s.rows()).toEqual(['u1', 't1', 'report', 'u2', 'ack'])
   })
 
-  it('does not insert a background divider before a turn that starts after an already-ended reply', () => {
+  it('marks background continuations after an ended reply but leaves Codex goals alone', () => {
     for (const agentId of ['claude-code', 'deepseek-harness', 'codex'] as AgentId[]) {
       const s = session({ agentId })
       s.user('u1')
@@ -123,7 +123,13 @@ describe('rounds the agent starts by itself (#10219)', () => {
       s.send([], [STARTED])
       s.turn(true)
       s.say('ack')
-      expect(s.rows()).toEqual(['u1', 'report', 'end', 'ack'])
+      expect(s.rows()).toEqual([
+        'u1',
+        'report',
+        'end',
+        ...(agentId === 'codex' ? [] : ['background']),
+        'ack',
+      ])
     }
   })
 
@@ -148,7 +154,7 @@ describe('rounds the agent starts by itself (#10219)', () => {
     first.say('report')
     first.send([], [REPORT])
     first.say('ack')
-    const rows = ['u1', 'report', 'end', 'ack']
+    const rows = ['u1', 'report', 'end', 'background', 'ack']
     expect(first.rows()).toEqual(rows)
 
     const again = session({ replaying: true })
@@ -166,7 +172,7 @@ describe('rounds the agent starts by itself (#10219)', () => {
     expect(keeper.rest()).toEqual([])
   })
 
-  it('closes the reply without inserting a background divider on unspecified roundResumed', () => {
+  it('marks unspecified roundResumed only when background work ended', () => {
     const auto: MapperEffect = { kind: 'roundResumed' }
 
     // Background task finishes while the agent is writing its reply, then the agent continues.
@@ -181,7 +187,7 @@ describe('rounds the agent starts by itself (#10219)', () => {
     withBg.send([], [auto])
     withBg.work('t2')
     withBg.say('ack')
-    expect(withBg.rows()).toEqual(['u1', 't1', 'report', 'end', 't2', 'ack'])
+    expect(withBg.rows()).toEqual(['u1', 't1', 'report', 'end', 'background', 't2', 'ack'])
 
     // No background work ended (e.g. a scheduled task woke the turn): still close the reply, no line.
     const withoutBg = session({ agentId: 'claude-code' })

@@ -203,11 +203,13 @@ function useRequestProject(
 
 export function RequestCard({
   requests,
+  disconnected = null,
   anchorRef,
   inboxOnlyCount = 0,
   onOpenInbox,
 }: {
   requests: readonly InboxRequestItem[]
+  disconnected?: InboxRequestItem | null
   anchorRef: React.RefObject<HTMLButtonElement | null>
   inboxOnlyCount?: number
   onOpenInbox?: () => void
@@ -253,7 +255,7 @@ export function RequestCard({
     revealMessage({ ...target, pos: null })
   }, [currentIndex, requests, target, open, setActiveKey, closeCard])
 
-  const current = currentIndex >= 0 ? requests[currentIndex]! : null
+  const current = disconnected ?? (currentIndex >= 0 ? requests[currentIndex]! : null)
   const project = useRequestProject(current, requests)
 
   const { ref: popRef, pause, handlers } = useRequestPause(current)
@@ -529,7 +531,7 @@ export function RequestCard({
             </span>
           )}
         </span>
-        {requests.length > 1 && (
+        {!disconnected && requests.length > 1 && (
           <span className="k-ib-pop__nav">
             <button
               type="button"

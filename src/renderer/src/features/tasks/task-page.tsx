@@ -107,6 +107,7 @@ import { useSaveWorkflow } from './save-workflow'
 import { LostSource, Notice, SourceNotice } from './source-notice'
 import { TaskInspector, type TaskInspectorTab } from './task-inspector'
 import { TaskRing } from './task-ring'
+import { useTaskStop } from './use-task-stop'
 import { useTaskSessions, useTaskView } from './use-task'
 import { useSourceState, type SourceState } from './use-workflow-source'
 import { SourceLine, WorkflowPage } from './workflow-page'
@@ -521,7 +522,7 @@ function TaskBar({
   const [width, setWidth] = useState(0)
   const measure = () => setWidth(titleRef.current?.getBoundingClientRect().width ?? 0)
   const [moreOpen, setMoreOpen] = useState(false)
-  const [cancelling, setCancelling] = useState(false)
+  const stop = useTaskStop(task)
   const [deleting, setDeleting] = useState(false)
   const saveWorkflow = useSaveWorkflow(view)
   const progress = progressText(task)
@@ -594,7 +595,7 @@ function TaskBar({
                   measure()
                   rename.menu.onRename()
                 }}
-                onCancel={() => setCancelling(true)}
+                onCancel={stop.request}
                 onDelete={() => setDeleting(true)}
               />
             </DropdownMenuContent>
@@ -633,7 +634,7 @@ function TaskBar({
               variant="outline"
               className="rounded-(--button-radius-sm)"
               title={t('menu.cancelConfirm')}
-              onClick={() => setCancelling(true)}
+              onClick={stop.request}
             >
               <Glyph icon={StopIcon} size={15} />
               <span className="@max-[44rem]/top-bar:sr-only">{t('menu.cancelConfirm')}</span>
@@ -641,7 +642,7 @@ function TaskBar({
           )}
         </BarGroup>
       )}
-      <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
+      <CancelTaskDialog {...stop.dialog} />
       <DeleteTasksDialog
         tasks={[task]}
         open={deleting}
@@ -882,17 +883,6 @@ function StepActionComposer({
     const liveTask = liveState.summaries[targetTaskId] ?? task
     const liveView = liveState.views[targetTaskId] ?? view
     const liveRound = liveView ? latestRound(liveView, targetStepId) : round
-    const retryStillCurrent = () => {
-      const state = useTasksStore.getState()
-      return (
-        mountedRef.current &&
-        state.summaries[targetTaskId] === task &&
-        state.views[targetTaskId]?.status === 'cancelled' &&
-        state.hosts[targetTaskId] === targetHostId &&
-        taskHost(targetTaskId) === targetHostId
-      )
-    }
-    if (retryStopped && !retryStillCurrent()) return
     const targetSendMode = retryStopped
       ? 'retrigger'
       : resolveTaskStepSendMode({
@@ -944,11 +934,12 @@ function StepActionComposer({
       } else {
         const sent = await retriggerStepWithDraft(
           targetHostId,
-          targetTaskId,
+          task,
+          view,
           targetStepId,
           liveDraft,
           sentTextVersion,
-          retryStopped ? retryStillCurrent : undefined,
+          retryStopped ? () => mountedRef.current : undefined,
         )
         if (!sent) return
         toast(t('workbench.retriggerSuccess', { step: targetStepLabel }), undefined, {

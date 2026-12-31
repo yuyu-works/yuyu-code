@@ -5,28 +5,23 @@ import { useCard } from './card-context'
 import { CardText, More, StateIcon, WaitRows } from './parts'
 import { countChecks, PARTS, readChecks, type Check } from './read-checks'
 
-/**
- * The counts, beside the title where there is room and over the rows where there is not; nothing
- * while all passed, which the rows say already.
- */
+/** Show totals beside the title when they fit, otherwise above the rows. */
 export function ChecksSum({ card, beside = false }: { card: ReplyCard; beside?: boolean }) {
   const { t } = useTranslation('session')
-  const { narrow } = useCard()
-  if (beside !== (!narrow && card.set.title !== undefined && card.done)) return null
+  const { narrow, large } = useCard()
+  if (beside !== (!large && !narrow && card.set.title !== undefined && card.done)) return null
   const sum = countChecks(readChecks(card))
   const parts = PARTS.filter((part) => sum[part] > 0)
-  const mixed = parts.some((part) => part !== 'ok')
-  if (!mixed && !card.set.time) return null
+  if (parts.length === 0 && !card.set.time) return null
   return (
     <span className="rc-legend rc-sum">
-      {mixed &&
-        parts.map((part) => (
-          <span key={part} data-state={part}>
-            <i />
-            {t(`cards.checks.${part}`)}
-            <b>{sum[part]}</b>
-          </span>
-        ))}
+      {parts.map((part) => (
+        <span key={part} data-state={part}>
+          <i />
+          {t(`cards.checks.${part}`)}
+          <b>{sum[part]}</b>
+        </span>
+      ))}
       {card.set.time && <em>{card.set.time}</em>}
     </span>
   )
