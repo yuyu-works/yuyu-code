@@ -17,6 +17,7 @@ struct BotChatView: View {
     var model: String?
     var effort: String?
     var mode: String? = nil
+    var modeOptionId: String? = nil
   }
 
   let host: HostModel
@@ -1606,15 +1607,15 @@ struct BotChatView: View {
     guard case .string(let stringValue) = value else { return }
     let options = firstOptions(for: bot)
     guard let option = options.first(where: { $0.id == optionId }) else { return }
-    let active = activeBotModel(for: bot)
+    var active = activeBotModel(for: bot)
     switch option.category {
     case .mode:
       let ceiling = bot.chatCeiling(for: chat)
       guard BotPermissionMode.isAllowed(agentId: active.agentId, mode: stringValue, ceiling: ceiling, hostVersion: hostVersion) else {
         return
       }
-      pendingModel = PendingBotModel(
-        agentId: active.agentId, model: active.model, effort: active.effort, mode: stringValue)
+      active.mode = stringValue
+      active.modeOptionId = option.id
     case .model:
       guard active.model != stringValue else { return }
       let entry = host.agentOptions.first { $0.agentId == active.agentId }
@@ -1628,16 +1629,15 @@ struct BotChatView: View {
       } else {
         keepEffort = true
       }
-      let nextEffort = keepEffort ? active.effort : nil
-      pendingModel = PendingBotModel(
-        agentId: active.agentId, model: stringValue, effort: nextEffort, mode: active.mode)
+      active.model = stringValue
+      if !keepEffort { active.effort = nil }
     case .thoughtLevel:
       guard active.effort != stringValue else { return }
-      pendingModel = PendingBotModel(
-        agentId: active.agentId, model: active.model, effort: stringValue, mode: active.mode)
+      active.effort = stringValue
     default:
-      break
+      return
     }
+    pendingModel = active
   }
 
   private func switchFirstAgent(_ picked: String, for bot: BotView) {
@@ -1653,7 +1653,7 @@ struct BotChatView: View {
     let target = BotFirstMessageTarget(hostId: host.id, botId: bot.id, chatId: chat?.id ?? currentChatId)
     guard let writer = firstWriter, writer.target == target, writer.isCurrent, app.lock.canProcessShares,
       outNames[target] == nil, !sendingFirst, BotChatChanges.shared.removing[target] == nil,
-      host.botsLoadedLive, host.bot(bot.id)?.createdAt == bot.createdAt,
+      host.botsLoadedLive, let live = host.bot(bot.id), live.createdAt == bot.createdAt,
       !includeAttachments || (writer.draft.held.isEmpty && activeFirstAttachments?.isReady == true)
     else { return }
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1661,31 +1661,29 @@ struct BotChatView: View {
     guard !includeAttachments || attachments?.isReady != false else { return }
     let shouldTakeAttachments =
       includeAttachments && (attachments?.isReady ?? false) && !(attachments?.isEmpty ?? true)
+    guard !trimmed.isEmpty || shouldTakeAttachments else { return }
+    let saved = (shouldTakeAttachments ? attachments?.saved : nil) ?? DraftAttachments.Taken.empty.saved
+    let chosenStart = pendingModel.map {
+      BotChatStart(agentId: $0.agentId, model: $0.model, effort: $0.effort, mode: $0.mode)
+    }
+    let message = PendingSend.message(
+      text: trimmed, attachments: saved.items.map { $0.attachment.id }, surfaces: saved.surfaces.map(\.token))
+    guard let (token, made) = firstSendState.beginFirstMessage(
+      for: target, bot: live, start: chosenStart, hostVersion: hostVersion,
+      agentOptions: host.agentOptions, modeOptionId: pendingModel?.modeOptionId,
+      message: message, after: includeAttachments ? firstPending : starterPending,
+      modeError: String(
+        localized: "This permission mode is unavailable in this chat. Choose another mode before sending.", table: "Yuyu"),
+      items: saved.items, shareGate: app.shareGate)
+    else { return }
     let taken = shouldTakeAttachments ? (attachments?.take() ?? .empty) : .empty
     let attachmentBlocks = taken.content
-    guard !trimmed.isEmpty || !attachmentBlocks.isEmpty else { return }
-    let saved = taken.saved
-    guard let token = firstSendState.beginSend(for: target, items: saved.items, shareGate: app.shareGate) else {
-      if shouldTakeAttachments {
-        attachments?.putBack(taken)
-      }
-      return
-    }
-
     let content: [UserContent]? =
       attachmentBlocks.isEmpty
       ? nil
       : (trimmed.isEmpty ? [] : [.text(trimmed)]) + attachmentBlocks
     let previousDraft = firstDraft
     let previousShares = firstAppliedShares
-    let chosenStart = pendingModel.map {
-      BotChatStart(agentId: $0.agentId, model: $0.model, effort: $0.effort, mode: $0.mode)
-    }
-    let made = PendingSend.next(
-      after: includeAttachments ? firstPending : starterPending, scope: target.botId,
-      message: PendingSend.message(
-        text: trimmed, attachments: taken.records, surfaces: saved.surfaces.map(\.token)),
-      options: PendingSend.fingerprint(chosenStart))
     starterPending = nil
     let store = app.draftStore
     if includeAttachments {
@@ -1710,7 +1708,7 @@ struct BotChatView: View {
     }
     BotChatChanges.shared.sending[target] = made
     // `bots.sendMain` keeps no ids of messages, so it is only for hosts that list no chats.
-    let isMainRoute = isDefaultChat && target.chatId == "main" && bot.chats?.contains { $0.id == "main" } != true
+    let isMainRoute = isDefaultChat && target.chatId == "main" && live.chats?.contains { $0.id == "main" } != true
     let requestHost = host
     let connection = host.welcomeGeneration
     Task {
