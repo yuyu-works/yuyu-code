@@ -935,6 +935,53 @@ test('a task note survives an unsent answer and a late success leaves newer typi
   assert.equal(f.dock().noteText, 'a newer draft');
 });
 
+test('retyping the same note during Overview hold keeps it in both the dock and store', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  const notes = [];
+  const f = taskCard(t, 'review', { reviewTaskRound: (...args) => { notes.push(args[4]); return gate.promise; } });
+  f.type('same note');
+  taskButton(f, 'reply Send back').press();
+  t.mock.timers.tick(5000);
+  await tick();
+  assert.deepEqual(notes, ['same note']);
+  // The same words typed again while the answer is held or in flight are a new note, which must survive its success.
+  f.type('same not');
+  f.type('same note');
+  gate.resolve(f.view);
+  await tick();
+  assert.equal(f.dock().noteText, 'same note');
+  f.page.targetId = '';
+  textOn(f.page);
+  f.page.targetId = f.row.id;
+  assert.equal(f.dock().noteText, 'same note');
+});
+
+test('a note that went from Overview is dropped though its page was left and opened again meanwhile', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = taskCard(t, 'review', { reviewTaskRound: async () => f.view });
+  f.type('my note');
+  taskButton(f, 'reply Send back').press();
+  f.page.targetId = '';
+  textOn(f.page);
+  f.page.targetId = f.row.id;
+  // A field reports the words it comes up with, too, which nobody typed.
+  f.type(f.dock().noteText);
+  assert.equal(f.dock().noteText, 'my note');
+  t.mock.timers.tick(5000);
+  await tick();
+  assert.equal(f.store.inboxNotes.size, 0);
+});
+
+test('the Overview dock follows a note changed on its document page', t => {
+  const f = taskCard(t, 'review', { workflowNoteRevision: 0 });
+  f.type('draft');
+  const [key] = f.store.inboxNotes.keys();
+  f.store.inboxNotes.set(key, { text: 'changed on the page' });
+  f.store.workflowNoteRevision++;
+  assert.equal(f.dock().noteText, 'changed on the page');
+});
+
 test('a wide task shows the first review or person step and rechecks that round before writing', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const kind of ['review', 'person']) {

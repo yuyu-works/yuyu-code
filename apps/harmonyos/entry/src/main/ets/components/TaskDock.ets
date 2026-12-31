@@ -51,10 +51,13 @@ export struct TaskDock {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  @Prop @Watch('onNotesChanged') notesRevision: number = 0;
   /** How these needs came to stand here; read once, when the dock comes up. */
   arrival: DockEntry = 'asked';
   readDraft?: (need: string) => string;
   onDraftChange?: (need: string, text: string) => void;
+  /** Asked as an answer goes out. What it returns is called once the answer went, whatever the page shows by then. */
+  onNoteGoes?: (need: string, text: string) => () => void;
   onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
   onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
   agentNameOf?: (id: string) => string;
@@ -69,7 +72,6 @@ export struct TaskDock {
   @State noteText: string = '';
   /** The item the note was written for, so it is never sent with the answer to another. */
   private noteNeed: string = '';
-  private noteRevision: number = 0;
   /** Where the item on screen was last, for the next to take its place once it is answered. */
   private shownAt: number = 0;
   /** Newly shown or switched task dock buttons wait a moment before taking taps; see `AnswerPause`. */
@@ -100,6 +102,13 @@ export struct TaskDock {
     this.pause.setActive(this.hostForeground);
   }
 
+  onNotesChanged(): void {
+    if (this.readDraft === undefined) return;
+    const item = this.current();
+    if (item === undefined) return;
+    this.noteText = this.readDraft(taskNeedKey(item));
+  }
+
   onTaskViewChange(): void {
     const taskKey = `${this.hostId}/${this.taskView.summary.id}`;
     if (this.lastTaskId.length > 0 && taskKey !== this.lastTaskId) {
@@ -124,7 +133,7 @@ export struct TaskDock {
     const owner = JSON.stringify([this.hostId, this.taskView.summary?.id, key]);
     if (owner === this.noteNeed) return;
     this.noteNeed = owner;
-    this.editNote(this.readDraft?.(key) ?? '');
+    this.noteText = this.readDraft?.(key) ?? '';
   }
 
   private askedNow(): AskedRequest | undefined {
@@ -286,31 +295,43 @@ export struct TaskDock {
       item !== undefined && this.needIdentity(item) === identity;
   }
 
-  private editNote(text: string): void {
-    this.noteRevision++;
+  private typeNote(need: string, text: string): void {
+    // A field also reports the words it was given, which nobody typed.
+    if (text === this.noteText) return;
     this.noteText = text;
+    this.onDraftChange?.(need, text);
+  }
+
+  /** The note goes with an answer. What it returns lets go of the note, unless it was changed meanwhile. */
+  private noteGoes(): () => void {
+    const owner = this.noteNeed;
+    const need = this.shownNeed;
+    const text = this.noteText;
+    const letGo = this.onNoteGoes?.(need, text);
+    return (): void => {
+      letGo?.();
+      // The user can change the note or move to another step while the answer is in flight.
+      if (this.noteNeed === owner && this.noteText === text) this.noteText = this.readDraft?.(need) ?? '';
+    };
   }
 
   private async answerRound(item: TaskNeedSummary, choice: boolean | string): Promise<void> {
     if (!item.roundId || this.busy || !this.hostOnline || this.shownNeed !== taskNeedKey(item)) return;
-    const revision = this.noteRevision;
+    const went = this.noteGoes();
     const note = this.noteText.trim() || undefined;
     const sent = typeof choice === 'boolean' ? await this.onReview?.(item.roundId, choice, note) :
       await this.onAnswer?.(item.roundId, choice, note);
-    // The user can change the note or move to another round while the answer is in flight.
-    if (sent && this.noteRevision === revision) this.editNote('');
+    if (sent) went();
   }
 
   private async retryStep(stepId: string): Promise<void> {
-    const revision = this.noteRevision;
-    const sent = await this.onRetryStep?.(stepId, this.noteText.trim() || undefined);
-    if (sent && this.noteRevision === revision) this.editNote('');
+    const went = this.noteGoes();
+    if (await this.onRetryStep?.(stepId, this.noteText.trim() || undefined)) went();
   }
 
   private async extendLimit(by: TaskExtendLimit): Promise<void> {
-    const revision = this.noteRevision;
-    const sent = await this.onExtend?.(by, this.noteText.trim() || undefined);
-    if (sent && this.noteRevision === revision) this.editNote('');
+    const went = this.noteGoes();
+    if (await this.onExtend?.(by, this.noteText.trim() || undefined)) went();
   }
 
   build() {
@@ -476,8 +497,7 @@ export struct TaskDock {
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .onChange((val: string): void => {
             if (this.shownNeed !== taskNeedKey(item)) return;
-            this.editNote(val);
-            this.onDraftChange?.(this.shownNeed, val);
+            this.typeNote(this.shownNeed, val);
           });
 
         Row({ space: 8 }) {
@@ -545,8 +565,7 @@ export struct TaskDock {
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .onChange((val: string): void => {
             if (this.shownNeed !== taskNeedKey(item)) return;
-            this.editNote(val);
-            this.onDraftChange?.(this.shownNeed, val);
+            this.typeNote(this.shownNeed, val);
           });
 
         if (this.outcomesForStep(item.stepId).length > 0) {
@@ -640,7 +659,7 @@ export struct TaskDock {
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .onChange((val: string): void => {
             if (this.shownNeed !== taskNeedKey(item)) return;
-            this.editNote(val);
+            this.typeNote(this.shownNeed, val);
           });
 
         Button({ type: ButtonType.Normal }) {
@@ -738,8 +757,7 @@ export struct TaskDock {
           answersWait: this.answersWait,
           onNoteChange: (val: string): void => {
             if (this.shownNeed !== taskNeedKey(item)) return;
-            this.editNote(val);
-            this.onDraftChange?.(this.shownNeed, val);
+            this.typeNote(this.shownNeed, val);
           },
           onButtonsMoved: (): void => this.pause.buttonsMoved(),
           onSubmit: (): void => {
