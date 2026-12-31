@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -389,12 +390,22 @@ internal class NewSessionFormState(
         agents.firstOrNull { it.id == selectedAgentId }?.let { accountChoice = SessionAccountChoice(it) }
     }
 
+    fun pinModeAgent(state: HostUiState, shown: AgentStatus): Boolean {
+        if (submitting || selectedHostId != state.id || startAgent(state) != shown.id ||
+            state.agents.none { shown.sameRegistration(it) }
+        ) return false
+        markAgentUserSelected(state.agents)
+        return agentUserSelected
+    }
+
     fun applyReconciledAgent(reconciled: NewSessionAgentReconciliation) {
         if (reconciled.agentChanged) {
             selectedAgentId = reconciled.agentId
             draftProvider = null
-            activeRole = null
-            roleHints = null
+            if (activeRole?.suggests?.agent != null) {
+                activeRole = null
+                roleHints = null
+            }
         }
         if (!reconciled.agentUserSelected) accountChoice = null
     }
@@ -2409,6 +2420,7 @@ private fun NewSessionModalSheets(
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
+    val currentPills by rememberUpdatedState(pillsState)
     val dismissSheet = { form.activeSheet = NewSessionSheetKind.None }
 
     when (form.activeSheet) {
@@ -2600,27 +2612,16 @@ private fun NewSessionModalSheets(
                     agentId = form.effectiveAgentId,
                     option = modeOption,
                     running = false,
-                    onSelect = { chosen ->
-                        val choice = modeOption.choices.orEmpty().firstOrNull { it.value == chosen }
-                        val apply = applyMode@{
-                            if (form.submitting) return@applyMode
-                            preparedController.pickOption(
-                                host = selectedHost,
-                                agentId = form.effectiveAgentId,
-                                optionId = modeOption.id,
-                                value = ConfigValue.Text(chosen),
-                            )
-                        }
-                        if (choice == null) {
-                            apply()
-                        } else {
-                            scope.pickMode(
-                                lock = app.lock,
-                                agentId = form.effectiveAgentId,
-                                choice = choice,
-                                current = (modeOption.value as? ConfigValue.Text)?.value,
-                                pick = apply,
-                            )
+                    onSelect = select@{ chosen ->
+                        val host = selectedHost ?: return@select
+                        val shown = usableAgents.firstOrNull { it.id == form.effectiveAgentId } ?: return@select
+                        val choice = modeOption.choices.orEmpty().firstOrNull { it.value == chosen } ?: return@select
+                        scope.pickMode(app.lock, shown.id, choice, modeOption.stringValue) {
+                            if (app.hostById(host.id) === host && currentPills.mode == modeOption &&
+                                form.pinModeAgent(host.state.value, shown)
+                            ) {
+                                preparedController.pickOption(host, shown.id, modeOption.id, ConfigValue.Text(chosen))
+                            }
                         }
                     },
                     onDismiss = dismissSheet,
@@ -2708,7 +2709,11 @@ private fun NewSessionModalSheets(
                         val choice = opt?.choices?.firstOrNull { it.value == (value as? ConfigValue.Text)?.value }
                         if (opt?.category == ConfigOption.Category.MODE && choice != null) {
                             scope.pickMode(app.lock, aid, choice, opt.stringValue) {
-                                if (!form.submitting) preparedController.pickOption(selectedHost, aid, optId, value)
+                                if (app.hostById(selectedHost.id) === selectedHost &&
+                                    opt in currentPills.modelSheetOptions && form.startAgent(selectedHost.state.value) == aid
+                                ) {
+                                    if (!form.submitting) preparedController.pickOption(selectedHost, aid, optId, value)
+                                }
                             }
                         } else {
                             preparedController.pickOption(selectedHost, aid, optId, value, draftEffort)

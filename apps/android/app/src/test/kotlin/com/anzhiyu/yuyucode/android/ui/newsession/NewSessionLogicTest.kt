@@ -948,6 +948,30 @@ class NewSessionLogicTest {
     )
 
     @Test
+    fun permissionChoicePinsTheAccountButAnUnboundRoleCanFollowTheLastAgent() {
+        val codex = agent("codex", "Codex")
+        val other = agent("other", "Other")
+        val agents = listOf(codex, other)
+        fun automatic() = NewSessionFormState("h", null, true, codex.id, null, "", emptyList(), emptyList(), null)
+        val state = HostUiState("h", "Home", agents = agents, settingsReadFinished = true)
+        val fixed = automatic()
+        assertFalse(fixed.pinModeAgent(state.copy(id = "away"), codex))
+        assertFalse(fixed.pinModeAgent(state.copy(agents = listOf(codex.copy(name = "Changed"))), codex))
+        assertTrue(fixed.pinModeAgent(state, codex))
+        fixed.applyReconciledAgent(reconcileNewSessionAgent(codex.id, false, fixed.agentUserSelected, agents, other.id))
+        assertEquals(codex.id, fixed.effectiveAgentId)
+        val following = automatic()
+        val role = com.anzhiyu.yuyucode.kit.model.YuyuRole(
+            "review", "Review", origin = com.anzhiyu.yuyucode.kit.model.CommandOrigin.User,
+        )
+        following.selectRole(role, agents, emptyList())
+        following.applyReconciledAgent(reconcileNewSessionAgent(codex.id, false, following.agentUserSelected, agents, other.id))
+        assertEquals(other.id, following.effectiveAgentId)
+        assertEquals(role, following.activeRole)
+        assertEquals(role.suggests, following.roleHints)
+    }
+
+    @Test
     fun onlyAnUntouchedAutomaticFormCanFollowAnotherComputer() {
         val rig = submitHostRig(listOf(agent("codex", "Codex")))
         try {
