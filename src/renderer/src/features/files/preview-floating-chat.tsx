@@ -276,7 +276,6 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
       usePreviewChatStore.getState().draftRevisionBySession[sessionId] === revision
     const clearSentDraft = () => {
       if (!unchanged()) return false
-      setStopError(null)
       setPreviewChatError(sessionId, null)
       setPreviewChatDraft(sessionId, '')
       clearPreviewChatContexts(sessionId)

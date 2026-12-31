@@ -54,6 +54,7 @@ import { useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import type { MarketServer } from '@shared/marketplace'
+import { LOCAL_CONFIRM_WAITS_MS } from '@shared/pending-send'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { ListingPage } from '@renderer/features/marketplace/listing'
 import { onHost } from '@renderer/lib/host-paths'
@@ -63,9 +64,11 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { shownPage } from '@renderer/stores/session-pages'
 import {
+  addPreviewChatContext,
   resetPreviewChatStore,
   setPreviewChatDraft,
   setPreviewChatMode,
+  usePreviewChatStore,
 } from '@renderer/stores/preview-chat'
 import { askSide, steerSide, unqueueSide } from '@renderer/stores/side-chat'
 import { retrySession } from '@renderer/app/actions'
@@ -2336,6 +2339,159 @@ describe('returning to a reading position from a kept page', () => {
       closed.open()
       expect(closed.input().value).toBe('')
       expect(closed.onSent).not.toHaveBeenCalled()
+    })
+
+    it('keeps another session stop error and draft when a retried preview receipt arrives on a reused floating chat', async () => {
+      vi.useFakeTimers()
+      const paneRef = { current: null }
+      try {
+        const view = render(
+          <TooltipProvider>
+            <PreviewFloatingChat panel="preview" sessionId="finished" paneRef={paneRef} />
+          </TooltipProvider>,
+        )
+        const input = () => view.container.querySelector('textarea')!
+        const alert = () => view.container.querySelector<HTMLElement>('[role="alert"]')
+        const sendButton = () =>
+          view.container.querySelector<HTMLButtonElement>('[data-preview-chat-send]')!
+        const checks = () => refreshes.filter(({ method }) => method === 'sessions.checkSend')
+        const sends = () => refreshes.filter(({ method }) => method === 'sessions.queue')
+
+        act(() => {
+          addPreviewChatContext('finished', {
+            path: 'src/a.ts',
+            name: 'a.ts',
+            kind: 'file',
+            lines: [1, 2],
+            text: 'const a = 1',
+          })
+        })
+        fireEvent.change(input(), { target: { value: 'Retry across session switch' } })
+        fireEvent.click(sendButton())
+        const first = sends().at(-1)!
+        await act(async () => first.fail({ code: 'timeout', message: 'Timed out' }))
+
+        expect(checks()).toHaveLength(1)
+        await act(async () => checks()[0]!.answer({ sent: false }))
+        for (const waitMs of LOCAL_CONFIRM_WAITS_MS.slice(1)) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(waitMs)
+          })
+          await act(async () => checks().at(-1)!.answer({ sent: false }))
+        }
+        expect(checks()).toHaveLength(LOCAL_CONFIRM_WAITS_MS.length)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000)
+        })
+        expect(checks()).toHaveLength(LOCAL_CONFIRM_WAITS_MS.length)
+
+        fireEvent.click(sendButton())
+        const second = sends().at(-1)!
+        expect(second.params).toEqual(first.params)
+        await act(async () => second.fail({ code: 'timeout', message: 'Timed out' }))
+        expect(checks()).toHaveLength(LOCAL_CONFIRM_WAITS_MS.length + 1)
+
+        view.rerender(
+          <TooltipProvider>
+            <PreviewFloatingChat panel="preview" sessionId="waiting" paneRef={paneRef} />
+          </TooltipProvider>,
+        )
+        const stopButton = view.container.querySelector<HTMLButtonElement>(
+          '[data-preview-chat-stop]',
+        )!
+        expect(stopButton).not.toBeNull()
+        fireEvent.click(stopButton)
+        const cancel = refreshes.findLast(({ method }) => method === 'sessions.cancel')!
+        await act(async () => cancel.fail({ code: 'busy', message: 'Stop failed on B' }))
+        expect(alert()?.textContent).toBe('Stop failed on B')
+
+        act(() => setPreviewChatDraft('waiting', 'Keep B draft'))
+        expect(input().value).toBe('Keep B draft')
+        expect(alert()?.textContent).toBe('Stop failed on B')
+
+        await act(async () => checks().at(-1)!.answer({ sent: true }))
+
+        expect(usePreviewChatStore.getState().draftBySession['finished']).toBe('')
+        expect(usePreviewChatStore.getState().contextsBySession['finished'] ?? []).toEqual([])
+        expect(usePreviewChatStore.getState().errorBySession['finished']).toBeUndefined()
+        expect(alert()?.textContent).toBe('Stop failed on B')
+        expect(input().value).toBe('Keep B draft')
+        expect(usePreviewChatStore.getState().draftBySession['waiting']).toBe('Keep B draft')
+      } finally {
+        vi.useRealTimers()
+        forgetSession('finished')
+        forgetSession('waiting')
+      }
+    })
+
+    it('clears the original draft on a round-2 receipt after unmounting preview chat without touching closed page state', async () => {
+      vi.useFakeTimers()
+      const guard = mountGuard()
+      const paneRef = { current: null }
+      try {
+        const view = render(
+          <TooltipProvider>
+            <PreviewFloatingChat panel="preview" sessionId="finished" paneRef={paneRef} />
+          </TooltipProvider>,
+          guard.rootOptions,
+        )
+        const input = () => view.container.querySelector('textarea')!
+        const alert = () => view.container.querySelector<HTMLElement>('[role="alert"]')
+        const sendButton = () =>
+          view.container.querySelector<HTMLButtonElement>('[data-preview-chat-send]')!
+        const checks = () => refreshes.filter(({ method }) => method === 'sessions.checkSend')
+        const sends = () => refreshes.filter(({ method }) => method === 'sessions.queue')
+
+        act(() => {
+          addPreviewChatContext('finished', {
+            path: 'src/a.ts',
+            name: 'a.ts',
+            kind: 'file',
+            lines: [1, 2],
+            text: 'const a = 1',
+          })
+        })
+        fireEvent.change(input(), { target: { value: 'Settle after unmount' } })
+        fireEvent.click(sendButton())
+        await act(async () => sends().at(-1)!.fail({ code: 'timeout', message: 'Timed out' }))
+
+        await act(async () => checks()[0]!.answer({ sent: false }))
+        for (const waitMs of LOCAL_CONFIRM_WAITS_MS.slice(1)) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(waitMs)
+          })
+          await act(async () => checks().at(-1)!.answer({ sent: false }))
+        }
+        expect(checks()).toHaveLength(LOCAL_CONFIRM_WAITS_MS.length)
+
+        fireEvent.click(sendButton())
+        await act(async () => sends().at(-1)!.fail({ code: 'timeout', message: 'Timed out' }))
+        expect(checks()).toHaveLength(LOCAL_CONFIRM_WAITS_MS.length + 1)
+        expect(alert()?.textContent).toMatch(/got no answer in time/i)
+
+        const modeBeforeUnmount = usePreviewChatStore.getState().modeByPanel['preview']
+        view.unmount()
+
+        await act(async () => checks().at(-1)!.answer({ sent: true }))
+        expect(usePreviewChatStore.getState().modeByPanel['preview']).toBe(modeBeforeUnmount)
+        expect(usePreviewChatStore.getState().draftBySession['finished']).toBe('')
+        expect(usePreviewChatStore.getState().contextsBySession['finished'] ?? []).toEqual([])
+        expect(usePreviewChatStore.getState().errorBySession['finished']).toBeUndefined()
+
+        const reopened = render(
+          <TooltipProvider>
+            <PreviewFloatingChat panel="preview" sessionId="finished" paneRef={paneRef} />
+          </TooltipProvider>,
+          guard.rootOptions,
+        )
+        expect(reopened.container.querySelector('textarea')!.value).toBe('')
+        expect(reopened.container.querySelectorAll('[data-preview-chat-chip]')).toHaveLength(0)
+        expect(reopened.container.querySelector('[role="alert"]')).toBeNull()
+        guard.expectNoCrash('Round-2 receipt after unmounting preview chat')
+      } finally {
+        vi.useRealTimers()
+        forgetSession('finished')
+      }
     })
   })
 
