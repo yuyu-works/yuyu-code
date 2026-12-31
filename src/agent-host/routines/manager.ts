@@ -26,7 +26,7 @@ import type { RoutineDelivery, RunDelivery } from '@shared/routine-delivery'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { PortDevice } from '@shared/remote/device'
-import { nextRuns, systemTimeZone, validateSchedule } from '@shared/schedule'
+import { nextRuns, systemTimeZone } from '@shared/schedule'
 import {
   DEFAULT_ROUTINE_PAUSE_PERCENT,
   DEFAULT_ROUTINE_REPORT_POLICY,
@@ -61,7 +61,6 @@ import {
   type RunPage,
   type RunStatus,
   type RunView,
-  type Schedule,
 } from '@shared/routines'
 import {
   heldRoutine,
@@ -95,6 +94,7 @@ import { phoneRoutineChanges } from './phone-level'
 import { assertConfirmed, assertDeleteSessions, completedOnce, matches } from './confirmation'
 import {
   clearRunsForDelete,
+  clearUnseenForDisabledRoutines,
   collectRunSessions,
   deleteRoutineSessions,
   disableRoutineForDelete,
@@ -121,7 +121,7 @@ import { deliverRun } from './deliver'
 import { loadRoutines } from './load'
 import { OldRuns } from './old-runs'
 import { deferredUnwrittenRun, OneTimeWaits, waitReasonOf } from './one-time-waits'
-import { scheduleProblemMessage } from './schedule-problem'
+import { assertValidSchedule } from './schedule-problem'
 import { resetTime, windowName } from './limit-text'
 import { cutOutput, fullResult, resultLine } from './results'
 import { askingModeForScope } from './scope'
@@ -794,7 +794,7 @@ export class RoutinesManager {
     assertAllowed?: () => void,
   ): Promise<RoutineView> {
     if (!this.loaded) await this.load()
-    this.assertValidSchedule(draft.trigger.schedule, this.now())
+    assertValidSchedule(draft.trigger.schedule, this.now(), this.timeZone())
     const {
       botId,
       botFullAccess,
@@ -813,7 +813,7 @@ export class RoutinesManager {
     const readRoots =
       draftReadRoots && draftReadRoots.length > 0 ? await this.resolveReadRoots(draftReadRoots) : []
     const now = this.now()
-    this.assertValidSchedule(draft.trigger.schedule, now)
+    assertValidSchedule(draft.trigger.schedule, now, this.timeZone())
     const cleanBotId = typeof botId === 'string' && botId.length > 0 ? botId : null
     const made: Routine = {
       ...rest,
@@ -888,7 +888,7 @@ export class RoutinesManager {
     if (!this.loaded) await this.load()
     this.presentOf(routineId)
     if (changes.trigger !== undefined) {
-      this.assertValidSchedule(changes.trigger.schedule, this.now())
+      assertValidSchedule(changes.trigger.schedule, this.now(), this.timeZone())
     }
     const { projectPath: project, readRoots: roots } = changes
     const projectPath =
@@ -937,7 +937,7 @@ export class RoutinesManager {
       changes.trigger !== undefined &&
       JSON.stringify(changes.trigger) !== JSON.stringify(routine.trigger)
     if (changes.trigger !== undefined) {
-      this.assertValidSchedule(changes.trigger.schedule, now)
+      assertValidSchedule(changes.trigger.schedule, now, this.timeZone())
       next.trigger = changes.trigger
     }
     if (changes.scope !== undefined) next.scope = changes.scope
@@ -975,9 +975,10 @@ export class RoutinesManager {
     }
     if (changes.timeLimitMinutes !== undefined) next.timeLimitMinutes = changes.timeLimitMinutes
     const turnedOn = changes.enabled === true && !routine.enabled
+    const turnedOff = changes.enabled === false && routine.enabled
     if (changes.enabled !== undefined) next.enabled = changes.enabled
     if (turnedOn && next.trigger.schedule.kind === 'once') {
-      this.assertValidSchedule(next.trigger.schedule, now)
+      assertValidSchedule(next.trigger.schedule, now, this.timeZone())
     }
     // Turning on or changing the schedule never catches up the time it was off or different.
     if (turnedOn || changes.trigger !== undefined) next.checkedThrough = now
@@ -1001,6 +1002,7 @@ export class RoutinesManager {
     }
     // Fewer kept sessions take effect at once, as the confirmation before it said.
     if (keepsFewerRuns(keptRunsOf(next), keptRunsOf(routine))) await this.trim(routineId)
+    if (turnedOff) await this.clearUnseen([routineId])
     const view = await this.viewOf(next)
     // Deleted while it was counted: its removal is sent, and the view would bring it back.
     this.presentOf(routineId)
@@ -1050,6 +1052,7 @@ export class RoutinesManager {
     }
     for (const live of toCancel) this.finish(live, 'cancelled', {})
     if (disabledIds.length > 0) {
+      await this.clearUnseen(disabledIds)
       await this.deps.file.flush()
       await Promise.allSettled(disabledIds.map((id) => this.publish(id)))
     }
@@ -2778,9 +2781,9 @@ export class RoutinesManager {
     this.scheduleGenerations?.set(routineId, this.scheduleGenerationOf(routineId) + 1)
   }
 
-  private assertValidSchedule(schedule: Schedule, now: number): void {
-    const problem = validateSchedule(schedule, now, this.timeZone())
-    if (problem) throw new HostError('invalid_params', scheduleProblemMessage(problem))
+  private clearUnseen(routineIds: readonly string[]): Promise<void> {
+    const mark = this.deps.threads ? (id: string) => this.call('markSeen', { routineId: id }) : null
+    return clearUnseenForDisabledRoutines(mark, routineIds)
   }
 
   private call<K extends RoutineCallName>(
