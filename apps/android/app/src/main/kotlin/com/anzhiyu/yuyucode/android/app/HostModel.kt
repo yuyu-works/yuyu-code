@@ -526,6 +526,9 @@ data class HostUiState(
     val loaded: Boolean = false,
     val actionError: String? = null,
     private val answersSlowly: Boolean = false,
+    // Automatic attempts also report Reconnecting. Waiting settles the first round until foreground or Online.
+    val boardRoundPending: Boolean? = null,
+    val sessionListPending: Boolean = true,
 ) {
     /** What to say while it is connected, but slow to answer what the user waits for; else null. */
     val slowNotice: String?
@@ -1936,6 +1939,9 @@ class HostModel(
      * 若连接一直在线未中断且列表数据仍在保鲜窗口内（且未要求强制校准流体云），则跳过冗余的全量刷新。
      */
     fun onEnterForeground(forceRefresh: Boolean = false) {
+        if (!isAppForeground && remote != null && !isOnline) {
+            _state.update { it.copy(boardRoundPending = true) }
+        }
         isAppForeground = true
         readAhead?.update()
         remote?.setForeground(true)
@@ -2138,6 +2144,12 @@ class HostModel(
             }
             val updated = cur.copy(
                 linkVisual = visual,
+                boardRoundPending = when (st) {
+                    is ConnectionState.Online, is ConnectionState.Connecting -> null
+                    is ConnectionState.Reconnecting -> cur.boardRoundPending ?: true
+                    else -> cur.boardRoundPending
+                },
+                sessionListPending = shouldRefreshIfOnline || sessionsNeedsBaselineSync,
                 sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
                 agentsEpoch = if (shouldRefreshIfOnline) null else cur.agentsEpoch,
                 appIssue = if (shouldRefreshIfOnline) null else cur.appIssue,
@@ -2204,7 +2216,8 @@ class HostModel(
                     scope.launch { refreshHostSettings() }
                 }
                 if (botOrderUnsent) settleBotOrder()
-                resumePendingConflictRetryIfNeeded()
+                // A failure can invalidate the list even when the host resumes the same session.
+                if (sessionsNeedsBaselineSync) scheduleRefresh() else resumePendingConflictRetryIfNeeded()
                 if (pendingBotReplyCatchUp) {
                     resumedCatchUpJob?.cancel()
                     resumedCatchUpJob = scope.launch {
@@ -2448,13 +2461,14 @@ class HostModel(
                 _terminalsRestarted.tryEmit(msg.ids)
             }
             is ChannelMessage.Waiting -> _state.update {
-                it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs)
+                it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs, boardRoundPending = false)
             }
             is ChannelMessage.Closing -> {
                 val clearPairedLinks = !com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(msg.reason)
                 _state.update { cur ->
                     val updated = cur.copy(
                         closingReason = msg.reason,
+                        boardRoundPending = false,
                         pairedDeviceHostIds = if (clearPairedLinks) emptyMap() else cur.pairedDeviceHostIds,
                     )
                     updated.copy(reachLabel = updated.displayReachLabel(currentRegionSnapshot(), currentRelayMain()))
@@ -2528,7 +2542,7 @@ class HostModel(
                 pendingBotReplyCatchUp = true
                 sessionsSyncEpoch.incrementAndGet()
                 sessionOutputsCache.invalidateStamps()
-                _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L) }
+                _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L, sessionListPending = true) }
                 scheduleRefresh()
                 sessionModels.values.toList().forEach { model ->
                     runCatching { model.resync() }
@@ -3788,6 +3802,7 @@ class HostModel(
         _state.update {
             it.copy(
                 sessions = hostCache.summaries.values.toList(),
+                sessionListPending = sessionsNeedsBaselineSync,
                 tasks = hostCache.tasks.values.toList(),
                 bots = orderedBots,
                 hasSyncedBots = hasSyncedBotList,
