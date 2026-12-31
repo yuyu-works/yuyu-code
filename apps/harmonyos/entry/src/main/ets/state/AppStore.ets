@@ -2111,6 +2111,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** The store of paired computers could not be read at all. */
   hostsUnread: boolean = false;
   failedListHosts: string[] = [];
+  private boardListTimer: number = -1;
+  private boardListRetries: number = 0;
   private boardMissedHosts: string[] = [];
   // A cached summary or an individual session event does not complete a shared list read.
   sessionListReads: Record<string, number> = {};
@@ -14067,6 +14069,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   setForeground(foreground: boolean): void {
     const returning = foreground && !this.foreground;
     if (this.foreground && !foreground) {
+      this.resetBoardListRetry();
       // An unsent choice expires even when the same connection survives a short absence.
       this.approvalEpoch++;
       this.updateForegroundEpoch++;
@@ -15436,6 +15439,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   closeSession(): void {
+    this.resetBoardListRetry();
     this.openGeneration++;
     this.clearSessionRead();
     this.clearResync();
@@ -15482,6 +15486,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.activeSessionId === id) return;
     this.closeSession();
     this.activeSessionId = id;
+    this.scheduleBoardListRetry(id.split('/')[0]);
     this.syncSelection();
     this.restoreCachedThread(id);
     this.syncActiveThread(id);
@@ -15672,6 +15677,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!this.boardMissedHosts.includes(id)) this.boardMissedHosts = this.boardMissedHosts.concat(id);
   }
 
+  private boardClosed(reason?: string): boolean {
+    return reason === 'remote_off' || reason === 'stopping' || reason === 'unavailable';
+  }
+
   boardWork(id: string): SessionBoardWork {
     const hostId = id.split('/')[0];
     const summary = this.findRoutineSession(id);
@@ -15686,7 +15695,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       dialing: this.connections.get(hostId)?.timeToDial === 0,
       missed: this.boardMissedHosts.includes(hostId),
       restarting: tracker !== undefined && trackerIsRestarting(tracker) && !trackerIsRestartTimedOut(tracker),
-      closed: host?.connectionReason === 'remote_off',
+      closed: this.boardClosed(host?.connectionReason),
       summaryMatches: summary?.hostId === hostId,
       hasClient: this.clients.has(hostId),
       listReady: this.sessionCardListReady(hostId) && !this.failedListHosts.includes(hostId),
@@ -16808,25 +16817,44 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.hosts.some((host: HostSummary): boolean => host.id === id && this.signal(host) === 'connected');
   }
 
+  private resetBoardListRetry(): void {
+    clearTimeout(this.boardListTimer);
+    this.boardListTimer = -1;
+    this.boardListRetries = 0;
+  }
+
+  private scheduleBoardListRetry(id: string): void {
+    if (!this.foreground || !this.activeSessionId?.startsWith(id + '/') || !this.hostOnline(id) ||
+      !this.failedListHosts.includes(id) || this.boardListTimer !== -1 || this.boardListRetries >= 3) return;
+    const client = this.clients.get(id);
+    const delay = 500 << this.boardListRetries++;
+    this.boardListTimer = setTimeout((): void => {
+      this.boardListTimer = -1;
+      if (this.foreground && this.activeSessionId?.startsWith(id + '/') && this.clients.get(id) === client) {
+        this.retryCardList(id);
+      }
+    }, delay);
+  }
+
   retryCardList(id: string): void {
     const client = this.clients.get(id);
     if (client && this.failedListHosts.includes(id) && this.hostOnline(id) &&
-      (this.listRequests.get(id) ?? 0) === 0) void this.loadHostList(id, client);
+      (this.listRequests.get(id) ?? 0) === 0) {
+      void this.loadHostList(id, client, this.activeSessionId?.startsWith(id + '/') === true);
+    }
   }
 
-  private async loadHostList(id: string, client: HostSessions): Promise<void> {
+  private async loadHostList(id: string, client: HostSessions, boardRetry: boolean = false): Promise<void> {
     const link = this.connections.get(id);
     const deltaSupported = link?.sessionListDeltaSupported === true;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    if (!boardRetry && this.activeSessionId?.startsWith(id + '/')) this.resetBoardListRetry();
+    // An automatic retry asks only once, for the full list. Keep the board stale until it succeeds.
+    for (let attempt = boardRetry ? 1 : 0; attempt < 2; attempt++) {
       const checking = this.archivesToCheck(id);
       const since = attempt === 0 && deltaSupported && !checking.length ? client.wire.listRevision : undefined;
       const request = client.wire.listSessions(since);
       const generation = this.hostConnectionGeneration(id);
       this.listRequests.set(id, request.id);
-      if (this.failedListHosts.includes(id)) {
-        this.failedListHosts = this.failedListHosts.filter(host => host !== id);
-        this.onSessionCardChange?.();
-      }
       let update: LiveSessionUpdate;
       try {
         update = await client.call(request);
@@ -16836,11 +16864,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (!this.hostOnline(id)) return; // The next welcome will fetch the missing list.
         if (attempt === 0) continue;
         if (!this.failedListHosts.includes(id)) this.failedListHosts = this.failedListHosts.concat(id);
+        this.scheduleBoardListRetry(id);
         this.onSessionCardChange?.();
         return;
       }
       if (this.clients.get(id) !== client || this.listRequests.get(id) !== request.id) return;
       this.listRequests.set(id, 0);
+      if (this.activeSessionId?.startsWith(id + '/')) this.resetBoardListRetry();
+      if (this.failedListHosts.includes(id)) {
+        this.failedListHosts = this.failedListHosts.filter(host => host !== id);
+        this.onSessionCardChange?.();
+      }
       if (update?.sessions !== undefined && client.wire.sessionListReady &&
         generation === this.hostConnectionGeneration(id)) {
         for (const archive of checking) this.finishSessionArchive(archive);
@@ -17850,6 +17884,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private showHost(host: PairedHost, signal: HostSignal, reason?: string): void {
+    // A slow dial can outlast the reconnecting signal and its closing reason.
+    if (this.boardClosed(reason)) this.boardRoundMissed(host.id);
+    if (signal !== 'connected' && this.activeSessionId?.startsWith(host.id + '/')) this.resetBoardListRetry();
     this.botShares?.checkRecipients();
     const previous = this.hosts.find((row: HostSummary): boolean => row.id === host.id);
     if (signal === 'connected') {

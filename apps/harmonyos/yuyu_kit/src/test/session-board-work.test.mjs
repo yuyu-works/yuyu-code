@@ -19,7 +19,7 @@ function boardApp(background = [task]) {
   const wire = store.clients.get(host.id).wire;
   store.sessions = [{ id, hostId: host.id, origin: 'user', status: 'ready' }];
   store.readySession = id;
-  store.threads[id] = { sessionId: id, background };
+  store.threads[id] = { sessionId: id, entries: [], queuedMessages: [], background };
   function refresh() {
     const request = wire.listSessions();
     wire.receive({ type: 'response', id: request.id, result: [] });
@@ -40,6 +40,103 @@ test('reconnectWaitsForFreshBoard', () => {
   refresh();
   assert.equal(work().status, 'live');
   assert.equal(work().runningCount, 1);
+});
+
+async function missingList(t, succeedOn = Infinity) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const app = boardApp();
+  const { store, host, wire } = app;
+  const client = store.clients.get(host.id);
+  const id = 'h1/p';
+  Object.assign(store, {
+    activeSessionId: id, activeHost: host, reportSession() {}, refreshWorkflowSuggestions() {},
+    refreshBrowserTabs() {}, scheduleNotificationSync() {}, countSessionOpen() {},
+  });
+  let reads = 0;
+  client.cancelRequest = () => {};
+  client.call = async request => {
+    if (request.method !== 'sessions.list') return {};
+    if (++reads < succeedOn) throw new Error('List unavailable');
+    return wire.receive({ type: 'response', id: request.id, result: [] });
+  };
+  wire.identify('Mac', 'phone', false);
+  await Promise.all([store.loadSession(id), store.loadHostList(host.id, client)]);
+  assert.equal(store.readySession, id);
+  assert.equal(reads, 2);
+  assert.deepEqual(store.failedListHosts, ['h1']);
+  const advance = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  return { ...app, advance, reads: () => reads };
+}
+
+test('visible board recovers after two list failures without leaving the session', async t => {
+  const { advance, reads, work, store } = await missingList(t, 3);
+  await advance(499);
+  assert.equal(reads(), 2);
+  assert.equal(work().status, 'updating');
+  assert.equal(work().lastCount, 1);
+  assert.equal(work().runningCount, 0);
+  assert.equal(await store.stopBackgroundTask('h1/p', 't'), false);
+  await assert.rejects(store.readTaskOutput('h1/p', 't'));
+  await advance(1);
+  assert.equal(reads(), 3);
+  assert.equal(work().status, 'live');
+  assert.equal(work().runningCount, 1);
+  await advance(60000);
+  assert.equal(reads(), 3);
+});
+
+test('visible board list retries are bounded and a new visit starts one new round', async t => {
+  const { advance, reads, work, store } = await missingList(t);
+  let expected = 2;
+  for (const delay of [500, 1000, 2000]) {
+    await advance(delay - 1);
+    assert.equal(reads(), expected);
+    await advance(1);
+    assert.equal(reads(), ++expected);
+    assert.equal(work().status, 'updating');
+  }
+  await advance(60000);
+  assert.equal(reads(), 5);
+  store.closeSession();
+  await Promise.all([store.openSession('h1/p'), store.openSession('h1/p')]);
+  await advance(500);
+  assert.equal(reads(), 6);
+  store.closeSession();
+  await advance(60000);
+  assert.equal(reads(), 6);
+});
+
+test('two taps and a host switch cannot keep a board retry for the previous host', async t => {
+  const { advance, reads, store } = await missingList(t);
+  const late = Promise.withResolvers();
+  const old = store.clients.get('h1');
+  const call = old.call;
+  let retries = 0;
+  old.call = async request => {
+    if (request.method !== 'sessions.list') return call(request);
+    retries++;
+    return late.promise;
+  };
+  store.retryCardList('h1');
+  store.retryCardList('h1');
+  assert.equal(retries, 1);
+  const other = 'h2/p';
+  const wire = new LiveSessions('h2', 'Another');
+  wire.receive({ type: 'response', id: wire.listSessions().id, result: [] });
+  store.hosts.push({ id: 'h2', name: 'Another', signal: 'connected', connection: 'direct' });
+  store.clients.set('h2', { wire, cancelRequest() {}, call: async () => ({}) });
+  store.sessions.push({ id: other, hostId: 'h2', status: 'ready', origin: 'user' });
+  store.threads[other] = { sessionId: other, entries: [], queuedMessages: [], background: [task] };
+  await store.openSession(other);
+  late.reject(new Error('Old host is still unavailable'));
+  await advance(0);
+  await advance(5000);
+  assert.equal(reads(), 2);
+  assert.equal(retries, 1);
+  assert.equal(store.boardWork(other).status, 'live');
 });
 
 test('foregroundRoundAndAutomaticRetries', () => {
