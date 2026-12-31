@@ -89,6 +89,27 @@ async function until(predicate) {
   assert.fail('Timed out waiting for a data lane message');
 }
 
+test('only this authenticated data welcome enables desktop media on direct and punched paths', async t => {
+  for (const route of ['direct', 'p2p']) {
+    const { options, socket } = await fixture();
+    let response = welcome;
+    if (route === 'direct') {
+      options.host.addresses = [address('one.invalid')];
+      options.dialer.dialDirect = () => socket('rd', response);
+    } else options.openPeer = () => socket('rd', response);
+    for (const advertised of [true, false]) {
+      options.controlFeatures = ['data-lane', 'p2p-data'];
+      if (!advertised) options.controlFeatures.push('remote-desktop-media');
+      response = advertised ? { ...welcome, features: ['data-lane', 'remote-desktop-media'] } : welcome;
+      const lane = await ClientDataLane.dial(options);
+      t.after(() => lane.close());
+      assert.equal(lane.route, route);
+      assert.equal(lane.supportsMedia, advertised);
+      lane.close();
+    }
+  }
+});
+
 async function desktopLane(t, route = 'direct') {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
   const { options, socket, opened } = await fixture();
@@ -410,6 +431,45 @@ test('RD node binds the prepared viewer to exactly one control and video pair', 
   session.close();
   assert.equal(watched.size, 0);
   assert.equal(opened[0].closed, true);
+});
+
+test('RD node confines audio and image lanes to the acknowledged pair without retiring either stream', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, opened } = await nodeFixture(t);
+  const lane = await ClientDataLane.dial(options, rdRequest);
+  t.after(() => lane.close());
+  const peer = opened[0];
+  const open = (channel, viewerId = rdRequest.viewerId, v = 1, pluginId = REMOTE_DESKTOP_PLUGIN_ID) =>
+    lane.openStream({ kind: 'plugin', pluginId, channel }, { meta: { viewerId, v } });
+  await assert.rejects(open('rd/audio'), DataLaneForbidden);
+  const control = await open('rd/control');
+  const waiting = open('rd/video');
+  await assert.rejects(open('rd/clip'), DataLaneForbidden);
+  await assert.rejects(open('rd/audio'), DataLaneForbidden);
+  const video = await waiting;
+  await assert.rejects(open('rd/audio', 'wrong'), DataLaneForbidden);
+  await assert.rejects(open('rd/audio', undefined, 2), DataLaneForbidden);
+  await assert.rejects(open('rd/audio', undefined, 1, 'other'), DataLaneForbidden);
+  await assert.rejects(open('rd/clip', 'wrong'), DataLaneForbidden);
+  const images = open('rd/clip');
+  const listening = open('rd/audio');
+  await assert.rejects(open('rd/clip'), DataLaneForbidden);
+  const [clip, audio] = await Promise.all([images, listening]);
+  await assert.rejects(open('rd/audio'), DataLaneForbidden);
+  await audio.cancel();
+  const again = await open('rd/audio');
+  let code;
+  again.onClose(error => { code = error?.code; });
+  await peer.send({ type: 'stream.cancel', stream: again.id, error: { code: 'audio_denied', message: 'Denied' } });
+  await until(() => again.closed);
+  assert.equal(code, 'audio_denied');
+  assert.equal(clip.closed, false);
+  await clip.cancel();
+  await control.write(Uint8Array.of(7));
+  assert.equal(video.closed, false);
+  assert.equal(peer.closed, false);
+  assert.deepEqual(peer.messages.filter(m => m.type === 'lane.open').map(m => m.target.channel),
+    ['rd/control', 'rd/video', 'rd/clip', 'rd/audio', 'rd/audio']);
 });
 
 test('RD node rejects a foreign viewer, video first, files and mismatched data welcomes', async t => {
@@ -1264,4 +1324,30 @@ test('a later failed direct dial cannot turn a waiting node limit into a refusal
   const session = await result;
   assert.equal(session.viewerId, onChannel(peer, 'control').meta.viewerId);
   session.close();
+});
+
+test('queued clipboard sends are discarded before sealing and refund credit without closing the node', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, opened } = await nodeFixture(t);
+  const lane = await ClientDataLane.dial(options, rdRequest);
+  t.after(() => lane.close());
+  const open = channel => lane.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_PLUGIN_ID, channel },
+    { meta: { viewerId: rdRequest.viewerId, v: 1 } });
+  const control = await open('rd/control'), video = await open('rd/video'), clip = await open('rd/clip');
+  const peer = opened[0], gate = Promise.withResolvers();
+  peer.blockWrites = gate.promise;
+  const busy = control.write(Uint8Array.of(1));
+  let live = true;
+  const credit = clip.sendCredit;
+  const frame = clip.write(Uint8Array.of(2), { current: () => live, partial: () => assert.fail() });
+  assert.equal(clip.sendCredit, credit - 1);
+  live = false;
+  gate.resolve();
+  await Promise.all([busy, frame]);
+  assert.equal(clip.sendCredit, credit);
+  await control.write(Uint8Array.of(3));
+  await clip.write(Uint8Array.of(4));
+  assert.deepEqual(peer.messages.filter(m => m.type === 'bytes').map(m => m.stream),
+    [control.id, control.id, clip.id]);
+  assert.equal(video.closed || peer.closed, false);
 });

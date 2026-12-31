@@ -2,7 +2,7 @@ import {
   MAX_NOISE_MESSAGE, P2P_DATA_LABEL, P2P_LABEL, P2P_OPEN_TIMEOUT_MS, P2pPunchError, onlyDataSection, selectStunServers,
 } from '@yuyu/kit';
 import type {
-  ChannelCallbacks, PeerCallbacks, PeerConnection, PeerDataChannel, PeerSystem, P2pChannelLabel,
+  DesktopMediaEvent, DesktopMediaPeer, ChannelCallbacks, PeerCallbacks, PeerConnection, PeerDataChannel, PeerSystem, P2pChannelLabel,
 } from '@yuyu/kit';
 import { createPeer, NativePeer, PeerEvent } from 'libyuyu_rd_native.so';
 
@@ -12,6 +12,11 @@ const LOW_WATER_BYTES: number = 256 * 1024;
 // libdatachannel does not support STUN over TLS. Never downgrade a secure URL.
 function iceServers(servers: ReadonlyArray<string>): string[] {
   return selectStunServers(servers.filter((url: string): boolean => !/^\s*stuns:/i.test(url)));
+}
+
+export function createMediaPeer(servers: ReadonlyArray<string>,
+  receive: (event: DesktopMediaEvent) => void): DesktopMediaPeer {
+  return createPeer(iceServers(servers), (event: PeerEvent): void => receive(event));
 }
 
 interface PendingWrite {
