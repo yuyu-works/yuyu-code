@@ -29,6 +29,7 @@ function route(t, id = '', plans = new Map(), options = {}) {
   const share = { run: async () => true };
   const listen = group => fn => { group.add(fn); return () => group.delete(fn); };
   const store = {
+    hostProvidersByHost: {}, refreshHostProviders: async () => false,
     hosts: ['a', 'b', 'c', 'old'].map(id => ({ id, name: id.toUpperCase() })),
     hostOnline: id => id !== 'c', hostConnectionGeneration: id => generations[id] ?? 0, selectedHostId: 'b',
     workflowOwner: () => 'first', hostWriteGuard: () => () => true, planLimitDisplayMode: 'used',
@@ -1718,4 +1719,31 @@ test('manual balance failures name only the providers that did not refresh', asy
   assert.match(f.toast.at(-1), /North/);
   assert.match(f.toast.at(-1), /West/);
   assert.doesNotMatch(f.toast.at(-1), /South|synced/i);
+});
+
+test('manual refresh retries a missing provider list but respects a completed empty list', async t => {
+  let reads = 0;
+  const { store } = openApp(new Map(), {
+    listModelProviders: async () => {
+      if (++reads === 1) throw Error('timeout');
+      return [{ id: 'p1', enabled: true }];
+    },
+  });
+  store.hostOnline = () => true;
+  await store.refreshHostProviders('a');
+  assert.deepEqual(store.providersForHost('a'), []);
+  store.hostProvidersByHost.b = [];
+  const f = route(t, 'a', new Map(), {
+    refreshHostProviders: store.refreshHostProviders.bind(store),
+  });
+  Object.defineProperty(f.store, 'hostProvidersByHost', { get: () => store.hostProvidersByHost });
+  await settle();
+  f.props().onRefresh('a');
+  await settle();
+  assert.equal(store.providersForHost('a')[0]?.id, 'p1');
+  f.props().onSelectHost('b');
+  await settle();
+  f.props().onRefresh('b');
+  await settle();
+  assert.equal(reads, 2);
 });

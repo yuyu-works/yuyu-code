@@ -366,6 +366,19 @@ export struct YuyuUsageRoute {
     this.feed?.open(this.hosts.filter(h => !this.selected || h.id === this.selected), this.hosts);
   }
 
+  private retryMissingProviders(): void {
+    const epoch = this.epoch;
+    const selected = this.selected;
+    for (const host of this.hosts) {
+      const id = host.id;
+      if (!host.online || (selected && selected !== id) || this.store.hostProvidersByHost[id] !== undefined) continue;
+      const generation = this.store.hostConnectionGeneration(id);
+      const current = (): boolean => this.active() && this.selected === selected && this.current(id, epoch) &&
+        this.store.hostConnectionGeneration(id) === generation && this.store.hostProvidersByHost[id] === undefined;
+      void this.store.refreshHostProviders(id, current);
+    }
+  }
+
   private availableProvider(item: ProviderRow): boolean {
     return this.active() && this.current(item.host, this.epoch) && (!this.selected || this.selected === item.host) &&
       this.store.providersForHost(item.host).some(p => p.id === item.key && p.enabled &&
@@ -707,6 +720,7 @@ export struct YuyuUsageRoute {
             this.select(this.hostId);
           } else {
             this.clearIssues();
+            this.retryMissingProviders();
             void this.feed?.refresh();
             void this.limits?.refresh();
           }
