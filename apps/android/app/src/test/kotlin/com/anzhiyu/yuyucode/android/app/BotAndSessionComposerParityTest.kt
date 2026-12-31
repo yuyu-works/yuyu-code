@@ -235,6 +235,126 @@ class BotAndSessionComposerParityTest {
     }
 
     @Test
+    fun `first send rechecks Droid after the version arrives and preserves the restored draft`() = runBlocking {
+        val key = "plugin:tg:bot"
+        val group = BotChat(id = "g", kind = BotChatKind.CHANNEL, channel = BotChatChannel(key, chatId = "g"))
+        val bot = BotView(
+            id = "b", name = "Dev", chats = listOf(group),
+            channels = mapOf(key to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.READ)),
+        )
+        val droid = codexOptions().copy(
+            agentId = "droid",
+            config = codexOptions().config.map { option ->
+                if (option.id != "mode") option else option.copy(
+                    value = ConfigValue.Text("normal"),
+                    choices = listOf("normal", "spec").map { ConfigOption.Choice(it, it) },
+                )
+            },
+        )
+        val options = listOf(droid, codexOptions())
+        val sent = mutableListOf<JsonObject>()
+        val channel = FixtureChannel()
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .respondJson("host.info", """{"name":"Studio","version":"0.2.18","system":"macOS","updates":false}""")
+            .handle("bots.sendChat") {
+                sent.add(it)
+                YuyuJson.parseToJsonElement("""{"sessionId":"s","bot":{"id":"b","name":"Dev"}}""")
+            }
+        val folder = Files.createTempDirectory("bot-mode").toFile()
+        val host = sampleHost(channel, drafts = DraftStore(folder = folder, delayMillis = 0L))
+        try {
+            host.refreshBots()
+            assertNull(host.state.value.effectiveVersion)
+            val draftKey = "bot-chat/b/g"
+            val file = Attachment(id = "file", type = "file", name = "file.txt", mimeType = "text/plain", size = 4)
+            val saved = BotPreSessionState(
+                draft = "Review the spec", attachments = listOf(file), agentId = "droid",
+                preSessionPicks = mapOf(
+                    "model" to ConfigValue.Text("gpt-5.4"),
+                    "reasoning_effort" to ConfigValue.Text("high"),
+                    "mode" to ConfigValue.Text("spec"),
+                ),
+            )
+            host.saveDraft(draftKey, saved.toDraft())
+            val controller = BotComposerController(botId = bot.id, host = host, draftKey = draftKey)
+            try {
+                controller.pickPreSessionOption("mode", ConfigValue.Text("spec"), "droid", options)
+                val before = controller.state.value
+                assertEquals(saved, before)
+                assertEquals(ConfigValue.Text("spec"), resolveBotModeOption(
+                    bot, group, emptyList(), options, before.preSessionPicks, before.agentId,
+                )?.value)
+                host.refreshUpdateStatus()
+                assertEquals("0.2.18", host.state.value.effectiveVersion)
+                var error: String? = null
+                controller.sendFirstChatMessage(bot, "g", options, onFailure = { error = it })
+                assertTrue(sent.isEmpty())
+                assertTrue(error.orEmpty().contains("permission mode"))
+                assertEquals(before, controller.state.value)
+                assertEquals(saved.toDraft(), host.readDraft(draftKey))
+                controller.selectPreSessionAgent("codex", bot, options)
+                controller.pickPreSessionOption("mode", ConfigValue.Text("read-only"), "codex", options)
+                controller.sendFirstChatMessage(bot, "g", options)
+                val start = sent.single().obj("start")
+                assertEquals("read-only", start.str("mode"))
+                assertEquals("codex", start.str("agentId"))
+            } finally {
+                controller.dispose()
+            }
+        } finally {
+            host.stop()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a changed entry limit and an unanswered first message keep their original drafts`() = runBlocking {
+        val key = "plugin:tg:bot"
+        val group = BotChat(id = "g", kind = BotChatKind.CHANNEL, channel = BotChatChannel(key, chatId = "g"))
+        val open = BotView(
+            id = "b", name = "Dev", chats = listOf(group),
+            channels = mapOf(key to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.FULL)),
+        )
+        var live = open
+        val options = listOf(codexOptions())
+        val requests = mutableListOf<JsonObject>()
+        val channel = FixtureChannel()
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(live))) }
+            .handle("bots.sendChat") {
+                requests.add(it)
+                throw HostRpcException("timeout", "No answer")
+            }
+        val host = sampleHost(channel)
+        val controller = BotComposerController(botId = open.id, host = host)
+        try {
+            host.refreshBots()
+            controller.updateDraft("Keep me")
+            controller.selectPreSessionAgent("codex", open, options)
+            controller.pickPreSessionOption("mode", ConfigValue.Text("workspace-write"), "codex", options)
+            live = open.copy(channels = mapOf(key to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.READ)))
+            host.refreshBots()
+            controller.sendFirstChatMessage(open, "g", options)
+            assertTrue(requests.isEmpty())
+            assertEquals("Keep me", controller.state.value.draft)
+            live = open
+            host.refreshBots()
+            controller.sendFirstChatMessage(open, "g", options)
+            val pending = requireNotNull(controller.state.value.pendingSend)
+            assertTrue(pending.unsure)
+            controller.sendFirstChatMessage(open, "g", options)
+            assertEquals(2, requests.size)
+            assertEquals(pending.requestId, requests.last().str("requestId"))
+            controller.pickPreSessionOption("mode", ConfigValue.Text("read-only"), "codex", options)
+            controller.sendFirstChatMessage(open, "g", options)
+            assertEquals(2, requests.size)
+            assertEquals(pending, controller.state.value.pendingSend)
+        } finally {
+            controller.dispose()
+            host.stop()
+        }
+    }
+
+    @Test
     fun `Bot pre-session agent override resets stale picks and sends BotChatStart on both sendMain and sendChat`() = runBlocking {
         val bot = BotView(
             id = "bot-ops",

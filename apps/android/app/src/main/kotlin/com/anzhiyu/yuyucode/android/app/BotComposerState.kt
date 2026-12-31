@@ -1056,44 +1056,60 @@ class BotComposerController(
         onSuccess: (sessionId: String) -> Unit,
         onFailure: (String) -> Unit,
     ) {
-        var captured: BotPreSessionState? = null
-        var offline = false
-        fun sendOf(state: BotPreSessionState): PendingSend =
-            PendingSend.next(state.pendingSend, botId, PendingSend.message(state.content()), state.picksFingerprint())
+        var captured: Pair<BotPreSessionState, BotChatStartPlan>? = null
+        var failure: String? = null
         synchronized(uploadHandoffLock) {
             _state.update { cur ->
-                if (!cur.hasPayload || cur.sending || cur.uploading > 0) {
-                    captured = null
-                    offline = false
-                    cur
-                } else if (!host.isOnline) {
-                    captured = null
-                    offline = true
-                    cur
-                } else {
-                    captured = cur.copy(pendingSend = sendOf(cur))
-                    offline = false
-                    cur.copy(
-                        draft = "",
-                        attachments = emptyList(),
-                        attachmentPreviewUris = emptyMap(),
-                        attachmentErrors = emptyList(),
-                        pendingSend = null,
-                        sending = true,
-                    )
+                captured = null
+                failure = null
+                if (!cur.hasPayload || cur.sending || cur.uploading > 0) return@update cur
+                if (!host.isOnline) {
+                    failure = YuyuStrings.t("Computer is offline")
+                    return@update cur
                 }
+                val live = host.state.value
+                val current = live.bots.firstOrNull { it.id == botId } ?: bot
+                val agent = current?.let { cur.effectiveAgentId(it) } ?: cur.agentId
+                val entries = live.agentOptions.takeIf { list -> list.any { it.agentId == agent } } ?: agentOptions
+                val plan = resolveStartPlan(cur, current, entries)
+                val message = PendingSend.message(cur.content())
+                val options = cur.picksFingerprint()
+                val awaiting = cur.pendingSend?.takeIf { it.unsure && it.scope == botId && it.message == message }
+                val mode = plan.start?.mode
+                val chat = chatId?.let { current?.chat(it) }
+                // A restored mode must be resolved as a start option, never deferred to a live session.
+                val allowed = when {
+                    mode == null -> "mode" !in plan.extraPostPicks
+                    current == null || agent == null -> false
+                    chatId != null && chatId != "main" && chat == null -> false
+                    else -> BotPermissionMode.isAllowed(agent, mode, current.chatCeiling(chat), live.effectiveVersion)
+                }
+                if (awaiting != null && (awaiting.options != options || !allowed)) {
+                    failure = host.unsureWords
+                    return@update cur
+                }
+                if (!allowed) {
+                    failure = YuyuStrings.t("This permission mode is unavailable in this chat. Choose another mode before sending.")
+                    return@update cur
+                }
+                val send = PendingSend.next(cur.pendingSend, botId, message, options)
+                captured = cur.copy(pendingSend = send) to plan
+                cur.copy(
+                    draft = "",
+                    attachments = emptyList(),
+                    attachmentPreviewUris = emptyMap(),
+                    attachmentErrors = emptyList(),
+                    pendingSend = null,
+                    sending = true,
+                )
             }
-            captured?.let { saveOnItsWay(it.copy(pendingSend = it.pendingSend?.copy(unsure = true))) }
+            captured?.first?.let { saveOnItsWay(it.copy(pendingSend = it.pendingSend?.copy(unsure = true))) }
         }
-        if (offline) {
-            onFailure(YuyuStrings.t("Computer is offline"))
-            return
-        }
-        val sent = captured ?: return
+        failure?.let { onFailure(it) }
+        val (sent, startPlan) = captured ?: return
         val trimmed = sent.draft.trim()
         val savedDraft = sent.draft
         val savedAttachments = sent.attachments
-        val startPlan = resolveStartPlan(sent, bot, agentOptions)
         val content = sent.content()
         val unsentMessage = UnsentMessage(
             text = trimmed,

@@ -371,6 +371,11 @@ struct BotFirstMessageStateTests {
   private final class AsyncBotChatHarness {
     private(set) var state: BotFirstMessageState
     var draft = ""
+    var bot: BotView?
+    var start: BotChatStart?
+    var version: String?
+    var pending: PendingSend?
+    var attachments: [String] = []
     var attachmentToken = UUID()
     var putBackRecords: [[String]] = []
     var removedOrphanRecords: [[String]] = []
@@ -407,9 +412,14 @@ struct BotFirstMessageStateTests {
       attachmentRecords: [String] = []
     ) -> Int? {
       let target = currentTarget
-      guard !state.isSending(for: target), let token = state.beginSend(for: target) else {
-        return nil
-      }
+      let snapshot = bot ?? BotView(id: target.botId, name: "Dev", handle: "dev")
+      let message = PendingSend.message(text: text, attachments: attachmentRecords)
+      guard !state.isSending(for: target),
+        let (token, _) = state.beginFirstMessage(
+          for: target, bot: snapshot, start: start, hostVersion: version,
+          message: message, after: pending, modeError: "Choose another permission mode")
+      else { return nil }
+      if includeAttachments { attachments.removeAll() }
       let previousDraft = draft
       if includeAttachments {
         draft = ""
@@ -511,6 +521,61 @@ struct BotFirstMessageStateTests {
   private struct TestFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
+  }
+
+  @Test @MainActor func firstSendRechecksDroidBeforeTakingTheDraft() async throws {
+    let key = "plugin:tg:bot"
+    let group = BotChat(id: chatBTarget.chatId, kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    let bot = BotView(
+      id: chatBTarget.botId, name: "Dev", handle: "dev", channels: [key: .init(enabled: true, maxLevel: .read)],
+      chats: [group])
+    let harness = AsyncBotChatHarness(initialTarget: chatBTarget)
+    harness.bot = bot
+    harness.draft = "Review the spec"
+    harness.attachments = ["file"]
+    let spec = BotChatStart(agentId: "droid", model: "m", effort: "high", mode: "spec")
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "spec", ceiling: bot.chatCeiling(for: group)))
+    harness.start = spec
+    harness.version = "0.2.18"
+    #expect(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments) == nil)
+    #expect(harness.sendError == "Choose another permission mode")
+    #expect(!harness.isSending)
+    #expect(harness.draft == "Review the spec")
+    #expect(harness.attachments == ["file"])
+    #expect(harness.start == spec)
+    harness.start = BotChatStart(agentId: "codex", mode: "read-only")
+    let sent = try #require(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments))
+    #expect(sent == 1)
+    #expect(harness.sendError == nil)
+    #expect(harness.sendFirst(text: "again") == nil)
+    await harness.finishSend(sent, with: .success("s"))
+  }
+
+  @Test func firstSendUsesLiveCeilingAndKeepsUnansweredRequestIdentity() throws {
+    let key = "plugin:tg:bot"
+    let group = BotChat(id: chatBTarget.chatId, kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    var bot = BotView(
+      id: chatBTarget.botId, name: "Dev", handle: "dev", channels: [key: .init(enabled: true, maxLevel: .read)],
+      chats: [group, BotChat(id: mainTarget.chatId, kind: .main)])
+    let spec = BotChatStart(agentId: "droid", mode: "spec")
+    let message = PendingSend.message(text: "Saved", attachments: ["file"])
+    func attempt(_ target: BotFirstMessageTarget, _ mode: BotChatStart?, _ version: String, after: PendingSend? = nil)
+      -> PendingSend? {
+      var state = BotFirstMessageState(target: target)
+      return state.beginFirstMessage(
+        for: target, bot: bot, start: mode, hostVersion: version, message: message, after: after, modeError: "Choose again")?.1
+    }
+    #expect(attempt(chatBTarget, nil, "0.2.18") != nil)
+    #expect(attempt(mainTarget, spec, "0.2.18") != nil)
+    let sent = try #require(attempt(chatBTarget, spec, "0.2.19"))
+    let pending = sent.awaitingReply
+    #expect(attempt(chatBTarget, spec, "0.2.19", after: pending)?.requestId == sent.requestId)
+    #expect(attempt(chatBTarget, .init(agentId: "droid", mode: "normal"), "0.2.19", after: pending) == nil)
+    bot.channels?[key]?.maxLevel = .full
+    let high = BotChatStart(agentId: "droid", mode: "auto-high")
+    #expect(attempt(chatBTarget, high, "0.2.19") != nil)
+    bot.channels?[key]?.access = ["owner": "ask"]
+    #expect(attempt(chatBTarget, high, "0.2.19") == nil)
   }
 
   @Test func currentFirstSendSucceedsAndTokenIsSingleUse() {
