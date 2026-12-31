@@ -16,6 +16,7 @@ import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/in
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
+import * as bridge from '@renderer/lib/host'
 import { learnLocalSessions } from '@renderer/lib/host'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
@@ -199,6 +200,7 @@ beforeEach(() => {
     inboxToast: null,
   })
   useAgentInboxStore.setState({
+    answer: useAgentInboxStore.getInitialState().answer,
     byId: {},
     hosts: {},
     mutedByHost: {},
@@ -453,6 +455,76 @@ describe('Inbox replies before close', () => {
       } finally {
         off()
       }
+    },
+  )
+
+  it.each([
+    ['report', false],
+    ['report', true],
+    ['hand_off', false],
+    ['hand_off', true],
+  ] as const)(
+    'shows the same draft after reopening a suggested answer (%s, failed: %s)',
+    async (kind, failed) => {
+      await applyLanguage('en')
+      const suggestion = 'Apply these upgrades'
+      const item = {
+        ...ITEMS[kind === 'report' ? 3 : 2]!,
+        unread: false,
+        suggestions: [suggestion],
+      }
+      const typed = 'My own follow-up'
+      const answers: unknown[] = []
+      const original = bridge.hostAt
+      vi.spyOn(bridge, 'hostAt').mockImplementation((...args) => {
+        if (args[1] !== 'agentInbox.answer') return original(...args)
+        const { answer } = args[2] as { answer: unknown }
+        answers.push(answer)
+        if (failed && answers.length === 1) return Promise.reject(new Error('offline'))
+        const at = Date.now()
+        return Promise.resolve({
+          item: { ...item, status: 'done', updatedAt: at, done: { answer, at, label: suggestion } },
+        } as never)
+      })
+      useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+      render(
+        <TooltipProvider>
+          <InboxSenderList variant="activity" />
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      const input = () => document.querySelector<HTMLInputElement>('.k-ib-reply__input')!
+      const reopen = async () => {
+        const key = inboxSenderHostKey(null, resolveItemSender(item))
+        fireEvent.click(document.querySelector<HTMLButtonElement>(`[data-inbox-sender="${key}"]`)!)
+        await settle()
+      }
+      const finish = async () => {
+        await act(async () => {
+          await inboxUndoQueue.flushNow()
+        })
+        await settle()
+      }
+      fireEvent.change(input(), { target: { value: typed } })
+      if (failed) {
+        fireEvent.keyDown(input(), { key: 'Enter' })
+        await finish()
+        await reopen()
+        expect(input().value).toBe(typed)
+        await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+      }
+      fireEvent.click(screen.getByText(suggestion))
+      await finish()
+      expect(answers).toEqual(
+        failed ? [{ text: typed }, { text: suggestion }] : [{ text: suggestion }],
+      )
+      expect(useAgentInboxStore.getState().byId[item.id]?.status).toBe('done')
+      await reopen()
+      expect(input().value).toBe(typed)
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(!failed)
+      fireEvent.change(input(), { target: { value: '' } })
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
     },
   )
 

@@ -131,7 +131,7 @@ final class SubSessionDetails {
   private(set) var menus: [String: ModelMenus] = [:]
   @ObservationIgnored private var readAt: [String: String] = [:]
   @ObservationIgnored private var lastRead: [String: Date] = [:]
-  @ObservationIgnored private var reading: [String: Task<Void, Never>] = [:]
+  private let reading = KeyedReads()
   @ObservationIgnored private var menusReading: [String: Task<Void, Never>] = [:]
   @ObservationIgnored private var active = 0
   @ObservationIgnored private var queue: [CheckedContinuation<Void, Never>] = []
@@ -144,7 +144,7 @@ final class SubSessionDetails {
 
   /// Changes whenever one of them or their host does.
   static func key(_ host: HostModel, _ summaries: [SessionSummary]) -> String {
-    "\(host.state.isConnected)|" + summaries.map(key).joined(separator: ",")
+    "\(host.state.isConnected)/\(host.welcomeGeneration)|" + summaries.map(key).joined(separator: ",")
   }
 
   private static func key(_ summary: SessionSummary) -> String {
@@ -163,58 +163,56 @@ final class SubSessionDetails {
   }
 
   private func read(_ host: HostModel, _ summary: SessionSummary) async {
-    let key = Self.key(summary)
-    while readAt[summary.id] != key, !Task.isCancelled {
-      if let other = reading[summary.id] {
-        await other.value
-        continue
-      }
-      if let last = lastRead[summary.id], readAt[summary.id]?.hasPrefix(Self.stateKey(summary) + "/") == true {
-        let left = Self.pause - Date.now.timeIntervalSince(last)
-        if left > 0 {
-          try? await Task.sleep(for: .seconds(left))
-          continue
-        }
-      }
-      await fetch(host, summary, key)
-      break
+    let id = summary.id
+    let connection = host.welcomeGeneration
+    let version = Self.key(summary)
+    let key = "\(connection)/\(version)"
+    func current() -> Bool {
+      host.state.isConnected && host.welcomeGeneration == connection && host.summary(id).map(Self.key) == version
     }
+    let load: @MainActor () async -> Void = { await self.fetch(host, summary, key, connection) }
+    await reading.run(
+      id, version: key, ifNeeded: { current() && self.readAt[id] != key },
+      delay: {
+        guard let last = self.lastRead[id],
+          self.readAt[id]?.hasPrefix("\(connection)/\(Self.stateKey(summary))/") == true
+        else { return .zero }
+        return .seconds(Self.pause - Date.now.timeIntervalSince(last))
+      }, read: load)
+
     // An agent may write down the effort a moment after its reply, which changes nothing the
     // summary says, so what is still missing is looked for once more.
-    guard let detail = details[summary.id], summary.origin == .subagent, detail.model != nil, detail.effort == nil,
+    guard !Task.isCancelled, current(), readAt[id] == key, let last = lastRead[id],
+      let detail = details[id], summary.origin == .subagent, detail.model != nil, detail.effort == nil,
       host.clock.local(summary.updatedAt) / 1000 > Date.now.timeIntervalSince1970 - 30
     else { return }
     try? await Task.sleep(for: .seconds(Self.pause))
-    guard !Task.isCancelled, reading[summary.id] == nil else { return }
-    await fetch(host, summary, key)
+    await reading.run(
+      id, version: key, ifNeeded: { current() && self.readAt[id] == key && self.lastRead[id] == last }, read: load)
   }
 
-  /// Finishes also when the row that asked has gone, so one that changes often is still read.
-  private func fetch(_ host: HostModel, _ summary: SessionSummary, _ key: String) async {
+  private func fetch(_ host: HostModel, _ summary: SessionSummary, _ key: String, _ connection: Int) async {
     let id = summary.id
-    let task = Task {
-      await turn()
-      defer { finish() }
-      guard let snapshot = try? await host.client.snapshot(id), let thread = try? ThreadState(snapshot: snapshot)
-      else { return }
-      var above: ModelMenus?
-      if summary.origin == .subagent, let parent = host.session(aboveSubagent: id) {
-        await readMenus(host, of: parent)
-        above = host.modelMenus(of: parent)
-      }
-      if details[id] == nil, details.count >= Self.kept, let oldest = lastRead.min(by: { $0.value < $1.value })?.key {
-        details[oldest] = nil
-        readAt[oldest] = nil
-        lastRead[oldest] = nil
-      }
-      readAt[id] = key
-      lastRead[id] = .now
-      details[id] = SubSessionDetail(
-        thread: thread, whole: snapshot.older == nil, above: above, host: host)
+    await turn()
+    defer { finish() }
+    guard host.state.isConnected, host.welcomeGeneration == connection,
+      let snapshot = try? await host.client.snapshot(id), let thread = try? ThreadState(snapshot: snapshot)
+    else { return }
+    var above: ModelMenus?
+    if summary.origin == .subagent, let parent = host.session(aboveSubagent: id) {
+      await readMenus(host, of: parent)
+      above = host.modelMenus(of: parent)
     }
-    reading[id] = task
-    await task.value
-    reading[id] = nil
+    guard host.state.isConnected, host.welcomeGeneration == connection else { return }
+    if details[id] == nil, details.count >= Self.kept, let oldest = lastRead.min(by: { $0.value < $1.value })?.key {
+      details[oldest] = nil
+      readAt[oldest] = nil
+      lastRead[oldest] = nil
+    }
+    readAt[id] = key
+    lastRead[id] = .now
+    details[id] = SubSessionDetail(
+      thread: thread, whole: snapshot.older == nil, above: above, host: host)
   }
 
   /// Reads what names the models of the session a sub-agent works for, from its thread here when

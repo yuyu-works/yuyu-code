@@ -130,8 +130,6 @@
     "titleClose": "要关闭窗口吗？",
     "saveFailed": "以下文件尚未确认保存，已取消退出。",
     "flush": {
-      "inboxFailed": "收件箱里有回复没能发出去。",
-      "inboxPending": "收件箱里有回复还没发完。",
       "failed": "有回复没能发出去，或有草稿没能保存。",
       "changed": "有新的更改还没保存。",
       "pending": "这个窗口还没完成发送或保存。",

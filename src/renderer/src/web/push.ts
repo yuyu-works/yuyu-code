@@ -211,8 +211,9 @@ export function syncPush(
   link: HostLink,
   settings: SettingsFile,
   expected: string | null,
+  current: () => boolean = () => true,
 ): Promise<SyncedPush | null> {
-  const synced = turn.then(() => handPush(link, settings, expected))
+  const synced = turn.then(() => (current() ? handPush(link, settings, expected, current) : null))
   turn = synced.catch(() => {})
   return synced
 }
@@ -229,6 +230,7 @@ async function handPush(
   link: HostLink,
   settings: SettingsFile,
   expected: string | null,
+  current: () => boolean,
 ): Promise<SyncedPush | null> {
   const { state } = link
   if (state.kind !== 'connected' || !state.welcome.features.includes(WEB_PUSH_FEATURE)) {
@@ -241,7 +243,8 @@ async function handPush(
     console.warn("The host's push key is not its own; its pushes are not shown")
     return null
   }
-  if (link.state !== state || !link.welcomeFeatures.includes(WEB_PUSH_FEATURE)) return null
+  if (!current() || link.state !== state || !link.welcomeFeatures.includes(WEB_PUSH_FEATURE))
+    return null
   readPlanLimitNotices(link, state.welcome.host.version, told.choices.planLimits)
   const withdrawn = told.web?.withdrawn ?? []
   const unsubscribed = { hostId: id, withdrawn, subscribed: false }
@@ -253,9 +256,11 @@ async function handPush(
     sound: settings.notifications.sound,
     locale: pageLocale(settings.general.language),
   }
+  if (!current()) return null
   // Kept before the host has the subscription, so its first push already checks out.
   await savePushRecord(record)
   const subscription = await subscribe(record)
+  if (!current()) return null
   if (!subscription) return unsubscribed
   const choices = choicesOf(settings)
   if (told.web?.endpoint !== subscription.endpoint || !sameChoices(told.choices, choices)) {
