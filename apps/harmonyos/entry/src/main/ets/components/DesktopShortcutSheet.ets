@@ -51,7 +51,7 @@ export struct DesktopShortcutSheet {
   @Prop bottom: number;
   @Prop height: number;
   @Prop palette: ThemePalette;
-  onEdit: (items: RemoteDesktopShortcut[], before: RemoteDesktopShortcut[], moved?: string) => void = () => {};
+  onEdit: (items: RemoteDesktopShortcut[]) => void = () => {};
   onTry: (item: RemoteDesktopShortcut) => void = () => {};
   onClose: () => void = () => {};
 
@@ -86,12 +86,12 @@ export struct DesktopShortcutSheet {
 
   private remove(id: string): void {
     if (this.indexOf(id) < 0) return;
-    this.onEdit(this.items.filter((item: RemoteDesktopShortcut): boolean => item.id !== id), this.items);
+    this.onEdit(this.items.filter((item: RemoteDesktopShortcut): boolean => item.id !== id));
   }
 
   private append(item: RemoteDesktopShortcut): void {
     if (this.items.length >= MAX_SHORTCUTS || this.indexOf(item.id) >= 0) return;
-    this.onEdit(this.items.concat([item]), this.items);
+    this.onEdit(this.items.concat([item]));
   }
 
   private move(from: number, to: number): void {
@@ -99,7 +99,7 @@ export struct DesktopShortcutSheet {
     const next = this.items.slice();
     const item = next.splice(from, 1)[0];
     next.splice(to, 0, item);
-    this.onEdit(next, this.items, item.id);
+    this.onEdit(next);
   }
 
   // Menus can outlive a settings update, so find the row again at activation.

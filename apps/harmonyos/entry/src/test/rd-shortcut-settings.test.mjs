@@ -21,8 +21,8 @@ function computer(shortcuts = {}) {
   const clients = new Set();
   return {
     clients, settings: { general: { promptSuggestions: true }, remoteDesktop: { ...protections, shortcuts } },
-    publish() {
-      for (const client of clients) client.receive({ type: 'settings.changed', settings: structuredClone(this.settings) });
+    publish(snapshot = this.settings) {
+      for (const client of clients) client.receive({ type: 'settings.changed', settings: structuredClone(snapshot) });
     },
   };
 }
@@ -40,7 +40,7 @@ function phone(t, host, { id = 'h1', disk = new Map(), scope = 'official', pairi
       hasSync: key => disk.has(key),
       putSync: (key, value) => disk.set(key, value),
       deleteSync: key => disk.delete(key),
-      async flush() { if (device.readOnly) throw new Error('Read only'); },
+      async flush() { await device.flush; if (device.readOnly) throw new Error('Read only'); },
     }) },
   });
   prefs.initializeAppearancePrefs({});
@@ -104,8 +104,9 @@ test('a second phone reads the edited list and only the target OS is ever writte
   assert.equal(first.local, false);
   first.settings.update([combo, { id: 'save', enabled: true }, { id: 'save' }, { id: 'unknown' }]);
   const expected = [combo, { id: 'save' }];
-  assert.deepEqual(first.items, expected);
+  assert.deepEqual(first.items, defaults);
   await setImmediate();
+  assert.deepEqual(first.items, expected);
   assert.deepEqual(a.writes, [{
     params: { patch: { remoteDesktop: { shortcuts: { mac: expected } } } }, mode: 'noReplay',
   }]);
@@ -146,47 +147,49 @@ test('the last arrival wins even when the first phone is still waiting for its r
   assert.equal(first.failures + second.failures, 0);
 });
 
-test('local edits stay in order and an old echo cannot undo the visible edit', async t => {
-  const host = computer();
+test('one edit locks the list until a fresh read after the reply, without a second write', async t => {
+  const host = computer({ mac: list('copy') });
   const device = phone(t, host);
   const view = await device.open();
   const delayed = gate(t);
   device.ack = delayed.promise;
   view.settings.update(list('save'));
-  view.settings.update(list('search', 'newTab'));
+  view.settings.update(list('undo'));
   await setImmediate();
-  assert.equal(device.writes.length, 1);
-  assert.deepEqual(view.items, list('search', 'newTab'));
+  host.settings.remoteDesktop.shortcuts.mac = list('search');
+  host.publish({ remoteDesktop: { shortcuts: { mac: list('paste') } } });
+  await setImmediate();
+  assert.equal(view.settings.ready, false);
+  assert.deepEqual(view.items, list('copy'));
+  assert.deepEqual(device.requests, ['settings.get', 'settings.update']);
   delayed.resolve();
   await setImmediate();
-  assert.equal(device.writes.length, 2);
-  assert.ok(view.seen.slice(2).every(items => items[0].id === 'search'));
-  assert.deepEqual(host.settings.remoteDesktop.shortcuts, { mac: list('search', 'newTab') });
+  assert.deepEqual(device.requests, ['settings.get', 'settings.update', 'settings.get']);
+  assert.deepEqual(view.items, list('search'));
+  assert.equal(view.settings.ready, true);
 });
 
-test('a newer settings event beats an old read and closing unsubscribes from the host', async t => {
+test('a settings notice only invalidates the snapshot, including during a read', async t => {
   const host = computer();
   const device = phone(t, host);
   const delayed = gate(t);
   device.read = delayed.promise;
   const view = await device.open();
-  view.settings.update(list('undo'));
-  assert.deepEqual(device.writes, []);
   host.settings.remoteDesktop.shortcuts.mac = list('copy', 'copy', 'broken', 'save');
-  host.publish();
+  device.read = undefined;
+  host.publish({ remoteDesktop: { shortcuts: { mac: list('search') } } });
   await setImmediate();
+  assert.deepEqual(device.requests, ['settings.get', 'settings.get']);
   assert.deepEqual(view.items, list('copy', 'save'));
   delayed.resolve();
   await setImmediate();
   assert.equal(view.seen.length, 1);
-  assert.equal(view.failures, 0);
   const size = device.store.hostEventListeners.size;
   view.settings.close();
   assert.equal(device.store.hostEventListeners.size, size - 1);
-  host.settings.remoteDesktop.shortcuts.mac = [];
   host.publish();
   await setImmediate();
-  assert.equal(view.seen.length, 1);
+  assert.equal(device.requests.length, 2);
 });
 
 test('only a successful snapshot missing shortcuts enables the pairing-specific phone list', async t => {
@@ -246,14 +249,13 @@ test('a malformed snapshot or failed edit does not turn into an old-computer pre
 });
 
 for (const reason of ['account', 'pairing', 'reconnect', 'computer', 'offline']) {
-  test(`${reason} blocks both a delayed send and a queued edit from the old desktop`, async t => {
+  test(`${reason} blocks a delayed send from the old desktop`, async t => {
     const host = computer();
     const device = phone(t, host);
     const view = await device.open();
     const delayed = gate(t);
     device.beforeSend = delayed.promise;
     view.settings.update(list('search'));
-    view.settings.update(list('undo'));
     await setImmediate();
     assert.equal(device.requests.filter(m => m === 'settings.update').length, 1);
     if (reason === 'account') device.accountSession.state = { status: 'signedIn', reading: { account: { id: 'bob' } } };
@@ -267,7 +269,7 @@ for (const reason of ['account', 'pairing', 'reconnect', 'computer', 'offline'])
     assert.deepEqual(device.writes, []);
     assert.deepEqual(host.settings.remoteDesktop.shortcuts, {});
     assert.equal(view.failures, 0);
-    assert.deepEqual(view.items, list('undo'));
+    assert.deepEqual(view.items, defaults);
   });
 }
 
@@ -302,87 +304,62 @@ test('paired phone lists stay with their signed-in account or guest across resta
   assert.deepEqual((await phone(t, host, { account: 'alice', disk }).open()).items, defaults);
 });
 
-test('a slow acknowledgement rebases queued additions, removals and moves on the latest host list', async t => {
-  const host = computer({ mac: list('copy', 'paste', 'newTab'), windows: list('undo') });
-  const a = phone(t, host);
-  const b = phone(t, host);
-  const first = await a.open();
-  const second = await b.open();
-  const delayed = gate(t);
-  a.ack = delayed.promise;
-  first.settings.update([...first.items, { id: 'save' }]);
-  await setImmediate();
-  assert.deepEqual(second.items, list('copy', 'paste', 'newTab', 'save'));
-  first.settings.update([...first.items, { id: 'undo' }]);
-  first.settings.update(list('copy', 'paste', 'save', 'newTab', 'undo'), first.items, 'save');
-  first.settings.update(first.items.filter(item => item.id !== 'paste'));
-  second.settings.update(list('paste', 'newTab', 'save', 'search'));
-  await setImmediate();
-  assert.equal(a.writes.length, 1);
-  delayed.resolve();
-  await setImmediate();
-  const expected = list('save', 'newTab', 'search', 'undo');
-  assert.equal(a.writes.length, 2);
-  assert.deepEqual(first.items, expected);
-  assert.deepEqual(second.items, expected);
-  assert.deepEqual((await phone(t, host).open()).items, expected);
-  assert.deepEqual(host.settings.remoteDesktop.shortcuts.windows, list('undo'));
-});
+for (const fails of [false, true]) {
+  test('a reopened desktop waits for its single outstanding write, failure=' + fails, async t => {
+    const host = computer({ mac: list('copy') });
+    const device = phone(t, host);
+    const view = await device.open();
+    const delayed = gate(t);
+    device.beforeSend = delayed.promise;
+    device.denyWrite = fails;
+    view.settings.update(list('save'));
+    view.settings.close();
+    const next = await device.open();
+    assert.equal(next.settings.ready, false);
+    assert.deepEqual(device.requests, ['settings.get', 'settings.update']);
+    delayed.resolve();
+    await setImmediate();
+    assert.deepEqual(device.requests, ['settings.get', 'settings.update', 'settings.get']);
+    assert.deepEqual(next.items, list(fails ? 'copy' : 'save'));
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.items, list('copy'));
+  });
+}
 
-test('a phone can add to a newer broadcast during its first write', async t => {
-  const host = computer({ mac: list('copy') });
-  const a = phone(t, host);
-  const first = await a.open();
-  const second = await phone(t, host).open();
-  const delayed = gate(t);
-  a.ack = delayed.promise;
-  first.settings.update(list('copy', 'save'));
-  await setImmediate();
-  second.settings.update([...second.items, { id: 'search' }]);
-  await setImmediate();
-  first.settings.update([...first.items, { id: 'undo' }]);
-  delayed.resolve();
-  await setImmediate();
-  assert.deepEqual((await phone(t, host).open()).items, list('copy', 'save', 'search', 'undo'));
-});
-
-test('leaving the desktop drains accepted edits once before a new page can edit', async t => {
-  const host = computer({ mac: list('copy') });
-  const device = phone(t, host);
-  const view = await device.open();
-  const delayed = gate(t);
-  device.beforeSend = delayed.promise;
-  view.settings.update(list('copy', 'paste'));
-  view.settings.update(list('copy', 'paste', 'search'));
-  view.settings.update(list('copy', 'search'));
-  view.settings.close();
-  view.settings.update(list('undo'));
-  const reopened = await device.open();
-  reopened.settings.update(list('newTab'));
-  delayed.resolve();
-  await setImmediate();
-  assert.deepEqual(device.writes.map(w => w.params.patch.remoteDesktop.shortcuts.mac),
-    [list('copy', 'paste'), list('copy', 'search')]);
-  assert.deepEqual(reopened.items, list('copy', 'search'));
-  assert.equal(device.disk.size, 0);
-});
-
-test('write failure drops the queue and refreshes the computer list without retrying', async t => {
+test('failed writes leave the host list in place and never resend', async t => {
   const host = computer({ mac: list('copy') });
   const device = phone(t, host);
   const view = await device.open();
   device.denyWrite = true;
-  view.settings.update(list('copy', 'save'));
-  view.settings.update(list('copy', 'save', 'undo'));
-  host.settings.remoteDesktop.shortcuts.mac = list('paste');
+  view.settings.update(list('save'));
+  assert.deepEqual(view.items, list('copy'));
   await setImmediate();
-  assert.deepEqual(view.items, list('paste'));
   assert.deepEqual(view.errors, ['write']);
+  assert.deepEqual(view.items, list('copy'));
+  assert.equal(view.settings.ready, true);
   assert.equal(device.disk.size, 0);
   view.settings.close();
   device.denyWrite = false;
-  assert.deepEqual((await device.open()).items, list('paste'));
+  assert.deepEqual((await device.open()).items, list('copy'));
   assert.equal(device.writes.length, 1);
+});
+
+test('a phone list also waits for durable storage before showing one edit', async t => {
+  const host = computer();
+  delete host.settings.remoteDesktop.shortcuts;
+  const device = phone(t, host);
+  const view = await device.open();
+  const saving = gate(t);
+  device.flush = saving.promise;
+  view.settings.update([combo]);
+  view.settings.update(list('paste'));
+  assert.equal(view.settings.ready, false);
+  assert.deepEqual(view.items, defaults);
+  saving.resolve();
+  await setImmediate();
+  assert.deepEqual(view.items, [combo]);
+  assert.equal(view.settings.ready, true);
+  assert.deepEqual(device.writes, []);
 });
 
 test('edits wait for a successful read on this opening even after a previous success', async t => {
@@ -457,24 +434,3 @@ for (const duringRead of [true, false]) {
     assert.equal(store.hostConnectionListeners.size, 0);
   });
 }
-
-test('accepted edits follow the latest broadcast even while finishing after departure', async t => {
-  const host = computer({ mac: list('copy') });
-  const device = phone(t, host);
-  const first = await device.open();
-  const other = await phone(t, host).open();
-  const delayed = gate(t);
-  device.ack = delayed.promise;
-  first.settings.update(list('copy', 'save'));
-  await setImmediate();
-  first.settings.update(list('copy', 'save', 'undo'));
-  first.settings.close();
-  const lastPageUpdate = first.seen.length;
-  other.settings.update(list('save', 'search'));
-  await setImmediate();
-  delayed.resolve();
-  await setImmediate();
-  assert.deepEqual((await phone(t, host).open()).items, list('save', 'search', 'undo'));
-  assert.equal(first.seen.length, lastPageUpdate);
-  assert.equal(device.store.hostEventListeners.size, 0);
-});
