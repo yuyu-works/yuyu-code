@@ -324,8 +324,10 @@ import com.anzhiyu.yuyucode.kit.model.archivedRoot
 import com.anzhiyu.yuyucode.kit.model.sessionArchivedAt
 import com.anzhiyu.yuyucode.kit.model.served
 import com.anzhiyu.yuyucode.kit.model.work
+import com.anzhiyu.yuyucode.kit.push.AgentAttention
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
+import com.anzhiyu.yuyucode.kit.push.TaskAttention
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.ConnectionFailure
@@ -2747,12 +2749,14 @@ class HostModel(
                     app?.requests?.onTaskChanged(id, parsed.task)
                     app?.taskScreenState?.syncTaskSummary(TaskRef(id, parsed.task.id), parsed.task)
                     app?.stoppedWorkflowBanners?.onTaskChanged(id, parsed.task)
+                    app?.notifications?.tasks?.onTaskChanged(id, parsed.task)
                 }
                 if (parsed is HostEventMessage.TaskRemoved) {
                     readAhead?.update()
                     app?.requests?.evictTask(id, parsed.taskId)
                     app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
                     app?.stoppedWorkflowBanners?.onTaskRemoved(id, parsed.taskId)
+                    app?.notifications?.tasks?.onTaskRemoved(id, parsed.taskId)
                     taskSessionsLoadedKeys.remove(parsed.taskId)
                     workflowNotes.remove(parsed.taskId)
                     saveDraft(WorkflowNote.key(parsed.taskId), SessionDraft())
@@ -2820,11 +2824,7 @@ class HostModel(
                     if (hostLoad != null) {
                         recordLoad(hostLoad)
                     }
-                    if (parsed.type == "attention") {
-                        val session = HostAttention.fromEvent(parsed.json)
-                        if (session != null) app?.onAttention(this@HostModel, session)
-                        else if (remote == null) app?.onSubscriptionAttention(this@HostModel, parsed.json)
-                    }
+                    if (parsed.type == "attention") handleAttention(parsed.json)
                     val adminEvent = (parsed.json as? JsonObject)?.let { HostAdminEvent.fromJson(it) }
                     when (adminEvent) {
                         is HostAdminEvent.UpdatesChanged -> applyUpdateStatus(adminEvent.status)
@@ -3468,6 +3468,7 @@ class HostModel(
                 app?.requests?.reconcileHostTasks(id, liveTasks)
                 app?.taskScreenState?.reconcileHostTasks(id, liveTasks)
                 app?.stoppedWorkflowBanners?.reconcileHostTasks(id, liveTasks)
+                app?.notifications?.tasks?.reconcileHostTasks(id, liveTasks)
             }
             if (tasksApplied || sessionsApplied) {
                 sessionModels.values.toList().forEach { model ->
@@ -3974,6 +3975,14 @@ class HostModel(
     /** Whether the session's page is open, which shows it while the app is in front. */
     fun isShowing(sessionId: String): Boolean = sessionModels[sessionId]?.isOnScreen == true
 
+    private fun handleAttention(event: JsonElement?) {
+        val owner = app ?: return
+        HostAttention.fromEvent(event)?.let { return owner.onAttention(this, it) }
+        TaskAttention.fromEvent(event)?.let { return owner.onTaskAttention(this, it) }
+        AgentAttention.fromEvent(event)?.let { return owner.onAgentAttention(this, it) }
+        if (remote == null) owner.onSubscriptionAttention(this, event)
+    }
+
     /** Cached per-host notification choices for synchronous checks such as Live Updates reduction. */
     val cachedNotificationChoices: NotificationChoices
         get() = notificationChoices ?: NotificationChoices()
@@ -3982,15 +3991,18 @@ class HostModel(
      * This device's notification choices on this computer, read once and kept as Settings changes
      * them; the computer's defaults stand in while they cannot be read.
      */
-    suspend fun notificationChoices(): NotificationChoices {
+    suspend fun notificationChoices(): NotificationChoices = knownNotificationChoices() ?: NotificationChoices()
+
+    /** A failed first read gives no consent to show workflow details or send an alert. */
+    internal suspend fun knownNotificationChoices(): NotificationChoices? {
         notificationChoices?.let { return it }
-        val link = remote ?: return NotificationChoices()
+        val link = remote ?: return null
         return runCatching { link.notifications().choices }
             .onSuccess { notificationChoices = it }
             .onFailure {
                 app?.crashReports?.log("notifications", "Could not read the notification choices (${it.javaClass.simpleName})")
             }
-            .getOrDefault(NotificationChoices())
+            .getOrNull()
     }
 
     internal suspend fun subscriptionChoices(): NotificationChoices = expiryChoicesLock.withLock {

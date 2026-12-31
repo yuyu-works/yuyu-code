@@ -260,6 +260,7 @@ import com.anzhiyu.yuyucode.kit.model.MemoryScope
 import com.anzhiyu.yuyucode.kit.model.PluginMemoryBackendInfo
 import com.anzhiyu.yuyucode.kit.model.buildDefaultProviderUpdate
 import com.anzhiyu.yuyucode.kit.model.buildLayerOverrideUpdate
+import com.anzhiyu.yuyucode.kit.model.isHostVersionKnownAtLeast
 import com.anzhiyu.yuyucode.kit.model.isValidExternalMemoryUrl
 import com.anzhiyu.yuyucode.kit.model.memoryBackendDisplayName
 import com.anzhiyu.yuyucode.kit.model.OwnRelayReport
@@ -10906,6 +10907,10 @@ internal fun formatDefaultAgentSettingLabel(
     DefaultAgentSetting.Ask -> askLabel
 }
 
+// Supported computers omit this choice until the device explicitly sets it.
+internal fun NotificationChoices.planLimitsSwitch(hostVersion: String?): Boolean? =
+    planLimits ?: if (isHostVersionKnownAtLeast(hostVersion, "0.2.14")) false else null
+
 // 0.2.17 stored the preference with reminder scheduling disabled.
 private val dormantExpiryVersion = Regex("""v?0\.2\.1[4-7](?:[-+][0-9A-Za-z.+-]+)?""")
 
@@ -11185,7 +11190,7 @@ fun HostNotificationsScreen(
                             )
                         }
 
-                        choices.planLimits?.let { limitsOn ->
+                        choices.planLimitsSwitch(hostUi.effectiveVersion)?.let { limitsOn ->
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
