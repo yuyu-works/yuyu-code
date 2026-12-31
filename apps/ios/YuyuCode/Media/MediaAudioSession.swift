@@ -1,25 +1,52 @@
 import AVFoundation
+import CallKit
 import Foundation
+import UIKit
 import YuyuKit
 
 /// Coordinates iOS `AVAudioSession` configuration and deactivation across voice clips, video
 /// playback, system interruptions, route changes, and foreground notification cues.
-final class MediaAudioSessionCoordinator {
-  static let shared = MediaAudioSessionCoordinator()
+@MainActor final class MediaAudioSessionCoordinator: NSObject, CXCallObserverDelegate {
+  private static let system = MediaAudioSessionCoordinator(center: .default)
+  static var shared: MediaAudioPlaybackCoordinator { system.playback }
 
-  private var state = MediaAudioSessionState()
-  private var preemptHandlers: [MediaAudioPlaybackOwner: () -> Void] = [:]
-  private var interruptionBeganHandlers: [MediaAudioPlaybackOwner: () -> Void] = [:]
-  private var interruptionEndedHandlers: [MediaAudioPlaybackOwner: (Bool) -> Void] = [:]
-  private var routeUnavailableHandlers: [MediaAudioPlaybackOwner: () -> Void] = [:]
+  // A mixing playback session can activate even during a call.
+  private lazy var calls: CXCallObserver = {
+    let observer = CXCallObserver()
+    observer.setDelegate(self, queue: .main)
+    return observer
+  }()
+  private lazy var playback = MediaAudioPlaybackCoordinator(
+    microphoneInUse: { VoiceInputController.holdsAudioSession },
+    callInProgress: { [unowned self] in calls.calls.contains { !$0.hasEnded } },
+    otherAudioActive: { AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint },
+    output: {
+      let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+      if ports.contains(.builtInSpeaker) { return .speaker }
+      if ports.contains(where: { [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0) }) {
+        return .headphones
+      }
+      return .other
+    },
+    apply: { [unowned self] in apply($0, activeMode: $1) })
+  private var restoreDisconnectPolicy = false
   private var observers: [NSObjectProtocol] = []
 
-  var hasActivePlayback: Bool {
-    state.hasActivePlayback
+  nonisolated func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+    MainActor.assumeIsolated { self.playback.callsChanged() }
   }
 
-  private init() {
-    let center = NotificationCenter.default
+  private init(center: NotificationCenter) {
+    super.init()
+    for (event, active) in [
+      (UIApplication.willResignActiveNotification, false),
+      (UIApplication.didBecomeActiveNotification, true),
+    ] {
+      observers.append(
+        center.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.playback.applicationActiveChanged(active) }
+        })
+    }
     observers.append(
       center.addObserver(
         forName: AVAudioSession.interruptionNotification,
@@ -28,8 +55,9 @@ final class MediaAudioSessionCoordinator {
       ) { [weak self] notification in
         let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
         let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+        let reason = notification.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
         MainActor.assumeIsolated {
-          self?.handleInterruption(rawType: rawType, rawOptions: rawOptions)
+          self?.handleInterruption(rawType: rawType, rawOptions: rawOptions, reason: reason)
         }
       })
     observers.append(
@@ -45,74 +73,19 @@ final class MediaAudioSessionCoordinator {
       })
   }
 
-  /// Registers interruption and route-change callbacks for a playback controller such as `AudioPlayback`.
-  func registerLifecycleHandlers(
-    for owner: MediaAudioPlaybackOwner,
-    onInterruptionBegan: @escaping () -> Void,
-    onInterruptionEnded: @escaping (_ shouldResume: Bool) -> Void,
-    onRouteOldDeviceUnavailable: @escaping () -> Void
-  ) {
-    interruptionBeganHandlers[owner] = onInterruptionBegan
-    interruptionEndedHandlers[owner] = onInterruptionEnded
-    routeUnavailableHandlers[owner] = onRouteOldDeviceUnavailable
-  }
-
-  /// Marks `owner` as actively playing, activates `.playback` for its preferred mode, and preempts
-  /// any other active foreground playback owner so voice clips and videos do not overlap.
-  /// Returns false if voice input is using the microphone.
-  func beginPlayback(for owner: MediaAudioPlaybackOwner, onPreempt: (() -> Void)? = nil) -> Bool {
-    guard !VoiceInputController.holdsAudioSession else {
-      yieldToVoiceInput()
-      return false
-    }
-    let othersToPreempt = state.activeOwners.filter { $0 != owner }.compactMap { preemptHandlers[$0] }
-    if let onPreempt {
-      preemptHandlers[owner] = onPreempt
-    }
-    let action = state.beginPlayback(for: owner)
-    apply(action)
-    for preempt in othersToPreempt {
-      preempt()
-    }
-    return true
-  }
-
-  private func yieldToVoiceInput() {
-    for owner in state.yieldToVoiceInput() {
-      preemptHandlers.removeValue(forKey: owner)?()
-    }
-  }
-
-  /// Marks `owner` as paused, finished, failed, or stopped, deactivating `AVAudioSession` with
-  /// `.notifyOthersOnDeactivation` once no active playback owner remains.
-  func endPlayback(for owner: MediaAudioPlaybackOwner) {
-    preemptHandlers.removeValue(forKey: owner)
-    let action = state.endPlayback(for: owner)
-    apply(action)
-  }
-
-  /// Configures `.ambient` (`[.mixWithOthers]`) for foreground notification cues only when no
-  /// voice clip or video is actively holding a `.playback` session.
-  func prepareAmbientCue() {
-    apply(state.actionForAmbientCue())
-  }
-
-  private func handleInterruption(rawType: UInt?, rawOptions: UInt?) {
+  private func handleInterruption(rawType: UInt?, rawOptions: UInt?, reason: UInt?) {
     guard let rawType, let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
     switch type {
     case .began:
-      preemptHandlers.removeAll()
-      let action = state.handleInterruptionBegan()
-      apply(action)
-      for handler in interruptionBeganHandlers.values {
-        handler()
+      if playback.hasDesktop, reason == AVAudioSession.InterruptionReason.routeDisconnected.rawValue {
+        // A disconnect may have no matching interruption end. Require a new tap.
+        handleRouteChange(rawReason: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue)
+        return
       }
+      playback.interruptionBegan()
     case .ended:
       let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions ?? 0)
-      let shouldResume = options.contains(.shouldResume)
-      for handler in interruptionEndedHandlers.values {
-        handler(shouldResume)
-      }
+      playback.interruptionEnded(shouldResume: options.contains(.shouldResume))
     @unknown default:
       break
     }
@@ -123,23 +96,46 @@ final class MediaAudioSessionCoordinator {
     if reason == .categoryChange {
       // setCategory can notify before the recorder has finished activating the session.
       Task { @MainActor [weak self] in
-        if VoiceInputController.holdsAudioSession { self?.yieldToVoiceInput() }
+        if VoiceInputController.holdsAudioSession { self?.playback.yieldToVoiceInput() }
       }
       return
     }
     guard reason == .oldDeviceUnavailable else { return }
-    for handler in routeUnavailableHandlers.values {
-      handler()
-    }
+    playback.routeUnavailable()
   }
 
-  private func apply(_ action: MediaAudioSessionAction) {
+  private func apply(_ action: MediaAudioSessionAction, activeMode: MediaAudioSessionMode?)
+    -> MediaAudioPlaybackCoordinator.Activation
+  {
     // Playback notifications can arrive after voice input has taken over the shared session.
-    guard !VoiceInputController.holdsAudioSession else { return }
+    guard !VoiceInputController.holdsAudioSession else { return .busy }
     let session = AVAudioSession.sharedInstance()
+    if restoreDisconnectPolicy, activeMode != .mixWithOthers {
+      try? session.setPrefersInterruptionOnRouteDisconnect(false)
+      restoreDisconnectPolicy = false
+    }
     switch action {
     case .none:
       break
+    case .activatePlayback(mode: .mixWithOthers):
+      do {
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        // Stop output in the system before a route notification can reach the main thread.
+        if !session.prefersInterruptionOnRouteDisconnect {
+          try session.setPrefersInterruptionOnRouteDisconnect(true)
+          restoreDisconnectPolicy = true
+        }
+        try session.setActive(true)
+      } catch {
+        let failure = error as NSError
+        if failure.domain == NSOSStatusErrorDomain {
+          switch AVAudioSession.ErrorCode(rawValue: failure.code) {
+          case .insufficientPriority, .cannotInterruptOthers, .siriIsRecording, .isBusy: return .busy
+          default: break
+          }
+        }
+        return .failed
+      }
     case .activatePlayback(let mode):
       let avMode: AVAudioSession.Mode = mode == .moviePlayback ? .moviePlayback : .default
       try? session.setCategory(.playback, mode: avMode)
@@ -149,5 +145,6 @@ final class MediaAudioSessionCoordinator {
     case .configureAmbient:
       try? session.setCategory(.ambient, options: [.mixWithOthers])
     }
+    return .success
   }
 }

@@ -1686,11 +1686,13 @@ public enum MediaTempStorage {
 public enum MediaAudioPlaybackOwner: Hashable, Sendable {
   case voiceClip
   case video(UUID)
+  case remoteDesktop(UUID)
 
   public var preferredMode: MediaAudioSessionMode {
     switch self {
     case .voiceClip: .default
     case .video: .moviePlayback
+    case .remoteDesktop: .mixWithOthers
     }
   }
 }
@@ -1699,6 +1701,7 @@ public enum MediaAudioPlaybackOwner: Hashable, Sendable {
 public enum MediaAudioSessionMode: Equatable, Sendable {
   case `default`
   case moviePlayback
+  case mixWithOthers
 }
 
 /// Side effect to apply to `AVAudioSession` after a state transition.
