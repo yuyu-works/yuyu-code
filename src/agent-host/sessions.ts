@@ -10100,17 +10100,6 @@ export class SessionManager {
       restore.value = narrowedMode(harness, restore.value, limit, option?.choices)
     }
     lowerRestore()
-    // Others may join the queue while this waits, such as a choice of the user or a mode put back.
-    // One on its way to its agent takes on the mode it set out with, so it has to be there as well.
-    const quiet = async () => {
-      for (;;) {
-        const live = this.live.get(record.id)
-        const coming: Promise<unknown> | null | undefined =
-          this.configQueues.get(record.id) ?? live?.opening ?? live?.attaching
-        if (!coming) return
-        await coming.catch(() => {})
-      }
-    }
     const narrow = (option: ConfigOption): ConfigOption => {
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
       const value = narrowedMode(harness, option.value, limit, option.choices)
@@ -10121,7 +10110,7 @@ export class SessionManager {
         .get(record.id)
         ?.thread.session.config.find((option) => !option.pending && narrow(option) !== option)
     // Read only once all of them are through, or this would undo what the user just lowered.
-    await quiet()
+    await this.runRemovals.quiet(record.id, this.configQueues)
     if (this.live.get(record.id)?.thread.session.status === 'starting') {
       await this.closeAll([record], true)
     }
@@ -10193,11 +10182,11 @@ export class SessionManager {
       this.persist(live)
     }
     // A Bot's turn that began meanwhile may have noted the mode from before this.
-    await quiet()
+    await this.runRemovals.quiet(record.id, this.configQueues)
     await this.flushed(live)
     lowerRestore()
     // One that also ended by now may have that mode on its way back, in no store yet.
-    await quiet()
+    await this.runRemovals.quiet(record.id, this.configQueues)
     // A write that failed goes out again later, and some agents leave a mode only after the turn.
     if (wide() || (await storedWide())) {
       throw new Error(`The mode of session ${record.id} is not stored yet`)
@@ -16277,6 +16266,8 @@ export class SessionManager {
     const preparedCandidate =
       !commandTools && !role ? this.preparedCandidateForCreate(params, portId) : null
     if (preparedCandidate) {
+      const pending = this.runRemovals.beforeChild(params.parentId, params.startedBy)
+      if (pending) await pending
       const adopted = await this.adopt({
         agentId: params.agentId,
         preparedId: preparedCandidate.preparedId,
@@ -16543,21 +16534,25 @@ export class SessionManager {
     if (startedOutside) record.startedOutside = true
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
-    if (stepAllowedPaths) {
-      record.stepAllowedPaths = [...stepAllowedPaths]
-      try {
+    let externalConfigChanged: boolean
+    try {
+      if (stepAllowedPaths) {
+        record.stepAllowedPaths = [...stepAllowedPaths]
         await this.recordStepBase(record)
-      } catch (error) {
-        if (newWorktree && worktree) void this.worktrees.discardWorktree(projectPath, worktree)
-        throw error
       }
+      externalConfigChanged =
+        (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
+      // Wait before registering a starting child or reading its parent's mode.
+      const pending = this.runRemovals.beforeChild(params.parentId, params.startedBy)
+      if (pending) await pending
+    } catch (error) {
+      if (newWorktree && worktree) void this.worktrees.discardWorktree(projectPath, worktree)
+      throw error
     }
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
     const options = resolvedProvider.options
-    const externalConfigChanged =
-      (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
     const live = this.makeLive(record, false, 'starting')
     live.followedBrowser = params.followedBrowser ?? null
     if (externalConfigChanged) live.externalConfigChanged = true
@@ -27677,6 +27672,17 @@ export class SessionManager {
     }
   }
 
+  /** Keep a rejected user action out of the queue and the thread, even for a retry. */
+  beforeUserSend(id: string): Promise<void> | undefined {
+    return this.runRemovals.beforeUserSend(id, async () => {
+      if (!this.attachable(this.live.get(id))) return
+      await this.assertSubagentCanPrompt(id)
+      this.refuseIfCannotSend(id, { allowRecoverGoneWorktree: true })
+      const live = await this.revive(id)
+      if (this.attachable(live)) await this.attachClosed(live)
+    })
+  }
+
   /** Sends a prompt; a session that is not attached attaches to its agent as the turn starts. */
   async prompt(
     sessionId: string,
@@ -27688,20 +27694,6 @@ export class SessionManager {
   ): Promise<void> {
     this.refuseWhileHeld()
     this.assertRegistered(sessionId)
-    const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
-    if (keeping) {
-      // A kept child can reattach while its stored mode is inspected. No content is
-      // handed to the agent until every session in the family has been checked.
-      if (this.runRemovals.canReconnect(sessionId) && this.attachable(this.live.get(sessionId))) {
-        const reconnect = (async () => {
-          await this.assertSubagentCanPrompt(sessionId)
-          this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
-          const live = await this.revive(sessionId)
-          if (this.attachable(live)) await this.attachClosed(live)
-        })()
-        await Promise.all([keeping, reconnect])
-      } else await keeping
-    }
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
@@ -27735,6 +27727,9 @@ export class SessionManager {
       }
       this.deps.agents.assertEnabled(revived.record.agentId)
       const prepared = await this.withCommand(revived, this.hydrate(content))
+      // A command can outlast admission. Refuse before acknowledging the user's draft.
+      const pending = source === 'user' && this.runRemovals.beforeWrite(sessionId)
+      if (pending) await pending
       let live = prepared.live
       if (live !== heldLive) {
         releaseSubmitHold()
@@ -28754,8 +28749,6 @@ export class SessionManager {
     source?: TurnSource,
   ): Promise<void> {
     const { sessionId, agentId } = params
-    const keeping = this.runRemovals.beforeWrite(sessionId)
-    if (keeping) await keeping
     // Not the current agent's checks: a session whose agent was removed or turned off goes on so.
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
@@ -30180,8 +30173,6 @@ export class SessionManager {
     options?: QueueOptions,
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
-    const keeping = options?.source === 'user' && this.runRemovals.beforeWrite(sessionId)
-    if (keeping) await keeping
     await this.assertSubagentCanPrompt(sessionId)
     // A retry must not undo an archive made after the original send.
     const itemId = await this.sends.once(
@@ -33580,6 +33571,15 @@ export class SessionManager {
             return
           }
           connection = live.connection ?? connection
+        }
+        // Last await before dispatch, including on retries. Never block the connection
+        // that the removal itself needs to set the lower mode.
+        for (;;) {
+          const pending = this.runRemovals.beforeWrite(live.id)
+          if (!pending) break
+          await pending
+          if (cancelledBeforePrompt()) return
+          if (leaveIfWidened()) return this.runningTurns.kept()
         }
         const runtimeConnection = this.deps.agents.runtime(expectedAgentId)?.connection
         if (
@@ -50419,6 +50419,7 @@ export class SessionManager {
     this.commandProbeCache.clear()
     this.commandProbes.clear()
     this.stopped = true
+    this.runRemovals.shutdown()
     this.releasedQueues.clear()
     this.idleReports.shutdown()
     for (const live of this.live.values()) {

@@ -3,6 +3,7 @@ import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { Live } from './live'
 import { managedRun } from './routine-access'
+import { removedWhileStarting } from './start-cancelled'
 
 export type RunRemoval = ReturnType<RunRemovals['begin']>
 
@@ -13,6 +14,7 @@ interface PendingRemoval {
   retained: boolean
   committed: boolean
   finished: Promise<boolean>
+  resolve(kept: boolean): void
 }
 
 export class RunRemovals {
@@ -25,6 +27,26 @@ export class RunRemovals {
     private readonly live: ReadonlyMap<string, Live>,
     private readonly family: (id: string) => SessionRecord[],
   ) {}
+
+  shutdown(): void {
+    for (const state of new Set(this.pending.values())) state.resolve(false)
+    this.pending.clear()
+    this.removingRoutines.clear()
+  }
+
+  // A connection in flight takes on the mode it started with. Wait for it and
+  // any subsequent settings writes, never for a turn waiting to dispatch.
+  async quiet(id: string, configQueues: ReadonlyMap<string, Promise<void>>): Promise<void> {
+    // A prepared child keeps its opening promise even after the agent is ready.
+    const opening = this.live.get(id)?.prepared?.opening
+    if (opening) await opening.catch(() => {})
+    for (;;) {
+      const live = this.live.get(id)
+      const coming = configQueues.get(id) ?? live?.opening ?? live?.attaching
+      if (!coming) return
+      await coming.catch(() => {})
+    }
+  }
 
   /** Reserve each family before the first await, including the time spent reading history. */
   beginRoutineRemoval(routineId: string): () => void {
@@ -118,9 +140,20 @@ export class RunRemovals {
     }
   }
 
-  canReconnect(id: string): boolean {
+  beforeChild(parentId?: string, startedBy?: string): Promise<void> | undefined {
+    // A tool start already carries its caller's old scope. It cannot be resumed as
+    // a manual start, which reads the parent's mode only after this wait.
+    if (startedBy && this.pending.has(startedBy)) throw removedWhileStarting()
+    if (parentId) return this.beforeWrite(parentId)
+  }
+
+  /** Allow a kept child to reconnect while its stored mode is inspected, without sending. */
+  beforeUserSend(id: string, reconnect: () => Promise<void>): Promise<void> | undefined {
+    const pending = this.beforeWrite(id)
+    if (!pending) return
     const state = this.pending.get(id)
-    return !!state?.keeping && state.root !== id
+    if (!state?.keeping || state.root === id) return pending
+    return Promise.all([pending, reconnect()]).then(() => {})
   }
 
   /** An open can arrive before the device reports which session it is showing. */
@@ -166,6 +199,7 @@ export class RunRemovals {
       committed: false,
       keeping: false,
       finished,
+      resolve,
     }
     const include = (records: readonly { id: string }[]) => {
       const below = startedBelow(id, this.records, this.live.values())
@@ -212,7 +246,8 @@ export function startedBelow(
   liveSessions: Iterable<Live>,
 ): string[] {
   const records = new Map(stored)
-  for (const live of liveSessions) if (!live.prepared) records.set(live.id, live.record)
+  // Adoption reuses a prepared child's agent and its already inherited mode.
+  for (const live of liveSessions) records.set(live.id, live.record)
   const found = new Set([runId])
   for (const id of found) {
     const left = records.get(id)?.leftSubSessions

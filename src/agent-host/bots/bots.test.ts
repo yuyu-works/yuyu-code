@@ -10080,6 +10080,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
 
       const sends = new BotWorkUserSends(
         {
+          beforeUserSend: () => undefined,
           isBotWork: () => true,
           turnMark: () => null,
           wentOnSince: () => false,

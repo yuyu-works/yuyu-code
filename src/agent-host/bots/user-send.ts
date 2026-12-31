@@ -18,7 +18,7 @@ export class BotWorkUserSends {
   constructor(
     private readonly sessions: Pick<
       SessionManager,
-      'isBotWork' | 'turnMark' | 'wentOnSince' | 'noteUserResumed'
+      'beforeUserSend' | 'isBotWork' | 'turnMark' | 'wentOnSince' | 'noteUserResumed'
     >,
     private readonly bots: Pick<BotManager, 'rearmForRework' | 'assertChatAvailable'>,
     private readonly now: () => number = Date.now,
@@ -30,6 +30,8 @@ export class BotWorkUserSends {
    * keep their order and none of them takes it back while another one runs.
    */
   async run<T>(sessionId: string, send: () => T | Promise<T>): Promise<T> {
+    const pending = this.sessions.beforeUserSend(sessionId)
+    if (pending) await pending
     if (!this.sessions.isBotWork(sessionId)) {
       this.bots.assertChatAvailable(sessionId)
       return send()

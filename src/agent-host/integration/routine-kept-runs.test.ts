@@ -11,8 +11,11 @@ import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import type { RoutineDraft } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentTerminal } from '@shared/terminal-agent'
+import type { UserContent } from '@shared/thread'
 import { hostSettings } from '../../main/settings-schema'
 import type { AgentConnection } from '../connection'
+import type { RunningTurns } from '../sessions/running-turns'
+import type { Live } from '../sessions/live'
 import type { SessionRecord } from '../storage'
 import {
   startTestHost,
@@ -764,6 +767,224 @@ it.each(['moved', 'left', 'switch'] as const)(
   },
 )
 
+it('releases blocked writes on shutdown and lets the session continue after restart', async () => {
+  const userDataPath = await tempFolder('yuyu-removal-restart-')
+  const first = await start({ ...CODEX, userDataPath })
+  const routineId = await createRoutine(first.window, FULL_ACCESS)
+  const root = await runsOf(first, routineId).run('pinned')
+  const child = await startFrom(first, root)
+  const sessions = first.host.host.sessions
+  const guard = sessions.beginRunRemoval(root)
+  const blocked = sessions.beforeUserSend(child)
+  expect(blocked).toBeDefined()
+  let outcome: unknown
+  const result = blocked!.catch((error: unknown) => {
+    outcome = error
+  })
+  try {
+    await first.host.stop()
+    expect(outcome).toMatchObject({ code: 'busy' })
+  } finally {
+    guard.end()
+    await result
+  }
+  const second = await start({ ...CODEX, userDataPath })
+  await second.window.open(child)
+  await write(second.window, child, 'Continue after restart')
+})
+
+it.each(
+  (
+    ['resumeQueue', 'retry', 'prepared', 'create', 'creating', 'adopt', 'dispatch'] as const
+  ).flatMap((action) => [true, false].map((success) => ({ action, success }))),
+)(
+  'checks the final dispatch during revocation for $action (success: $success)',
+  async ({ action, success }) => {
+    const started = await start(CODEX)
+    const { host, window } = started
+    const routineId = await createRoutine(window, FULL_ACCESS)
+    const root = await runsOf(started, routineId).run('pinned')
+    await window.request('sessions.pin', { sessionId: root, pinned: true })
+    const folder = await realpath(await tempFolder('yuyu-child-'))
+    const child = await startFrom(started, root, folder)
+    const phone = host.connect({ id: 'phone', name: 'Phone' })
+    const internal = host.host.sessions as unknown as {
+      narrowMode(record: SessionRecord): Promise<void>
+      withCommand(
+        live: Live,
+        content: UserContent[],
+      ): Promise<{ live: Live; content: UserContent[] }>
+      runRemovals: { beforeWrite(id: string): Promise<void> | undefined }
+      inheritedParentModeOf(id: string): Promise<unknown>
+      runningTurns: RunningTurns
+      live: Map<string, Live>
+    }
+    const content = (text: string): UserContent[] => [{ type: 'text', text }]
+    if (action === 'resumeQueue') {
+      await send(window, child, '/cancel')
+      await untilStatus(window, child, 'running')
+      for (const text of ['first', 'second']) {
+        await window.request('sessions.queue', { sessionId: child, content: content(text) })
+      }
+      await window.request('sessions.cancel', { sessionId: child })
+      await window.until(() => window.thread(child).session.queuePaused === true)
+      await untilStatus(window, child, 'ready')
+    }
+    if (action === 'retry') {
+      await send(window, child, '/error --silent')
+      await window.untilEntry(
+        child,
+        (entry) => entry.kind === 'notice' && entry.cause === 'turn_failed',
+      )
+      await untilStatus(window, child, 'ready')
+    }
+    expect(modeOf(window, child)).toBe('agent-full-access')
+    const connection = internal.live.get(child)!.connection!
+    const prompt = connection.prompt.bind(connection)
+    const sent: { text: string; mode: unknown }[] = []
+    vi.spyOn(connection, 'prompt').mockImplementation((...args) => {
+      const live = [...internal.live.values()].find((item) => item.record.acpSessionId === args[0])
+      sent.push({
+        text: JSON.stringify(args[1]),
+        mode: live?.thread.session.config.find((item) => item.category === 'mode')?.value,
+      })
+      return prompt(...args)
+    })
+    const checked = vi.spyOn(internal.runRemovals, 'beforeWrite')
+    const preparedId =
+      action === 'adopt'
+        ? (
+            await window.request('sessions.prepare', {
+              agentId: 'codex',
+              projectPath: folder,
+              parentId: child,
+            })
+          ).id
+        : undefined
+    const inherit = vi.spyOn(internal, 'inheritedParentModeOf')
+    const ready = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const create = () =>
+      window.request('sessions.create', {
+        agentId: 'codex',
+        projectPath: folder,
+        parentId: child,
+        preparedId,
+        prompt: content('created'),
+      })
+    let prepared: Promise<unknown> | undefined
+    if (action === 'creating') {
+      const agents = host.host.agents
+      const sync = agents.syncExternalConfig.bind(agents)
+      vi.spyOn(agents, 'syncExternalConfig').mockImplementationOnce(async (...args) => {
+        const result = await sync(...args)
+        ready.resolve()
+        await resume.promise
+        return result
+      })
+      prepared = create()
+      await ready.promise
+    }
+    if (action === 'prepared') {
+      const command = internal.withCommand.bind(internal)
+      vi.spyOn(internal, 'withCommand').mockImplementationOnce(async (...args) => {
+        const result = await command(...args)
+        ready.resolve()
+        await resume.promise
+        return result
+      })
+      prepared = send(window, child, 'prepared')
+      await ready.promise
+    } else if (action === 'dispatch') {
+      const give = internal.runningTurns.give.bind(internal.runningTurns)
+      vi.spyOn(internal.runningTurns, 'give').mockImplementationOnce(async (...args) => {
+        const result = await give(...args)
+        ready.resolve()
+        await resume.promise
+        return result
+      })
+      prepared = send(window, child, 'dispatch')
+      await ready.promise
+    }
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const narrow = internal.narrowMode.bind(internal)
+    vi.spyOn(internal, 'narrowMode').mockImplementationOnce(async (record) => {
+      entered.resolve()
+      await release.promise
+      if (!success) throw new Error('cannot keep')
+      await narrow(record)
+    })
+    const deleting = tryDelete(started, routineId)
+    await entered.promise
+    const request = () =>
+      action === 'resumeQueue'
+        ? phone.request('sessions.resumeQueue', { sessionId: child })
+        : action === 'retry'
+          ? window.request('sessions.retry', { sessionId: child })
+          : create()
+    const sending = prepared ?? request()
+    resume.resolve()
+    const outcome = sending.then(
+      () => 'sent',
+      (error: unknown) => error,
+    )
+    try {
+      await vi.waitFor(
+        () =>
+          expect(
+            sent.length > 0 || checked.mock.results.some((result) => result.value !== undefined),
+          ).toBe(true),
+        PATIENT,
+      )
+      if (action === 'create' || action === 'creating')
+        expect(inherit.mock.calls.some(([id]) => id === child)).toBe(false)
+      expect(sent.map((item) => item.mode)).toEqual([])
+    } finally {
+      release.resolve()
+      await deleting
+      await outcome
+    }
+    expect(await deleting).toBe(success ? 'deleted' : 'cannot keep')
+    if (!success) {
+      if (action === 'dispatch') {
+        // The RPC already returned before removal began. Its turn must remain retryable.
+        await window.untilEntry(
+          child,
+          (entry) => entry.kind === 'notice' && entry.cause === 'turn_failed',
+        )
+        await untilStatus(window, child, 'ready')
+        expect(sent).toEqual([])
+        await window.request('sessions.retry', { sessionId: child })
+      } else {
+        expect(await outcome).toMatchObject({ code: 'busy' })
+        expect(sent).toEqual([])
+        if (action === 'resumeQueue')
+          expect(window.thread(child).session).toMatchObject({
+            queuePaused: true,
+            queue: [expect.anything(), expect.anything()],
+          })
+        if (action === 'prepared') await send(window, child, 'prepared')
+        else await request()
+      }
+    } else expect(await outcome).toBe('sent')
+    const expected = {
+      resumeQueue: ['first', 'second'],
+      retry: ['/error'],
+      prepared: ['prepared'],
+      dispatch: ['dispatch'],
+      create: ['created'],
+      creating: ['created'],
+      adopt: ['created'],
+    }[action]
+    await vi.waitFor(() => expect(sent).toHaveLength(expected.length), PATIENT)
+    expect(sent.map((item) => item.mode)).toEqual(
+      expected.map(() => (success ? 'agent' : 'agent-full-access')),
+    )
+    expected.forEach((text, index) => expect(sent[index]!.text).toContain(text))
+  },
+)
+
 it('keeps a run opened during history inspection before the phone reports it shown', async () => {
   const started = await start({})
   const { host, window } = started
@@ -1194,12 +1415,19 @@ it('does not give it back once a turn of a Bot that came in meanwhile failed at 
     )
   const untilSet = (count: number) =>
     vi.waitFor(() => expect(modes()).toHaveLength(count), { ...PATIENT, interval: 10 })
-  // The turn is over once the mode from before it is on its way back.
-  kept.whileStoring(() => untilSet(3))
+  // A Bot may take its lower mode while the run is stored. Its prompt and the
+  // subsequent restore can only happen once the removal finishes.
+  const prompt = vi.spyOn(internals.live.get(below)!.connection!, 'prompt')
+  kept.whileStoring(async () => {
+    await untilSet(2)
+    expect(prompt).not.toHaveBeenCalled()
+  })
   const deleted = tryDelete(second, routineId)
   await untilSet(1)
   await kept.sendFromBot('/error')
   const outcome = await deleted
+  await untilSet(3)
+  expect(prompt).toHaveBeenCalledOnce()
   await kept.untilMode('agent')
   expect(modes()).toEqual(['agent', 'read-only', 'agent'])
   expect(outcome).toBe('deleted')

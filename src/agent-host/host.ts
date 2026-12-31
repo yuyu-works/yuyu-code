@@ -12917,8 +12917,11 @@ export class AgentHost {
           }
         }
         sessions.assertUserWritable(sessionId)
-        if (startOver) return sessions.startOver(sessionId, portId)
-        return sessions.retry(sessionId, portId, switchAgent, failure)
+        return this.userSends.run<HostResult<'sessions.retry'>>(sessionId, () =>
+          startOver
+            ? sessions.startOver(sessionId, portId)
+            : sessions.retry(sessionId, portId, switchAgent, failure),
+        )
       },
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
       'sessions.planContinue': ({ sessionId }) => sessions.planContinueNow(sessionId),
