@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.balanceRequestKey
 import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.*
@@ -109,7 +110,7 @@ internal suspend fun refreshUsageBalances(
     states: List<HostUiState>, sync: suspend () -> Unit,
     read: suspend (HostUiState, HostModelProvider) -> HostProviderBalance?,
 ): List<String> = coroutineScope {
-    withTimeoutOrNull(30_000L) { sync() }
+    launch { withTimeoutOrNull(120_000L) { sync() } }
     states.filter { it.onlineEpoch != null }.map { state ->
         async {
             val failures = mutableListOf<String>()
@@ -370,9 +371,8 @@ internal fun LazyListScope.balances(
                 val tile = if (columns == 1) Modifier.weight(1f) else Modifier.weight(1f).fillMaxHeight()
                 val target = row.target
                 val host = app.hostById(target.hostId)
-                val loading = host?.balanceRequests?.inFlight?.collectSliceAsState(target.provider.id) {
-                    target.provider.id in it
-                }?.value == true
+                val requestKey = remember(target.provider) { target.provider.balanceRequestKey }
+                val loading = host?.balanceRequests?.inFlight?.collectSliceAsState(requestKey) { requestKey in it }?.value == true
                 BalanceCard(row, tile, loading, { edit(row) }, { scope.launch { website(row, context) } },
                     { scope.launch {
                         val reading = host?.refreshUsageBalance(target.provider)
