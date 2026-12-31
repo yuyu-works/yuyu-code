@@ -732,6 +732,7 @@ struct RemoteDesktopView: View {
           "The screen saver on \(host.displayName) is on and Kettu couldn’t close it. The picture appears by itself when it ends."
       )
     case .screenLocked:
+      if notice.afterSeq != nil { return String(localized: "\(host.displayName) is locked") }
       return String(localized: "\(host.displayName) is locked. Unlock it at the computer itself.")
     case .displayWaiting:
       return String(localized: "Waiting for this display's picture…")

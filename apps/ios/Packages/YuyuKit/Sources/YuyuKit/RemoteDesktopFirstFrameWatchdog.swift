@@ -96,7 +96,9 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var fitGeneration = 0
   /// The host's condition survives dismissing or replacing the banner.
   public private(set) var unavailable: RemoteDesktopNoticeCode?
-  public var canTimeout: Bool { !missing && (hostLocked ? tappedWake : unavailable == nil) }
+  public var canTimeout: Bool {
+    !missing && (hostLocked ? unavailable == .displayAsleep && tappedWake : unavailable == nil)
+  }
   /// Duplicate sleep notices invalidate decodes, but not a wake queued for the same wait.
   public private(set) var wakeGeneration: Int?
   public var wakeSent: Bool { wakeGeneration != nil }
@@ -235,7 +237,11 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   /// Invalidate decodes without cancelling a pending display selection or a wake.
   public mutating func screenLocked(afterSeq: Int? = nil) {
     hostLocked = true
-    if let afterSeq { self.afterSeq = max(self.afterSeq ?? 0, afterSeq) }
+    if let afterSeq {
+      self.afterSeq = max(self.afterSeq ?? 0, afterSeq)
+      // A sequenced lock means the display woke. Still-sleeping hosts immediately say so again.
+      if unavailable == .displayAsleep { unavailable = nil }
+    }
     generation &+= 1
     coveredUntilPicture = true
     awaitingFrame = true
@@ -251,14 +257,14 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       return Change(releaseInput: true)
     case .permissionLost:
       endWait()
+      if needsPicture { unavailable = code }
       return Change()
     case .screenLocked:
-      // A wake can land on the lock screen. Keep its capture cutoff and any pending wake.
-      unavailable = nil
+      if unavailable == .captureFailed { unavailable = nil }
       screenLocked(afterSeq: afterSeq)
       return Change(coverPicture: true, releaseInput: true, armWatchdog: foreground, requestPicture: foreground)
     case .displayAsleep, .noActiveDisplay:
-      let first = (unavailable == nil && !wakeSent) || unavailable == .captureFailed
+      let first = unavailable == nil || unavailable == .captureFailed || unavailable == .permissionLost
       if code != .displayAsleep { endWait() }
       unavailable = code
       lostAtUs = max(0, atUs)

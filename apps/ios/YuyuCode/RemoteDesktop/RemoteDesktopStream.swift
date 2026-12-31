@@ -68,6 +68,7 @@ final class RemoteDesktopStream {
     let code: RemoteDesktopNoticeCode
     let rawCode: String
     let message: String
+    var afterSeq: Int?
     /// Said by this app, in `message`, rather than by the computer.
     var isOwn = false
     var isReturnFailure = false
@@ -257,6 +258,7 @@ final class RemoteDesktopStream {
     clipboard = RemoteDesktopViewerClipboard(board: DesktopPasteboard())
     clipboard.onNotice = { [weak self] in self?.clipboardNotice($0) }
     clipboard.typeWhileLocked = { [weak self] in self?.enqueueInput(.text($0)) }
+    clipboard.pictureCovered = { [weak self] in self?.displaySwitch.coveredUntilPicture ?? true }
   }
 
   isolated deinit {
@@ -908,9 +910,9 @@ final class RemoteDesktopStream {
   }
 
   /// Shows what the host says, or takes away what is over.
-  private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String) {
+  private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String, afterSeq: Int?) {
     switch code.effect(on: notices.current?.code, message: message) {
-    case .show: notices.current = Notice(code: code, rawCode: rawCode, message: message)
+    case .show: notices.current = Notice(code: code, rawCode: rawCode, message: message, afterSeq: afterSeq)
     case .showBriefly:
       if notice?.isOwn == true { return }
       showBriefly(Notice(code: code, rawCode: rawCode, message: message))
@@ -1676,16 +1678,16 @@ final class RemoteDesktopStream {
       privacyTask?.cancel()
       privacy.changed(state, removable: removable)
 
-    case .notice(let code, let rawCode, let message, _):
+    case .notice(let code, let rawCode, let message, let afterSeq):
       let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
       switch code.effect(on: notices.current?.code, message: message) {
       case .clear:
-        take(code, rawCode, message)
+        take(code, rawCode, message, afterSeq: afterSeq)
       case .show, .showBriefly:
         toldNotices.insert(rawCode)
         if repeatedNotices.remove(rawCode) == nil || code == .screenLocked {
-          take(code, rawCode, message)
+          take(code, rawCode, message, afterSeq: afterSeq)
         }
       case .keep:
         break
@@ -1987,11 +1989,11 @@ final class RemoteDesktopStream {
       claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
       if nextMode == .control { touchLocked = false }
 
-    case .notice(let eventViewerId, let code, let rawCode, let message, _):
+    case .notice(let eventViewerId, let code, let rawCode, let message, let afterSeq):
       guard eventViewerId == viewerId else { return }
       let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
-      take(code, rawCode, message)
+      take(code, rawCode, message, afterSeq: afterSeq)
 
     case .stats(let eventViewerId, let stats):
       guard eventViewerId == viewerId else { return }
@@ -2516,6 +2518,7 @@ final class RemoteDesktopStream {
   }
 
   private func applyDisplayNotice(_ update: RemoteDesktopDisplaySwitch.Change) {
+    if displaySwitch.unavailable == .permissionLost { firstFrameWatchdog.close() }
     if update.releaseInput && displaySwitch.unavailable == .captureFailed {
       releaseInput()
       firstFrameWatchdog.close()
@@ -2549,7 +2552,9 @@ final class RemoteDesktopStream {
       flushBinaryReceiveAcks()
     }
     if update.recovered {
-      if RemoteDesktopNoticeCode.displayReady.effect(on: notices.current?.code, message: "") == .clear { notices.current = nil }
+      if RemoteDesktopNoticeCode.displayReady.effect(on: notices.current?.code, message: "") == .clear {
+        notices.current = nil
+      }
       recovery.reset()
     }
     if let active = activeDisplay, active.width > 0, active.height > 0 {

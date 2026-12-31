@@ -148,11 +148,13 @@ private final class VirtualWatchdogClock: Sendable {
         onTimeout: { _ in self.failures.append(self.clock.now) })
     }
 
-    func send(_ code: RemoteDesktopNoticeCode) throws {
-      let json: JSONValue = [
+    func send(_ code: RemoteDesktopNoticeCode, afterSeq: Int? = nil) throws {
+      var fields: JSONObject = [
         "type": .string(rpc ? "remoteDesktop.notice" : "notice"), "viewerId": "viewer",
         "code": .string(code.rawValue), "message": "",
       ]
+      if let afterSeq { fields["afterSeq"] = .int(afterSeq) }
+      let json = JSONValue.object(fields)
       let change: RemoteDesktopDisplaySwitch.Change
       if rpc {
         change = screen.receive(try RemoteDesktopEvent(json: json), foreground: true)
@@ -170,6 +172,44 @@ private final class VirtualWatchdogClock: Sendable {
       #expect(event == .key(code: "ShiftLeft", action: .press))
       arm()
     }
+  }
+
+  @MainActor @Test(arguments: [false, true], [false, true])
+  func wakingToALockScreenWaitsForUnlock(rpc: Bool, controller: Bool) async throws {
+    let wait = Waiting(rpc)
+    wait.screen.rendered()
+    try wait.send(.displayAsleep)
+    try wait.send(.screenLocked, afterSeq: 7)
+    #expect(wait.screen.unavailable == nil && wait.watch.isArmed)
+    try wait.send(.displayAsleep)
+    #expect(wait.screen.unavailable == .displayAsleep && !wait.watch.isArmed)
+    if controller { wait.wake() }
+    let sent = wait.requests.count
+    try wait.send(.screenLocked, afterSeq: 9)
+    #expect(wait.screen.unavailable == nil && !wait.screen.canWake(hasControl: true, foreground: true))
+    #expect(wait.requests.count == sent + 1 && wait.screen.afterSeq == 9)
+    await wait.clock.advance(by: .seconds(20))
+    #expect(wait.failures.isEmpty && wait.screen.coveredUntilPicture)
+    #expect(Array(wait.requests.suffix(2)) == [.milliseconds(1500), .seconds(4)])
+    try wait.send(.screenUnlocked)
+    #expect(wait.screen.needsPicture && wait.screen.coveredUntilPicture && wait.requests.last == .seconds(20))
+    await wait.clock.advance(by: .milliseconds(14999))
+    #expect(wait.failures.isEmpty && Array(wait.requests.suffix(2)) == [.milliseconds(21500), .seconds(24)])
+    await wait.clock.advance(by: .milliseconds(1))
+    #expect(wait.failures == [.seconds(35)])
+  }
+
+  @MainActor @Test(arguments: [false, true])
+  func legacyLockDoesNotWakeASleepingDisplay(rpc: Bool) throws {
+    let wait = Waiting(rpc)
+    try wait.send(.displayAsleep)
+    try wait.send(.screenLocked)
+    #expect(wait.screen.unavailable == .displayAsleep && !wait.watch.isArmed)
+    #expect(wait.screen.canWake(hasControl: true, foreground: true))
+    #expect(!wait.screen.canWake(hasControl: false, foreground: true))
+    try wait.send(.screenUnlocked)
+    #expect(wait.screen.unavailable == nil && wait.watch.isArmed && wait.screen.coveredUntilPicture)
+    wait.watch.close()
   }
 
   @MainActor @Test(arguments: [false, true], ["unlock", "lateUnlock", "ready"])
