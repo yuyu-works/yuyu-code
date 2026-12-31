@@ -41,7 +41,7 @@ import {
   type UsageScope,
   type UsageSource,
 } from '@shared/usage'
-import { currenciesOf, partsIn, unpricedTokensOf } from '@shared/usage-currency'
+import { partsIn, unpricedTokensOf } from '@shared/usage-currency'
 import { usageLogHarnesses } from '@shared/usage-merge'
 import { countedSpan } from '@shared/plan-quota'
 import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
@@ -118,6 +118,7 @@ import {
   dayOf,
   daysIn,
   dayTotals,
+  usageCurrencies,
   figures,
   firstDayOfWeek,
   hourBars,
@@ -152,7 +153,7 @@ import {
 } from './quota-windows'
 import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
 import { SubscriptionEdits } from './use-subscription-edit'
-import { UsageNames, useUsageNames, useUsageName } from './yuyu-names'
+import { UsageNames, useUsageNames, useUsageName, usageList } from './yuyu-names'
 import { AgentFilterControl } from './yuyu-picker'
 import { momentText, useRangeText } from './text'
 import { TimeOfDay } from './time-of-day'
@@ -988,13 +989,7 @@ function SourcePicker() {
 function useCurrencies(page: PageData | null): { currencies: string[]; currency: string } {
   const agent = useUsageStore((s) => s.filters.agent)
   const chosen = useUsageCurrency((s) => s.chosen)
-  const currencies = useMemo(
-    () =>
-      currenciesOf(
-        (page?.summary.days ?? []).filter((row) => agent === 'all' || row.agentId === agent),
-      ),
-    [page, agent],
-  )
+  const currencies = page ? usageCurrencies(page.summary.days, agent) : []
   return {
     currencies,
     currency: chosen !== null && currencies.includes(chosen) ? chosen : (currencies[0] ?? DOLLARS),
@@ -1918,7 +1913,6 @@ function Footnote({
   const { t, i18n } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
   const unpriced = unpricedTokensOf(parts)
-  const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
   const bySource = new Map<UsageSource, AgentId[]>()
   for (const [id, source] of Object.entries(page.summary.sources) as [AgentId, UsageSource][]) {
     if (!matchesAgentFilter(id, agent)) continue
@@ -1930,7 +1924,10 @@ function Footnote({
     const ids = bySource.get(source)
     if (!ids) return []
     const kinds = usageLogHarnesses(ids)
-    const agents = list.format(kinds.map((id) => AGENT_NAMES[id] ?? id))
+    const agents = usageList(
+      i18n.language,
+      kinds.map((id) => AGENT_NAMES[id] ?? id),
+    )
     return [t(source === 'log' ? 'foot.logs' : 'foot.kettu', { agents, count: kinds.length })]
   })
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone

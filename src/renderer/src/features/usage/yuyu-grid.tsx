@@ -54,10 +54,26 @@ type GridProps = {
   selected?: Set<string>
   choose?: (key: Segment) => void
 }
+function gridColors(el: HTMLElement) {
+  const style = getComputedStyle(el)
+  const token = (key: string) => style.getPropertyValue('--' + key).trim()
+  const bad = token('limit-bad')
+  return {
+    used: bad,
+    need: bad,
+    early: token('limit-warn'),
+    blank: token('thread-faint'),
+    ok: token('limit-ok'),
+  }
+}
+
+type Surface = { width: number; ratio: number; colors: ReturnType<typeof gridColors> }
+
 export const AccountGrid = memo(function AccountGrid({ items, now, selected, choose }: GridProps) {
   const ref = useRef<HTMLDivElement>(null)
   const scale = useUiScale()
-  const [width, setWidth] = useState(0)
+  const [surface, setSurface] = useState<Surface | null>(null)
+  const width = surface?.width ?? 0
   const rows = useMemo(() => {
     const index = new Map(items.map((a) => [a.id, a]))
     return agents(items).map((group) => ({ group, list: group.ids.map((id) => index.get(id)!) }))
@@ -65,11 +81,40 @@ export const AccountGrid = memo(function AccountGrid({ items, now, selected, cho
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    const measure = () => setWidth(Math.max(0, el.clientWidth - (28 + 146) * scale))
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(el)
-    return () => observer.disconnect()
+    // Read the grid once before any canvas writes. CSS owns the width of the name column.
+    const measure = () => el.querySelector<HTMLElement>('.y-grid-plot')?.clientWidth ?? 0
+    const refresh = () => {
+      const width = measure()
+      const colors = gridColors(el)
+      setSurface({ width, colors, ratio: window.devicePixelRatio || 1 })
+    }
+    refresh()
+    const resize = new ResizeObserver(() => {
+      const width = measure()
+      setSurface((prev) => (!prev || prev.width === width ? prev : { ...prev, width }))
+    })
+    resize.observe(el)
+    const theme = new MutationObserver(refresh)
+    theme.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-installed-theme', 'data-contrast', 'class', 'style'],
+    })
+    const contrast = window.matchMedia('(prefers-contrast: more)')
+    contrast.addEventListener('change', refresh)
+    let resolution = window.matchMedia('(resolution: ' + window.devicePixelRatio + 'dppx)')
+    function onResolution() {
+      resolution.removeEventListener('change', onResolution)
+      refresh()
+      resolution = window.matchMedia('(resolution: ' + window.devicePixelRatio + 'dppx)')
+      resolution.addEventListener('change', onResolution)
+    }
+    resolution.addEventListener('change', onResolution)
+    return () => {
+      resize.disconnect()
+      theme.disconnect()
+      contrast.removeEventListener('change', refresh)
+      resolution.removeEventListener('change', onResolution)
+    }
   }, [scale])
   const layout = useMemo(
     () =>
@@ -84,11 +129,13 @@ export const AccountGrid = memo(function AccountGrid({ items, now, selected, cho
       {rows.map(({ group, list }) => (
         <div className="y-kind" key={group.agent ?? ''}>
           <GroupName row={group} first={list[0]!} />
-          {!width ? null : layout ? (
-            <Cells layout={layout} width={width} items={list} selected={selected} now={now} />
-          ) : (
-            <Proportion items={list} choose={choose} />
-          )}
+          <div className="y-grid-plot">
+            {!surface || !width ? null : layout ? (
+              <Cells layout={layout} surface={surface} items={list} selected={selected} now={now} />
+            ) : (
+              <Proportion items={list} choose={choose} />
+            )}
+          </div>
         </div>
       ))}
     </div>
@@ -122,11 +169,12 @@ function Proportion({ items, choose }: Pick<GridProps, 'items' | 'choose'>) {
 type Layout = NonNullable<ReturnType<typeof fit>>
 function Cells({
   layout,
-  width,
+  surface,
   items,
   selected,
   now,
-}: GridProps & { width: number; layout: Layout }) {
+}: GridProps & { surface: Surface; layout: Layout }) {
+  const { width, ratio, colors } = surface
   const canvas = useRef<HTMLCanvasElement>(null)
   const [active, setActive] = useState(-1)
   const close = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -139,75 +187,42 @@ function Cells({
     const el = canvas.current
     const ctx = el?.getContext('2d')
     if (!el || !ctx) return
-    function draw() {
-      if (!el || !ctx) return
-      const ratio = window.devicePixelRatio || 1
-      const style = getComputedStyle(el)
-      const token = (key: string) => style.getPropertyValue('--' + key).trim()
-      const colors = {
-        used: token('limit-bad'),
-        need: token('limit-bad'),
-        early: token('limit-warn'),
-        blank: token('thread-faint'),
-        ok: token('limit-ok'),
-      }
-      const signature = JSON.stringify([width, height, size, ratio, colors])
-      const before = old.current?.colors === signature ? old.current.marks : []
-      if (!before.length) {
-        el.width = Math.ceil(width * ratio)
-        el.height = Math.ceil(height * ratio)
-        ctx.setTransform(el.width / width, 0, 0, el.height / height, 0, 0)
-      }
-      const marks: string[] = []
-      for (let i = 0; i < Math.max(before.length, items.length); i++) {
-        const a = items[i]
-        const value = a ? cell(a) : 'blank'
-        const dim = a && selected && !selected.has(a.id)
-        const mark = String(value) + (dim ? 'd' : '')
-        if (a) marks.push(mark)
-        if (a && before[i] === mark) continue
-        const x = (i % columns) * stride,
-          y = Math.floor(i / columns) * stride
-        ctx.clearRect(x - 0.5, y - 0.5, size + 1, size + 1)
-        if (!a) continue
-        const inset = value === 'need' ? 0.75 : 0
-        ctx.globalAlpha =
-          (dim ? 0.16 : 1) *
-          (typeof value === 'number' ? opacity[value]! : value === 'blank' ? 0.38 : 1)
-        ctx.beginPath()
-        ctx.roundRect(x + inset, y + inset, size - 2 * inset, size - 2 * inset, radius)
-        if (inset) {
-          ctx.strokeStyle = colors.need
-          ctx.lineWidth = 1.5
-          ctx.stroke()
-        } else {
-          ctx.fillStyle = typeof value === 'number' ? colors.ok : colors[value]
-          ctx.fill()
-        }
-      }
-      old.current = { colors: signature, marks }
+    const signature = JSON.stringify([width, height, columns, size, ratio, colors])
+    const before = old.current?.colors === signature ? old.current.marks : []
+    if (!before.length) {
+      el.width = Math.ceil(width * ratio)
+      el.height = Math.ceil(height * ratio)
+      ctx.setTransform(el.width / width, 0, 0, el.height / height, 0, 0)
     }
-    draw()
-    const observer = new MutationObserver(draw)
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme', 'class', 'style'],
-    })
-    window.addEventListener('resize', draw)
-    let media = window.matchMedia('(resolution: ' + window.devicePixelRatio + 'dppx)')
-    function scale() {
-      media.removeEventListener('change', scale)
-      draw()
-      media = window.matchMedia('(resolution: ' + window.devicePixelRatio + 'dppx)')
-      media.addEventListener('change', scale)
+    const marks: string[] = []
+    for (let i = 0; i < Math.max(before.length, items.length); i++) {
+      const a = items[i]
+      const value = a ? cell(a) : 'blank'
+      const dim = a && selected && !selected.has(a.id)
+      const mark = String(value) + (dim ? 'd' : '')
+      if (a) marks.push(mark)
+      if (a && before[i] === mark) continue
+      const x = (i % columns) * stride,
+        y = Math.floor(i / columns) * stride
+      ctx.clearRect(x - 0.5, y - 0.5, size + 1, size + 1)
+      if (!a) continue
+      const inset = value === 'need' ? 0.75 : 0
+      ctx.globalAlpha =
+        (dim ? 0.16 : 1) *
+        (typeof value === 'number' ? opacity[value]! : value === 'blank' ? 0.38 : 1)
+      ctx.beginPath()
+      ctx.roundRect(x + inset, y + inset, size - 2 * inset, size - 2 * inset, radius)
+      if (inset) {
+        ctx.strokeStyle = colors.need
+        ctx.lineWidth = 1.5
+        ctx.stroke()
+      } else {
+        ctx.fillStyle = typeof value === 'number' ? colors.ok : colors[value]
+        ctx.fill()
+      }
     }
-    media.addEventListener('change', scale)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', draw)
-      media.removeEventListener('change', scale)
-    }
-  }, [items, width, height, columns, size, stride, radius, selected])
+    old.current = { colors: signature, marks }
+  }, [items, width, height, columns, size, stride, radius, selected, colors, ratio])
   useEffect(() => () => clearTimeout(close.current), [])
   const a = items[active]
   const left = (active % columns) * stride,

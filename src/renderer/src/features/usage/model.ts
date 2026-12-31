@@ -14,7 +14,7 @@ import {
   type UsageScope,
   type UsageSummary,
 } from '@shared/usage'
-import { partsIn, costsOf, type Amount } from '@shared/usage-currency'
+import { partsIn, costsOf, currenciesOf, type Amount } from '@shared/usage-currency'
 
 export type RangeKind = '1' | '7' | '30' | '90' | '365' | 'all'
 /** One of an account's plan windows: its card, its limit's id, and exactly when it runs. */
@@ -37,6 +37,22 @@ export function isSingleAgentFilter(filter: AgentFilter): filter is AgentId {
 export function matchesAgentFilter(agentId: AgentId, filter: AgentFilter): boolean {
   if (filter === 'all') return true
   return Array.isArray(filter) ? filter.includes(agentId) : filter === agentId
+}
+
+// Both the picker and charts unmount on the quota tab. Each immutable set of daily
+// readings keeps only its latest filter, so changing accounts cannot grow the cache.
+const currenciesByDays = new WeakMap<
+  UsageSummary['days'],
+  { agent: AgentFilter; values: string[] }
+>()
+export function usageCurrencies(days: UsageSummary['days'], agent: AgentFilter): string[] {
+  const previous = currenciesByDays.get(days)
+  if (previous?.agent === agent) return previous.values
+  const values = currenciesOf(
+    agent === 'all' ? days : days.filter((row) => matchesAgentFilter(row.agentId, agent)),
+  )
+  currenciesByDays.set(days, { agent, values })
+  return values
 }
 
 /** What the figures, the trend and the breakdowns count. */
@@ -523,6 +539,7 @@ export function trend(
   firstDay: number,
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
+  split: 'agents' | 'total' = 'agents',
 ): { unit: Exclude<TrendUnit, 'hour'>; bars: TrendBar[] } {
   const inRange = days.filter((d) => d.day >= range.from && d.day < range.to)
   const unit = inRange.length > WEEKLY_DAYS ? 'month' : inRange.length > DAILY_BARS ? 'week' : 'day'
@@ -542,6 +559,11 @@ export function trend(
     }
     bar.to = addDays(day.day, 1)
     bar.total += metricValue(day.parts, metric, scope) ?? 0
+    if (split === 'total') continue
+    if (unit === 'day' && metric === 'tokens') {
+      bar.byAgent = day.byAgent
+      continue
+    }
     for (const [agentId, parts] of Object.entries(day.agentParts) as [AgentId, TokenParts][]) {
       bar.byAgent[agentId] = (bar.byAgent[agentId] ?? 0) + (metricValue(parts, metric, scope) ?? 0)
     }
@@ -555,12 +577,14 @@ export function hourBars(
   starts: readonly number[],
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
+  split: 'agents' | 'total' = 'agents',
 ): TrendBar[] {
   return hours.map((hour, i) => {
     const byAgent: Partial<Record<AgentId, number>> = {}
-    for (const [agentId, parts] of Object.entries(hour.agentParts) as [AgentId, TokenParts][]) {
-      byAgent[agentId] = metricValue(parts, metric, scope) ?? 0
-    }
+    if (split === 'agents')
+      for (const [agentId, parts] of Object.entries(hour.agentParts) as [AgentId, TokenParts][]) {
+        byAgent[agentId] = metricValue(parts, metric, scope) ?? 0
+      }
     return {
       from: hour.day,
       to: starts[i + 1]!,

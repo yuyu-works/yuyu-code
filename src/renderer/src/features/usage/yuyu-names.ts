@@ -158,3 +158,20 @@ export function accountMatches(
     )
   )
 }
+
+/** Keep Latin names separate from the final Chinese conjunction, without touching the names. */
+export function usageList(locale: string, names: string[]) {
+  const list = new Intl.ListFormat(locale, { type: 'conjunction' })
+  if (!locale.startsWith('zh')) return list.format(names)
+  return list
+    .formatToParts(names)
+    .map(({ type, value }, i, parts) =>
+      type === 'literal' &&
+      value === '和' &&
+      /[A-Za-z0-9]$/.test(parts[i - 1]?.value ?? '') &&
+      /^[A-Za-z0-9]/.test(parts[i + 1]?.value ?? '')
+        ? ' 和 '
+        : value,
+    )
+    .join('')
+}

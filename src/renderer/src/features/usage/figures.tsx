@@ -34,7 +34,6 @@ import { Count } from './count'
 import {
   change,
   costBefore,
-  daysIn,
   dayTotals,
   figures,
   fromCache,
@@ -117,28 +116,34 @@ export function FigureCards({
   const pair = spent.length > 1
   const currency = spent[0]?.currency ?? currencies[0] ?? DOLLARS
 
-  const window = hours
+  // The miniature charts need period totals only. Do not rebuild a per-account
+  // breakdown for each metric or convert every account to the selected currency.
   const periods = useMemo(() => {
-    const of = (from: DayTotal[], metric: Metric, windowTotals?: DayTotal[]) =>
-      window
-        ? hourBars(windowTotals ?? window.totals, window.starts, metric, scope).filter(
-            (bar) => bar.from < begun,
-          )
-        : trend(from, range, page.firstDay, metric, scope).bars
-    return {
-      tokens: of(days, 'tokens'),
-      requests: of(days, 'requests'),
-      cost: pair
-        ? []
-        : of(
-            daysIn(days, currency, true),
-            'cost',
-            window ? daysIn(window.totals, currency, true) : undefined,
-          ),
+    const source = hours?.totals ?? days
+    const of = (metric: Metric) => {
+      const totals =
+        metric === 'cost'
+          ? source.map((day) => ({ ...day, parts: partsIn(day.parts, currency, true) }))
+          : source
+      return hours
+        ? {
+            unit: hours.unit,
+            bars: hourBars(totals, hours.starts, metric, scope, 'total').filter(
+              (bar) => bar.from < begun,
+            ),
+          }
+        : trend(totals, range, page.firstDay, metric, scope, 'total')
     }
-  }, [window, begun, days, range, page.firstDay, scope, pair, currency])
-  const unit = window ? window.unit : trend(days, range, page.firstDay).unit
-  const labels = usePeriodText(unit, periods.tokens, window?.zoned)
+    const tokens = of('tokens')
+    return {
+      unit: tokens.unit,
+      tokens: tokens.bars,
+      requests: of('requests').bars,
+      cost: pair ? [] : of('cost').bars,
+    }
+  }, [hours, begun, days, range, page.firstDay, scope, pair, currency])
+  const unit = periods.unit
+  const labels = usePeriodText(unit, periods.tokens, hours?.zoned)
 
   const used = facts.activeDays > 0
   const requests = metricValue(facts.parts, 'requests', scope) ?? 0

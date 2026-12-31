@@ -637,17 +637,21 @@ export function usePlanQuota(
     return sortQuotaCards(analyze(inputs), sort, now, customOrder)
   }, [rawCards, reconciled.nativeOverlays, now, sort, customOrder, analyze])
 
-  const nextReads = away
-    ? EMPTY_LIMIT_WAYS
-    : selectPlanLimitReads({
-        away,
-        subscriptions: SUBSCRIPTION_ACCOUNTS,
-        shownHosts,
-        readings,
-        used,
-        waysByKey: onlineWays(),
-        requested,
-      })
+  const nextReads = useMemo(
+    () =>
+      away
+        ? EMPTY_LIMIT_WAYS
+        : selectPlanLimitReads({
+            away,
+            subscriptions: SUBSCRIPTION_ACCOUNTS,
+            shownHosts,
+            readings,
+            used,
+            waysByKey: onlineWays(),
+            requested,
+          }),
+    [away, shownHosts, readings, used, onlineWays, requested],
+  )
 
   // Decide once which newly requested cards will actually be read vs skipped, using the same
   // visible-key set for both the `reading` state and the effect dispatch below.

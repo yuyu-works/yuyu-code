@@ -1430,20 +1430,17 @@
   padding: calc(11px * var(--ui-scale)) 14px calc(12px * var(--ui-scale));
   border-radius: 14px;
   text-align: left;
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
-  transition:
-    background-color var(--duration-fast) ease,
-    box-shadow var(--duration-fast) ease;
+  background: var(--usage-well);
+  transition: background-color var(--duration-fast) ease;
 }
 button.k-u-fig {
   cursor: pointer;
 }
 button.k-u-fig:hover {
-  box-shadow: inset 0 0 0 1px var(--border-default);
+  background: color-mix(in srgb, var(--fill-ink) 2%, var(--usage-well));
 }
 button.k-u-fig[aria-pressed='true'] {
-  background: var(--bg-subtle);
-  box-shadow: none;
+  background: color-mix(in srgb, var(--fill-ink) 5%, var(--usage-well));
 }
 button.k-u-fig:focus-visible {
   outline: none;

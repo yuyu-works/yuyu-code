@@ -3,12 +3,23 @@ import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 import { summarizeQuotaCards } from '@shared/plan-quota'
 import { usageTrend } from '@renderer/features/usage/series'
-import { shownBars } from '@renderer/features/usage/model'
+import { NO_USAGE, type DayUsage } from '@shared/usage'
+import { useAgentsStore } from '@renderer/stores/agents'
+import { usageList } from '@renderer/features/usage/yuyu-names'
+import { Side } from '@renderer/features/usage/yuyu-summary'
+import { Preview } from '@renderer/features/usage/yuyu-dials'
+import {
+  dayTotals,
+  hourBars,
+  trend,
+  usageCurrencies,
+  shownBars,
+} from '@renderer/features/usage/model'
 import { QuotaView } from '@renderer/features/usage/plan-limits'
 import { analyzeCardModel, type PlanQuotaState } from '@renderer/features/usage/use-plan-quota'
 import { cardRings, type UsageCard } from '@renderer/features/usage/plan-cards'
 import { AccountList } from '@renderer/features/usage/yuyu-list'
-import { useBoard } from '@renderer/features/usage/yuyu-board'
+import { accountOf, useBoard } from '@renderer/features/usage/yuyu-board'
 import { useWallets } from '@renderer/features/usage/yuyu-money'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { seedStores } from './fixtures'
@@ -284,7 +295,7 @@ it('shows the computer name on cards only when accounts span computers', () => {
   expect(caption()).toBeTruthy()
 })
 
-it('shows one failure reason per card, with or without a previous reading', async () => {
+it('keeps stale errors in the tooltip with help beside retry, and shows first failures inline', async () => {
   seedStores()
   const now = Date.now()
   const stale: UsageCard = {
@@ -312,12 +323,129 @@ it('shows one failure reason per card, with or without a previous reading', asyn
   const cards = container.querySelectorAll('.y-plan')
   expect(cards).toHaveLength(2)
   for (const card of cards) {
-    expect(card.textContent?.split('api.example.com')).toHaveLength(2)
     expect(card.getAttribute('aria-label')).toContain('api.example.com')
     expect(card.querySelector('.y-failed')?.getAttribute('title')).toContain('api.example.com')
     fireEvent.click(card.querySelector('.k-sub-actions .k-u-qbtn')!)
   }
+  expect(cards[0]!.textContent).not.toContain('api.example.com')
+  expect(cards[0]!.querySelector('.y-end .k-u-qfoot__link')).toBeTruthy()
+  expect(cards[1]!.textContent?.split('api.example.com')).toHaveLength(2)
   expect(quota.retryCard).toHaveBeenCalledTimes(2)
   expect(cards[0]!.querySelector('.y-dial[data-faded] .k-u-qrow__p')).toBeTruthy()
   expect(cards[1]!.querySelector('.k-u-qrow__p')).toBeNull()
+})
+
+it('reuses currency results only for the same daily readings and account selection', () => {
+  const row = (agentId: DayUsage['agentId'], currency: string): DayUsage => ({
+    ...NO_USAGE,
+    day: 0,
+    agentId,
+    currencies: [{ ...NO_USAGE, currency, cost: 1, input: 2 }],
+  })
+  const local = [row('codex', 'USD'), row('kimi', 'CNY')]
+  const all = usageCurrencies(local, 'all')
+  expect(all).toEqual(['USD', 'CNY'])
+  expect(usageCurrencies(local, 'all')).toBe(all)
+  expect(usageCurrencies(local, 'kimi')).toEqual(['CNY'])
+  expect(usageCurrencies(local, ['codex'])).toEqual(['USD'])
+  const updated = [row('codex', 'EUR')]
+  const remote = [row('codex', 'JPY')]
+  expect(usageCurrencies(updated, 'codex')).toEqual(['EUR'])
+  expect(usageCurrencies(remote, 'codex')).toEqual(['JPY'])
+  expect(usageCurrencies(local, 'all')).toEqual(all)
+})
+
+it('keeps miniature totals in step with the chart across ranges, scopes and accounts', () => {
+  const start = new Date(2026, 0, 1).getTime()
+  const starts = [start, start + 86400000, start + 2 * 86400000]
+  const days: DayUsage[] = [
+    { ...NO_USAGE, day: 0, agentId: 'codex', input: 20, requests: 7, turns: 3, cost: 2 },
+    { ...NO_USAGE, day: 1, agentId: 'codex', input: 6, requests: 2, turns: 1, cost: 1 },
+    { ...NO_USAGE, day: 1, agentId: 'kimi', input: 13, requests: 5, turns: 4, cost: 4 },
+  ]
+  const totals = dayTotals({ days }, starts, 'all')
+  const range = { from: start, to: starts[2]! }
+  const second = { ...range, from: starts[1]! }
+  expect(trend(totals, range, 1).bars.map((b) => b.total)).toEqual([20, 19])
+  expect(trend(totals, second, 1).bars[0]?.byAgent).toEqual({ codex: 6, kimi: 13 })
+  expect(trend(dayTotals({ days }, starts, 'codex'), second, 1).bars[0]?.total).toBe(6)
+  for (const metric of ['tokens', 'requests', 'cost'] as const) {
+    for (const scope of ['computer', 'kettu'] as const) {
+      const bars = trend(totals, range, 1, metric, scope).bars
+      const small = trend(totals, range, 1, metric, scope, 'total').bars
+      expect(small).toEqual(bars.map((b) => ({ ...b, byAgent: {} })))
+      expect(hourBars(totals, starts, metric, scope, 'total')).toEqual(
+        hourBars(totals, starts, metric, scope).map((b) => ({ ...b, byAgent: {} })),
+      )
+    }
+  }
+})
+
+it('spaces the Chinese conjunction only between Latin names', () => {
+  expect(usageList('zh-CN', ['Codex', 'Kimi Code', 'OpenCode'])).toBe(
+    'Codex、Kimi Code 和 OpenCode',
+  )
+  expect(usageList('zh-CN', ['小明', '小宇'])).toBe('小明和小宇')
+  expect(usageList('en', ['Codex', 'Kimi Code'])).toBe('Codex and Kimi Code')
+})
+
+it.each(['login', 'stopped'] as const)(
+  'gives %s precedence over a future renewal in the preview',
+  (attention) => {
+    seedStores()
+    const now = new Date(2026, 11, 31, 12).getTime()
+    const card: UsageCard = {
+      ...account(0),
+      readAt: now - 7 * 3600000,
+      accountPlan: {
+        target: { hostId: null, agent: useAgentsStore.getState().byId.codex! },
+        attention,
+        subscription: {
+          renews: true,
+          date: { day: '2027-01-09', source: 'user' },
+          stopped: attention === 'stopped' ? { at: now - 2 * 86400000 } : undefined,
+        },
+      },
+    }
+    const { container } = render(
+      <Preview a={accountOf(analyzeCardModel(card, now), now)} now={now} />,
+    )
+    const footer = container.querySelector('.y-end > span')!.textContent
+    expect(footer).toContain(attention === 'login' ? '7' : '29')
+    expect(footer).not.toMatch(/renew|续费/i)
+  },
+)
+
+it('shows six individual resets, then groups exhausted accounts and subscription dates', () => {
+  seedStores()
+  const now = Date.now()
+  const items = Array.from({ length: 25 }, (_, i) => {
+    const card = account(i)
+    card.rings = cardRings(
+      [
+        {
+          window: 'five_hour',
+          label: '5h',
+          usedPercent: i ? 25 : 100,
+          observedAt: now,
+          resetsAt: now + 3600000 + i * 60000,
+          state: i ? 'ok' : 'reached',
+        },
+      ],
+      now,
+    )
+    return accountOf(analyzeCardModel(card, now), now)
+  })
+  const props = { now, onSlot: vi.fn() }
+  const { container, rerender } = render(<Side {...props} stats items={items.slice(0, 16)} />)
+  const resets = container.querySelectorAll('.y-times button')
+  expect(resets).toHaveLength(6)
+  expect(resets[0]!.querySelector('strong')?.textContent).not.toContain('%')
+  expect(resets[1]!.querySelector('strong')?.textContent).toContain('%')
+  rerender(<Side {...props} stats items={items.slice(0, 17)} />)
+  expect(container.querySelector('.y-side header small')?.textContent).toContain('1')
+  expect(container.querySelectorAll('.y-slot')).toHaveLength(6)
+  rerender(<Side {...props} items={items} />)
+  expect(container.querySelectorAll('.y-slot')).toHaveLength(12)
+  expect(container.querySelector('.y-slot[data-level="bad"]')).toBeTruthy()
 })

@@ -1,6 +1,7 @@
 import type { Wallets } from './yuyu-money'
 import { Balances } from './yuyu-balances'
 import { AccountList, LayoutSwitch, Search } from './yuyu-list'
+import { usageList } from './yuyu-names'
 import { useBoard, type Board, type Account } from './yuyu-board'
 import { lead } from '@shared/yuyu/usage-accounts'
 import { Attention, Dial, RowBars, Preview } from './yuyu-dials'
@@ -197,18 +198,20 @@ export function QuotaToolbar({
   return (
     <div className="k-u-bar__inner" inert={away || undefined} data-away={away || undefined}>
       <LimitViewSwitch size="md" />
-      {board.searchable && <Search board={board} />}
-      {quota.cards.length > 3 && (
-        <>
-          <SortPicker sort={quota.sort} cards={quota.cards} />
-          <LayoutSwitch board={board} />
-        </>
-      )}
-      <span className="k-u-bar__end">
-        <span className="k-u-key" title={t('quota.tickHint')}>
-          <Icon icon={InformationCircleIcon} size={13} />
-          <span>{t('quota.tickHint')}</span>
-        </span>
+      <div className="y-toolbar-actions">
+        {board.searchable && <Search board={board} />}
+        {quota.cards.length > 3 && (
+          <>
+            <SortPicker sort={quota.sort} cards={quota.cards} />
+            <LayoutSwitch board={board} />
+          </>
+        )}
+        {board.mode === 'list' && (
+          <span className="k-u-key" title={t('quota.tickHint')}>
+            <Icon icon={InformationCircleIcon} size={13} />
+            <span>{t('quota.tickHint')}</span>
+          </span>
+        )}
         <button
           type="button"
           className="k-u-ibtn"
@@ -219,7 +222,7 @@ export function QuotaToolbar({
         >
           <Icon icon={hidden ? ViewOffSlashIcon : ViewIcon} size={15} />
         </button>
-      </span>
+      </div>
     </div>
   )
 }
@@ -453,11 +456,13 @@ function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & {
     )
   }
 
-  const listFormat = new Intl.ListFormat(locale, { type: 'conjunction' })
   const unreportedNote =
     quota.unreported.length > 0
       ? t('quota.footer.withUnreported', {
-          name: listFormat.format(quota.unreported.map((a) => a.name)),
+          name: usageList(
+            locale,
+            quota.unreported.map((a) => a.name),
+          ),
           count: quota.unreported.length,
         })
       : wallets?.all.length
@@ -465,12 +470,20 @@ function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & {
         : t('quota.footer.apiKeyOnly')
   const limitsOffNote =
     quota.limitsOff.length > 0
-      ? t('limits.limitsOff', { name: listFormat.format(quota.limitsOff.map((a) => a.name)) })
+      ? t('limits.limitsOff', {
+          name: usageList(
+            locale,
+            quota.limitsOff.map((a) => a.name),
+          ),
+        })
       : null
   const hiddenMergedNote =
     quota.hiddenMergedSources.length > 0
       ? t('quota.external.hiddenMergedNote', {
-          sources: listFormat.format(quota.hiddenMergedSources.map((g) => g.source.title)),
+          sources: usageList(
+            locale,
+            quota.hiddenMergedSources.map((g) => g.source.title),
+          ),
           count: quota.hiddenMergedSources.length,
         })
       : null
@@ -1016,7 +1029,7 @@ function QuotaAccountCard({
       : where.join(' · ')
     const details = [
       (!a || multipleHosts) && location,
-      staleAge && t('subscription.age', { ago: staleAge }),
+      model.attention !== 'login' && staleAge && t('subscription.age', { ago: staleAge }),
     ]
       .filter(Boolean)
       .join(' · ')
@@ -1027,6 +1040,7 @@ function QuotaAccountCard({
       ? [...new Set([failure.summary, failure.title].filter(Boolean))].join(' · ')
       : undefined
     const failedCard = a && mode === 'cards' && failed && !blocked
+    const hasOldNumbers = failedCard && (windows.length > 0 || unmeasured.length > 0)
     const controls = (
       <Placeholder value={null}>
         <SubscriptionControls
@@ -1035,10 +1049,15 @@ function QuotaAccountCard({
           lastRead={card.readAt ? longAgo(card.readAt, now) : undefined}
           notice={
             failedCard ? (
-              <span className="y-failed" title={failureTitle} aria-label={failureTitle}>
-                {y('usagePage.failed')}
-                {card.readAt ? ' · ' + y('usagePage.old', { ago: longAgo(card.readAt, now) }) : ''}
-              </span>
+              <>
+                <span className="y-failed" title={failureTitle} aria-label={failureTitle}>
+                  {y('usagePage.failed')}
+                  {card.readAt
+                    ? ' · ' + y('usagePage.old', { ago: longAgo(card.readAt, now) })
+                    : ''}
+                </span>
+                {hasOldNumbers && failureHelp(card, failure, away, t, 'footer')}
+              </>
             ) : undefined
           }
           onSpend={!away && canSpendReset(resets) ? () => setSpending(true) : undefined}
@@ -1186,12 +1205,10 @@ function QuotaAccountCard({
                   title={failureTitle ?? details}
                   className={failedCard ? 'y-failure-detail' : undefined}
                 >
-                  {failedCard ? (
+                  {failedCard && !hasOldNumbers ? (
                     <>
-                      <span>
-                        {windows.length || unmeasured.length ? failure?.summary : details}
-                      </span>
-                      {failureHelp(card, failure, away, t, true)}
+                      <span>{details}</span>
+                      {failureHelp(card, failure, away, t, 'detail')}
                     </>
                   ) : (
                     (nothingYet ?? details)
@@ -1480,7 +1497,7 @@ function failureHelp(
   failure: CardFailureSummary | null,
   away: boolean,
   t: TFunction<'usage'>,
-  compact = false,
+  compact?: 'detail' | 'footer',
 ): ReactNode {
   if (!failure) return null
   const isNativeAgent = !card.externalSource
@@ -1512,7 +1529,7 @@ function failureHelp(
           <a href={failure.verifyUrl} target="_blank" rel="noreferrer" className="k-u-qfoot__link">
             {t('quota.failure.verifyAction')}
           </a>
-          {failure.verifyFallback && (
+          {failure.verifyFallback && compact !== 'footer' && (
             <>
               {' · '}
               <Trans

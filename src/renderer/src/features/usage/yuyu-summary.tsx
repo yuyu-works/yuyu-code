@@ -76,7 +76,7 @@ function Soon({ items, now, stats }: { items: Account[]; now: number; stats: boo
       return next ? [{ a, next }] : []
     })
     .sort((x, y) => x.next.resetsAt! - y.next.resetsAt!)
-    .slice(0, stats ? 5 : 16)
+    .slice(0, stats ? (items.length >= 4 ? 6 : 5) : 16)
   if (!rows.length) return <p>{t('limits.resets.none')}</p>
   return (
     <div className="y-times" data-stats={stats || undefined}>
@@ -86,12 +86,12 @@ function Soon({ items, now, stats }: { items: Account[]; now: number; stats: boo
             {countdown(next.resetsAt! - now)}
           </span>
           <AccountMark card={a.model.card} size={14} />
-          <b title={a.model.name}>
-            {a.model.name} <small>· {limitLength(next.ring.limit)}</small>
+          <b className="y-window" title={a.model.name}>
+            <span>{a.model.name}</span> <small>· {limitLength(next.ring.limit)}</small>
           </b>
           {stats && (
             <strong className="y-usage-number" data-level={next.analysis.ringLevel}>
-              {shownPercent(next.percent, view)}%
+              {next.analysis.reached ? t('limits.reached') : `${shownPercent(next.percent, view)}%`}
             </strong>
           )}
         </button>
@@ -120,50 +120,62 @@ export function Side({ items, now, onSlot, stats = false }: Props & { stats?: bo
       <section className="k-u-card">
         <header className="k-u-card__head">
           <h3>{t('limits.resets.title')}</h3>
-          <small>{grouped ? t('limits.reached') : t('limits.resets.next')}</small>
+          <small>
+            {grouped
+              ? y('usagePage.usedCount', { count: totals.reduce((sum, row) => sum + row.total, 0) })
+              : t('limits.resets.next')}
+          </small>
         </header>
         {!grouped ? (
           <Soon items={items} now={now} stats={stats} />
         ) : (
-          totals.map((row, i) => (
-            <button
-              type="button"
-              key={i}
-              className="y-slot"
-              disabled={!row.total}
-              onClick={() => onSlot(i)}
-            >
-              <span>
-                <Slot slot={i} />
-              </span>
-              <span className="y-kinds">
-                {Object.entries(row.by).map(([agent, n]) => (
-                  <span key={agent} className="y-usage-number" title={agent}>
-                    <AccountMark card={marks.get(agent)!} size={14} />
-                    {n}
-                  </span>
-                ))}
-              </span>
-              <b className="y-usage-number">{row.total || '—'}</b>
-            </button>
-          ))
+          <div className="y-timeline">
+            {totals.map((row, i) => (
+              <button
+                type="button"
+                key={i}
+                className="y-slot"
+                disabled={!row.total}
+                onClick={() => onSlot(i)}
+              >
+                <span>
+                  <Slot slot={i} />
+                </span>
+                <span className="y-kinds">
+                  {Object.entries(row.by).map(([agent, n]) => (
+                    <span key={agent} className="y-usage-number" title={agent}>
+                      <AccountMark card={marks.get(agent)!} size={14} />
+                      {n}
+                    </span>
+                  ))}
+                </span>
+                <b className="y-usage-number">
+                  {row.total ? y('usagePage.groupCount', { count: row.total }) : '—'}
+                </b>
+              </button>
+            ))}
+          </div>
         )}
       </section>
       {!!(due.length || dated.length) && (
         <section className="k-u-card">
           <header className="k-u-card__head">
             <h3>{y('usagePage.date')}</h3>
-            <small>{y('usagePage.byDate')}</small>
+            <small>{y(due.length ? 'usagePage.renewals' : 'usagePage.byDate')}</small>
           </header>
-          {due.map((n, i) => (
-            <div className="y-slot" key={i}>
-              <span>{y(dues[i]!)}</span>
-              <span className="y-track">
-                <i style={{ width: (n / Math.max(...due)) * 100 + '%' }} />
-              </span>
-              <b className="y-usage-number">{n || '—'}</b>
-            </div>
-          ))}
+          <div className="y-timeline">
+            {due.map((n, i) => (
+              <div className="y-slot" data-level={i === 0 ? 'bad' : undefined} key={i}>
+                <span>{y(dues[i]!)}</span>
+                <span className="y-track">
+                  <i style={{ width: (n / Math.max(...due)) * 100 + '%' }} />
+                </span>
+                <b className="y-usage-number">
+                  {n ? y('usagePage.groupCount', { count: n }) : '—'}
+                </b>
+              </div>
+            ))}
+          </div>
           <div className="y-times" data-dates="">
             {dated.map(({ model: { card, expiresOn }, id, attention, days }) => {
               const date = card.accountPlan?.subscription?.date

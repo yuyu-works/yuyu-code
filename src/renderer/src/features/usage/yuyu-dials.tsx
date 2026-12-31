@@ -130,7 +130,7 @@ export function Dial({
           </span>
         )}
         {all.length > 3 && <small>{y('usagePage.extra', { n: all.length - 3 })}</small>}
-        {preview && card.state === 'failed' && card.readAt && (
+        {preview && !blocked && card.state === 'failed' && card.readAt && (
           <small>{t('limits.lastRead', { ago: longAgo(card.readAt, now) })}</small>
         )}
       </div>
@@ -228,6 +228,7 @@ export function StatisticsCard({ a, now }: Props) {
 }
 
 export function Preview({ a, now }: Props) {
+  const { t: y } = useTranslation('yuyu')
   const { t } = useTranslation('usage')
   const host = useHostName()
   const { card } = a.model
@@ -244,6 +245,15 @@ export function Preview({ a, now }: Props) {
           ? 'subscription.renewal'
           : 'subscription.expiry'
     : null
+  const footer = sub?.stopped
+    ? y('usagePage.stoppedOn', { date: monthDay(sub.stopped.at) })
+    : a.attention === 'login'
+      ? card.readAt
+        ? y('usagePage.lastRead', { ago: longAgo(card.readAt, now) })
+        : '—'
+      : date && dateLabel
+        ? t(dateLabel, { date: monthDay(new Date(date.day + 'T12:00:00').getTime()) })
+        : null
   return (
     <div className="y-plan y-preview">
       <header>
@@ -257,13 +267,9 @@ export function Preview({ a, now }: Props) {
       </header>
       <Dial a={a} now={now} preview />
       <small>{[...new Set(card.places.map((p) => host(p.hostId)))].join(' · ')}</small>
-      {(date || card.places.length > 0) && (
+      {(footer || card.places.length > 0) && (
         <div className="y-end">
-          {date && dateLabel && (
-            <span>
-              {t(dateLabel, { date: monthDay(new Date(date.day + 'T12:00:00').getTime()) })}
-            </span>
-          )}
+          {footer && <span>{footer}</span>}
           {!card.externalSource && card.places.length > 0 && (
             <button type="button" onClick={() => viewAccount(card)}>
               {t('quota.viewAccountUsage')} ›

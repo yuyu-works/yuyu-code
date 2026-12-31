@@ -119,7 +119,7 @@ function DateCell({
   plan: AccountPlan
   today: string
   edit: Edit
-  compact?: boolean
+  compact?: 'cards' | 'list'
   lastRead?: string
 }) {
   const { t: y } = useTranslation('yuyu')
@@ -151,7 +151,13 @@ function DateCell({
       </>
     )
   if (compact && attention === 'login')
-    return <b>{lastRead ? y('usagePage.lastRead', { ago: lastRead }) : '—'}</b>
+    return (
+      <b>
+        {lastRead
+          ? y(compact === 'list' ? 'usagePage.readShort' : 'usagePage.lastRead', { ago: lastRead })
+          : '—'}
+      </b>
+    )
   if (subscription?.stopped)
     return (
       <>
@@ -443,7 +449,13 @@ export function SubscriptionControls({
         (showDate ? (
           <PopoverTrigger id={dateId} className="k-sub-date k-num">
             {cardView && plan.attention !== 'login' && <Icon icon={Calendar03Icon} size={13} />}
-            <DateCell edit={edit} plan={plan} today={today} compact={direct} lastRead={lastRead} />
+            <DateCell
+              edit={edit}
+              plan={plan}
+              today={today}
+              compact={direct ? (cardView ? 'cards' : 'list') : undefined}
+              lastRead={lastRead}
+            />
           </PopoverTrigger>
         ) : (
           <span aria-hidden />
