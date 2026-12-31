@@ -424,6 +424,8 @@ export interface QuotaCardModel {
 }
 
 export interface PlanQuotaState {
+  providerHosts?: readonly (string | null)[]
+  walletCards?: UsageCard[]
   cards: QuotaCardModel[]
   /** External quota sections (plugins & HTTP Model Providers) after global N-to-1 deduplication. */
   externalSections: ExternalQuotaSectionModel[]
@@ -568,14 +570,16 @@ export function usePlanQuota(
   )
 
   const {
-    cards: rawCards,
+    cards: collected,
     unreported,
     limitsOff,
   } = useMemo(
-    () => usageCards(shownHosts, readings, used, reads, now, SUBSCRIPTION_ACCOUNTS),
+    () => usageCards(shownHosts, readings, used, reads, now, SUBSCRIPTION_ACCOUNTS, true),
     [shownHosts, readings, used, reads, now],
   )
 
+  const rawCards = useMemo(() => collected.filter((c) => !c.walletName), [collected])
+  const walletCards = useMemo(() => collected.filter((c) => c.walletName), [collected])
   const reconciled = useMemo(() => {
     const nativeInputs: NativeDedupCardInput[] = rawCards.map((card) => ({
       key: card.key,
@@ -1117,7 +1121,7 @@ export function usePlanQuota(
     if (away) return
     const nowMs = Date.now()
     const waysByKey = onlineWays({ force: true })
-    const expandedCardKeys = expandWayKeys(rawCards.map((c) => c.key))
+    const expandedCardKeys = expandWayKeys(collected.map((c) => c.key))
     // Administrator-managed accounts have no card, so the button is their only way back to one.
     const managedKeys = new Set(
       shownHosts.flatMap(({ hostId, agents }) =>
@@ -1162,6 +1166,7 @@ export function usePlanQuota(
       nowMs,
     )
     setScopeState((prev) => (prev.hostKey === hostKey ? { ...prev, refreshing: true } : prev))
+    for (const id of externalHostsToRefresh) refreshHostProviderBalances(id)
     const tasks: Promise<unknown>[] = [
       ...ordered.map((item) => {
         const { tier, resetAt } = quotaReadPriority(item, nowMs)
@@ -1180,6 +1185,7 @@ export function usePlanQuota(
   }, [
     away,
     ensureBatcher,
+    collected,
     hostKey,
     onlineHosts,
     onlineWays,
@@ -1252,6 +1258,8 @@ export function usePlanQuota(
 
   return {
     cards,
+    providerHosts: shownHostIds,
+    walletCards,
     externalSections,
     hiddenMergedSources: reconciled.hiddenMergedSources,
     summaryCards,

@@ -1,3 +1,5 @@
+import { useWallets } from './yuyu-money'
+import { WalletStrip } from './yuyu-balances'
 import {
   memo,
   useEffect,
@@ -280,6 +282,7 @@ function Page() {
   const agents = page?.summary.agents ?? NO_AGENTS
   const { quota, hidden, toggleNames, name } = useUsageNames(source, agents)
   const board = useBoard(quota)
+  const wallets = useWallets(quota)
   const account = useQuotaAccount(quota, page?.used ?? NO_USED)
   useFollowQuotaWindow(account)
   useFollowAccountPlaces(account)
@@ -420,28 +423,58 @@ function Page() {
 
   const empty = !!page && page.summary.first === null && !narrowed
   const usageBare = (away && !page) || unavailable || empty
-  const showToolbar = view === 'usage' ? !usageBare : quota.summary.kind !== 'none'
+  const showToolbar = view === 'usage' ? !usageBare : !wallets.only && quota.summary.kind !== 'none'
   const cornerStyle =
     phone && cornerControlsWidth != null
       ? ({ '--corner-controls': `${cornerControlsWidth}px` } as CSSProperties)
       : undefined
 
+  const overview = wallets.only ? (
+    wallets.all.length ? (
+      <WalletStrip data={wallets} />
+    ) : null
+  ) : (
+    <StatisticsPlans
+      items={board.top}
+      now={quota.now}
+      onSlot={(slot) => {
+        board.showSlot(slot)
+        switchView('quota')
+      }}
+    />
+  )
   let panelBody: ReactNode
   if (view === 'quota') {
     panelBody = (
       <>
         {awayHost !== null && <WindowHostAway hostId={awayHost.id} read={quota.cards.length > 0} />}
         <AwayContent away={away}>
-          <QuotaView board={board} quota={quota} away={away} scrollRoot={scroller} />
+          <QuotaView
+            wallets={wallets}
+            board={board}
+            quota={quota}
+            away={away}
+            scrollRoot={scroller}
+          />
         </AwayContent>
       </>
     )
   } else if (away && !page) {
     panelBody = <WindowHostAway hostId={awayHost.id} read={false} />
   } else if (unavailable) {
-    panelBody = <Unavailable />
+    panelBody = (
+      <>
+        {overview}
+        <Unavailable />
+      </>
+    )
   } else if (empty) {
-    panelBody = importing ? <ImportProgress alone /> : <FirstRun />
+    panelBody = (
+      <>
+        {overview}
+        {importing ? <ImportProgress alone /> : <FirstRun />}
+      </>
+    )
   } else {
     panelBody = (
       <>
@@ -451,14 +484,7 @@ function Page() {
         {page && <ExternalLogsBanner />}
         <AwayContent away={away}>
           {shownPage && <MissingHosts page={shownPage} />}
-          <StatisticsPlans
-            items={board.top}
-            now={quota.now}
-            onSlot={(slot) => {
-              board.showSlot(slot)
-              switchView('quota')
-            }}
-          />
+          {overview}
           {shownPage?.unread ? null : shownPage ? (
             <Body
               page={shownPage}
@@ -474,7 +500,7 @@ function Page() {
     )
   }
 
-  const attention = quota.summary.kind === 'attention' ? quota.summary.count : 0
+  const attention = wallets.only ? wallets.needs : board.all.filter((a) => a.attention).length
   const title = (
     <h1 className="y-usage-title app-region-no-drag">
       <span role="tablist" aria-label={t('page.title')}>
@@ -491,7 +517,11 @@ function Page() {
             onClick={() => switchView(mode)}
             onKeyDown={handleTabKeyDown}
           >
-            {mode === 'usage' ? t('tabs.usage') : t('quota.title')}
+            {mode === 'usage'
+              ? t('tabs.usage')
+              : wallets.only
+                ? t('limits.balance')
+                : t('quota.title')}
             {mode === 'quota' && attention > 0 && <span>{attention}</span>}
           </button>
         ))}
@@ -503,7 +533,11 @@ function Page() {
     <div className="k-u__top-end">
       <ComputerPicker />
       {view === 'quota' ? (
-        <QuotaRefreshControl quota={quota} away={away} />
+        <QuotaRefreshControl
+          balance={wallets.only}
+          quota={wallets.only ? { ...quota, readAt: wallets.readAt } : quota}
+          away={away}
+        />
       ) : (
         <UsageSyncControl away={away} />
       )}
@@ -607,8 +641,18 @@ const NO_HOURS: HourUsage[] = []
 const CURRENCY_SEGMENTS = 4
 
 /** Quota freshness timestamp and refresh button in the page header. */
-function QuotaRefreshControl({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
+function QuotaRefreshControl({
+  quota,
+  away,
+  balance,
+}: {
+  quota: PlanQuotaState
+  away: boolean
+  balance: boolean
+}) {
+  const { t: y } = useTranslation('yuyu')
   const { t } = useTranslation('usage')
+  const refresh = balance ? y('usagePage.readBalance') : t('quota.refresh')
   const state = quota.reading
     ? t('quota.readingTime')
     : quota.readAt > 0
@@ -623,7 +667,7 @@ function QuotaRefreshControl({ quota, away }: { quota: PlanQuotaState; away: boo
             <button
               type="button"
               className="k-u-ibtn k-u__sync"
-              aria-label={state ? `${t('quota.refresh')}: ${state}` : t('quota.refresh')}
+              aria-label={state ? `${refresh}: ${state}` : refresh}
               aria-busy={quota.reading || undefined}
               disabled={quota.reading || away}
               onClick={() => void quota.refreshAll()}
@@ -633,7 +677,7 @@ function QuotaRefreshControl({ quota, away }: { quota: PlanQuotaState; away: boo
           <RefreshMark phase={quota.reading ? 'turning' : 'idle'} className="size-[15px]" />
         </TooltipTrigger>
         <TooltipContent className="max-w-80 flex-col items-start">
-          <b>{t('quota.refresh')}</b>
+          <b>{refresh}</b>
           {state && <span>{state}</span>}
         </TooltipContent>
       </Tooltip>

@@ -1,3 +1,5 @@
+import type { Wallets } from './yuyu-money'
+import { Balances } from './yuyu-balances'
 import { AccountList, LayoutSwitch, Search } from './yuyu-list'
 import { useBoard, type Board, type Account } from './yuyu-board'
 import { Attention, Dial, RowBars, Preview } from './yuyu-dials'
@@ -312,6 +314,7 @@ function SortTrigger({
 
 /** Quota view body: empty state card, or 2-column grid of bar account cards + bottom info line. */
 type ViewProps = {
+  wallets?: Wallets
   quota: PlanQuotaState
   away: boolean
   scrollRoot?: RefObject<HTMLDivElement | null>
@@ -323,7 +326,7 @@ function Standalone(props: ViewProps) {
   const board = useBoard(props.quota)
   return <QuotaContent {...props} board={board} />
 }
-function QuotaContent({ board, quota, away, scrollRoot }: ViewProps & { board: Board }) {
+function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & { board: Board }) {
   const { t } = useTranslation('usage')
   const locale = currentLocale()
   const [draggedCards, setDraggedCards] = useState<Account[] | null>(null)
@@ -417,7 +420,7 @@ function QuotaContent({ board, quota, away, scrollRoot }: ViewProps & { board: B
   }
 
   const hasExternalSections = quota.externalSections.length > 0
-  const hasVisibleContent = quota.cards.length > 0 || hasExternalSections
+  const hasVisibleContent = quota.cards.length > 0 || hasExternalSections || !!wallets?.all.length
 
   if (!hasVisibleContent) {
     return (
@@ -447,7 +450,9 @@ function QuotaContent({ board, quota, away, scrollRoot }: ViewProps & { board: B
           name: listFormat.format(quota.unreported.map((a) => a.name)),
           count: quota.unreported.length,
         })
-      : t('quota.footer.apiKeyOnly')
+      : wallets?.all.length
+        ? null
+        : t('quota.footer.apiKeyOnly')
   const limitsOffNote =
     quota.limitsOff.length > 0
       ? t('limits.limitsOff', { name: listFormat.format(quota.limitsOff.map((a) => a.name)) })
@@ -510,23 +515,28 @@ function QuotaContent({ board, quota, away, scrollRoot }: ViewProps & { board: B
         {announcement}
       </span>
       {quota.cards.length > 0 && nativeGrid}
-      {quota.externalSections.map((section) => (
-        <ExternalQuotaSection
-          key={section.prefKey}
-          section={section}
-          named={quota.named}
-          now={quota.now}
-          away={away}
-          onRetry={() => quota.retryExternalSource(section.hostId, section.source.sourceKey)}
-          onToggleInRing={() => quota.toggleExternalInRing(section.prefKey)}
-          onToggleCollapsed={() => quota.toggleExternalCollapsed(section.prefKey)}
-        />
-      ))}
-      <p className="k-u-qnone">
-        <Icon icon={InformationCircleIcon} size={13} />
-        <span>{footerNote}</span>
-      </p>
-      {SUBSCRIPTION_ACCOUNTS && (
+      {!!wallets?.all.length && <Balances data={wallets} quota={quota} />}
+      {[...quota.externalSections]
+        .sort((a, b) => Number(a.source.kind === 'plugin') - Number(b.source.kind === 'plugin'))
+        .map((section) => (
+          <ExternalQuotaSection
+            key={section.prefKey}
+            section={section}
+            named={quota.named}
+            now={quota.now}
+            away={away}
+            onRetry={() => quota.retryExternalSource(section.hostId, section.source.sourceKey)}
+            onToggleInRing={() => quota.toggleExternalInRing(section.prefKey)}
+            onToggleCollapsed={() => quota.toggleExternalCollapsed(section.prefKey)}
+          />
+        ))}
+      {footerNote && (
+        <p className="k-u-qnone">
+          <Icon icon={InformationCircleIcon} size={13} />
+          <span>{footerNote}</span>
+        </p>
+      )}
+      {SUBSCRIPTION_ACCOUNTS && !wallets?.only && (
         <p className="k-u-qnone">
           <Icon icon={InformationCircleIcon} size={13} />
           <span>{t('subscription.about')}</span>

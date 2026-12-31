@@ -14,7 +14,7 @@ import {
   type UsageScope,
   type UsageSummary,
 } from '@shared/usage'
-import { partsIn } from '@shared/usage-currency'
+import { partsIn, costsOf, type Amount } from '@shared/usage-currency'
 
 export type RangeKind = '1' | '7' | '30' | '90' | '365' | 'all'
 /** One of an account's plan windows: its card, its limit's id, and exactly when it runs. */
@@ -1023,6 +1023,7 @@ export function quietestHour(values: readonly number[]): number | null {
 
 /** What the Usage summary tile says of one day. */
 export interface UsageTileDay {
+  costs?: Amount[]
   day: number
   tokens: number
   requests: number
@@ -1058,6 +1059,7 @@ export function usageTileStats(days: readonly DayTotal[], today: number): UsageT
       tokens: total,
       requests: entry?.parts.requests ?? 0,
       cost: entry?.parts.cost ?? null,
+      ...(entry ? { costs: costsOf([entry.parts]) } : {}),
     })
     last30Tokens += total
     if (entry?.parts.cost !== null && entry?.parts.cost !== undefined) {
