@@ -139,7 +139,8 @@ export function inboxReviewItem(store: AppStore, hostId: string, msg: AgentInbox
   return {
     key: inboxMessageReviewKey(hostId, msg.id), kind: 'message', hostId,
     resolutionScope: store.overviewResolutionScope(hostId), hostName: hostDisplayNameOf(store, hostId),
-    askedAt: msg.createdAt, deferred: isAgentInboxDeferred(msg, Date.now()), unread: msg.unread, inboxItem: msg,
+    askedAt: msg.createdAt, deferred: msg.laterAt !== undefined && isAgentInboxDeferred(msg, store.hostClockNow(hostId)),
+    unread: msg.unread, inboxItem: msg,
   };
 }
 

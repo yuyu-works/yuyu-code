@@ -72,6 +72,7 @@ export function inboxSenderThreads(
   archivedSession?: (hostId: string, id: string) => boolean,
   archivedTask?: (hostId: string, id: string) => boolean,
   taskIdForSession?: (hostId: string, id: string) => string | undefined,
+  phoneOffset?: (hostId: string) => number,
 ): InboxSenderThread[] {
   const groups = new Map<string, SenderGroup>();
   for (const scoped of items) {
@@ -91,8 +92,11 @@ export function inboxSenderThreads(
 
   const threads: InboxSenderThread[] = [];
   const now = Date.now();
-  const deferredUntil = (item: AgentInboxItem): number =>
-    item.status === 'open' && isAgentInboxDeferred(item, now) ? item.laterAt ?? 0 : 0;
+  const deferredUntil = (id: string, item: AgentInboxItem): number => {
+    if (item.status !== 'open' || item.laterAt === undefined) return 0;
+    const offset = phoneOffset?.(id) ?? 0;
+    return isAgentInboxDeferred(item, now - offset) ? item.laterAt + offset : 0;
+  };
   groups.forEach((group: SenderGroup, id: string): void => {
     const allItems = group.items.sort((a: AgentInboxItem, b: AgentInboxItem): number =>
       b.createdAt - a.createdAt || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
@@ -103,8 +107,8 @@ export function inboxSenderThreads(
     if (!isMuted) {
       for (const item of allItems) {
         if (item.kind !== 'hand_off' || item.status !== 'open') continue;
-        if (!waiting || deferredUntil(item) < deferredUntil(waiting)) waiting = item;
-        if (!deferredUntil(item)) break;
+        if (!waiting || deferredUntil(group.hostId, item) < deferredUntil(group.hostId, waiting)) waiting = item;
+        if (!deferredUntil(group.hostId, item)) break;
       }
     }
     threads.push({
@@ -117,7 +121,7 @@ export function inboxSenderThreads(
     });
   });
   return threads.sort((a: InboxSenderThread, b: InboxSenderThread): number =>
-    deferredUntil(a.waitingHandOff ?? a.latest) - deferredUntil(b.waitingHandOff ?? b.latest) ||
+    deferredUntil(a.hostId, a.waitingHandOff ?? a.latest) - deferredUntil(b.hostId, b.waitingHandOff ?? b.latest) ||
       b.sortTimestamp - a.sortTimestamp || a.id.localeCompare(b.id));
 }
 

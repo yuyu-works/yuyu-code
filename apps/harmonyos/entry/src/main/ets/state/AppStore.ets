@@ -3058,7 +3058,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   openAgentInboxItems(hostId?: string | null, nowMs: number = Date.now()): ScopedAgentInboxItem[] {
     const _rev = this.agentInboxRevision;
     void _rev;
-    return selectOpenAgentInboxItems(this.agentInboxState, nowMs, hostId);
+    return selectOpenAgentInboxItems(this.agentInboxState, nowMs, hostId,
+      (id: string): number => this.onPhoneClock(id, 0));
   }
 
   doneAgentInboxItems(hostId?: string | null): ScopedAgentInboxItem[] {
@@ -3087,7 +3088,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (hostId, sessionId) => this.isSessionArchived(hostId + '/' + sessionId),
       (hostId, taskId) => archivedTasks.has(hostId + '/' + taskId),
       (hostId, sessionId) => this.findSession(hostId + '/' + sessionId)?.task?.taskId ??
-        bySession.get(hostId + '/' + sessionId));
+        bySession.get(hostId + '/' + sessionId),
+      (id: string): number => this.onPhoneClock(id, 0));
   }
 
   async markInboxThread(thread: InboxSenderThread, unread: boolean): Promise<boolean> {
@@ -3401,7 +3403,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!owner()) throw new AnswerNotShown('Item changed');
     check?.(id);
     // A detail or undo callback rechecks the original message until the frame is sent.
-    const now = Date.now();
+    const now = this.hostClockNow(hostId);
     const optimistic = check ? undefined : (reopen ? cloneAgentInboxItemReopened(prev, now)
       : cloneAgentInboxItemLater(prev, until ?? now + AGENT_INBOX_DEFAULT_LATER_MS, now));
     const same = this.beginAgentInboxWrite(hostId, prev, optimistic);
