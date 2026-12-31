@@ -829,6 +829,23 @@ describe('a command and the network', () => {
     expect(world.tasks.get(task.task.taskId)).toMatchObject({ status: 'unclaimed' })
   })
 
+  it('keeps the checked board and task when the team requires an update', async () => {
+    const ann = computer('ann')
+    const task = await created(ann)
+    const list = done(await ann.tasks.list(project()))
+    world.network = () => refusal(426, 'client_upgrade_required')
+    expect(done(await ann.tasks.list(project()))).toMatchObject({
+      connection: 'offline',
+      syncedAt: list.syncedAt,
+      tasks: [{ title: content.title, read: 'ready' }],
+    })
+    expect(done(await ann.tasks.get(ask(task)))).toMatchObject({
+      connection: 'offline',
+      content,
+      allowed: [],
+    })
+  })
+
   it('answers from this computer without the server, and lets nothing be changed', async () => {
     const ann = computer('ann')
     const task = await created(ann)
@@ -1410,6 +1427,36 @@ describe('lists', () => {
       expect(ms).toBeGreaterThanOrEqual(most / 2)
       expect(ms).toBeLessThanOrEqual(most)
     }
+  })
+
+  it('asks for the inbox again after signing back in', async () => {
+    let signedIn = true
+    const ann = computer('ann', undefined, {
+      ...online('ann'),
+      listAccounts: () => (signedIn ? [world.account('ann')] : []),
+    })
+    world.network = (path) =>
+      path.endsWith('/inbox') ? refusal(426, 'client_upgrade_required') : 'ok'
+    expect(done(await ann.tasks.inbox()).servers[0]?.updateRequired).toBe(true)
+    signedIn = false
+    ann.tasks.teamsChanged()
+    signedIn = true
+    world.network = () => 'ok'
+    expect(done(await ann.tasks.inbox()).servers[0]?.connection).toBe('online')
+  })
+
+  it('does not retry the inbox after a server update request', async () => {
+    const ann = computer('ann', undefined, online('ann'))
+    let asks = 0
+    world.network = (path) => {
+      if (!path.endsWith('/inbox')) return 'ok'
+      asks++
+      return refusal(426, 'client_upgrade_required')
+    }
+    for (let i = 0; i < 2; i++) {
+      expect(done(await ann.tasks.inbox()).servers).toMatchObject([{ updateRequired: true }])
+    }
+    expect(asks).toBe(1)
   })
 
   it('gathers what waits for the member, and keeps it while the server is away', async () => {

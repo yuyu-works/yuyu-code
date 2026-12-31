@@ -77,6 +77,7 @@ export interface LaneRecord {
   state: 'open' | 'merged' | 'abandoned' | 'removed'
   /** Why its worktree is still there although the branch is done with. */
   kept?: WorktreeHold[]
+  cleanupNotices?: string[]
   createdAt: number
 }
 

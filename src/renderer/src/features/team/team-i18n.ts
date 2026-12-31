@@ -82,6 +82,8 @@ export function formatTeamError(
 ): string {
   const { code, retryAfterMs, limit } = typeof failure === 'object' ? failure : { code: failure }
   switch (code) {
+    case 'client_upgrade_required':
+      return t('teamWorkspace.errors.client_upgrade_required')
     case 'keyring_unavailable':
       return t('teamWorkspace.errors.keyring_unavailable')
     case 'desktop_only':

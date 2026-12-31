@@ -23,7 +23,7 @@ import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { teamOverviewRows } from '../YuyuTeamViewText';
 import { needWords } from './YuyuNeedText';
-import { needCardIdentity, resolveInboxTarget } from './YuyuNeedModel';
+import { inboxReadTarget, inboxRowDetail, needCardIdentity, resolveInboxTarget } from './YuyuNeedModel';
 import type { NeedRead, InboxCandidate, InboxTarget, NeedReview } from './YuyuNeedModel';
 import { YuyuNeedPage } from './YuyuNeedPage';
 
@@ -396,8 +396,12 @@ export struct YuyuNeedRoute {
 
   private selectedThread(): InboxSenderThread | undefined {
     if (!this.selected.key) return undefined;
-    return this.store.inboxThreads().find(thread => thread.hostId === this.selected.hostId &&
-      thread.allItems.some(msg => inboxMessageReviewKey(thread.hostId, msg.id) === this.selected.key));
+    for (const thread of this.store.inboxThreads()) {
+      if (thread.hostId !== this.selected.hostId) continue;
+      const item = thread.allItems.find(msg => inboxMessageReviewKey(thread.hostId, msg.id) === this.selected.key);
+      if (item) return inboxReadTarget(thread, item);
+    }
+    return undefined;
   }
 
   private syncRead(): void {
@@ -464,12 +468,12 @@ export struct YuyuNeedRoute {
     this.openedAt = Date.now();
     if (row.thread) {
       const thread = this.store.inboxThreads().find(item => item.id === row.thread?.id);
-      if (!thread || (thread.waitingHandOff ?? thread.latest).id !== row.messageId) {
+      const detail = thread && inboxRowDetail(thread);
+      if (!thread || (detail ?? thread.latest).id !== row.messageId) {
         return this.store.showToast(needWords(this.language).gone);
       }
-      if (thread.sender.kind === 'bot' && !thread.allItems.some(msg => msg.kind === 'hand_off' && msg.status === 'open') &&
-        this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
-        void this.store.markInboxThread(thread, false);
+      if (!detail && this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
+        void this.store.markInboxThread(inboxReadTarget(thread, thread.latest), false);
         this.onOpenBot(row.hostId, thread.sender.id);
         return;
       }

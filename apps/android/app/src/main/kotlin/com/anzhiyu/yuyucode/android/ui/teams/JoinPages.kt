@@ -596,11 +596,12 @@ private fun ReviewPages(place: JoinPlace, server: ServerInstance, invitation: Te
         }
     }
     // Asked for with another invitation, or on another device, before. A restore can leave the user out of the team again.
-    val isIn = joining == null && app.teamsOn(server)?.teams
-        ?.any { it.id == preview?.team && it.ending == null && it.standing == TeamStanding.APPROVED && !it.isRestoring } == true
+    val team = app.teamsOn(server)?.teams?.firstOrNull { it.id == preview?.team }
+    val isIn = joining == null && team != null && team.ending == null && team.standing == TeamStanding.APPROVED && !team.isRestoring
     when {
         answer is InviteAnswer.Stuck -> JoinTrouble(place, server, invitation, answer.trouble, place.open::forgetAnswer)
         preview == null -> LoadingPage(place, server)
+        team?.updateRequired == true -> JoinTrouble(place, server, invitation, TeamTrouble.UPDATE_REQUIRED, place.open::forgetAnswer)
         isIn -> JoinTrouble(place, server, invitation, TeamTrouble.ALREADY, app.teams::join)
         joining is TeamProgress.Stuck -> JoinTrouble(place, server, invitation, joining.trouble, app.teams::join)
         turningDown is TeamProgress.Stuck -> JoinTrouble(place, server, invitation, turningDown.trouble, app.teams::turnDown)
@@ -807,6 +808,12 @@ private fun JoinTrouble(
 ) {
     val again = TeamPageButton(YuyuTeamStrings.t("Try again"), YuyuButtonStyle.Primary, onClick = onRetry)
     when (trouble) {
+        TeamTrouble.UPDATE_REQUIRED -> TeamUpdateScreen(
+            app = place.app,
+            title = YuyuTeamStrings.t("Team invite"),
+            close = closeButton(place),
+            onBack = place.onBack,
+        )
         TeamTrouble.NOT_ALLOWED -> if (YuyuBrand.TEAM_INSTANCES) UnknownServerPage(place, mayBeOfficial = false)
             else UnsupportedInvite(place)
         TeamTrouble.GONE -> if (YuyuBrand.TEAM_INSTANCES && invitation.to == InvitedTo.Unsaid) {

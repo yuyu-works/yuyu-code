@@ -47,7 +47,8 @@ export function externalPage(link: ExternalDeepLink, selectedHost: string): Pari
   if (link.kind !== 'usage') return undefined;
   const hostId = link.hostId ?? selectedHost;
   if (link.agentId && link.hostId) return { kind: 'usage', hostId, agentId: link.agentId };
-  return { kind: 'usage', hostId };
+  return link.hostId || link.notificationId !== undefined ? { kind: 'usage', hostId, openQuota: true } :
+    { kind: 'usage', hostId };
 }
 
 // A search result opens above Search, even when the destination also has a tab.

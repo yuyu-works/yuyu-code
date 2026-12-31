@@ -17,6 +17,19 @@
       return name == "usage" || name?.hasPrefix("usage-") == true ? name : nil
     }
 
+    /// Launch with -KettuGallery usage-<scene> and optionally -KettuUsageStage stats.
+    nonisolated static var scene: String? {
+      let scenes: Set<String> = [
+        "15", "attention", "1", "2", "100", "1000", "api", "api-none", "api-bad", "mixed", "two-currencies",
+        "empty", "offline",
+      ]
+      let stage = UserDefaults.standard.string(forKey: "KettuUsageStage")
+      if let stage, scenes.contains(stage) { return stage }
+      guard let page, page.hasPrefix("usage-") else { return nil }
+      let suffix = String(page.dropFirst(6))
+      return scenes.contains(suffix) ? suffix : nil
+    }
+
     static var isOn: Bool { page != nil }
 
     /// What the page sets up once it shows, launched with `-KettuUsageStage`: `stats`,
@@ -53,6 +66,8 @@
       let studio = HostModel(
         info: HostInfo(id: "gallery-studio", name: "Studio PC", kind: .desktop, system: "Windows", version: "0.2.4"),
         channel: Channel(base: base, agents: [], usage: Usage(host: "pc"), offline: true))
+      if scene == "offline" { return [studio] }
+      if scene != nil { return [mac] }
       return page == "usage-dates" ? [mac, box] : [mac, box, studio]
     }
 
@@ -75,13 +90,18 @@
       return .object(object)
     }
 
+    private static let products = [
+      "claude-code": "Claude Code", "codex": "Codex", "antigravity": "Antigravity",
+      "gemini": "Gemini CLI", "opencode": "OpenCode",
+    ]
+
     private static func agent(
       _ id: String, _ name: String, account: JSONValue = .null, limits: [JSONValue] = [], extra: JSONObject = [:]
     ) -> JSONValue {
       let harness = String(id.prefix { $0 != "~" })
       var object: JSONObject = [
         "id": .string(id), "name": .string(name), "harnessId": .string(harness),
-        "harnessName": .string(harness == "claude-code" ? "Claude Code" : harness == "codex" ? "Codex" : name),
+        "harnessName": .string(products[harness] ?? name),
         "state": "ready", "account": account, "limits": .array(limits), "signIn": "signed-in",
         "capabilities": ["reports": true, "account": true],
       ]
@@ -149,8 +169,91 @@
       ]
     }
 
+    private static func plans(_ scene: String, now: Double) -> [JSONValue] {
+      if scene == "empty" || scene == "offline" { return [] }
+      if scene.hasPrefix("api") {
+        return ["claude-code", "opencode", "codex"].map { id in
+          agent(id, products[id] ?? id, account: ["kind": "api_key", "label": "API"], extra: ["capabilities": ["reports": false]])
+        }
+      }
+      let count = Int(scene) ?? (scene == "mixed" ? 2 : 15)
+      let attention = scene == "attention" || count >= 100
+      return (0..<count).map { index -> JSONValue in
+        let family = index % 12
+        let harness =
+          family == 1 || family == 3 || family == 5 || family == 7 || family == 9
+          ? "claude-code" : family == 11 ? "antigravity" : "codex"
+        let brand = harness == "codex" ? "Codex" : harness == "claude-code" ? "Claude" : "Google"
+        let id = index < 2 || index == 11 ? harness : index == 3 ? "claude-code~work" : "\(harness)~demo\(index)"
+        let plan = harness == "codex" ? "ChatGPT Plus" : harness == "claude-code" ? "Claude Pro" : "Google AI Ultra"
+        let tier = harness == "codex" ? "Plus" : harness == "claude-code" ? "Pro" : "Ultra"
+        let identity = account(plan, tier: tier, email: "demo\(index)@example.com", id: "fixture-\(index)")
+        let state = index % 250
+        let left = attention && state == 2 ? 3 : 9 + index * 17 % 58
+        let end = SubscriptionDay.string(Date(timeIntervalSince1970: (now + Double(left) * day) / 1000))
+        var subscription: JSONObject = [
+          "renews": .bool(index % 2 == 0),
+          "date": ["day": .string(end), "source": .string(index % 3 == 0 ? "estimated" : "exact")],
+        ]
+        if attention && state == 0 { subscription["stopped"] = ["at": .double(now - day)] }
+        var extra: JSONObject = ["subscription": .object(subscription)]
+        if attention && state == 1 { extra["credentialExpired"] = true; extra["signIn"] = "required" }
+        if scene == "attention" && state == 4 { extra["limitsError"] = "Network timeout" }
+        let exhausted = count > 3 && (index % 11 == 4 || (count == 15 && index == 7))
+        let recent = Double((index * 43 + 23) % 79)
+        let weekly = Double((index * 19 + 26) % 94)
+        let remaining = Double(index * 53 % 95) + 0.5
+        var windows = [
+          limit("seven_day", "Weekly", exhausted ? 100 : weekly, in: remaining * hour, now: now),
+          limit("five_hour", "5-hour", recent, in: 90 * minute, now: now),
+        ]
+        if harness == "antigravity" {
+          windows.append(limit("seven_day_claude", "Weekly · Claude", 22, in: 42 * hour, now: now))
+        }
+        if scene == "attention" && state == 5 { windows = [] }
+        return agent(id, "\(brand) \(index + 1)", account: identity, limits: windows, extra: extra)
+      }
+    }
+
+    nonisolated private static func providers(_ scene: String, now: Double) -> [HostModelProvider] {
+      guard scene.hasPrefix("api") || scene == "mixed" || scene == "two-currencies" else { return [] }
+      let bad = scene == "api-bad"
+      let url = "https://models.example.com/v1"
+      func item(
+        _ id: String, _ name: String, _ reader: String? = nil, amount: Double? = nil, gift: Double? = nil,
+        code: String = "CNY", limit: Double? = nil, unlimited: Bool? = nil, error: String? = nil
+      ) -> HostModelProvider {
+        let parts = gift.map { bonus in
+          [
+            ProviderBalancePart(kind: "topped_up", amount: (amount ?? 0) - bonus, currency: code),
+            ProviderBalancePart(kind: "granted", amount: bonus, currency: code),
+          ]
+        }
+        let balance = HostProviderBalance(
+          total: amount, currency: code, parts: parts, fetchedAt: now - 2 * hour,
+          error: error, limit: limit, unlimited: unlimited)
+        return HostModelProvider(
+          id: id, name: name, icon: id, presetId: id,
+          endpoints: ProviderEndpoints(anthropic: url, chat: url, responses: url),
+          balanceSpec: reader.map { ProviderBalanceSpec(reader: $0) }, balance: reader == nil ? nil : balance)
+      }
+      let blind = [item("zhipu", "GLM"), item("bailian", "Alibaba Cloud"), item("openai", "OpenAI")]
+      if scene == "api-none" { return blind }
+      return [
+        item("deepseek", "DeepSeek", "deepseek", amount: bad ? 0 : 86.4, gift: bad ? nil : 4.2),
+        item("kimi", "Kimi", "moonshot", amount: 23.15, gift: 3.15, error: bad ? "Timed out" : nil),
+        item(
+          "siliconflow", "SiliconFlow", "siliconflow", amount: 14.02, gift: 2.02,
+          error: bad ? "Balance request failed (HTTP 401)." : nil),
+        item("openrouter", "OpenRouter", "openrouter", amount: 12.3, code: "USD"),
+        item("relay", "Relay", "new-api", amount: bad ? 16.5 : 128.5, limit: 150),
+        item("company", "Studio", "sub2api", unlimited: true),
+      ] + blind
+    }
+
     /// The agents of one of the two computers; the same accounts are signed in on both.
     private static func agents(_ now: Double, box: Bool) -> [JSONValue] {
+      if let scene { return box ? [] : plans(scene, now: now) }
       if page == "usage-dates" { return datedAgents(now, box: box) }
       let out = page == "usage-out"
       let calm = page == "usage-calm"
@@ -389,6 +492,10 @@
         let price = share > 0 ? models.reduce(0) { $0 + $1.share * $1.price } / share : 0
         parts.cost = tokens * price / 1e9
         parts.cacheSaved = tokens * price / 1e9 * 9.4
+        if let scene = UsageGallery.scene, scene.hasPrefix("api") || scene == "two-currencies" {
+          let code = scene == "two-currencies" && agent.id == "codex" ? "USD" : "CNY"
+          parts.currencies = [UsageCurrencyParts(currency: code, parts: parts)]
+        }
         return parts
       }
 
@@ -513,6 +620,21 @@
         let now = Date.now.timeIntervalSince1970 * 1000
         let agentId = params["agentId"]?.stringValue ?? ""
         switch method {
+        case "providers.list", "providers.refreshBalance", "agentProviders.listAll", "providers.presets":
+          guard let scene = UsageGallery.scene else {
+            if let answer = base[method] { return answer }
+            throw HostRequestError(code: "unknown_method", message: method)
+          }
+          let list = UsageGallery.providers(scene, now: now)
+          if method == "providers.list" { return try JSONValue(encoding: list) }
+          if method == "providers.presets" { return try JSONValue(encoding: ProviderPresetsState()) }
+          if method == "providers.refreshBalance" {
+            let id = params["providerId"]?.stringValue
+            return try JSONValue(encoding: list.first { $0.id == id }?.balance)
+          }
+          let bindings = list.map { AgentProviderBinding(providerId: $0.id) }
+          let config = AgentProvidersConfig(bindings: bindings)
+          return try JSONValue(encoding: ["claude-code": config, "codex": config, "opencode": config])
         case "agents.list": return .array(agents.withLock { $0 })
         case "sessions.list", "tasks.list", "artifacts.list": return []
         case "usage.summary":
@@ -521,7 +643,7 @@
         case "usage.status": return try usage.status(now: now, page: page)
         case "usage.sync": return .null
         case "usage.externalQuotas" where page != "usage-old", "usage.refreshExternalQuotas" where page != "usage-old":
-          return usage.host == "mac" && page != "usage-none"
+          return UsageGallery.scene == nil && usage.host == "mac" && page != "usage-none"
             ? UsageGallery.external(now) : ["sources": [], "cards": []]
         case "agents.refreshLimits":
           if page == "usage-states", agentId == "codex" { try await Task.sleep(for: .seconds(3600)) }

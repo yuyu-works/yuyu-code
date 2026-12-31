@@ -5,6 +5,7 @@ import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Alert02Icon, PencilEdit02Icon, StackStarIcon } from '@hugeicons/core-free-icons'
 import {
   diffPlainTextLines,
+  needsResourceDraftReview,
   type DecryptedResourceVersion,
   type TeamActionResult,
   type TeamDetailSnapshot,
@@ -14,6 +15,7 @@ import {
   type TeamRestoredList,
   type TeamsApi,
 } from '@shared/teams'
+import { randomId } from '@shared/random-id'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
@@ -22,6 +24,7 @@ import { useIsWebShrinkOnly, useTeamDetail, useTeamsStore } from '@renderer/stor
 import { ResourceActions } from './use-resource'
 import { OwnDeviceGate } from './own-device-card'
 import { useTeamDraft } from './use-team-draft'
+import { TeamDraftNotice } from './team-draft-notice'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice } from './team-notices'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
@@ -84,8 +87,20 @@ function Resources({
   const [source, setSource] = useState<DecryptedResourceVersion | null>()
   const composing = source !== undefined
   const editingResourceId = source?.resourceId
+  const writable =
+    detail?.summary.myDeviceStatus === 'approved' &&
+    !detail.summary.deviceNotAllowed &&
+    !detail.summary.removedInfo &&
+    detail.summary.connection !== 'signed-out'
+  const isTeamManager =
+    writable && (detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin')
+  const selectedProject = selectedProjectId
+    ? (detail?.projects.find((p) => p.projectId === selectedProjectId) ?? null)
+    : null
+  const isProjectLead = writable && selectedProject?.myRole === 'lead'
+  const canPublishInScope = selectedProjectId ? isProjectLead : isTeamManager
   const draft = useTeamDraft(
-    composing && !isWebShrinkOnly && detail?.summary.myDeviceStatus === 'approved'
+    composing && !isWebShrinkOnly && detail && canPublishInScope
       ? {
           form: 'resource',
           instanceId: detail.summary.instanceId,
@@ -100,10 +115,19 @@ function Resources({
       kind: source?.kind ?? 'skill',
       summary: '',
       body: source?.body ?? '',
+      ...(source && { base: { version: source.version, digestHex: source.digestHex } }),
     },
   )
   const { name, summary = '', body = '', kind = 'skill' } = draft.values
-  const [editorTab, setEditorTab] = useState<'edit' | 'preview' | 'diff'>('edit')
+  const [review, setReview] = useState<{
+    source: DecryptedResourceVersion
+    saved: typeof draft.saved
+  }>()
+  const reviewed = source && source === review?.source && draft.saved === review.saved
+  const needsReview =
+    source && draft.saved && !reviewed && needsResourceDraftReview(draft.saved, source)
+  const showReview = needsReview && (!draft.issue || draft.issue === 'review')
+  const [editorTab, setEditorTab] = useState<'edit' | 'preview' | 'diff'>()
   const editorId = useId()
   const tabList = useRef<HTMLDivElement>(null)
   const [inspecting, setInspecting] = useState<DecryptedResourceVersion | null>(null)
@@ -125,10 +149,12 @@ function Resources({
 
   const previousVersion = useMemo(() => {
     const match = editingResourceId
-      ? scopedResources.find((r) => r.resourceId === editingResourceId)
+      ? scopedResources
+          .filter((r) => r.resourceId === editingResourceId && r.scope === source?.scope)
+          .sort((a, b) => b.version - a.version)[0]
       : scopedResources.find((r) => r.name.trim().toLowerCase() === name.trim().toLowerCase())
     return match ?? null
-  }, [editingResourceId, name, scopedResources])
+  }, [editingResourceId, name, scopedResources, source])
 
   const diffLines = useMemo(() => {
     if (!previousVersion) return []
@@ -177,13 +203,6 @@ function Resources({
     )
   }
 
-  const isTeamManager = detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin'
-  const selectedProject = selectedProjectId
-    ? (detail.projects.find((p) => p.projectId === selectedProjectId) ?? null)
-    : null
-  const isProjectLead = selectedProject?.myRole === 'lead'
-  // A project's resources are its leads' to publish and use; those of the team are its managers'.
-  const canPublishInScope = selectedProjectId ? isProjectLead : isTeamManager
   const canManageProjectActivation = isProjectLead
   const hasSecurityStopped = detail.resources.some((r) => r.withdrawn?.mode === 'security-stop')
   const hasChainMarked =
@@ -220,6 +239,8 @@ function Resources({
   const hasNul = body.includes('\0')
   const canSubmitPublish =
     canPublishInScope &&
+    !draft.loading &&
+    !needsReview &&
     !blocked &&
     name.trim().length > 0 &&
     body.trim().length > 0 &&
@@ -233,8 +254,50 @@ function Resources({
     setBusy('publish')
     setError(null)
     try {
+      // A write may have merged changes from another window. Show those fields
+      // before sending the full form, then check the publication it was based on.
+      const checkId = randomId()
+      if (!(await draft.check(checkId))) {
+        setEditorTab(undefined)
+        return
+      }
+      if (source) {
+        const snapshot = api.snapshot ? await api.snapshot() : useTeamsStore.getState().snapshot
+        const current = snapshot?.byTeamId[teamId]
+        const latest = current?.resources
+          .filter(
+            (r) =>
+              r.resourceId === source.resourceId &&
+              r.scope === source.scope &&
+              r.projectId === source.projectId,
+          )
+          .sort((a, b) => b.version - a.version)[0]
+        if (
+          !latest ||
+          latest.withdrawn ||
+          current?.summary.myAccountId !== detail.summary.myAccountId ||
+          current.summary.instanceId !== detail.summary.instanceId
+        ) {
+          setError(t('teamWorkspace.draft.refresh'))
+          return
+        }
+        if (latest.version !== source.version || latest.digestHex !== source.digestHex) {
+          // Keep local edits. Adopt only changes to fields the user left alone.
+          const changedBody = body !== source.body && body !== latest.body
+          draft.change({
+            name: name === source.name ? latest.name : name,
+            body: body === source.body ? latest.body : body,
+          })
+          setSource(latest)
+          setEditorTab(changedBody ? 'diff' : 'edit')
+          setError(t('teamWorkspace.draft.newVersion'))
+          return
+        }
+      }
       const res = await api.publishResourceVersion({
         teamId,
+        checkId,
+        ...(reviewed && { reviewed: { version: source.version, digestHex: source.digestHex } }),
         scope: selectedProjectId ? 'project' : 'team',
         ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
         ...(editingResourceId ? { resourceId: editingResourceId } : {}),
@@ -244,7 +307,11 @@ function Resources({
         body,
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res))
+        setError(
+          res.message === 'version_conflict'
+            ? t('teamWorkspace.draft.refresh')
+            : formatTeamError(t, res),
+        )
         return
       }
       draft.discard()
@@ -329,7 +396,7 @@ function Resources({
 
   const handleWithdraw = async () => {
     const api = window.kettu?.teams
-    if (!api || !withdrawing) return
+    if (!api || !withdrawing || !canManageResourceItem(withdrawing)) return
     setBusy(`withdraw:${withdrawing.resourceId}`)
     setError(null)
     try {
@@ -362,12 +429,23 @@ function Resources({
 
   /** Opens the form, for a new version of `resource` or for a new resource. */
   const compose = (resource: DecryptedResourceVersion | null) => {
-    setEditorTab('edit')
+    setError(null)
+    // A team resource shown inside a project still belongs to the team.
+    if (resource?.scope === 'team' && selectedProjectId) {
+      setSelectedProjectId(null)
+      setInspecting(null)
+      setWithdrawing(null)
+    }
+    setReview(undefined)
+    setEditorTab(undefined)
     setSource(resource)
   }
 
-  const tab = editorTab === 'diff' && !previousVersion ? 'edit' : editorTab
-  const tabs: { id: typeof editorTab; label: string }[] = [
+  const tab =
+    editorTab === 'diff' && !previousVersion
+      ? 'edit'
+      : (editorTab ?? (showReview ? 'diff' : 'edit'))
+  const tabs: { id: NonNullable<typeof editorTab>; label: string }[] = [
     { id: 'edit', label: t('teamWorkspace.resources.editTab') },
     { id: 'preview', label: t('teamWorkspace.resources.previewTab') },
   ]
@@ -520,6 +598,28 @@ function Resources({
 
       {composing && canPublishInScope && (
         <>
+          {showReview && source && (
+            <div className="yy-team-banner mb-4" data-tone="warn" role="alert">
+              <div className="yy-team-banner__content">
+                {t('teamWorkspace.draft.compareVersion')}
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  if (tab !== 'diff') setEditorTab('diff')
+                  else setReview({ source, saved: draft.saved })
+                }}
+              >
+                {t(
+                  tab === 'diff'
+                    ? 'teamWorkspace.draft.confirmVersion'
+                    : 'teamWorkspace.resources.diffTab',
+                )}
+              </Button>
+            </div>
+          )}
+          {!(needsReview && draft.issue === 'review') && <TeamDraftNotice draft={draft} />}
           <Head
             title={
               editingResourceId
@@ -545,7 +645,7 @@ function Resources({
                     { value: 'skill', label: t('teamWorkspace.resources.kindSkill') },
                     { value: 'prompt', label: t('teamWorkspace.resources.kindPrompt') },
                   ]}
-                  disabled={busy === 'publish'}
+                  disabled={busy === 'publish' || busy === 'discard'}
                   onChange={(kind: TeamResourceKind) => draft.change({ kind })}
                 />
               )}
@@ -557,7 +657,7 @@ function Resources({
                 aria-label={t('teamWorkspace.resources.nameLabel')}
                 placeholder={t('teamWorkspace.resources.namePlaceholder')}
                 value={name}
-                disabled={busy === 'publish'}
+                disabled={busy === 'publish' || busy === 'discard'}
                 onChange={(e) => draft.change({ name: e.target.value })}
               />
             </TeamLine>
@@ -567,7 +667,7 @@ function Resources({
                 aria-label={t('teamWorkspace.resources.summaryLabel')}
                 placeholder={t('teamWorkspace.resources.summaryPlaceholder')}
                 value={summary}
-                disabled={busy === 'publish'}
+                disabled={busy === 'publish' || busy === 'discard'}
                 onChange={(e) => draft.change({ summary: e.target.value })}
               />
             </TeamLine>
@@ -621,7 +721,7 @@ function Resources({
                 aria-label={t('teamWorkspace.resources.bodyLabel')}
                 placeholder={t('teamWorkspace.resources.bodyPlaceholder')}
                 value={body}
-                disabled={busy === 'publish'}
+                disabled={busy === 'publish' || busy === 'discard'}
                 onChange={(e) => draft.change({ body: e.target.value })}
               />
               {tab === 'preview' &&
@@ -653,10 +753,11 @@ function Resources({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={busy === 'publish'}
-                onClick={() => {
-                  draft.discard()
-                  setSource(undefined)
+                disabled={busy === 'publish' || busy === 'discard'}
+                onClick={async () => {
+                  setBusy('discard')
+                  if (await draft.cancel()) setSource(undefined)
+                  setBusy(null)
                 }}
               >
                 {t('teamWorkspace.common.cancel')}
@@ -779,7 +880,7 @@ function Resources({
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={blocked || busy === 'publish'}
+                        disabled={blocked || busy === 'publish' || busy === 'discard'}
                         onClick={() => compose(res)}
                       >
                         {t('teamWorkspace.resources.editTab')}
@@ -840,7 +941,8 @@ function Resources({
                       </div>
                     </div>
                   )}
-                {withdrawing?.scope === res.scope &&
+                {canEditOrWithdraw &&
+                  withdrawing?.scope === res.scope &&
                   withdrawing.resourceId === res.resourceId &&
                   withdrawing.version === res.version &&
                   withdrawForm}

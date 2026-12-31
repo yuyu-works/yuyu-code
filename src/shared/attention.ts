@@ -3,7 +3,7 @@
 // notifications and the web client's both follow it.
 
 import { permissionBody } from './yuyu/tool-labels'
-import type { HostToMain } from './host-control'
+import type { HostActivitySnapshot, HostToMain, MainToRemoteHost } from './host-control'
 import type { AppCommand } from './ipc'
 import { isNotificationSoundScenario, type NotificationSoundScenario } from './notification-sounds'
 import type { PlanLimitNoticeLevel } from './plan-limits'
@@ -224,9 +224,12 @@ type AttentionMessage = Extract<HostToMain, { type: 'host:attention' }>
 /**
  * What devices are pushed for an attention message: sessions, routines and plan-limit alerts go
  * straight through (plan-limit is filtered per device by its `planLimits` switch); a workflow
- * task goes as its step's session, which is what devices open, and not at all when no step has one.
+ * task goes as its step's session, which is what older devices open, with the task named in
+ * `ofTask`, and not at all when no step has one.
  */
-export function pushedAttention(message: AttentionMessage): AttentionMessage | null {
+export function pushedAttention(
+  message: AttentionMessage,
+): (AttentionMessage & { ofTask?: string }) | null {
   if (message.kind === 'plan-limit') return message
   if (!('taskId' in message)) return message
   if (message.sessionId === undefined) return null
@@ -234,11 +237,46 @@ export function pushedAttention(message: AttentionMessage): AttentionMessage | n
     type: 'host:attention',
     kind: message.kind === 'task-needs-you' ? 'permission' : 'turn-ended',
     sessionId: message.sessionId,
+    ofTask: message.taskId,
     title: message.title,
     body: message.body,
     ...(message.titleTemplate ? { titleTemplate: message.titleTemplate } : {}),
     ...(message.bodyTemplate ? { bodyTemplate: message.bodyTemplate } : {}),
     ...(message.front ? { front: message.front } : {}),
+  }
+}
+
+type RemoteAttention = Extract<MainToRemoteHost, { type: 'remote-host:attention' }>
+
+/** Keep only task waits that could not reach a starting remote host. A snapshot alone never
+ * starts a notice: it could be an old wait that the device already heard about. */
+export class DeviceNotices {
+  private readonly pending = new Map<string, RemoteAttention>()
+
+  constructor(private readonly post: (notice: RemoteAttention) => boolean) {}
+
+  send(message: AttentionMessage): void {
+    if ('taskId' in message) this.pending.delete(message.taskId)
+    const attention = pushedAttention(message)
+    if (!attention) return
+    const notice: RemoteAttention = { type: 'remote-host:attention', attention }
+    if (!this.post(notice) && message.kind === 'task-needs-you') {
+      this.pending.set(message.taskId, notice)
+    }
+  }
+
+  update(activity: HostActivitySnapshot): void {
+    const tasks = activity.follow?.tasks
+    if (!tasks) return
+    for (const id of this.pending.keys()) if (!tasks[id]?.told) this.pending.delete(id)
+  }
+
+  flush(): void {
+    for (const [id, notice] of this.pending) if (this.post(notice)) this.pending.delete(id)
+  }
+
+  clear(): void {
+    this.pending.clear()
   }
 }
 

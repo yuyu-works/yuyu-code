@@ -50,6 +50,14 @@ const MIXED = `
   )`
 
 export function bucketQuery(db: DatabaseSync, query: string) {
+  return readBuckets(db, query, (stmt, prefix, params) => stmt.all(...prefix, ...params))
+}
+
+export function readBuckets<T>(
+  db: DatabaseSync,
+  query: string,
+  read: (stmt: StatementSync, prefix: SQLInputValue[], params: SQLInputValue[]) => T,
+) {
   const ordinary = db.prepare(query)
   let mixed: StatementSync | undefined
   return (sources: SourceMap, ...params: SQLInputValue[]) => {
@@ -65,9 +73,9 @@ export function bucketQuery(db: DatabaseSync, query: string) {
       for (const [id] of own) fallback.push(id)
       for (const [id] of logged) logs.push(id)
     }
-    if (!fallback.length) return ordinary.all(...params)
+    if (!fallback.length) return read(ordinary, [], params)
     mixed ??= db.prepare(MIXED + query)
     const ids = JSON.stringify(fallback)
-    return mixed.all(ids, ids, JSON.stringify(logs), ...params)
+    return read(mixed, [ids, ids, JSON.stringify(logs)], params)
   }
 }
