@@ -1,5 +1,17 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -7,6 +19,7 @@ import type { Platform } from '@shared/platform'
 import type { TaskLeftWorktree } from '@shared/workflow'
 import { createExec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
+import { inspection } from '../validate/git'
 import { createWorktreeGit } from '../worktrees/git'
 import { BranchWorktrees, keptWorktrees, taskWorktreeRemoval } from './branch-worktrees'
 import { TaskEngine, type TaskEngineDeps, type TaskWorktrees } from './engine'
@@ -55,8 +68,8 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     return at
   }
 
-  function worktree(branch: string, from = 'main'): WorktreeRecord {
-    const at = path.join(dir, 'drive', branch)
+  function worktree(branch: string, from = 'main', root = 'drive'): WorktreeRecord {
+    const at = path.join(dir, root, branch)
     git(repo, 'worktree', 'add', '-q', '-b', branch, at, from)
     const baseOid = git(at, 'rev-parse', 'HEAD')
     return { path: at, branch, base: baseOid, baseOid }
@@ -108,6 +121,349 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true })
   })
+
+  it('accepts consecutive renames of the original legacy checkout', async () => {
+    const record = worktree('legacy')
+    git(record.path, 'branch', '-m', 'intermediate')
+    git(record.path, 'branch', '-m', 'renamed')
+    const target = { projectPath: repo, record, into: [] }
+    const shown = await worktrees.inspect(target)
+    expect(await worktrees.remove(target, 'keep', shown)).toMatchObject({ removed: true })
+    expect(await isThere(record.path)).toBe(false)
+    expect(git(repo, 'rev-parse', 'renamed')).toBe(record.baseOid)
+  })
+
+  it.each(['checkout', 'bisect'])('reports a branch in use during %s', async (operation) => {
+    const record = worktree('busy')
+    git(record.path, 'switch', '--detach')
+    const other = path.join(dir, 'other')
+    git(repo, 'worktree', 'add', '-q', other, record.branch)
+    if (operation === 'bisect') {
+      git(other, 'bisect', 'start')
+      git(other, 'switch', '--detach')
+    }
+    const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
+    expect(git(repo, 'rev-parse', 'busy')).toBe(record.baseOid)
+    expect(result).toMatchObject({
+      removed: true,
+      notices: [expect.stringContaining('busy')],
+    })
+  })
+
+  it.each(['timeout', 'I/O'])(
+    'keeps a branch on a %s failure without forcing it',
+    async (reason) => {
+      const record = worktree('blocked')
+      const run = createExec(() => ({ ...process.env, ...ENV })).exec
+      let forced = false
+      const manager = createWorktreeGit({
+        platform: process.platform as Platform,
+        homeDir: path.join(dir, 'home'),
+        exec: async (file, args, options) => {
+          if (args.includes('update-ref') && args.includes('-d')) forced = true
+          if (args.includes('branch') && args.includes('-d')) {
+            return {
+              code: reason === 'timeout' ? null : 1,
+              failure: reason === 'timeout' ? 'timeout' : null,
+              message: reason,
+              stderr: reason,
+              stdout: '',
+            }
+          }
+          return run(file, args, options)
+        },
+      })
+      const expected = await manager.inspect(repo, record)
+      expect(
+        await manager.remove(repo, record, { expected, branch: 'delete', task: true }),
+      ).toMatchObject({
+        branchDeleted: false,
+        notices: [expect.stringContaining('blocked')],
+      })
+      expect(forced).toBe(false)
+      expect(git(repo, 'rev-parse', record.branch)).toBe(record.baseOid)
+    },
+  )
+
+  it('reports the shared stash without keeping the checkout', async () => {
+    const record = worktree('topic')
+    await writeFile(path.join(record.path, 'draft'), 'local')
+    git(record.path, 'stash', 'push', '-u')
+    const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
+    expect(result).toMatchObject({
+      removed: true,
+      notices: [expect.stringContaining('git stash list')],
+    })
+    expect(await isThere(record.path)).toBe(false)
+    expect(git(repo, 'stash', 'list')).toContain('topic')
+  })
+
+  it('keeps local commits and files in a repository under an ignored build directory', async () => {
+    await writeFile(path.join(repo, '.gitignore'), 'build/\n')
+    git(repo, 'add', '.gitignore')
+    git(repo, 'commit', '-qm', 'ignore builds')
+    const record = worktree('build-notes')
+    const notes = await repository(path.join(record.path, 'build', 'notes'))
+    const head = git(notes, 'rev-parse', 'HEAD')
+    const draft = path.join(notes, 'draft')
+    await writeFile(draft, 'private')
+    const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
+    expect(result.removed).toBe(false)
+    expect(git(notes, 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(notes, 'show', 'HEAD:a.txt')).toBe('a.txt')
+    expect(await readFile(draft, 'utf8')).toBe('private')
+  })
+
+  it('keeps an individually ignored file under a tracked build directory', async () => {
+    await mkdir(path.join(repo, 'build'))
+    await writeFile(path.join(repo, '.gitignore'), 'build/.env\n')
+    git(repo, 'add', '.gitignore')
+    await commit(repo, 'build/tracked')
+    const record = worktree('build-env')
+    const file = path.join(record.path, 'build', '.env')
+    await writeFile(file, 'private')
+    expect(git(record.path, 'status', '--porcelain', '--ignored=matching')).toBe('!! build/.env')
+    const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
+    expect(result.removed).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe('private')
+  })
+
+  describe('accented ignored paths', () => {
+    const composed = 'caf\u00e9'
+    const decomposed = 'cafe\u0301'
+
+    beforeEach(async () => {
+      if (process.platform === 'darwin') git(repo, 'config', 'core.precomposeunicode', 'true')
+      await writeFile(path.join(repo, '.gitignore'), 'build/\n')
+      git(repo, 'add', '.gitignore')
+      git(repo, 'commit', '-qm', 'ignore builds')
+    })
+
+    it.each([
+      ['NFD', decomposed],
+      ['NFC', composed],
+    ] as const)(
+      'keeps and identifies a private config under a collapsed %s directory',
+      async (_, name) => {
+        const record = worktree('accented')
+        const target = { projectPath: repo, record, into: [] }
+        const build = path.join(record.path, name, 'build')
+        await mkdir(build, { recursive: true })
+        const diskName = (await readdir(record.path)).find(
+          (entry) => entry.normalize('NFC') === composed,
+        )!
+        const gitName = process.platform === 'darwin' ? composed : name
+        for (const config of ['.env', '.env.local']) {
+          const file = path.join(record.path, diskName, 'build', config)
+          await writeFile(file, 'private')
+          expect(git(record.path, 'status', '--porcelain', '-z', '--ignored=matching')).toBe(
+            '!! ' + gitName + '/build/\0',
+          )
+          expect(await worktrees.remove(target, 'delete')).toMatchObject({
+            removed: false,
+            kept: [{ message: expect.stringContaining(file) }],
+          })
+          const shown = await worktrees.inspect(target)
+          await expect(
+            worktrees.remove(target, 'delete', { ...shown, hiddenWork: '' }),
+          ).rejects.toMatchObject({
+            code: 'conflict',
+            message: expect.stringContaining(file),
+            data: { hiddenWork: expect.any(String) },
+          })
+          expect(await readFile(file, 'utf8')).toBe('private')
+          await rm(file)
+        }
+      },
+    )
+
+    it('matches project copies by content across accent spellings on macOS', async () => {
+      const record = worktree('copy')
+      const target = { projectPath: repo, record, into: [] }
+      const copy = path.join(repo, composed, 'build')
+      const build = path.join(record.path, decomposed, 'build')
+      await mkdir(copy, { recursive: true })
+      await mkdir(build, { recursive: true })
+      await writeFile(path.join(copy, '.env.local'), 'project')
+      const file = path.join(build, '.env.local')
+      await writeFile(file, 'private')
+      const shown = await worktrees.inspect(target)
+      await expect(
+        worktrees.remove(target, 'delete', { ...shown, hiddenWork: '' }),
+      ).rejects.toMatchObject({
+        data: { hiddenWork: expect.any(String) },
+      })
+      expect(await readFile(file, 'utf8')).toBe('private')
+      await writeFile(file, 'project')
+      expect((await worktrees.remove(target, 'delete')).removed).toBe(process.platform === 'darwin')
+      expect(await readFile(path.join(copy, '.env.local'), 'utf8')).toBe('project')
+    })
+
+    it('keeps an independent checkout beneath an accented tracked directory', async () => {
+      const record = worktree('nested')
+      const folder = path.join(record.path, decomposed)
+      await mkdir(folder)
+      await commit(record.path, decomposed + '/tracked')
+      git(repo, 'merge', '-q', '--ff-only', record.branch)
+      const notes = await repository(path.join(folder, 'build', 'notes'))
+      const head = git(notes, 'rev-parse', 'HEAD')
+      const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
+      expect(result.removed).toBe(false)
+      expect(git(notes, 'show', head + ':a.txt')).toBe('a.txt')
+      expect(await readFile(path.join(notes, 'a.txt'), 'utf8')).toBe('a.txt\n')
+    })
+  })
+
+  async function leftover() {
+    const record = worktree('leftover', 'main', 'project-worktrees')
+    git(repo, 'worktree', 'remove', record.path)
+    await mkdir(record.path, { recursive: true })
+    return record
+  }
+
+  it.each(['rename', 'rewrite', ...(process.platform === 'win32' ? [] : ['symlink replacement'])])(
+    'keeps a changed leftover after a %s',
+    async (change) => {
+      const record = await leftover()
+      const file = path.join(record.path, 'a-draft.txt')
+      await writeFile(file, 'first')
+      const current = task(lane('main', record, 'merged'))
+      const [left] = await branches.left(current)
+      expect(left?.state).toMatchObject({ unlisted: true, uncommitted: 1 })
+      const shown = inspection(left!.state, process.platform as Platform)
+      const next = change === 'rename' ? path.join(record.path, 'b.txt') : file
+      if (change === 'rename') await rename(file, next)
+      else if (change === 'rewrite') await writeFile(file, 'later')
+      else {
+        await rm(file)
+        await symlink('first', file)
+      }
+      await expect(branches.removeKept(current, 'main', shown)).rejects.toMatchObject({
+        code: 'conflict',
+      })
+      if (change === 'symlink replacement') expect(await readlink(file)).toBe('first')
+      else expect(await readFile(next, 'utf8')).toBe(change === 'rename' ? 'first' : 'later')
+      const again = await branches.inspect(current, 'main')
+      expect(await branches.removeKept(current, 'main', again!)).toMatchObject({ removed: true })
+    },
+  )
+
+  it('checks leftover drafts again after the final ignored file scan', async () => {
+    const record = await leftover()
+    const file = path.join(record.path, 'draft')
+    await writeFile(file, 'first')
+    const expected = await trees.inspect(repo, record)
+    const run = createExec(() => ({ ...process.env, ...ENV })).exec
+    let scans = 0
+    const manager = createWorktreeGit({
+      platform: process.platform as Platform,
+      homeDir: path.join(dir, 'home'),
+      exec: async (cmd, args, options) => {
+        const result = await run(cmd, args, options)
+        if (args.includes('--ignored=matching') && ++scans === 2) await writeFile(file, 'later')
+        return result
+      },
+    })
+    await expect(
+      manager.remove(repo, record, {
+        expected,
+        branch: 'keep',
+        confirmed: true,
+        checkHiddenWork: true,
+        task: true,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(file, 'utf8')).toBe('later')
+  })
+
+  it('keeps a new ordinary file after Git unregisters a busy worktree', async () => {
+    const record = worktree('busy-partial', 'main', 'project-worktrees')
+    const expected = await trees.inspect(repo, record)
+    const draft = path.join(record.path, 'late.txt')
+    const run = createExec(() => ({ ...process.env, ...ENV })).exec
+    const manager = createWorktreeGit({
+      platform: process.platform as Platform,
+      homeDir: path.join(dir, 'home'),
+      exec: async (cmd, args, options) => {
+        if (args.includes('worktree') && args.includes('remove')) {
+          await rm(path.join(record.path, '.git'))
+          git(repo, 'worktree', 'prune', '--expire', 'now')
+          await writeFile(draft, 'late')
+          return {
+            stdout: '',
+            stderr: 'error: failed to delete: Resource busy',
+            code: 128,
+            failure: null,
+            message: '',
+          }
+        }
+        return run(cmd, args, options)
+      },
+    })
+    await expect(
+      manager.remove(repo, record, {
+        expected,
+        branch: 'delete',
+        task: true,
+        checkHiddenWork: true,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(draft, 'utf8')).toBe('late')
+    expect(git(repo, 'rev-parse', record.branch)).toBe(record.baseOid)
+  })
+
+  it('sends an older client to the desktop when draft consent is missing', async () => {
+    const record = worktree('old-phone')
+    const file = path.join(record.path, 'draft')
+    await writeFile(file, 'private')
+    const target = { projectPath: repo, record, into: [] }
+    const shown = inspection(await worktrees.inspect(target), process.platform as Platform)
+    delete shown.draft
+    await expect(worktrees.remove(target, 'keep', shown)).rejects.toMatchObject({
+      code: 'restricted',
+      data: { reason: 'worktree.draftNeedsDesktop' },
+    })
+    expect(await readFile(file, 'utf8')).toBe('private')
+  })
+
+  it.each(['repository drafts', 'repositories'])(
+    'refuses an older client missing %s',
+    async (missing) => {
+      const { entries, both } = await twoCheckouts()
+      const file = path.join(entries[1]!.path, 'draft')
+      await writeFile(file, 'private')
+      const target = { projectPath: repo, record: both, into: [] }
+      const shown = inspection(await worktrees.inspect(target), process.platform as Platform)
+      if (missing === 'repositories') delete shown.repositories
+      else for (const part of shown.repositories!) delete part.draft
+      await expect(worktrees.remove(target, 'keep', shown)).rejects.toMatchObject({
+        code: 'restricted',
+        data: { reason: 'worktree.draftNeedsDesktop' },
+      })
+      expect(await readFile(file, 'utf8')).toBe('private')
+      expect(await isThere(entries[0]!.path)).toBe(true)
+    },
+  )
+
+  it.each(['replace', 'rewrite', 'stage'])(
+    'rejects stale draft consent after %s',
+    async (change) => {
+      const record = worktree('draft')
+      const file = path.join(record.path, 'draft')
+      await writeFile(file, 'first')
+      const target = { projectPath: repo, record, into: [] }
+      const shown = inspection(await worktrees.inspect(target), process.platform as Platform)
+      if (change === 'replace') await rename(file, file + '.new')
+      else if (change === 'stage') git(record.path, 'add', 'draft')
+      else await writeFile(file, 'later')
+      await expect(worktrees.remove(target, 'keep', shown)).rejects.toMatchObject({
+        code: 'conflict',
+      })
+      expect(await isThere(record.path)).toBe(true)
+      const again = await worktrees.inspect(target)
+      expect(await worktrees.remove(target, 'keep', again)).toMatchObject({ removed: true })
+    },
+  )
 
   it('removes a branch merged into the task and keeps one that holds work, saying why', async () => {
     const main = worktree('task')
@@ -924,6 +1280,161 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(keptWorktrees(record)).toEqual([])
   })
 
+  it.each(['already open', 'restored during removal'])(
+    'keeps another session’s checkout when it is %s',
+    async (when) => {
+      const tree = worktree('shared')
+      const record = task(lane('lane', tree, 'merged'))
+      if (when === 'already open') others.add(tree.path)
+      else {
+        const remove = trees.remove
+        trees.remove = async (...args) => {
+          others.add(tree.path)
+          return remove(...args)
+        }
+      }
+      await branches.reconcile()
+      expect(await isThere(tree.path)).toBe(true)
+      expect(record.lanes[0]!.state).toBe('merged')
+      expect(git(repo, 'branch', '--list', tree.branch)).toContain(tree.branch)
+      expect(closed).toEqual([])
+    },
+  )
+
+  it.each(['manual', 'symlink'])('leaves a replacement %s worktree alone', async (how) => {
+    if (how === 'symlink' && process.platform === 'win32') return
+    const tree = worktree('obsolete')
+    const record = task(lane('lane', tree, 'merged'))
+    git(repo, 'worktree', 'remove', tree.path)
+    const personal = how === 'manual' ? tree.path : path.join(dir, 'outside')
+    git(repo, 'worktree', 'add', '-q', '-b', 'personal', personal, 'main')
+    if (how === 'symlink') await symlink(personal, tree.path)
+    await branches.reconcile()
+    expect(await isThere(path.join(personal, 'a.txt'))).toBe(true)
+    expect(git(personal, 'branch', '--show-current')).toBe('personal')
+    expect(record.lanes[0]!.state).toBe('merged')
+  })
+
+  async function twoCheckouts() {
+    const second = await repository(path.join(dir, 'second'))
+    const folder = path.join(dir, 'drive', 'Mixed Case 中文')
+    const entries = [repo, second].map((from) => {
+      const at = path.join(folder, path.basename(from))
+      git(from, 'worktree', 'add', '-q', '-b', 'both', at, 'main')
+      return { repo: from, path: at, base: 'main', baseOid: git(from, 'rev-parse', 'main') }
+    })
+    const both = { ...entries[0]!, path: folder, branch: 'both', repositories: entries }
+    return { folder, entries, both }
+  }
+
+  it.skipIf(process.platform === 'win32')('does not follow a replaced task container', async () => {
+    const { folder, entries, both } = await twoCheckouts()
+    task(lane('lane', both, 'merged'))
+    const outside = path.join(dir, 'external')
+    await rename(folder, outside)
+    await symlink(outside, folder)
+    await branches.reconcile()
+    for (const { path: at } of entries) {
+      expect(await isThere(path.join(outside, path.basename(at), 'a.txt'))).toBe(true)
+    }
+  })
+
+  it('keeps an occupied task repository even when its container has no users', async () => {
+    const { entries, both } = await twoCheckouts()
+    const record = task(lane('lane', both, 'merged'))
+    others.add(entries[1]!.path)
+    await branches.reconcile()
+    for (const entry of entries) expect(await isThere(entry.path)).toBe(true)
+    expect(record.lanes[0]!.state).toBe('merged')
+  })
+
+  it.each([
+    'Permission denied',
+    'Device or resource busy',
+    'No space left on device',
+    'restored',
+    'after unlink',
+    'late draft',
+  ])('reports an interrupted removal and resumes it (%s)', async (reason) => {
+    const { folder, entries, both } = await twoCheckouts()
+    const record = task(lane('lane', both, 'abandoned'))
+    const run = createExec(() => ({ ...process.env, ...ENV })).exec
+    let removed: string | undefined
+    let block = true
+    trees = createWorktreeGit({
+      exec: async (file, args, options) => {
+        if (!block || !args.includes('remove')) return run(file, args, options)
+        if (removed && reason !== 'restored' && reason !== 'late draft') {
+          return { code: 1, failure: null, stdout: '', stderr: reason, message: reason }
+        }
+        const result = await run(file, args, options)
+        if (!removed && reason === 'late draft')
+          await writeFile(path.join(folder, 'notes.md'), 'local')
+        removed = args.at(-1)
+        if (reason === 'restored') others.add(folder)
+        if (reason === 'after unlink') return { ...result, code: 1, stderr: 'Interrupted' }
+        return result
+      },
+      platform: process.platform as Platform,
+      homeDir: path.join(dir, 'home'),
+      removeRetryDelaysMs: [],
+    })
+    worktrees = taskWorktreeRemoval(trees, {
+      worktreeUsers: () => [],
+      usersBesideTask: (at) => (others.has(at) ? ['restored'] : []),
+      closeUsers: async () => {},
+    })
+    const attempt = async () => {
+      const shown = await branches.inspect(record, 'lane')
+      return branches.removeKept(record, 'lane', shown!)
+    }
+    const result = await attempt()
+    if (reason === 'late draft') {
+      expect(result).toMatchObject({
+        removed: false,
+        removedPaths: expect.arrayContaining(entries.map((entry) => entry.path)),
+        kept: [{ path: folder, why: 'failed' }],
+      })
+      const file = path.join(folder, 'notes.md')
+      expect(await isThere(file)).toBe(true)
+      expect(await attempt()).toMatchObject({ removed: false })
+      expect(await isThere(file)).toBe(true)
+      await rm(file)
+      expect(await attempt()).toMatchObject({ removed: true })
+      return
+    }
+    const left = entries.find((part) => part.path !== removed)!
+    expect(result).toMatchObject({
+      removed: false,
+      removedPaths: [removed],
+      kept: [{ path: left.path, why: 'failed' }],
+    })
+    expect(await isThere(removed!)).toBe(false)
+    expect(await isThere(left.path)).toBe(true)
+    others.clear()
+    block = false
+    expect(await attempt()).toEqual({ removed: true })
+    expect(await isThere(folder)).toBe(false)
+  })
+
+  it('resumes after a restart between repositories without claiming a prior removal', async () => {
+    const { folder, entries, both } = await twoCheckouts()
+    git(repo, 'worktree', 'remove', entries[0]!.path)
+    const draft = path.join(entries[1]!.path, 'draft.txt')
+    await writeFile(draft, 'local')
+    const record = task(lane('lane', both, 'merged'))
+    await branches.reconcile()
+    expect(keptWorktrees(record)[0]?.holds).toMatchObject([{ path: entries[1]!.path }])
+    const shown = await branches.inspect(record, 'lane')
+    const result = await branches.removeKept(record, 'lane', shown!)
+    expect(result).not.toHaveProperty('removedPaths')
+    expect(await isThere(draft)).toBe(true)
+    await rm(draft)
+    await branches.reconcile()
+    expect(await isThere(folder)).toBe(false)
+    expect(record.lanes[0]!.state).toBe('removed')
+  })
+
   it('does not call a worktree removed while one of its repositories stays', async () => {
     const second = await repository(path.join(dir, 'second'))
     const folder = path.join(dir, 'drive', 'both')
@@ -941,6 +1452,9 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(record.lanes[0]!.state).toBe('abandoned')
     const holds = [{ repo: second, path: entries[1]!.path, why: 'uncommitted', count: 1 }]
     expect(keptWorktrees(record)[0]!.holds).toEqual(holds)
+    const target = { projectPath: repo, record: both, into: [] }
+    expect(await worktrees.remove(target, 'keep')).toEqual({ removed: false, kept: holds })
+    expect(await isThere(entries[0]!.path)).toBe(true)
 
     // Detached commits on no branch are refused until placed on a branch.
     git(entries[0]!.path, 'checkout', '-q', '--detach')
@@ -949,6 +1463,7 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     await expect(branches.removeKept(record, 'l1', detached!)).rejects.toMatchObject({
       code: 'restricted',
     })
+    expect(await isThere(entries[0]!.path)).toBe(true)
     expect(record.lanes[0]!.state).toBe('abandoned')
     expect(await isThere(path.join(entries[1]!.path, 'draft.txt'))).toBe(true)
 
@@ -958,10 +1473,15 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(await branches.removeKept(record, 'l1', shown!)).toMatchObject({
       removed: false,
       kept: holds,
+      removedPaths: [entries[0]!.path],
     })
     expect(record.lanes[0]!.state).toBe('abandoned')
     expect(await isThere(entries[0]!.path)).toBe(false)
     expect(await isThere(path.join(entries[1]!.path, 'draft.txt'))).toBe(true)
+
+    // A second confirmation cannot claim the already absent folder again.
+    const again = await branches.inspect(record, 'l1')
+    expect(await branches.removeKept(record, 'l1', again!)).toEqual({ removed: false, kept: holds })
   })
 
   it('takes back "removed" at a start only from folders that are certainly there', async () => {

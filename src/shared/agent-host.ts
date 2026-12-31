@@ -5274,7 +5274,12 @@ export interface HostContract
   'memory.get': { params: { scope: MemoryScope; id: string }; result: MemoryEntry | null }
   // Writes the user's entry: a new one when `id` is null, else that entry changed.
   'memory.save': {
-    params: { scope: MemoryScope; id: string | null; draft: MemoryDraft }
+    params: {
+      scope: MemoryScope
+      id: string | null
+      draft: MemoryDraft
+      expectedFingerprint?: string
+    }
     result: MemoryEntry
   }
   'memory.remove': { params: { scope: MemoryScope; id: string }; result: void }

@@ -17,7 +17,7 @@ import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { folderOf, nameOf } from '@renderer/features/files/paths'
-import { saveAll } from '@renderer/stores/files'
+import { saveAll, saveFile } from '@renderer/stores/files'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { confirmUnsavedGuards } from '@renderer/stores/unsaved-guard'
 import { RunningWorkList } from './running-work'
@@ -253,6 +253,17 @@ export function QuitConfirm() {
       active.cancel()
     }
     const offAsk = window.kettu.app.onConfirmQuit((next) => {
+      if (next.saveOnly) {
+        void Promise.allSettled(
+          next.unsaved.map(({ projectPath, path }) => saveFile(projectPath, path)),
+        ).then((results) =>
+          window.kettu.app.respondQuit(
+            next.id,
+            results.every((result) => result.status === 'fulfilled' && result.value),
+          ),
+        )
+        return
+      }
       if (next.unsavedGuards?.length) {
         setRequest(null)
         cancelActiveGuardPrompt()
@@ -304,13 +315,14 @@ export function QuitConfirm() {
     return () => clearBeat(timer)
   }, [open])
 
-  const answer = (value: boolean | 'background' | 'when-idle') => {
+  const answer = (value: boolean | 'save' | 'background' | 'when-idle') => {
     if (!request) return
     void window.kettu.app.respondQuit(request.id, value)
     setRequest(null)
   }
 
   const saveThenAnswer = async () => {
+    if (request?.reason === 'quit' || request?.reason === 'restart') return answer('save')
     setSaving(true)
     const saved = await saveAll()
     setSaving(false)
