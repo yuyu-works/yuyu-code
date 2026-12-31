@@ -53,8 +53,7 @@ internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUi
     private val total = page.totals.joinToString(" + ") { money(it.amount, it.currency) }
 
     fun headline(): String = total.ifEmpty {
-        if (balances.hasSeparateBalances) words("Separate balances", "余额分开显示")
-        else when (page.title.kind) {
+        when (page.title.kind) {
             "need" -> words(CountForms.english("%lld {needs|need} attention", page.needs), "${page.needs} 家要处理")
             "metered" -> words("Pay as you go", "按用量付费")
             "unlimited" -> words("Unlimited", "不限额")
@@ -65,7 +64,6 @@ internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUi
 
     fun subtitle(): String {
         if (rows.isEmpty()) return ""
-        if (balances.hasSeparateBalances) return words("Shared wallets excluded", "可能共用钱包的余额不合计")
         val count = words(CountForms.english("%lld {provider|providers}", rows.size), "${rows.size} 家模型服务商")
         if (page.needs == 0 || total.isEmpty()) return count
         val action = words(CountForms.english("%lld {needs|need} attention", page.needs), "${page.needs} 家要处理")

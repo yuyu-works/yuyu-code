@@ -1,7 +1,5 @@
 package com.anzhiyu.yuyucode.kit.model
 
-import java.net.URI
-
 data class BalanceSource(
     val hostId: String,
     val hostName: String,
@@ -28,34 +26,20 @@ data class UsageBalances(
     val rows: Map<String, ProviderRow>,
     val page: BalancePage,
     val contributingAccounts: Int,
-    val hasSeparateBalances: Boolean,
 )
 
 private data class BalanceAccount(
     val service: String,
-    val currency: String?,
-    val identity: String,
-    val knownWallet: Boolean,
+    val suffix: String = "",
+    val currency: String? = null,
 )
 
 private fun BalanceSource.account(): BalanceAccount {
     val suffix = provider.key.last4?.takeIf { it.isNotBlank() }
     val service = provider.presetId?.takeIf { it.isNotBlank() }?.let { "preset:$it" }
         ?: provider.endpoints.primaryHost?.lowercase()?.let { "host:$it" }
-    val wallet = provider.balance?.accountId?.trim()?.takeIf { it.isNotEmpty() }
-    val currency = (provider.balance?.currency ?: provider.currency)?.trim()?.uppercase()
-    val identity = when {
-        wallet != null -> "wallet:$wallet"
-        suffix != null -> "copy:$suffix"
-        else -> "single:$key"
-    }
-    return BalanceAccount(service ?: "single:$key", currency, identity, wallet != null)
-}
-
-// A preset and a custom provider may reach the same service through any of their endpoints.
-private fun BalanceSource.endpointHosts(): List<String> = ProviderProtocol.entries.mapNotNull { protocol ->
-    val url = provider.endpoints.url(protocol) ?: return@mapNotNull null
-    runCatching { URI(url).host }.getOrNull()?.lowercase()?.trimEnd('.')?.let { "host:$it" }
+    if (suffix == null || service == null) return BalanceAccount("single:$key")
+    return BalanceAccount(service, suffix, provider.balance?.currency ?: provider.currency)
 }
 
 private val readingOrder = compareBy<BalanceSource> {
@@ -66,20 +50,7 @@ private val readingOrder = compareBy<BalanceSource> {
 fun usageBalances(sources: List<BalanceSource>): UsageBalances {
     val remote = sources.filterNot { it.provider.isLocal }.map { it.account() to it }
     val accounts = remote.groupBy({ it.first }, { it.second })
-    val unique = accounts.mapValues { (_, copies) -> copies.maxWith(readingOrder).reading }
-    val wallets = mutableMapOf<Pair<String, String?>, MutableSet<BalanceAccount>>()
-    for ((account, reading) in unique) {
-        if (reading.amount == null) continue
-        val origins = accounts.getValue(account).flatMap { it.endpointHosts() } + account.service
-        for (origin in origins) wallets.getOrPut(origin to account.currency) { mutableSetOf() }.add(account)
-    }
-    val separate = wallets.values.filter { group ->
-        group.size > 1 && (group.any { !it.knownWallet } || group.distinctBy { it.identity }.size < group.size)
-    }.flatten().toSet()
-    // Keep alerts for empty wallets even when the amounts cannot be added safely.
-    val totals = unique.map { (account, reading) ->
-        if (account in separate) reading.copy(amount = null) else reading
-    }
+    val totals = accounts.values.map { it.maxWith(readingOrder).reading }
 
     // A name is a card label, not part of the billing identity.
     val cards = remote.groupBy({ (account, source) -> account to source.provider.name }, { it.second })
@@ -97,5 +68,5 @@ fun usageBalances(sources: List<BalanceSource>): UsageBalances {
         val amount = if (page.title.kind == "keys") it.left else it.amount ?: it.old
         amount != null && amount > 0
     }
-    return UsageBalances(rows, page, count, separate.isNotEmpty())
+    return UsageBalances(rows, page, count)
 }
