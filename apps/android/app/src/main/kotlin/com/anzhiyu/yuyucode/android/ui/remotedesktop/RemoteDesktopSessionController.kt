@@ -752,7 +752,16 @@ internal class RemoteDesktopSessionController(
 
     private fun takeNotice(code: String, message: String) {
         val before = _uiState.value
-        val effect = remoteDesktopNoticeEffect(shown = before.noticeCode, code = code, message = message)
+        val effect = if (code == "display_waiting" && before.hostWait.active) {
+            RemoteDesktopNoticeEffect.KEEP
+        } else {
+            remoteDesktopNoticeEffect(
+                shown = before.noticeCode,
+                code = code,
+                message = message,
+                hasPicture = before.hasCurrentPicture,
+            )
+        }
         _uiState.update { it.withNotice(code, effect, host.state.value.name) }
         val after = _uiState.value
         if (after.hostWait.display != null && before.hasCurrentPicture) {

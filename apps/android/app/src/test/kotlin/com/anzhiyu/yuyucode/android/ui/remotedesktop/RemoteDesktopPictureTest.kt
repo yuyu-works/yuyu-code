@@ -1150,4 +1150,65 @@ class RemoteDesktopPictureTest {
             }
         }
     }
+
+    @Test
+    fun `late display_waiting preserves rendered control and sleep wake while keeping slow-display timeout`() = runTest {
+        val h = createHarness()
+        try {
+            val controller = h.controller
+            controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+
+            // (a) After a picture has rendered, a late display_waiting never clears it or blocks control.
+            sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 1u)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 2u)
+            assertTrue(controller.uiState.value.hasCurrentPicture)
+            assertTrue(controller.uiState.value.canControl)
+            notify(h, "display_waiting")
+            assertTrue(controller.uiState.value.hasCurrentPicture)
+            assertTrue(controller.uiState.value.canControl)
+            assertNull(controller.uiState.value.noticeCode)
+            val typed = RemoteDesktopInputEvent.Text("still-live")
+            controller.sendInput(typed)
+            assertEquals(listOf(typed), session.inputs())
+
+            // (b) During sleep (with banner shown or dismissed), display_waiting never displaces wake entry.
+            notify(h, "display_asleep")
+            assertEquals("display_asleep", controller.uiState.value.noticeCode)
+            assertTrue(controller.uiState.value.canWake(localTouchLocked = false))
+            notify(h, "display_waiting")
+            assertEquals("display_asleep", controller.uiState.value.noticeCode)
+            assertTrue(controller.uiState.value.canWake(localTouchLocked = false))
+            controller.dismissNotice()
+            notify(h, "display_waiting")
+            assertNull(controller.uiState.value.noticeCode)
+            assertTrue(controller.uiState.value.canWake(localTouchLocked = false))
+            controller.wakeDisplay(localTouchLocked = false)
+            assertEquals(listOf(typed, RemoteDesktopInputEvent.Key("ShiftLeft")), session.inputs())
+        } finally {
+            h.tearDown()
+        }
+
+        // (c) Before any picture arrives with no host wait, display_waiting shows and keeps the 15 s watchdog.
+        val slow = createHarness()
+        try {
+            slow.controller.start()
+            runCurrent()
+            val session = requireNotNull(slow.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            notify(slow, "display_waiting")
+            assertEquals("display_waiting", slow.controller.uiState.value.noticeCode)
+            assertTrue(slow.controller.isFirstFrameWatchdogActive)
+            advanceTimeBy(15_000L)
+            runCurrent()
+            assertEquals(
+                RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
+                slow.controller.uiState.value.phase,
+            )
+        } finally {
+            slow.tearDown()
+        }
+    }
 }

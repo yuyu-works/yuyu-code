@@ -27,7 +27,7 @@ internal data class RemoteDesktopHostWait(
     val active: Boolean get() = display != null || locked || screenSaver
 
     fun after(code: String): RemoteDesktopHostWait = when (code) {
-        "display_waiting", "display_asleep", "no_active_display" -> copy(display = code)
+        "display_asleep", "no_active_display" -> copy(display = code)
         "display_ready" -> copy(display = null)
         "screen_locked" -> copy(locked = true)
         "screen_unlocked" -> copy(locked = false)

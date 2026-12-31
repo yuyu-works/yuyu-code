@@ -1336,16 +1336,17 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.DIRECT)
 
-            // A known one takes its place and stays until it is ended.
+            // A known one takes its place and outlives the 10 s unknown-notice timer until ended.
             notify(h, "from_a_newer_host", "Sent by the program.")
             notify(h, "display_waiting", "Sent by the program.")
-            advanceTimeBy(30_000L)
+            advanceTimeBy(11_000L)
             runCurrent()
             assertEquals("display_waiting", h.controller.uiState.value.noticeCode)
             notify(h, "from_a_newer_host", "Sent by the program.")
             assertEquals("display_waiting", h.controller.uiState.value.noticeCode)
             notify(h, "display_ready")
             assertNull(h.controller.uiState.value.noticeCode)
+            renderVideo(h.transport.openedSessions[0])
 
             // Closed by hand and sent again, it has its whole time.
             notify(h, "from_a_newer_host", "Sent by the program.")

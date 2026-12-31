@@ -47,4 +47,22 @@ class RemoteDesktopNoticesTest {
         assertEquals(KEEP, remoteDesktopNoticeEffect("display_waiting", "from_a_newer_host", "Something new."))
         assertEquals(KEEP, remoteDesktopNoticeEffect(null, "from_a_newer_host", ""))
     }
+
+    @Test
+    fun `display_waiting yields to an existing picture and stronger notices`() {
+        assertEquals(KEEP, remoteDesktopNoticeEffect(null, "display_waiting", "", hasPicture = true))
+        assertEquals(KEEP, remoteDesktopNoticeEffect("encoder_fallback", "display_waiting", "", hasPicture = true))
+        assertEquals(SHOW, remoteDesktopNoticeEffect("encoder_fallback", "display_waiting", "", hasPicture = false))
+        assertEquals(KEEP, remoteDesktopNoticeEffect("display_waiting", "encoder_fallback", "", hasPicture = false))
+        for (shown in listOf(
+            "display_asleep",
+            "no_active_display",
+            "screen_locked",
+            "screen_saver_protected",
+            "uipi_blocked",
+            "permission_lost",
+        )) {
+            assertEquals(KEEP, remoteDesktopNoticeEffect(shown, "display_waiting", "", hasPicture = false))
+        }
+    }
 }
