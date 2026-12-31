@@ -31,6 +31,7 @@ import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
 import { createMediaPeer } from '../state/LibDataChannelPeerSystem';
 import { DesktopMouseDevices } from '../state/DesktopMouseDevices';
+import { bindDesktopQuality } from '../state/DesktopQuality';
 import { DesktopSound } from '../state/DesktopSound';
 import { sessionStrings } from '../theme/SessionStrings';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
@@ -93,7 +94,6 @@ interface DesktopReturn {
   screen: number;
   listed: boolean;
   displayId?: number;
-  quality: RemoteDesktopQuality;
   view?: DesktopView;
 }
 let lastDesktop: DesktopReturn | undefined;
@@ -130,7 +130,7 @@ export struct RemoteDesktopPage {
         this.reconnect.stop();
         return false;
       }
-      this.choices.scope = scope;
+      if (!this.choices.scope) this.bindQuality(scope);
       return !this.inactive && !this.security.authenticating && this.store.desktopReachable(this.hostId);
     },
     (): void => { this.choices.reopen?.(); },
@@ -145,16 +145,23 @@ export struct RemoteDesktopPage {
   });
   private statusBar: RemoteDesktopStatusBar = new RemoteDesktopStatusBar(showStatusBar);
 
+  private bindQuality(scope: string): void {
+    const hostId = this.hostId;
+    const visit = this.visit;
+    this.choices.scope = scope;
+    bindDesktopQuality(this.choices, this.store, hostId,
+      (): boolean => this.visit === visit && visit === latestVisit && this.hostId === hostId);
+  }
+
   aboutToAppear(): void {
     this.syncOrientation();
     this.visit = ++latestVisit;
-    this.choices.scope = this.store.overviewResolutionScope(this.hostId);
+    this.bindQuality(this.store.overviewResolutionScope(this.hostId));
     const saved = lastDesktop;
     if (saved && saved.scope === this.choices.scope && systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) < saved.until) {
       this.choices.screen = saved.screen;
       this.choices.listed = saved.listed;
       this.choices.displayId = saved.displayId;
-      this.choices.quality = saved.quality;
       this.choices.view = saved.view;
     } else lastDesktop = undefined;
     this.unwatchHost = this.store.onHostConnectionChange((id: string): void => {
@@ -192,9 +199,10 @@ export struct RemoteDesktopPage {
       shown.scope === this.store.overviewResolutionScope(this.hostId)) {
       lastDesktop = {
         scope: shown.scope, until: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) + 300000,
-        screen: shown.screen, listed: shown.listed, displayId: shown.displayId, quality: shown.quality, view: shown.view,
+        screen: shown.screen, listed: shown.listed, displayId: shown.displayId, view: shown.view,
       };
     }
+    this.visit = 0;
     this.reconnect.stop();
     this.orientation.leave();
     this.statusBar.hide(false);
@@ -1196,7 +1204,7 @@ struct DesktopStage {
           Button(this.info.issue === 'resolution' ? this.copy().smooth : this.copy().retry)
             .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk).height(48).layoutWeight(1)
             .onClick((): void => {
-              if (this.info.issue === 'resolution') this.choices.quality = 'smooth';
+              this.choices.smoothOnce = this.info.issue === 'resolution';
               this.onRetry();
             });
         }.width('100%');
