@@ -732,7 +732,7 @@ struct HostCommandsPage: View {
   }
 }
 
-/// Which Claude Code and Codex agents Auto may pick for a workflow step, and the defaults.
+/// Which agents Auto may pick for a workflow step, and the defaults.
 private struct AutoPickPage: View {
   let host: HostModel
   @Binding var settings: WorkflowSettings?
@@ -745,7 +745,7 @@ private struct AutoPickPage: View {
         Section {
           if settings.agents.isEmpty {
             SetRow(
-              Text("No Claude Code or Codex agent"), note: Text("Steps run on those two. Add one to let Auto pick it."),
+              Text("No enabled agent available"), note: Text("Turn on or add an agent to let Auto pick it."),
               lead: .icon(.robot), noteLines: nil
             ) {}
           }

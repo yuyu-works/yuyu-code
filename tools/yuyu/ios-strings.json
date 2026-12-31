@@ -458,7 +458,12 @@
     "Runs at the higher of the chat level and the project’s grant.": "按对话权限和项目授权中较高的一个执行。",
     "In a Git project, its changes go on a branch of their own, away from your checkout.": "在 Git 项目里，它的改动放在单独的分支上，不影响你的工作目录。",
     "%@ is private: it only takes your private chats, not groups, comments or webhooks.": "%@ 是私密的：只接你的私聊，群、评论和 Webhook 不接。",
-    "You, and people you set to “Act without asking” on the computer, are answered right away.": "你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。"
+    "You, and people you set to “Act without asking” on the computer, are answered right away.": "你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。",
+    "%@ can't run workflow steps.": "%@ 不能执行工作流步骤。",
+    "Choose an enabled agent to run workflow steps.": "请选择一个已启用的智能体来执行工作流步骤。",
+    "No agent on %@ can do steps.": "%@ 上没有能做步骤的智能体。",
+    "No enabled agent available": "没有可用的智能体",
+    "Turn on or add an agent to let Auto pick it.": "启用或添加一个智能体，自动才会选到它。"
   },
   "YuyuWidgets/Localizable.xcstrings": {
     "Kettu": "鱼鱼 Code",
