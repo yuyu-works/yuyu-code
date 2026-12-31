@@ -1067,28 +1067,32 @@ export function writeCells(
   const under = formats && sparseStyle(formats)
   for (const cell of cells) {
     const style = sortedKeys(cell.style)
+    let styleRef: Cell['s']
     if (under) {
       // An absent flag means off in the grid but inherits the range in the file.
       // Write an explicit override only where the range would turn it back on.
       const inherited = under(cell.row, cell.col)
       for (const key of ['bold', 'italic', 'underline', 'strike', 'wrap'] as const) {
-        if (inherited[key] && !style[key]) style[key] = false
+        if (inherited[key] && !style[key]) {
+          style[key] = false
+          // Cells later in this or another sheet may need every named style.
+          styleRef = style
+        }
       }
     }
-    let name: string | undefined
-    if (Object.keys(style).length > 0) {
+    if (styleRef === undefined && Object.keys(style).length > 0) {
       const key = JSON.stringify(style)
       let named = styles.get(key)
       if (!named) {
         named = { name: `s${styles.size + 1}`, style }
         styles.set(key, named)
       }
-      name = named.name
+      styleRef = named.name
     }
     const address = cellName(cell)
     if (
       cell.formula === null &&
-      name === undefined &&
+      styleRef === undefined &&
       cell.text === undefined &&
       cell.error === undefined
     ) {
@@ -1103,7 +1107,7 @@ export function writeCells(
     const written: Cell = {}
     if (cell.value !== null) written.v = cell.value
     if (cell.formula !== null) written.f = cell.formula
-    if (name !== undefined) written.s = name
+    if (styleRef !== undefined) written.s = styleRef
     if (cell.text !== undefined) written.text = cell.text
     if (cell.error) written.error = true
     out[address] = written

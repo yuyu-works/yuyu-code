@@ -6,6 +6,7 @@ import {
   resolveCells,
   SHEET_LIMITS,
   workbookText,
+  type CellInput,
   type Workbook,
 } from '@shared/artifact-sheet'
 import { keptOfSheet, sheetId, univerData, workbookOf } from './univer-data'
@@ -62,10 +63,10 @@ it('keeps a large named format and the last value when saving an older workbook'
 })
 
 describe('single-cell changes under compact range formats', () => {
-  function reopen(book: Workbook, edit?: (a1: ICellData) => void): Workbook {
+  function reopen(book: Workbook, edit?: (cell: ICellData) => void, col = 0): Workbook {
     const data = univerData(book, FACE) as IWorkbookData
     const id = sheetId(0)
-    edit?.(data.sheets[id]!.cellData![0]![0]!)
+    edit?.(data.sheets[id]!.cellData![0]![col]!)
     const kept = new Map([[id, keptOfSheet(book.sheets[0]!, book)]])
     const parsed = parseWorkbook(workbookText(workbookOf(data, book, FACE, kept)))
     if ('problems' in parsed) throw new Error(parsed.problems.join(' '))
@@ -94,6 +95,31 @@ describe('single-cell changes under compact range formats', () => {
       a1.s = { bl: 1 }
     })
     expect(compareWorkbooks(book, restored)).toEqual([])
+  })
+
+  it('keeps a single override inline when other cells use every named style', () => {
+    const cells: Record<string, CellInput> = { B1: 2, C1: 3 }
+    for (let row = 1; row < SHEET_LIMITS.styles; row++) {
+      const color = '#' + row.toString(16).padStart(6, '0')
+      cells['A' + row] = { v: row, s: { color } }
+    }
+    const formats = [{ range: 'A1:IV10000', style: { bold: true } }]
+    const book: Workbook = { sheets: [{ name: 'Data', cells, formats }] }
+    const edited = reopen(
+      book,
+      (b1) => {
+        b1.s = { bl: 0 }
+      },
+      1,
+    )
+    for (const saved of [edited, reopen(edited)]) {
+      expect(Object.keys(saved.styles!)).toHaveLength(SHEET_LIMITS.styles)
+      expect(saved.sheets[0]!.cells.B1).toEqual({ v: 2, s: { bold: false } })
+      expect(styles(saved)[2]!.bold).toBe(true)
+      expect(compareWorkbooks(book, saved)).toEqual([
+        { sheet: 'Data', index: 0, range: 'B1', cells: 1 },
+      ])
+    }
   })
 
   it('remembers cleared flags across overlapping formats when the grid omits its style', () => {
