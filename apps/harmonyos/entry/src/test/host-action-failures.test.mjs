@@ -1021,7 +1021,7 @@ test('a signed-out fleet can still act on both kinds of direct pairing', async (
   other.receive({ type: 'event', event: { type: 'updates.changed', status: READY } });
   const sheet = await show(FleetUpdateSheet, mac);
   await press(sheet, copy.fleetUpdateAll);
-  assert.deepEqual(mac.asked, ['updates.restart']);
+  assert.deepEqual(mac.asked, ['bots.list', 'updates.restart']);
   assert.deepEqual(calls, ['updates.restart']);
   other.close();
 });

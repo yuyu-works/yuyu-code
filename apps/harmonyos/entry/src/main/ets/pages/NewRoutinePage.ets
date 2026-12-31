@@ -283,6 +283,7 @@ export struct NewRoutinePage {
               agentId: this.agentId,
               options: this.options,
               botName: this.followingBotName(),
+              botId: this.hostId === this.copiedHostId ? this.copiedDraft?.botId ?? '' : '',
               palette: this.palette,
               lang: this.lang,
               onChange: (sel: RoutineWhereSelection): void => {

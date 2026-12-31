@@ -3,7 +3,7 @@
 // Handles review, person, asking, blocked, stuck, and end_merge TaskNeedSummary
 // items with multi-item paging.
 
-import { actionableTaskNeeds, taskRetryIdentity, AnswerPause, isNoteOnlyReview, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
+import { actionableTaskNeeds, taskRetryIdentity, AnswerPause, compareStableVersion, isNoteOnlyReview, parseStableVersionParts, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   AskedRequest,
   DockEntry,
@@ -51,6 +51,7 @@ export struct TaskDock {
   /** The item it shows, by its key. The page may set it, too, to open another. */
   @Link @Watch('onTaskViewChange') shownNeed: string;
   @Prop @Watch('onTaskViewChange') hostId: string = '';
+  @Prop hostVersion: string = '';
   @Prop hostOnline: boolean = true;
   @Prop busy: boolean = false;
   @Prop palette: ThemePalette;
@@ -267,6 +268,15 @@ export struct TaskDock {
 
   private blockedElsewhere(item: TaskNeedSummary): string {
     return item.blockedReason !== undefined ? (taskBlockedElsewhereText(item.blockedReason, this.lang) ?? '') : '';
+  }
+
+  private retryTitle(item: TaskNeedSummary): string {
+    // For this reason tasks.retry grants one extra round and also accepts a note.
+    if (item.stuckReason === 'send_back_limit' && parseStableVersionParts(this.hostVersion) !== null &&
+      compareStableVersion(this.hostVersion, '0.2.14') >= 0) {
+      return this.lang === 'zh-CN' ? '允许再退回 1 轮' : 'Allow 1 more round';
+    }
+    return workflowCopy(this.lang).blockedRetry;
   }
 
   private stuckSummary(item: TaskNeedSummary): string {
@@ -719,7 +729,7 @@ export struct TaskDock {
           });
 
           Button({ type: ButtonType.Normal }) {
-            Text(workflowCopy(this.lang).blockedRetry)
+            Text(this.retryTitle(item))
               .fontSize(13.5)
               .fontWeight(600)
               .fontColor(this.approvalPalette().onFill);

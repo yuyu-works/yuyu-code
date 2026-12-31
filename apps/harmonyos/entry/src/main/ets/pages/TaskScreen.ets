@@ -1045,6 +1045,7 @@ export struct TaskScreen {
             taskView: this.displayedView, readView: (): TaskViewSummary | undefined => this.taskView(),
             shownNeed: this.dockNeed,
             hostId: this.hostId,
+            hostVersion: this.store.hostById(this.hostId)?.version ?? '',
             hostOnline: this.hostOnline(),
             busy: this.actionBusy,
             palette: this.palette,

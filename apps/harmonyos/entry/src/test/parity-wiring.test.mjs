@@ -3476,3 +3476,21 @@ test('removing a Bot reveals the previous chat even when both hosts use the same
     assert.equal(store.activeSessionId, null);
   }
 });
+
+test('unlock consumes a child receipt only for the same submission and account', () => {
+  for (const change of ['none', 'account', 'visit', 'gone']) {
+    const { page, store, show, accountSession } = heldPages(['NewSubSessionPage']);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const form = show('NewSubSessionPage');
+    const sent = form.onVisit();
+    page.security.locked = true;
+    form.onCreated('a/child', sent);
+    assert.notEqual(store.activeSessionId, 'a/child');
+    if (change === 'visit') form.onVisit();
+    if (change === 'account') accountSession.sessionGeneration++;
+    if (change === 'gone') page.popRoute();
+    page.security.locked = false;
+    page.onSecurityChange();
+    assert.equal(store.activeSessionId === 'a/child', change === 'none', change);
+  }
+});

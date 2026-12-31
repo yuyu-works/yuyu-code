@@ -243,6 +243,7 @@ export struct ComposerBar {
   @Prop textSizeIndex: number = 2;
   @Prop online: boolean = false;
   @Prop canSend: boolean = false;
+  @Prop botPermissionSync: string = '';
   @Prop items: DraftTile[] = [];
   @Prop draftHost: string = '';
   @Prop draftOwner: string = '';
@@ -937,6 +938,7 @@ export struct ComposerBar {
   }
 
   private modeOption(): SessionConfig | undefined {
+    if (this.botPermissionSync.length > 0) return undefined;
     return this.config().find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
   }
 
@@ -1968,7 +1970,9 @@ export struct ComposerBar {
 
   @Builder
   private ModeChip() {
-    if (this.modeOption() !== undefined) {
+    if (this.botPermissionSync.length > 0) {
+      Text(this.botPermissionSync).fontSize(14).fontColor(this.palette.ink3);
+    } else if (this.modeOption() !== undefined) {
       Row({ space: 4 }) {
         YuyuIcon({
           icon: modeIconOf(this.modeChipValue(), this.modeChipName(), this.session.agentId),
