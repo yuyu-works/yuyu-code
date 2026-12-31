@@ -677,8 +677,13 @@ final class MarketplaceModel {
             let reloaded = try await host.client.reloadSkill(skill.id)
             guard batch.current else { throw CancellationError() }
             try await editSkillsByID(batch: batch) { skills in
-              guard reloaded.id == skill.id, let current = skills.first(where: { $0.id == skill.id }) else { return [] }
+              guard reloaded.id == skill.id, let current = skills.first(where: { $0.id == skill.id }),
+                current.source == skill.source, current.origin == skill.origin, current.version == skill.version
+              else { return [] }
               var updated = reloaded
+              updated.on = current.on
+              updated.agents = current.agents
+              updated.projects = current.projects
               updated.displayName = current.displayName
               return [updated]
             }

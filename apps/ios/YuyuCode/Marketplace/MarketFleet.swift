@@ -231,7 +231,19 @@ struct MarketFleet {
     }
   }
 
-  func updateAll(isSelected: @escaping @MainActor () -> Bool = { true }) {
+  /// A return to the same shelf starts a new visit, even when the computer never disconnected.
+  @MainActor
+  final class UpdatePage {
+    private var revision = 0
+
+    func invalidate() { revision += 1 }
+
+    func updateAll(_ fleet: MarketFleet) {
+      fleet.updateAll { [revision] in self.revision == revision }
+    }
+  }
+
+  func updateAll(isSelected: @escaping @MainActor () -> Bool) {
     guard !updating, isSelected() else { return }
     let jobs = plan.map { model, selection in
       let batch = Batch(model: model, expectedAccountRevision: model.accountRevision, isSelected: isSelected)

@@ -18,13 +18,13 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     let host = HostModel("First")
     let model = host.model
     if method == "plugins.checkUpdates" {
-      model.kettuPlugins.installed = [try installed().decode()]
+      model.kettuPlugins.keep(try installed().decode())
     } else {
       try model.installSkill(method == "market.addSkill" ? "kettu:abcdefghij" : "ordinary")
     }
     host.channel.pause = method
     let fleet = MarketFleet([host])
-    fleet.updateAll()
+    MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { host.channel.waiting != nil }
     let sent = host.channel.sent
     model.clearAccountData()
@@ -39,7 +39,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
   @Test func switchingComputersAndBackInvalidatesTheOriginalCheck() async throws {
     let host = HostModel("First")
     let model = host.model
-    model.kettuPlugins.installed = [try installed().decode()]
+    model.kettuPlugins.keep(try installed().decode())
     host.channel.pause = "plugins.checkUpdates"
     final class Selection { var id = "First"; var revision = 0 }
     let selection = Selection()
@@ -56,15 +56,140 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     #expect(model.toast == nil && model.busy.isEmpty)
   }
 
+  @Test(arguments: ["plugins.checkUpdates", "market.reloadSkill"])
+  func installedShelfExpiresWhenReopened(_ method: String) async throws {
+    let host = HostModel("First")
+    let other = HostModel("Second")
+    let model = host.model
+    if method == "plugins.checkUpdates" {
+      model.kettuPlugins.keep(try installed().decode())
+    } else {
+      try model.installSkill("one")
+      try model.installSkill("two")
+    }
+    host.channel.pause = method
+    var shelf = MarketFleet([host])
+    #expect(shelf.updates.count == (method == "plugins.checkUpdates" ? 1 : 2))
+    let page = MarketFleet.UpdatePage()
+    page.updateAll(shelf)
+    try await waitFor { host.channel.waiting != nil }
+    page.invalidate()
+    shelf = MarketFleet([other])
+    #expect(!shelf.updating)
+    page.invalidate()
+    shelf = MarketFleet([host])
+    host.channel.release()
+    try await waitFor { !shelf.updating }
+    #expect(host.channel.sent == [method])
+    #expect(other.channel.sent.isEmpty)
+    #expect(model.toast == nil && model.busy.isEmpty)
+    #expect(host.channel.saved == nil)
+  }
+
+  @Test(arguments: ["list", "keep", "drop"])
+  func latePluginListRespectsNewerChanges(_ change: String) async throws {
+    let host = HostModel("First")
+    let plugins = host.model.kettuPlugins
+    let initial = installed()
+    let item: InstalledYuyuPlugin = try initial.decode()
+    let held = installed(extra: [
+      "held": ["version": "2", "revision": "new", "script": false, "permissions": [], "foundAt": 1]
+    ])
+    plugins.keep(item)
+    let fleet = MarketFleet([host])
+    if change == "list" {
+      host.channel.pause = "plugins.checkUpdates"
+      MarketFleet.UpdatePage().updateAll(fleet)
+      try await waitFor { host.channel.waiting != nil }
+    }
+    host.channel.plugins = [initial, installed(extra: ["id": "other"])]
+    host.channel.pauseRoles = true
+    let old = Task { await plugins.load() }
+    try await waitFor { host.channel.rolesWaiting != nil && host.channel.sent.contains("plugins.list") }
+    switch change {
+    case "list":
+      host.channel.plugins = [held]
+      await plugins.load()
+      #expect(plugins.plugin(item.id)?.held?.revision == "new")
+    case "keep": plugins.keep(try held.decode())
+    default: plugins.drop(item.id)
+    }
+    host.channel.rolesWaiting?.resume()
+    await old.value
+    if change == "drop" {
+      #expect(plugins.plugin(item.id) == nil)
+    } else {
+      #expect(plugins.plugin(item.id)?.held?.revision == "new")
+    }
+    #expect((plugins.plugin("other") != nil) == (change != "list"))
+    if change == "list" {
+      host.channel.release()
+      try await waitFor { !fleet.updating }
+      #expect(!host.channel.sent.contains("plugins.applyUpdate"))
+      #expect(plugins.plugin(item.id)?.held?.revision == "new")
+    }
+    // A fresh list can clear a hold after rejection or report the approved revision.
+    host.channel.plugins = [initial]
+    await plugins.load()
+    #expect(plugins.plugin(item.id) == item)
+    plugins.keep(try held.decode())
+    host.channel.plugins = [installed(extra: ["revision": "2"])]
+    let batch = MarketFleet.Batch(model: host.model, expectedAccountRevision: host.model.accountRevision) { true }
+    await plugins.load(batch: batch)
+    #expect(plugins.plugin(item.id)?.revision == "2")
+    #expect(plugins.plugin(item.id)?.held == nil)
+    host.channel.plugins = []
+    await plugins.load()
+    #expect(plugins.installed.isEmpty)
+  }
+
+  @Test(arguments: ["preferences", "removed", "replaced", "upgraded"])
+  func ordinarySkillUsesTheRegistrationAtSaveTime(_ change: String) async throws {
+    let host = HostModel("First")
+    let model = host.model
+    try model.installSkill("one")
+    host.channel.pause = "settings.get"
+    let fleet = MarketFleet([host])
+    MarketFleet.UpdatePage().updateAll(fleet)
+    try await waitFor { host.channel.waiting != nil }
+    var latest = try #require(host.channel.skill.objectValue)
+    latest["on"] = false
+    latest["agents"] = ["codex"]
+    latest["projects"] = ["mode": "only", "paths": ["/new"]]
+    latest["displayName"] = "Personal"
+    if change == "replaced" { latest["origin"] = "different" }
+    if change == "upgraded" { latest["version"] = "3" }
+    if change == "preferences" {
+      host.channel.skill = .object(latest)
+    } else {
+      model.kept = MarketSettings(skills: change == "removed" ? [] : [try JSONValue.object(latest).decode()])
+    }
+    let before = model.kept
+    host.channel.release()
+    try await waitFor { !fleet.updating }
+    if change == "preferences" {
+      let saved = try #require(host.channel.saved)
+      for key in ["on", "agents", "projects", "displayName"] {
+        #expect(saved[key] == latest[key])
+      }
+      latest["version"] = "2"
+      let expected: MarketSkill = try JSONValue.object(latest).decode()
+      #expect(model.keptSkill("one") == expected)
+    } else {
+      #expect(!host.channel.sent.contains("settings.update"))
+      #expect(model.kept == before)
+    }
+  }
+
   @Test func loginChangesWhilePluginWaitsItsTurn() async throws {
     let host = HostModel("First")
     let model = host.model
     let plugin: InstalledYuyuPlugin = try installed().decode()
-    model.kettuPlugins.installed = [plugin]
+    model.kettuPlugins.keep(plugin)
     let gate = AsyncStream.makeStream(of: Void.self)
     model.pluginTurns[plugin.id] = Task { for await _ in gate.stream {} }
     let fleet = MarketFleet([host])
-    fleet.updateAll()
+    MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { model.busy.contains(MarketplaceModel.pluginBusy(plugin.id)) }
     model.clearAccountData()
     gate.continuation.finish()
@@ -88,7 +213,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     let fleet = MarketFleet([a, b])
     #expect(fleet.updates.count == 3)
     b.channel.pause = "market.reloadSkill"
-    fleet.updateAll()
+    MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { b.channel.waiting != nil && a.channel.themeInstalls == 1 }
     #expect(a.model.toast == nil)
     b.channel.release()
@@ -112,14 +237,14 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
   func holdArrivingDuringAPluginRequestWins(_ method: String) async throws {
     let host = HostModel("First")
     let model = host.model
-    model.kettuPlugins.installed = [try installed().decode()]
+    model.kettuPlugins.keep(try installed().decode())
     host.channel.pause = method
     let fleet = MarketFleet([host])
-    fleet.updateAll()
+    MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { host.channel.waiting != nil }
-    model.kettuPlugins.installed[0] = try installed(extra: [
+    model.kettuPlugins.keep(try installed(extra: [
       "held": ["version": "2", "revision": "2", "script": false, "permissions": [], "foundAt": 1]
-    ]).decode()
+    ]).decode())
     host.channel.release()
     try await waitFor { !fleet.updating }
     #expect(host.channel.sent.contains("plugins.applyUpdate") == (method == "plugins.applyUpdate"))
@@ -132,16 +257,17 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     let host = HostModel("First")
     let model = host.model
     let other: JSONObject = ["id": "other"]
-    model.kettuPlugins.installed = [try installed().decode(), try installed(extra: other).decode()]
+    model.kettuPlugins.keep(try installed().decode())
+    model.kettuPlugins.keep(try installed(extra: other).decode())
     host.channel.pause = "plugins.checkUpdates"
     host.channel.safeUpdate = false
     host.channel.otherPlugin = installed(extra: other)
     let fleet = MarketFleet([host])
-    fleet.updateAll()
+    MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { host.channel.waiting != nil }
-    model.kettuPlugins.installed[1] = try installed(extra: [
+    model.kettuPlugins.keep(try installed(extra: [
       "id": "other", "held": ["version": "2", "revision": "2", "script": false, "permissions": [], "foundAt": 1],
-    ]).decode()
+    ]).decode())
     host.channel.release()
     try await waitFor { !fleet.updating }
     #expect(host.channel.sent.filter { $0 == "plugins.checkUpdates" }.count == 1)
@@ -162,6 +288,9 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
   var safeUpdate = true
   var otherPlugin: JSONValue?
   var themeInstalls = 0
+  var plugins: [JSONValue] = []
+  var pauseRoles = false
+  var rolesWaiting: CheckedContinuation<Void, Never>?
 
   nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
 
@@ -177,6 +306,15 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
       await withCheckedContinuation { waiting = $0 }
     }
     switch method {
+    case "plugins.list": return ["plugins": .array(plugins)]
+    case "plugins.refs": return ["plugins": []]
+    case "commands.list": return ["commands": []]
+    case "roles.list":
+      if pauseRoles {
+        pauseRoles = false
+        await withCheckedContinuation { rolesWaiting = $0 }
+      }
+      return ["roles": []]
     case "plugins.checkUpdates":
       let safe: JSONObject = ["availableUpdate": ["version": "2", "revision": "2", "sends": [], "foundAt": 1]]
       var list = [installed(extra: safeUpdate ? safe : [:])]
@@ -190,6 +328,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     case "market.addSkill", "market.reloadSkill":
       if failReload { throw HostRequestError(code: "internal", message: "Offline") }
       var next = try #require(skill.objectValue)
+      if method == "market.reloadSkill" { next["id"] = params["id"] }
       next["displayName"] = nil
       next["projects"] = nil
       next["version"] = "2"
@@ -225,7 +364,7 @@ final class MarketplaceModel {
   var skillUpdates: [String: SkillUpdateInfo] = [:]
   var accountRevision = 0
   let canEditMarketplace = true, isFollowingKept = false
-  let kettuPlugins = Plugins()
+  var kettuPlugins: HostPlugins { HostPlugins.of(host) }
   var communityInstalled: CommunityInstalled? = CommunityInstalled(standings: [
     "abcdefghij": .listed(current: "2.0.0", versions: ["1.2.0", "2.0.0"], unlisted: false)
   ])
@@ -242,18 +381,15 @@ final class MarketplaceModel {
       "projects": ["mode": "only", "paths": ["/work"]],
     ]
     host.channel.skill = item
-    kept = MarketSettings(skills: [try item.decode()])
+    kept = MarketSettings(skills: (kept?.skills ?? []) + [try item.decode()])
     skillUpdates[id] = try JSONValue.object(["id": .string(id), "hasUpdate": true]).decode()
   }
 }
 
-final class Plugins {
-  var installed: [InstalledYuyuPlugin] = []
-  func plugin(_ id: String) -> InstalledYuyuPlugin? { installed.first { $0.id == id } }
-  func keep(_ item: InstalledYuyuPlugin) {
-    if let index = installed.firstIndex(where: { $0.id == item.id }) { installed[index] = item }
-  }
-  func load(batch: MarketFleet.Batch? = nil) async {}
+extension WorkflowLocale { static var code: String { "en" } }
+extension HostModel {
+  enum Update: Sendable { case connected, foreground, event(JSONValue) }
+  func updates() -> AsyncStream<Update> { AsyncStream { $0.finish() } }
 }
 
 final class WorkflowLibrary {

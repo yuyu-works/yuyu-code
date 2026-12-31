@@ -151,6 +151,7 @@ struct InstalledShelf: View {
   /// The computers that are online.
   let models: [MarketplaceModel]
   let query: String
+  let updatePage: MarketFleet.UpdatePage
   @Binding var open: MarketOpen?
   @Environment(AppModel.self) private var app
 
@@ -257,7 +258,7 @@ struct InstalledShelf: View {
             icon: .download, title: updates.count == 1 ? Text("1 update") : Text("\(updates.count) updates"),
             note: Text(verbatim: updates.formatted(.list(type: .and, width: .narrow)))
           ) {
-            Button(updates.count == 1 ? "Update" : "Update all") { fleet.updateAll() }
+            Button(updates.count == 1 ? "Update" : "Update all") { updatePage.updateAll(fleet) }
               .buttonStyle(.primary(.small)).fixedSize().disabled(fleet.updating)
           }
         }

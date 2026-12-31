@@ -16,6 +16,7 @@ fi
 market=YuyuCode/Marketplace
 {
   cat Tests/MarketBatchTests.swift
+  sed '/^import SwiftUI/d' "$market/HostPlugins.swift"
   sed -n '/^private let contents:/,/^private func installed(/{ /^private func installed(/!p; }
     /^private func installed(/,/^}/p' Packages/YuyuKit/Tests/YuyuKitTests/PluginTests.swift
   sed -n '/^struct MarketToast:/,/^}/p' "$market/MarketplaceModel.swift"
