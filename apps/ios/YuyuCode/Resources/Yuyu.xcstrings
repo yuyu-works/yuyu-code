@@ -23400,6 +23400,57 @@
         }
       }
     },
+    "Only this damaged workflow file will be removed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only this damaged workflow file will be removed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只移除这份损坏的工作流文件。"
+          }
+        }
+      }
+    },
+    "Remove this workflow file on that computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove this workflow file on that computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请到那台电脑上清理这份工作流文件。"
+          }
+        }
+      }
+    },
+    "This workflow file has changed. Check it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This workflow file has changed. Check it again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这份工作流文件已变化，请重新查看。"
+          }
+        }
+      }
+    },
     "Compare new version": {
       "extractionState": "manual",
       "localizations": {

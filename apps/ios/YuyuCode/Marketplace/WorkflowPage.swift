@@ -28,7 +28,8 @@ struct WorkflowPage: View {
   }
 
   @State private var fileSheet: FileSheet?
-  @State private var removing = false
+  @State private var removing: WorkflowRemoval?
+  @State private var removalTask: Task<Void, Never>?
   @State private var checking = false
   @State private var checked: String?
   /// What the computer keeps and how its servers are connected, for what it uses.
@@ -114,12 +115,20 @@ struct WorkflowPage: View {
       }
     }
     .confirmationDialog(
-      Text("Delete \(entry?.shownName ?? "")?"), isPresented: $removing, titleVisibility: .visible
-    ) {
-      Button("Delete", role: .destructive) { remove() }
-    } message: {
-      Text("Its file and its pins are removed. Tasks already running through it carry on with their own copy.")
+      Text("Delete \(removing?.entry.shownName ?? "")?"),
+      isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+      titleVisibility: .visible, presenting: removing
+    ) { target in
+      Button("Delete", role: .destructive) { remove(target) }
+    } message: { target in
+      if target.entry.workflow == nil {
+        Text(verbatim: yuyuVersionText("Only this damaged workflow file will be removed."))
+      } else {
+        Text("Its file and its pins are removed. Tasks already running through it carry on with their own copy.")
+      }
     }
+    .onChange(of: [host.id, workflowId]) { cancelRemoval() }
+    .onDisappear { cancelRemoval() }
     .alert("Couldn't change the workflow", isPresented: Binding(get: { failure != nil }, set: { _ in failure = nil })) {
       Button("OK", role: .cancel) {}
     } message: {
@@ -679,8 +688,11 @@ struct WorkflowPage: View {
     }
     if !items.isEmpty { items.append(.line) }
     items.append(
-      .row(String(localized: "Delete…"), icon: .trash, danger: true, disabled: !host.state.isConnected) {
-        removing = true
+      .row(
+        String(localized: "Delete…"), icon: .trash, danger: true,
+        disabled: !host.state.isConnected || removalTask != nil
+      ) {
+        removing = WorkflowRemoval(hostID: host.id, entry: entry)
       })
     return items
   }
@@ -720,14 +732,36 @@ struct WorkflowPage: View {
     }
   }
 
-  private func remove() {
-    Task {
+  private func cancelRemoval() {
+    removing = nil
+    removalTask?.cancel()
+    removalTask = nil
+  }
+
+  private func remove(_ target: WorkflowRemoval) {
+    guard removalTask == nil, !host.wasRemoved, host.state.isConnected else { return }
+    removalTask = Task {
+      defer { if !Task.isCancelled { removalTask = nil } }
+      guard !Task.isCancelled else { return }
       do {
-        try await host.client.removeWorkflow(workflowId)
-        library.drop(workflowId)
-        dismiss()
+        let outcome = try await target.confirm(on: host.client, hostID: host.id, current: library.entry(workflowId))
+        guard !Task.isCancelled, !host.wasRemoved else { return }
+        switch outcome {
+        case .dismiss:
+          library.drop(workflowId)
+          dismiss()
+        case .refresh:
+          await library.load()
+        case .changed:
+          failure = yuyuVersionText("This workflow file has changed. Check it again.")
+          await library.load()
+        case .onComputer:
+          failure = yuyuVersionText("Remove this workflow file on that computer.")
+        }
       } catch {
+        guard !Task.isCancelled else { return }
         failure = error.localizedDescription
+        if target.entry.workflow == nil { await library.load() }
       }
     }
   }

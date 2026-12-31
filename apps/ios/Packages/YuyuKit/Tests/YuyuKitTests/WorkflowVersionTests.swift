@@ -843,3 +843,89 @@ private func pendingReadJSON(
     #expect(!PendingWorkflowRead.isCompleteWorkflow(badReviewOf))
   }
 }
+
+@Suite struct WorkflowRemovalTests {
+  private let hash = String(repeating: "a", count: 64)
+
+  private func broken() throws -> WorkflowEntry {
+    try entryJSON(hash: hash, workflow: nil, problems: [["at": "", "message": "Bad YAML"]]).decode()
+  }
+
+  @Test func changedFileOrComputerCancelsConfirmation() async throws {
+    let entry = try broken()
+    let removal = WorkflowRemoval(hostID: "desk", entry: entry)
+    var moved = entry
+    moved.file = "/other/ship.yaml"
+    var replaced = entry
+    replaced.hash = String(repeating: "b", count: 64)
+    var fixed = entry
+    fixed.workflow = try entryJSON().decode(as: WorkflowEntry.self).workflow
+    let channel = CallRecorder()
+    let client = HostClient(channel: channel)
+    for current in [moved, replaced, fixed] {
+      let outcome = try await removal.confirm(on: client, hostID: "desk", current: current)
+      #expect(outcome == .changed)
+    }
+    let switched = try await removal.confirm(on: client, hostID: "other", current: entry)
+    #expect(switched == .changed)
+    #expect(channel.requests.isEmpty)
+  }
+
+  @Test func exactFileAndRemainingControlNavigation() async throws {
+    let entry = try broken()
+    let removal = WorkflowRemoval(hostID: "desk", entry: entry)
+    for remaining in [true, false] {
+      let channel = CallRecorder(["workflows.removeBroken": ["remaining": .bool(remaining)]])
+      let outcome = try await removal.confirm(on: HostClient(channel: channel), hostID: "desk", current: entry)
+      #expect(outcome == (remaining ? .refresh : .dismiss))
+      #expect(channel.requests.map(\.method) == ["workflows.removeBroken"])
+      #expect(channel.last?.params == ["workflowId": "ship", "file": "/workflows/ship.yaml", "hash": .string(hash)])
+    }
+  }
+
+  @Test func lostReplyRetryAndOldHostNeverDeleteByID() async throws {
+    let entry = try broken()
+    let removal = WorkflowRemoval(hostID: "desk", entry: entry)
+    let channel = CallRecorder()
+    do {
+      _ = try await removal.confirm(on: HostClient(channel: channel), hostID: "desk", current: entry)
+      Issue.record("A missing receipt cannot confirm removal")
+    } catch {}
+    #expect(channel.requests.map(\.method) == ["workflows.removeBroken"])
+    for code in ["conflict", "unknown_method", "method_not_found"] {
+      let retry = CallRecorder(errors: ["workflows.removeBroken": HostRequestError(code: code, message: "")])
+      let outcome = try await removal.confirm(on: HostClient(channel: retry), hostID: "desk", current: entry)
+      #expect(outcome == (code == "conflict" ? .changed : .onComputer))
+      #expect(retry.requests.map(\.method) == ["workflows.removeBroken"])
+      #expect(retry.last?.params == channel.last?.params)
+    }
+  }
+
+  @Test func missingIdentityAndPluginAreProtected() async throws {
+    let channel = CallRecorder()
+    var gone = try broken()
+    gone.problems[0].code = "workflowFile.fileGone"
+    var noHash = try broken()
+    noHash.hash = ""
+    var noFile = try broken()
+    noFile.file = nil
+    var plugin = try entryJSON().decode(as: WorkflowEntry.self)
+    plugin.origin = try JSONValue.object(["kind": "plugin"]).decode(as: WorkflowOrigin.self)
+    for entry in [gone, noHash, noFile, plugin] {
+      let removal = WorkflowRemoval(hostID: "desk", entry: entry)
+      let outcome = try await removal.confirm(on: HostClient(channel: channel), hostID: "desk", current: entry)
+      #expect(outcome == .onComputer)
+    }
+    #expect(channel.requests.isEmpty)
+  }
+
+  @Test func readableWorkflowStillUsesWholeRemoval() async throws {
+    let entry = try entryJSON().decode(as: WorkflowEntry.self)
+    let removal = WorkflowRemoval(hostID: "desk", entry: entry)
+    let channel = CallRecorder()
+    let outcome = try await removal.confirm(on: HostClient(channel: channel), hostID: "desk", current: entry)
+    #expect(outcome == .dismiss)
+    #expect(channel.requests.map(\.method) == ["workflows.remove"])
+    #expect(channel.last?.params == ["workflowId": "ship"])
+  }
+}
