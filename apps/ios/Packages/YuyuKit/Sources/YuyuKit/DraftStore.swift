@@ -634,6 +634,22 @@ public final class DraftStore: Sendable {
       immediate: cleared, replacing: original)
   }
 
+  /// Replace the unanswered snapshot in one write, without resurrecting it after the retry settles.
+  public func retryFirstSend(
+    _ send: PendingSend, message: SessionDraft, for target: BotFirstMessageTarget,
+    replacing pending: PendingSend, in original: SessionDraft
+  ) -> SessionDraft? {
+    var previous = original
+    guard pending.unsure, pending.scope == target.botId, send.scope == pending.scope,
+      send.message == pending.message, message.message == pending.message,
+      previous.finishFirst(pending, rejected: false)
+    else { return nil }
+    let next = previous.editingFirst(message).sendingFirst(send)
+    guard put(next, in: draftFile(target.draftKey, on: target.hostId), hostId: target.hostId, replacing: original)
+    else { return nil }
+    return next
+  }
+
   /// A late reply can settle only its request, including when the editor changed during a write.
   @discardableResult
   public func finishFirstSend(_ send: PendingSend, for target: BotFirstMessageTarget, rejected: Bool = false)
