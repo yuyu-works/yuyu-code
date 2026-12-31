@@ -418,6 +418,20 @@ test('a copy waits for the target computer’s first agent and submits the one s
   assert.equal(drafts[0][1].agentId, 'claude-code');
 });
 
+test('switching computers keeps a matching second choice even when the list arrives late', async () => {
+  const { page, store, drafts } = copyForm({ bot: { ...ops, agentId: 'codex' } });
+  delete store.hostAgentsByHost.york;
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.equal(page.canSubmit(), false);
+  assert.doesNotMatch(textOn(page), /No agents/);
+  store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+  assert.match(textOn(page), /Agent Codex/);
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'codex');
+  assert.deepEqual(drafts[0][1].options, []);
+});
+
 test('a fixed copy replaces an unlisted agent on the original computer', async () => {
   const { page, drafts } = copyForm({ duplicateFrom: baseBotRoutine({ agentId: 'hidden', botId: undefined }) });
   await page.submit();
