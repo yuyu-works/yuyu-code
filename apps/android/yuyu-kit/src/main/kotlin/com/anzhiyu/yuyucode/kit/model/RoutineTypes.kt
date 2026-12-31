@@ -1401,7 +1401,8 @@ data class RoutineDraft(
             stagedHostId: String?,
             targetHostId: String?,
             agentChanged: Boolean,
-        ): Boolean = stagedDraft?.inheritBotAgent == true && !stagedDraft.botId.isNullOrBlank() &&
+            botGone: Boolean = false,
+        ): Boolean = !botGone && stagedDraft?.inheritBotAgent == true && !stagedDraft.botId.isNullOrBlank() &&
             stagedHostId != null && stagedHostId == targetHostId && !agentChanged
 
         /**
@@ -1422,10 +1423,11 @@ data class RoutineDraft(
             timeLimitMinutes: Int,
             agentChanged: Boolean = false,
             scopeChanged: Boolean = false,
+            botGone: Boolean = false,
         ): RoutineDraft {
             val sameHost = stagedDraft != null && stagedHostId != null && stagedHostId == targetHostId
-            val keptBotId = if (sameHost) stagedDraft?.botId?.takeIf { it.isNotBlank() } else null
-            val keptInheritBotAgent = copyFollowsBot(stagedDraft, stagedHostId, targetHostId, agentChanged)
+            val keptBotId = if (sameHost && !botGone) stagedDraft?.botId?.takeIf { it.isNotBlank() } else null
+            val keptInheritBotAgent = copyFollowsBot(stagedDraft, stagedHostId, targetHostId, agentChanged, botGone)
                 .takeIf { it }
             val keptReadRoots = if (sameHost) stagedDraft?.readRoots?.takeIf { it.isNotEmpty() } else null
             val keptReportPolicy = if (keptBotId != null) {

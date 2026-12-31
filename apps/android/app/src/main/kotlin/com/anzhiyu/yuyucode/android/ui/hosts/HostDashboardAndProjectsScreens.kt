@@ -112,6 +112,7 @@ import com.anzhiyu.yuyucode.android.ui.remotedesktop.rememberRemoteDesktopStatus
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.remoteDesktopPathText
 import com.anzhiyu.yuyucode.kit.client.addProject
 import com.anzhiyu.yuyucode.kit.client.completePath
+import com.anzhiyu.yuyucode.kit.client.dashboardUsageTotal
 import com.anzhiyu.yuyucode.kit.client.diagnosticsStatus
 import com.anzhiyu.yuyucode.kit.client.gitStatus
 import com.anzhiyu.yuyucode.kit.client.remoteStatus
@@ -119,7 +120,6 @@ import com.anzhiyu.yuyucode.kit.client.removeProject
 import com.anzhiyu.yuyucode.kit.client.routines
 import com.anzhiyu.yuyucode.kit.client.setWorktreeSettings
 import com.anzhiyu.yuyucode.kit.client.syncStatus
-import com.anzhiyu.yuyucode.kit.client.usageTotal
 import com.anzhiyu.yuyucode.kit.client.worktreeSettings
 import com.anzhiyu.yuyucode.kit.model.BranchName
 import com.anzhiyu.yuyucode.kit.model.HostBattery
@@ -218,15 +218,15 @@ fun HostDashboardScreen(
         if (YuyuBrand.CLOUD_SYNC) {
             runCatching { host.client.syncStatus() }.onSuccess { syncState = it }
         }
-        runCatching {
+        runCatchingActive {
             val cal = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }
-            host.client.usageTotal(from = cal.timeInMillis.toDouble(), to = System.currentTimeMillis().toDouble())
-        }.onSuccess { todayUsage = it }
+            host.client.dashboardUsageTotal(from = cal.timeInMillis.toDouble(), to = System.currentTimeMillis().toDouble())
+        }.getOrNull()?.let { todayUsage = it }
         runCatching { host.client.routines() }.onSuccess { list ->
             activeRoutinesCount = list.routines.count { it.state.rawValue == "on" }
         }
