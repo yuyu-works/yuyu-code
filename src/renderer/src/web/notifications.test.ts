@@ -3,7 +3,9 @@ import type { HostAttention } from '@shared/remote/host-admin'
 import type { HostLink, LinkState } from '@shared/remote/link'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { commandOn, notifyAttention, type BrowserNotifications } from './notifications'
-import { WebPush } from './push'
+import { setPlanLimitNotices, syncPush, usePlanLimitNotices, WebPush } from './push'
+import { DEFAULT_CHOICES, NOTIFICATIONS_GET, NOTIFICATIONS_SET } from '@shared/remote/push'
+import { encodeRelayBytes, relayHostId } from '@shared/remote/relay'
 import * as webPush from '@shared/remote/web-push'
 import * as pushStore from './push-store'
 import type { PushClick } from './push-store'
@@ -51,6 +53,131 @@ describe('web notifyAttention', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('only writes plan alerts on request, to connected hosts that offer them', async () => {
+    vi.stubGlobal('window', { isSecureContext: false })
+    const key = new Uint8Array(32).fill(1)
+    const id = await relayHostId(key)
+    const connect = async (version?: string, planLimits?: boolean) => {
+      const choices = { ...DEFAULT_CHOICES }
+      if (planLimits !== undefined) choices.planLimits = planLimits
+      const state = {
+        kind: 'connected',
+        welcome: { features: [webPush.WEB_PUSH_FEATURE], host: { version } },
+      }
+      let disconnect = () => {}
+      const writes: unknown[] = []
+      const link = {
+        state,
+        welcomeFeatures: state.welcome.features,
+        onState(listener: (state: LinkState) => void) {
+          listener(state as LinkState)
+          disconnect = () => listener({ kind: 'connecting' } as LinkState)
+          return () => {}
+        },
+        async request(method: string, params?: { choices: object }) {
+          if (method === NOTIFICATIONS_SET) {
+            writes.push(params)
+            Object.assign(choices, params?.choices)
+          } else expect(method).toBe(NOTIFICATIONS_GET)
+          return { choices: { ...choices }, host: { id, key: encodeRelayBytes(key) } }
+        },
+      } as unknown as HostLink
+      await syncPush(link, DEFAULT_SETTINGS, id)
+      return { link, writes, disconnect }
+    }
+    const older = await connect('0.2.13')
+    const unknown = await connect()
+    const dev = await connect('development')
+    expect(usePlanLimitNotices.getState().size).toBe(0)
+    const fresh = await connect('0.2.14')
+    const off = await connect(undefined, false)
+    const on = await connect('0.2.18', true)
+    expect(usePlanLimitNotices.getState().get(fresh.link)).toBe(false)
+    expect(usePlanLimitNotices.getState().get(off.link)).toBe(false)
+    expect(usePlanLimitNotices.getState().get(on.link)).toBe(true)
+    // A real subscription hand-off writes the other switches, never the desktop plan default.
+    const subscription = {
+      endpoint: 'https://example.org/push',
+      options: { applicationServerKey: key.buffer },
+      getKey: () => key.buffer,
+    }
+    const pushManager = { getSubscription: async () => subscription }
+    const Notification = { permission: 'granted' }
+    vi.stubGlobal('window', { isSecureContext: true, Notification, PushManager: {} })
+    vi.stubGlobal('Notification', Notification)
+    vi.stubGlobal('navigator', {
+      languages: ['en'],
+      userAgent: 'Test',
+      serviceWorker: { ready: Promise.resolve({ pushManager }) },
+    })
+    vi.spyOn(pushStore, 'loadPushRecord').mockResolvedValue({
+      vapid: { publicKey: encodeRelayBytes(key), privateKey: 'test' },
+      hosts: {},
+      sound: true,
+    })
+    vi.spyOn(pushStore, 'savePushRecord').mockResolvedValue(undefined)
+    for (const permission of [false, true]) {
+      await syncPush(
+        fresh.link,
+        { ...DEFAULT_SETTINGS, notifications: { ...DEFAULT_SETTINGS.notifications, permission } },
+        id,
+      )
+    }
+    expect(fresh.writes).toHaveLength(2)
+    for (const write of fresh.writes) expect(write).not.toHaveProperty('choices.planLimits')
+    fresh.writes.length = 0
+    await setPlanLimitNotices(false)
+    expect(fresh.writes).toEqual([])
+    expect(on.writes).toEqual([{ choices: { planLimits: false } }])
+    off.disconnect()
+    await setPlanLimitNotices(true)
+    expect(fresh.writes).toEqual([{ choices: { planLimits: true } }])
+    expect(on.writes.at(-1)).toEqual({ choices: { planLimits: true } })
+    expect(usePlanLimitNotices.getState().get(fresh.link)).toBe(true)
+    for (const host of [older, unknown, dev, off]) expect(host.writes).toEqual([])
+    fresh.disconnect()
+    on.disconnect()
+    expect(usePlanLimitNotices.getState().size).toBe(0)
+  })
+
+  it('opens Usage for plan alerts even if a session hit the limit, without duplicating a push', async () => {
+    vi.stubGlobal('navigator', {})
+    const { Ctor, instances } = fakeNotifications()
+    const open = vi.fn()
+    const alert: HostAttention = {
+      kind: 'plan-limit',
+      agentId: 'codex',
+      sessionId: 's1',
+      key: 'limit-1',
+      level: 'reached',
+      usedPercent: 100,
+      title: 'Limit',
+      body: 'Reached',
+    }
+    const deps = {
+      notifications: Ctor,
+      settings: () => DEFAULT_SETTINGS,
+      inFront: () => false,
+      open,
+    }
+    expect(await notifyAttention(alert, { ...deps, pushed: () => true })).toBe(false)
+    expect(await notifyAttention(alert, deps)).toBe(true)
+    expect(instances).toHaveLength(1)
+    instances[0]!.onclick!.call({} as Notification, {} as Event)
+    expect(open).toHaveBeenCalledWith({ kind: 'open-usage' })
+    const showNotification = vi.fn<(title: string, options?: NotificationOptions) => Promise<void>>(
+      async () => undefined,
+    )
+    vi.stubGlobal('navigator', {
+      serviceWorker: { getRegistration: async () => ({ showNotification }) },
+    })
+    expect(await notifyAttention(alert, { ...deps, clickHost: 'h1' })).toBe(true)
+    expect(showNotification.mock.calls[0]?.[1]?.data).toMatchObject({
+      host: 'h1',
+      command: { kind: 'open-usage' },
+    })
   })
 
   it('uses serviceWorker registration.showNotification with tag and click data without calling the Notification constructor', async () => {
@@ -397,6 +524,12 @@ describe('web notifyAttention', () => {
       expect(showNotification.mock.calls[0]?.[1]?.data).toMatchObject({
         host: 'h1',
         command: { kind: 'open-session', sessionId: 'sess-1', sideSessionId: 'side' },
+      })
+
+      await dispatchPush({ ...base, kind: 'plan-limit', agentId: 'codex', body: 'Plan limit' })
+      expect(showNotification.mock.calls[0]?.[1]).toMatchObject({
+        body: 'Plan limit',
+        data: { host: 'h1', command: { kind: 'open-usage' } },
       })
 
       // Legacy permission push without bodyTemplate runs permissionBody.

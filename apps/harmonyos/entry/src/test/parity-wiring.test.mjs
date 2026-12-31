@@ -140,6 +140,34 @@ test('a cold classic demo keeps shortcuts pending without a real computer read',
   assert.equal(JSON.parse(page.pendingDeepLink).link.kind, 'overview');
 });
 
+test('routine pauses open the sending computer’s list in the current shell', () => {
+  const { page, store, link } = phone(true);
+  link(kit.parseExternalDeepLink(kit.buildNotificationDeepLinkUri({ kind: 'routine', hostId: 'b' })));
+  assert.deepEqual(page.topRoute().parity, { kind: 'routines', hostId: 'b' });
+  assert.equal(store.selectedHostId, 'a');
+});
+
+test('an ended workflow notifies unless its page is in front', t => {
+  const told = [];
+  const { page, store } = coldPhone(t, {
+    resolveLanguage: () => 'en', notificationController: { publishTurnEvent: input => told.push(input.taskId) },
+  });
+  page.aboutToAppear();
+  const ended = (foreground, hostId = 'a') => {
+    told.length = 0;
+    store.onTurnCompleted({ hostId, hostName: 'Mac', sessionId: '', taskId: 't1', sessionTitle: 'Done', summaryText: '', isError: false },
+      foreground, null);
+    return told.join();
+  };
+  assert.equal(ended(true), 't1');
+  page.navStack = [{ id: 1, kind: 'task_detail', hostId: 'a', taskId: 't1' }];
+  assert.equal(ended(true), '');
+  assert.equal(ended(false), 't1');
+  assert.equal(ended(true, 'b'), 't1', 'the same id on another computer');
+  page.navStack = [...page.navStack, { id: 2, kind: 'session', hostId: 'a' }];
+  assert.equal(ended(true), 't1');
+});
+
 test('a rejected computer read shows Home with the pairing recovery action', async t => {
   let home;
   const { page, store } = coldPhone(t, { HomeSessionsTab(props) { home = props; } });
