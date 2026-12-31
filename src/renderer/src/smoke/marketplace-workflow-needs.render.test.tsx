@@ -232,6 +232,9 @@ const railScenarios = [
   'repaired',
   'failed once',
   'failed again',
+  'newer host',
+  'cancelled',
+  'left page',
 ]
 it.each(railScenarios)(
   'chooses the current workflow in the computer rail before confirming (%s)',
@@ -239,12 +242,15 @@ it.each(railScenarios)(
     applyLanguage('en')
     seedStores()
     const id = 'host-rail'
+    const nextId = 'host-next'
+    const slow = ['newer host', 'cancelled', 'left page'].includes(scenario)
+    const read = Promise.withResolvers<void>()
     const key = workflowListingKey('flow')
     const scope = scopeOfHost(id)
     useHostsStore.setState({
       status: {
         self: { name: 'This Mac', platform: 'darwin', version: '0.2.20', model: 'Mac' },
-        hosts: [makeHost(id, 'Other Mac', '0.2.17')],
+        hosts: [makeHost(id, 'Other Mac', '0.2.17'), makeHost(nextId, 'Office Mac', '0.2.20')],
         plainTextKey: false,
         keyFailed: false,
       },
@@ -276,6 +282,7 @@ it.each(railScenarios)(
         byHost: {
           '': { entries: [readable], settings: null, loaded: true, error: null },
           [id]: { entries, settings: null, loaded: true, error: null },
+          [nextId]: { entries: [second], settings: null, loaded: true, error: null },
         },
       })
     }
@@ -287,6 +294,11 @@ it.each(railScenarios)(
     library(scenario === 'unsupported' ? readable : first)
     vi.spyOn(useWorkflowsStore.getState(), 'load').mockImplementation(async (host) => {
       if (host !== id) return
+      if (slow) {
+        await read.promise
+        if (scenario === 'left page') failRead('late failure')
+        else library(first)
+      }
       if (scenario === 'remaining' || scenario === 'failed once') library(second)
       if (scenario === 'failed again') failRead('still offline')
     })
@@ -301,7 +313,7 @@ it.each(railScenarios)(
           <ComputerRail
             itemKey={key}
             facts={{}}
-            installedKey={(host) => (host === id ? key : null)}
+            installedKey={(host) => (host === id || host === nextId ? key : null)}
             isBusy={() => false}
             onInstall={vi.fn()}
             onManage={vi.fn()}
@@ -309,16 +321,16 @@ it.each(railScenarios)(
         </MarketplaceScopeContext>
       )
     }
-    render(
+    const view = render(
       <TooltipProvider>
         <Rail />
         <Toaster />
       </TooltipProvider>,
     )
     await settle()
-    const open = async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'More for Other Mac' }))
-      fireEvent.click(await screen.findByText('Delete from Other Mac'))
+    const open = async (name = 'Other Mac') => {
+      fireEvent.click(screen.getByRole('button', { name: `More for ${name}` }))
+      fireEvent.click(await screen.findByText(`Delete from ${name}`))
       await settle()
     }
     const confirm = async (entry: WireWorkflowEntry) => {
@@ -337,9 +349,50 @@ it.each(railScenarios)(
       if (scenario === 'missing') library({ ...first, id: 'other' })
       if (scenario === 'changed source') library({ ...first, origin: null, source: 'file' })
       if (scenario === 'unsupported') library(first)
-      if (scenario === 'failed once' || scenario === 'failed again') failRead('offline')
+      if (slow || scenario === 'failed once' || scenario === 'failed again') failRead('offline')
     })
     await open()
+    if (slow) {
+      const office = vi.spyOn(scopeOfHost(nextId), 'request').mockResolvedValue({ remaining: true })
+      const dialogs = () => queryProtectedOverlayLayers('[role="dialog"]')
+      expect(dialogs()).toHaveLength(0)
+      if (scenario === 'left page') {
+        view.rerender(
+          <TooltipProvider>
+            <Toaster />
+          </TooltipProvider>,
+        )
+      } else {
+        await open('Office Mac')
+        const dialog = within(dialogs()[0] as HTMLElement)
+        expect(dialog.getByRole('heading').textContent).toBe('Delete flow from Office Mac?')
+        if (scenario === 'cancelled') {
+          fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+          await settle()
+          expect(dialogs()).toHaveLength(0)
+        }
+      }
+      await act(async () => read.resolve())
+      await settle()
+      if (scenario === 'newer host') {
+        expect(dialogs()).toHaveLength(1)
+        const dialog = within(dialogs()[0] as HTMLElement)
+        expect(dialog.getByRole('heading').textContent).toBe('Delete flow from Office Mac?')
+        fireEvent.click(dialog.getByRole('button', { name: 'Delete' }))
+        await settle()
+        expect(office).toHaveBeenCalledWith('workflows.removeBroken', {
+          workflowId: second.id,
+          file: second.file,
+          hash: second.hash,
+        })
+      } else {
+        expect(dialogs()).toHaveLength(0)
+        expect(office).not.toHaveBeenCalled()
+        expect(screen.queryAllByText(/late failure/)).toHaveLength(0)
+      }
+      expect(request).not.toHaveBeenCalled()
+      return
+    }
     if (scenario === 'missing' || scenario === 'changed source' || scenario === 'failed again') {
       expect(queryProtectedOverlayLayers('[role="dialog"]')).toHaveLength(0)
       expect(request).not.toHaveBeenCalled()
