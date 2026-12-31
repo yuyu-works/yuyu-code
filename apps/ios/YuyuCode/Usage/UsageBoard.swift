@@ -378,6 +378,7 @@ struct UsageTile {
   var cost: Double?
   var currencyCosts: [UsageCurrencyParts]
   var spark: [SparkBar]
+  let dailyCosts: [Double]
 
   init(_ page: UsagePage, now: Double) {
     let today = page.calendar.day(of: now)
@@ -387,6 +388,7 @@ struct UsageTile {
     month = days.reduce(0) { $0 + $1.total }
     let summed = days.reduce(into: TokenParts()) { $0.add($1.parts) }
     currencyCosts = summed.pricedCurrencies
+    dailyCosts = UsagePageRules.dailyCosts(days, totals: currencyCosts)
     cost = summed.cost.flatMap { $0.isFinite ? $0 : nil }
     spark = days.map {
       SparkBar(

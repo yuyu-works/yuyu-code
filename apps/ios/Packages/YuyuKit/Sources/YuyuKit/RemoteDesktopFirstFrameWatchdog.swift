@@ -41,9 +41,16 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   private var confirmed = false
   private(set) var hasTarget = false
   public private(set) var missing = false
+  private var selection: Int?
+  /// Only a rendered picture can replace the screen to return to.
+  public var shown: RemoteDesktopDisplay?
+  private(set) var renderedOnPage = false
+  public private(set) var fitGeneration = 0
   /// The host's condition survives dismissing or replacing the banner.
   public private(set) var unavailable: RemoteDesktopNoticeCode?
-  public private(set) var wakeSent = false
+  /// Duplicate sleep notices invalidate decodes, but not a wake queued for the same wait.
+  public private(set) var wakeGeneration: Int?
+  public var wakeSent: Bool { wakeGeneration != nil }
   // A list or ready can hide the wake prompt before any fresh picture has arrived.
   private(set) var lostAtUs: Int64?
   public private(set) var displays: [RemoteDesktopDisplay] = []
@@ -52,13 +59,27 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   public init() {}
 
+  private func unique(_ id: Int?, in list: [RemoteDesktopDisplay]) -> RemoteDesktopDisplay? {
+    guard let id else { return nil }
+    let matches = list.filter { $0.id == id }
+    return matches.count == 1 ? matches.first : nil
+  }
+
+  public func preferred(in list: [RemoteDesktopDisplay]) -> Int? {
+    guard let shown else { return nil }
+    let valid = list.filter { $0.index >= 0 }
+    return (unique(shown.id, in: valid) ?? valid.first(where: \.primary) ?? valid.first)?.index
+  }
+
   /// Before ready, configuration and video may arrive first. Once known, the index is binding.
   public func accepts(_ frame: RemoteDesktopFrame) -> Bool {
+    if shown != nil && (!hasTarget || missing) { return !hasTarget && frame.kind == .config }
     // After sleep or loss of all displays, video itself may be the only recovery signal.
-    !hasTarget || (frame.displayIndex == activeIndex && (!missing || unavailable != nil))
+    return !hasTarget || (frame.displayIndex == activeIndex && (!missing || unavailable != nil))
   }
 
   public struct Change: Sendable {
+    public var select: Int?
     public var clearPicture = false
     public var releaseInput = false
     public var armWatchdog = false
@@ -71,34 +92,40 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     _ control: RemoteDesktopHostToViewerControl, foreground: Bool, earlyIndices: Set<Int> = [], atUs: Int64 = 0
   ) -> Change {
     switch control {
-    case .sessionReady(_, _, let displays, let index, _, _, _, _, _, _, _, _),
-      .displaysChanged(let displays, let index):
-      return update(displays, index: index, foreground: foreground, earlyIndices: earlyIndices)
+    case .sessionReady(_, _, let displays, let index, _, _, _, _, _, _, _, _):
+      return update(displays ?? [], index: index, foreground: foreground, earlyIndices: earlyIndices,
+        atUs: atUs, explicitList: displays != nil)
+    case .displaysChanged(let displays, let index):
+      return update(
+        displays, index: index, foreground: foreground, earlyIndices: earlyIndices, atUs: atUs, explicitList: true)
     case .notice(let code, _, _): return notice(code, foreground: foreground, atUs: atUs)
     default: return Change()
     }
   }
 
-  public mutating func open(_ result: RemoteDesktopOpenResult, foreground: Bool) -> Change {
-    update(result.displays, index: result.activeDisplayIndex, foreground: foreground)
+  public mutating func open(_ result: RemoteDesktopOpenResult, foreground: Bool, atUs: Int64 = 0) -> Change {
+    update(result.displays, index: result.activeDisplayIndex, foreground: foreground, atUs: atUs,
+      explicitList: result.hasDisplayList)
   }
 
-  public mutating func selected(_ result: RemoteDesktopSelectDisplayResult, foreground: Bool) -> Change {
+  public mutating func selected(_ result: RemoteDesktopSelectDisplayResult, foreground: Bool, atUs: Int64 = 0) -> Change {
+    guard var display = result.display, display.id != nil || display.width > 0 || display.height > 0 else {
+      return update([], index: result.activeDisplayIndex, foreground: foreground)
+    }
     var list = displays
-    var display = result.display
     display.index = result.activeDisplayIndex
     if let offset = list.firstIndex(where: { $0.index == display.index }) {
       list[offset] = display
     } else {
       list.append(display)
     }
-    return update(list, index: display.index, foreground: foreground)
+    return update(list, index: display.index, foreground: foreground, atUs: atUs)
   }
 
   public mutating func receive(_ event: RemoteDesktopEvent, foreground: Bool, atUs: Int64 = 0) -> Change {
     switch event {
     case .displays(_, let displays, let index):
-      return update(displays, index: index, foreground: foreground)
+      return update(displays, index: index, foreground: foreground, atUs: atUs, explicitList: true)
     case .notice(_, let code, _, _): return notice(code, foreground: foreground, atUs: atUs)
     default: return Change()
     }
@@ -108,10 +135,19 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     foreground && hasControl && unavailable != nil && needsPicture && !wakeSent
   }
 
-  public mutating func wake(hasControl: Bool, foreground: Bool) -> RemoteDesktopInputEvent? {
+  public mutating func wake(
+    hasControl: Bool, foreground: Bool, motion: RemoteDesktopViewport.Point? = nil
+  ) -> RemoteDesktopInputEvent? {
     guard canWake(hasControl: hasControl, foreground: foreground) else { return nil }
-    wakeSent = true
-    return .key(code: "ShiftLeft", action: .press)
+    let event: RemoteDesktopInputEvent
+    if let motion {
+      guard motion.x.isFinite, motion.y.isFinite, motion.x != 0 || motion.y != 0 else { return nil }
+      event = .mouseMoveRel(dx: motion.x, dy: motion.y)
+    } else {
+      event = .key(code: "ShiftLeft", action: .press)
+    }
+    wakeGeneration = generation
+    return event
   }
 
   private mutating func notice(_ code: RemoteDesktopNoticeCode, foreground: Bool, atUs: Int64) -> Change {
@@ -121,10 +157,10 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       unavailable = code
       lostAtUs = max(0, atUs)
       interrupted()
-      return Change(releaseInput: first, lostPicture: true)
+      return Change(clearPicture: first, releaseInput: first, lostPicture: true)
     case .displayReady where unavailable != nil:
       endWait()
-      missing = false
+      if shown == nil { missing = false }
       return Change(armWatchdog: foreground, requestPicture: foreground, recovered: true)
     default: return Change()
     }
@@ -132,7 +168,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   private mutating func endWait() {
     unavailable = nil
-    wakeSent = false
+    wakeGeneration = nil
   }
 
   /// A general status has no active index. It can offer an initial list, never restore a removed target.
@@ -141,16 +177,38 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   private mutating func update(
-    _ list: [RemoteDesktopDisplay], index: Int, foreground: Bool, earlyIndices: Set<Int> = []
+    _ list: [RemoteDesktopDisplay], index: Int, foreground: Bool, earlyIndices: Set<Int> = [],
+    atUs: Int64 = 0, explicitList: Bool = false
   ) -> Change {
     let first = !hasTarget
     let previous = active
+    // An index-only confirmation neither replaces the known list nor recovers a missing screen.
+    if !first, !explicitList, list.isEmpty {
+      if !missing, index == activeIndex, awaitingFrame { hostConfirmed() }
+      return Change()
+    }
+    if let selection, list.contains(where: { $0.index == selection && $0.id == previous?.id }) {
+      guard selection == index else { return Change() }
+    } else {
+      selection = nil
+    }
+    let target = selection ?? preferred(in: list)
+    let correction = target == index ? nil : target
+    if correction == activeIndex, awaitingFrame, !missing, previous?.id == list.first(where: { $0.index == activeIndex })?.id {
+      displays = list
+      return Change()
+    }
     let next = list.first { $0.index == index }
     // Some older viewers get no monitor metadata at open. An explicit removal is different.
-    let removed = next == nil && (!list.isEmpty || (!first && (previous != nil || missing)))
-    let replaced =
+    let removed = next == nil && (explicitList || !list.isEmpty || (!first && (previous != nil || missing)))
+    // An empty list can precede the no-display notice or be the only indication of loss.
+    // Keep the same capture cutoff as sleep until a replacement picture actually renders.
+    let reused = !first && index == activeIndex && previous != nil && next != nil && previous?.id != next?.id
+    if atUs > 0, (removed && !missing) || reused { lostAtUs = atUs }
+    let replaced = correction != nil || (
       first ? earlyIndices.contains(where: { $0 != index }) || removed
       : index != activeIndex || previous?.id != next?.id || missing != removed
+        || (!needsPicture && shown?.id != nil && unique(shown?.id, in: list) == nil))
     let resized =
       previous?.width != next?.width || previous?.height != next?.height || previous?.scaleFactor != next?.scaleFactor
     let recovered = unavailable != nil && !list.isEmpty
@@ -158,17 +216,21 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     if replaced { begin() }
     if awaitingFrame { hostConfirmed() }
     hasTarget = true
-    missing = removed
+    missing = removed || correction != nil
     displays = list
     activeIndex = index
+    if first && gotPicture && !awaitingFrame { rendered() }
     return Change(
+      select: correction,
       clearPicture: replaced, releaseInput: replaced || (!first && resized),
       armWatchdog: foreground && needsPicture && (first || replaced || recovered),
-      requestPicture: foreground && (replaced || recovered), recovered: recovered)
+      requestPicture: foreground && (replaced || recovered || (first && shown != nil && needsPicture)), recovered: recovered)
   }
 
-  public mutating func begin(index: Int? = nil) {
+  public mutating func begin(index: Int? = nil, automatic: Bool = false) {
     if let index {
+      selection = automatic ? nil : index
+      endWait()
       activeIndex = index
       hasTarget = true
       missing = false
@@ -187,6 +249,13 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public mutating func hostConfirmed() { confirmed = true }
 
   public mutating func rendered() {
+    if hasTarget {
+      renderedOnPage = true
+      if shown != nil && unique(shown?.id, in: displays)?.index != activeIndex { fitGeneration &+= 1 }
+      shown = active
+      if unique(shown?.id, in: displays) == nil { shown?.id = nil }
+      selection = nil
+    }
     lostAtUs = nil
     endWait()
     missing = false
@@ -201,6 +270,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   public mutating func reset() {
+    selection = nil
+    displays = []
     lostAtUs = nil
     endWait()
     interrupted()

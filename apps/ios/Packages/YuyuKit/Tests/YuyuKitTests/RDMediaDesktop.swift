@@ -100,6 +100,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
 /// Only the track and time are simulated. All four channels run through the real encrypted mux.
 @MainActor final class RDMediaDesktop {
   let time = DesktopClock()
+  let device: MemoryTransport
   let lane: ClientDataLane
   let session: RemoteDesktopBinarySession
   private let system: MediaPeers
@@ -155,6 +156,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
     params: RemoteDesktopBinaryOpenParams = .init(), expensive: Bool = false, constrained: Bool = false
   ) throws {
     let (device, computer) = MemoryTransport.pair()
+    self.device = device
     let ciphers = try connectedCiphers()
     var features: Set<String> = [dataLaneFeature]
     if advertised { features.insert("remote-desktop-media") }
@@ -171,7 +173,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
     system = MediaPeers(viaNode: viaNode)
     cost.value.withLock { $0 = (expensive, constrained) }
     session = RemoteDesktopBinarySession.attach(
-      on: path, params: params, ownsLane: route == .rdRelay, mediaSystem: native ? system : nil,
+      path: path, params: params, ownsLane: route == .rdRelay, mediaSystem: native ? system : nil,
       mediaClock: time.clock, networkCost: { [cost] in cost.value.withLock { $0 } })
     Task { [weak self, session] in
       for await event in session.events {
@@ -234,6 +236,10 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
       video = accepted
       videos.append(accepted)
       return
+    case "rd/audio", "rd/clip":
+      #expect(request.meta == ["viewerId": viewer, "v": 1])
+      _ = request.accept()
+      return
     case "rd/media":
       #expect(request.meta == ["viewerId": viewer])
       #expect(request.initWindow == 262_144)
@@ -263,7 +269,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
     try await stream.write(RemoteDesktopBinaryCodec.encodeControlMessage(json))
   }
 
-  func ready(codec: JSONValue? = "h264", rate: Bool = true, id: JSONValue? = nil) async throws {
+  func ready(codec: JSONValue? = "h264", rate: Bool = true, id: JSONValue? = nil, sharing: Bool = false) async throws {
     try await waitForMedia { self.video != nil }
     let count = controls.count
     var value: JSONObject = [
@@ -272,6 +278,10 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
       "capabilities": rate ? ["video.rate"] : [],
     ]
     value["codec"] = codec
+    if sharing {
+      value["clipboard"] = true
+      value["capabilities"] = ["video.rate", "audio.listen", "clipboard.image"]
+    }
     try await say(.object(value))
     try await waitForMedia { self.controls.count > count }
   }
@@ -322,8 +332,8 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
     return peer
   }
 
-  func start(open: Bool = true) async throws -> TestMediaPeer {
-    try await ready()
+  func start(open: Bool = true, sharing: Bool = false) async throws -> TestMediaPeer {
+    try await ready(sharing: sharing)
     try await picture(1)
     try await probe()
     return try await openTrack(open: open)

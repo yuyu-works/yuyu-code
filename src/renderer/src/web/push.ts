@@ -7,7 +7,9 @@
 // A notification the host withdraws, which no push can do, the page closes: those it withdrew
 // while the page was away as it connects, the rest as the host says.
 
+import { create } from 'zustand'
 import type { AppCommand } from '@shared/ipc'
+import { PortRequestError } from '@shared/port-rpc'
 import type { HostLink } from '@shared/remote/link'
 import {
   NOTIFICATIONS_GET,
@@ -18,6 +20,7 @@ import {
 import { decodeRelayBytes, encodeRelayBytes, relayHostId } from '@shared/remote/relay'
 import { parseWithdrawn, WEB_PUSH_FEATURE, type WebPushSubscription } from '@shared/remote/web-push'
 import type { SettingsFile } from '@shared/settings'
+import { hostKnownSince, SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { pageLocale } from './browser-env'
 import { isAppleMobile } from './device-name'
 import {
@@ -147,6 +150,57 @@ export interface SyncedPush {
 
 let turn: Promise<unknown> = Promise.resolve()
 
+// The desktop setting defaults to on. Only an explicit choice on this browser's pairing
+// enables plan alerts, and a reconnect or a change to another switch must never set it.
+export const usePlanLimitNotices = create<ReadonlyMap<HostLink, boolean>>(() => new Map())
+
+export function clearPlanLimitNotices(link: HostLink): void {
+  const next = new Map(usePlanLimitNotices.getState())
+  if (next.delete(link)) usePlanLimitNotices.setState(next, true)
+}
+
+function readPlanLimitNotices(link: HostLink, version: string, choice?: boolean): void {
+  if (
+    typeof choice !== 'boolean' &&
+    (!hostKnownSince(version, SINCE_KETTU_0_1_107) || version.includes('-'))
+  ) {
+    clearPlanLimitNotices(link)
+    return
+  }
+  const current = usePlanLimitNotices.getState()
+  if (!current.has(link)) {
+    const stop = link.onState((state) => {
+      if (state.kind === 'connected' || (state.kind === 'reconnecting' && state.kept)) return
+      stop()
+      clearPlanLimitNotices(link)
+    })
+  }
+  usePlanLimitNotices.setState(new Map(current).set(link, choice === true), true)
+}
+
+/** Update only the computers offering the switch at the time of the click. */
+export function setPlanLimitNotices(on: boolean): Promise<void> {
+  const links = [...usePlanLimitNotices.getState().keys()]
+  const changed = turn.then(async () => {
+    const results = await Promise.allSettled(
+      links.map(async (link) => {
+        const current = usePlanLimitNotices.getState().get(link)
+        if (link.state.kind !== 'connected' || current === undefined || current === on) return
+        const reply = (await link.request(NOTIFICATIONS_SET, {
+          choices: { planLimits: on },
+        })) as NotificationsState
+        if (!usePlanLimitNotices.getState().has(link)) return
+        if (reply.choices.planLimits !== on)
+          throw new PortRequestError({ code: 'unsupported', message: 'unsupported' })
+        usePlanLimitNotices.setState(new Map(usePlanLimitNotices.getState()).set(link, on), true)
+      }),
+    )
+    for (const result of results) if (result.status === 'rejected') throw result.reason
+  })
+  turn = changed.catch(() => {})
+  return changed
+}
+
 /**
  * Hands this browser's subscription and choices to the host on `link`, once connected, and keeps
  * its signing key; returns the host's id, or null when the host takes no Web Push. `expected` is
@@ -157,8 +211,9 @@ export function syncPush(
   link: HostLink,
   settings: SettingsFile,
   expected: string | null,
+  current: () => boolean = () => true,
 ): Promise<SyncedPush | null> {
-  const synced = turn.then(() => handPush(link, settings, expected))
+  const synced = turn.then(() => (current() ? handPush(link, settings, expected, current) : null))
   turn = synced.catch(() => {})
   return synced
 }
@@ -175,6 +230,7 @@ async function handPush(
   link: HostLink,
   settings: SettingsFile,
   expected: string | null,
+  current: () => boolean,
 ): Promise<SyncedPush | null> {
   const { state } = link
   if (state.kind !== 'connected' || !state.welcome.features.includes(WEB_PUSH_FEATURE)) {
@@ -187,6 +243,9 @@ async function handPush(
     console.warn("The host's push key is not its own; its pushes are not shown")
     return null
   }
+  if (!current() || link.state !== state || !link.welcomeFeatures.includes(WEB_PUSH_FEATURE))
+    return null
+  readPlanLimitNotices(link, state.welcome.host.version, told.choices.planLimits)
   const withdrawn = told.web?.withdrawn ?? []
   const unsubscribed = { hostId: id, withdrawn, subscribed: false }
   if (pushProblem() || Notification.permission !== 'granted') return unsubscribed
@@ -197,9 +256,11 @@ async function handPush(
     sound: settings.notifications.sound,
     locale: pageLocale(settings.general.language),
   }
+  if (!current()) return null
   // Kept before the host has the subscription, so its first push already checks out.
   await savePushRecord(record)
   const subscription = await subscribe(record)
+  if (!current()) return null
   if (!subscription) return unsubscribed
   const choices = choicesOf(settings)
   if (told.web?.endpoint !== subscription.endpoint || !sameChoices(told.choices, choices)) {

@@ -3111,9 +3111,9 @@ final class AppModel {
 
   /// Usage has its own computer selector. A subscription alert always opens its
   /// verified sender, even when Home shows all computers or the same computer.
-  func openExternalUsage(hostId: String?, scopeToSender: Bool = false) {
+  func openExternalUsage(hostId: String?, scopeToSender: Bool = false, agent: String? = nil) {
     if isRootBacking, let active = core.preferredNavigationWindow {
-      active.openExternalUsage(hostId: hostId, scopeToSender: scopeToSender)
+      active.openExternalUsage(hostId: hostId, scopeToSender: scopeToSender, agent: agent)
       return
     }
     artifactLink?.cancel()
@@ -3122,7 +3122,7 @@ final class AppModel {
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .home
     if selection != nil { selection = nil }
-    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil)]
+    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil, agent: agent, request: UsageRequest(part: .quota))]
   }
 
   /// Push a scoped page only when the computer filter would hide the requested routine.

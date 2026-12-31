@@ -197,7 +197,7 @@ public struct RemoteDesktopSessionStats: Codable, Hashable, Sendable {
 
 /// A physical or virtual monitor attached to the host computer.
 public struct RemoteDesktopDisplay: Codable, Hashable, Sendable, Identifiable {
-  public var id: Int
+  public var id: Int?
   public var index: Int
   public var name: String
   public var width: Int
@@ -223,7 +223,7 @@ public struct RemoteDesktopDisplay: Codable, Hashable, Sendable, Identifiable {
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    id = try container.decode(Int.self, forKey: .id)
+    id = try container.decodeIfPresent(Int.self, forKey: .id)
     index = try container.decodeIfPresent(Int.self, forKey: .index) ?? 0
     name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
     width = try container.decodeIfPresent(Int.self, forKey: .width) ?? 0
@@ -407,6 +407,7 @@ public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
 public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
   public var viewerId: String
   public var mode: RemoteDesktopMode
+  var hasDisplayList = true
   public var displays: [RemoteDesktopDisplay]
   public var activeDisplayIndex: Int
   public var codec: RemoteDesktopCodec
@@ -449,7 +450,9 @@ public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     viewerId = try container.decode(String.self, forKey: .viewerId)
     mode = try container.decodeIfPresent(RemoteDesktopMode.self, forKey: .mode) ?? .view
-    displays = try container.decodeIfPresent([RemoteDesktopDisplay].self, forKey: .displays) ?? []
+    let list = try container.decodeIfPresent([RemoteDesktopDisplay].self, forKey: .displays)
+    hasDisplayList = list != nil
+    displays = list ?? []
     activeDisplayIndex = try container.decodeIfPresent(Int.self, forKey: .activeDisplayIndex) ?? 0
     codec = try container.decodeIfPresent(RemoteDesktopCodec.self, forKey: .codec) ?? .h264
     hardwareEncoder = try container.decodeIfPresent(Bool.self, forKey: .hardwareEncoder) ?? false
@@ -476,7 +479,7 @@ public struct RemoteDesktopModeResult: Codable, Hashable, Sendable {
 /// Result returned by `remoteDesktop.selectDisplay`.
 public struct RemoteDesktopSelectDisplayResult: Codable, Hashable, Sendable {
   public var activeDisplayIndex: Int
-  public var display: RemoteDesktopDisplay
+  public var display: RemoteDesktopDisplay?
 
   public init(activeDisplayIndex: Int, display: RemoteDesktopDisplay) {
     self.activeDisplayIndex = activeDisplayIndex
@@ -1020,7 +1023,6 @@ public struct RemoteDesktopFrameGate: Sendable {
   public private(set) var earlyIndices: Set<Int> = []
   private var lastCaptureUs: Int64 = 0
   private var captureOffsetUs: Int64?
-  private var freshGeneration: Int?
 
   public init() {}
 
@@ -1032,11 +1034,15 @@ public struct RemoteDesktopFrameGate: Sendable {
   }
 
   public mutating func receive(
-    _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool, atUs: Int64 = 0
+    _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool, atUs: Int64 = 0,
+    requestKeyframe: () -> Void = {}
   ) -> Job? {
     guard display.accepts(frame) else { return nil }
     // A keyframe can be prefixed with a configuration recorded much earlier.
-    if frame.kind != .config && !fresh(frame.timestampUs, received: max(0, atUs), display: display) { return nil }
+    if frame.kind != .config && !fresh(frame.timestampUs, received: max(0, atUs), display: display) {
+      if display.needsPicture { requestKeyframe() }
+      return nil
+    }
     if !display.hasTarget { earlyIndices.insert(frame.displayIndex) }
     // A skipped enqueue still reports a successful decode. The first H.264 image must actually
     // replace what is on screen, including a JPEG covering the video layer.
@@ -1048,23 +1054,19 @@ public struct RemoteDesktopFrameGate: Sendable {
   /// Only a display loss sets a cutoff. A restarted capture clock starts a new estimate.
   private mutating func fresh(_ capture: Int64, received: Int64, display: RemoteDesktopDisplaySwitch) -> Bool {
     let offset = captureOffsetUs
-    let restarted = capture > 0 && capture < lastCaptureUs
+    let previous = lastCaptureUs
+    let restarted = capture > 0 && capture < previous
     if capture > 0 {
       lastCaptureUs = capture
       let gap = received - capture
       captureOffsetUs = restarted ? gap : min(offset ?? gap, gap)
     }
-    guard let loss = display.lostAtUs, freshGeneration != display.generation else { return true }
-    if let offset, !restarted {
-      // Subtract two nonnegative timestamps to avoid overflowing on a distant host clock.
-      if capture > 0 {
-        guard capture - loss > -offset else { return false }
-      } else if received - loss <= 3_000_000 {
-        return false
-      }
-    }
-    freshGeneration = display.generation
-    return true
+    guard let loss = display.lostAtUs, loss > 0 else { return true }
+    if capture == 0 { return received - loss > 3_000_000 }
+    // A first or restarted clock supplies a baseline, not evidence about that same frame.
+    // Keep checking through skipped deltas and failed decodes until rendered() clears the cutoff.
+    guard let offset, capture > previous else { return false }
+    return capture - loss > -offset
   }
 
   public mutating func admit(_ kind: RemoteDesktopFrame.Kind) -> Step {
@@ -1128,6 +1130,7 @@ public struct RemoteDesktopAcks: Sendable {
 /// button clicks, key events, or Unicode text.
 public struct RemoteDesktopInputQueue: Sendable {
   private var waiting: [RemoteDesktopInputEvent] = []
+  private var sentKeys: Set<String> = []
 
   public init() {}
 
@@ -1147,7 +1150,10 @@ public struct RemoteDesktopInputQueue: Sendable {
         return
       }
     case .wheel(let dx, let dy, let x, let y):
-      if case .wheel(let prevDx, let prevDy, let prevX, let prevY)? = waiting.last, prevX == x, prevY == y {
+      // Preserve both steps when their sum would be rejected as a single oversized wheel.
+      if case .wheel(let prevDx, let prevDy, let prevX, let prevY)? = waiting.last, prevX == x, prevY == y,
+        abs(prevDx + dx) <= RemoteDesktopScroll.longestStep, abs(prevDy + dy) <= RemoteDesktopScroll.longestStep
+      {
         waiting[waiting.count - 1] = .wheel(deltaX: prevDx + dx, deltaY: prevDy + dy, x: x, y: y)
         return
       }
@@ -1162,15 +1168,35 @@ public struct RemoteDesktopInputQueue: Sendable {
     while !waiting.isEmpty {
       let event = waiting.removeFirst()
       switch event {
-      case .key(_, .up, _), .mouseButton(_, .up, _, _, _, _): return event
+      case .key(let code, .down, _) where canControl:
+        sentKeys.insert(code)
+        return event
+      case .key(let code, .up, _):
+        sentKeys.remove(code)
+        return event
+      case .mouseButton(_, .up, _, _, _, _): return event
       default: if canControl { return event }
       }
     }
     return nil
   }
 
+  /// Discard only the unmatched tail. A queued up belongs to an earlier, complete pair.
+  public mutating func releaseKeyboardKeys(_ releases: [RemoteDesktopInputEvent]) -> [RemoteDesktopInputEvent] {
+    releases.filter { event in
+      guard case .key(let code, .up, _) = event else { return false }
+      for index in waiting.indices.reversed() {
+        guard case .key(let key, let edge, _) = waiting[index], key == code else { continue }
+        if edge == .up { return false }
+        if edge == .down { waiting.remove(at: index) }
+      }
+      return sentKeys.contains(code)
+    }
+  }
+
   public mutating func clear() {
     waiting.removeAll()
+    sentKeys.removeAll()
   }
 }
 
@@ -1333,6 +1359,7 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
   /// without visibly jittering the local overlay).
   public static let convergenceTolerance: Double = 0.015
 
+  /// Prediction moves the hotspot only. Visibility and shape belong to the last host report.
   public private(set) var cursor: RemoteDesktopCursorState
   public private(set) var isInteracting = false
   public private(set) var hasLocalControl = false
@@ -1403,7 +1430,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     )
     cursor.x = projected.x
     cursor.y = projected.y
-    cursor.visible = true
     hasLocalControl = true
     if now.isFinite { lastLocalInputTime = now }
     pendingRemoteReconciliation = nil
@@ -1422,7 +1448,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     let ny = y.isFinite ? min(1.0, max(0.0, y)) : 0.5
     cursor.x = nx
     cursor.y = ny
-    cursor.visible = true
     hasLocalControl = true
     if now.isFinite { lastLocalInputTime = now }
     pendingRemoteReconciliation = nil

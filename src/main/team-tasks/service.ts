@@ -40,6 +40,7 @@ import {
   type TeamTaskSubmission,
   type UpdateTeamTaskInput,
 } from '@shared/teams'
+import { needsUpdate } from '../teams/update-required'
 import { reportAlarm } from '../teams/alarm'
 import type { TeamHttpResult } from '../teams/http'
 import type {
@@ -219,6 +220,8 @@ export class TeamTasks {
   /** By how long they wait. */
   private readonly changeTimers = new Map<number, ReturnType<typeof setTimeout>>()
   private readonly polls = new Map<string, AbortController>()
+  /** A response to the combined inbox applies only to that account's inbox. */
+  private readonly inboxSessions = new Map<string, { account: TeamAccount; paused: boolean }>()
   private readonly inboxes = new Map<
     string,
     { accountId: string; rows: InboxRow[]; syncedAt: number }
@@ -239,6 +242,9 @@ export class TeamTasks {
   /** The teams were read again. A key may have come since, or a project closed. */
   teamsChanged(): void {
     const { teams, log } = this.options
+    for (const [id, session] of this.inboxSessions) {
+      if (!this.current(session.account)) this.inboxSessions.delete(id)
+    }
     for (const [projectId, { teamId, knownAccess }] of this.shown) {
       teams
         .openProject(teamId, projectId)
@@ -326,7 +332,7 @@ export class TeamTasks {
           return answer({ access: 'no_access' })
         }
         if (failure.code === 'signed_out') opened.connection = 'signed-out'
-        else if (isUnanswered(page)) opened.connection = 'offline'
+        else if (isUnanswered(page) || needsUpdate(page)) opened.connection = 'offline'
         else return failure
       }
       const { rows, syncedAt } = await store.readList(projectId)
@@ -357,7 +363,8 @@ export class TeamTasks {
       this.watch(scope.account, ref.teamId)
       const read = opened.http && (await this.queued(ref, () => this.read(opened, ref)))
       if (read?.ok) return this.detail(opened, ref, read.data)
-      if (read && read.code !== 'offline' && read.code !== 'signed_out') return read
+      if (read && !['offline', 'signed_out', 'client_upgrade_required'].includes(read.code))
+        return read
       if (read) opened.connection = read.code === 'signed_out' ? 'signed-out' : 'offline'
       const saved = await this.load(opened, ref)
       return saved ? this.detail(opened, ref, saved) : fail(read?.code ?? 'offline')
@@ -398,10 +405,19 @@ export class TeamTasks {
 
   private async inboxOf(account: TeamAccount) {
     const { instanceId, accountId, access } = account
-    const ctx = access === 'open' ? await this.options.resolveTransport(instanceId) : null
+    let session = this.inboxSessions.get(instanceId)
+    if (!session || !sameMember(session.account, account)) {
+      session = { account, paused: false }
+      this.inboxSessions.set(instanceId, session)
+    }
+    const paused =
+      session.paused || this.options.teams.snapshot().teamLists?.[instanceId] === 'update-required'
+    const ctx =
+      !paused && access === 'open' ? await this.options.resolveTransport(instanceId) : null
     const answer = ctx && (await clientOf(ctx).inbox(PAGE_SIZE))
     const refusal = answer && !answer.ok ? failureOf(answer).code : null
     if (refusal === 'unsupported') return null
+    if (refusal === 'client_upgrade_required') session.paused = true
     // Teams that shut this computer out are left out, and this says that there is no other.
     const rows = answer?.ok ? answer.data : refusal === 'device_not_allowed' ? [] : null
     if (rows) this.inboxes.set(instanceId, { accountId, rows, syncedAt: this.now() })
@@ -435,7 +451,14 @@ export class TeamTasks {
       })
     }
     this.loadLater(needed)
-    return { items, server: { instanceId, connection, syncedAt: last?.syncedAt ?? null } }
+    const server = { instanceId, connection, syncedAt: last?.syncedAt ?? null }
+    return {
+      items,
+      server:
+        paused || refusal === 'client_upgrade_required'
+          ? { ...server, updateRequired: true }
+          : server,
+    }
   }
 
   presence(input: {
@@ -661,6 +684,11 @@ export class TeamTasks {
         }
       }
       this.touch(ref)
+      if (needsUpdate(answer)) {
+        // A previous send may still need reconciliation by the updated client.
+        sent.state = 'unconfirmed'
+        return fail('client_upgrade_required')
+      }
       if (answer.ok || isUnanswered(answer)) {
         sent.state = 'unconfirmed'
         return fail('unconfirmed', answer.ok ? 'Not among the steps' : answer.message)
@@ -1316,6 +1344,7 @@ export class TeamTasks {
   /** Follows a team's changes from the first time a window asks about it. */
   private watch(account: TeamAccount, teamId: string): void {
     if (this.stopped || this.polls.has(teamId)) return
+    if (this.options.teams.snapshot().byTeamId[teamId]?.summary?.updateRequired) return
     const stop = new AbortController()
     this.polls.set(teamId, stop)
     this.poll(account, teamId, stop.signal)
@@ -1341,6 +1370,7 @@ export class TeamTasks {
         // The member or this computer is out of it, or the team is gone. Its history tells.
         const isOut = code === 'not_found' || code === 'device_not_allowed'
         if (isOut) this.renewTeam(account, teamId)
+        if (code === 'client_upgrade_required') return
         if (isOut || code === 'unsupported' || code === 'not_allowed') return
         if (++failures === 1) this.touchTeam(teamId)
         const backoff = Math.min(1_000 * 2 ** (failures - 1), MAX_BACKOFF_MS)

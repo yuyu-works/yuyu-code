@@ -44,32 +44,40 @@ struct RDMediaInputCopies {
     return bytes
   }
 
-  mutating func take(_ message: JSONValue, now: Double) -> (reliable: JSONValue, copy: Data?) {
-    guard let type = message["type"]?.stringValue, type == "input" || Self.barriers.contains(type),
-      var reliable = message.objectValue
-    else { return (message, nil) }
+  static func orders(_ message: JSONValue) -> Bool {
+    guard let type = message["type"]?.stringValue else { return false }
+    return type == "input" || barriers.contains(type)
+  }
+
+  /// Only one reliable writer prepares messages. A cancelled write leaves this number available.
+  func prepare(_ message: JSONValue) -> JSONValue {
+    guard let number, Self.orders(message), var reliable = message.objectValue else { return message }
+    reliable["n"] = .int(number + 1)
+    return .object(reliable)
+  }
+
+  mutating func sent(_ message: JSONValue, now: Double) -> Data? {
+    let type = message["type"]?.stringValue
     let event = type == "input" ? message["event"] : nil
     if type == "input.releaseAll" { buttons.removeAll() }
     if event?["kind"] == "mouseButton", let button = event?["button"]?.stringValue {
       if event?["action"] == "down" { buttons.insert(button) }
       if event?["action"] == "up" { buttons.remove(button) }
     }
-    guard let previous = number else { return (message, nil) }
-    let n = previous + 1
+    guard let n = message["n"]?.intValue else { return nil }
     number = n
-    reliable["n"] = .int(n)
     let required = after
     let move = event?["kind"] == "mouseMove"
     // Even the first move waits for all earlier, unnumbered control messages.
     if n == 1 || !move { after = n }
-    guard let event, n > 1, open else { return (.object(reliable), nil) }
+    guard let event, n > 1, open else { return nil }
 
     let freeMove = move && buttons.isEmpty
     recent.removeAll { now - $0.at >= 100 || (freeMove && $0.move) }
     pending = nil
     guard let bytes = try? Self.encode(n: n, after: required, event: event), bytes.count + 2 <= copyLimit else {
       recent.removeAll()
-      return (.object(reliable), nil)
+      return nil
     }
     recent.append(Recent(at: now, move: move, bytes: bytes))
     // Two brackets plus one comma between entries.
@@ -86,7 +94,7 @@ struct RDMediaInputCopies {
     packet.append(UInt8(ascii: "]"))
     pending = packet
     repeatIndex = 0
-    return (.object(reliable), packet)
+    return packet
   }
 
   // Dictionaries have no insertion order. Match the host's compact event bytes, encoding

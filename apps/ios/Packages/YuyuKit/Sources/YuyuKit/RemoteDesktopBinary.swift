@@ -14,6 +14,7 @@ public enum RemoteDesktopBinaryConstants {
   static let mediaChannel = "rd/media"
   static let mediaFeature = "remote-desktop-media"
   public static let audioChannel = "rd/audio"
+  static let clipChannel = "rd/clip"
 
   public static let controlInitWindow = 262_144
   public static let videoInitWindow = 1_048_576
@@ -417,6 +418,7 @@ public struct RemoteDesktopControlDecoder: Sendable {
 /// Control messages sent from viewer to host over the binary Data Lane `rd/control` stream.
 public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
   case input(RemoteDesktopInputEvent)
+  case inputReleaseAll
   case videoAck(seq: Int, recvAtUs: Int64? = nil, bytes: Int? = nil, decodeMs: Double? = nil)
   case videoPause(paused: Bool)
   case videoRequestKeyframe
@@ -428,11 +430,14 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
   case sessionSetPrivacy(on: Bool)
   case sessionPing(id: Int, sentAtMs: Int64)
   case clipboard(RemoteDesktopClipboardPart)
+  case clipboardTarget(Int)
 
   public var json: JSONValue {
     switch self {
     case .input(let event):
       return ["type": "input", "event": event.json]
+    case .inputReleaseAll:
+      return ["type": "input.releaseAll"]
     case .videoAck(let seq, let recvAtUs, let bytes, let decodeMs):
       var obj: JSONObject = ["type": "video.ack", "seq": .int(seq)]
       if let recvAtUs, recvAtUs >= 0 { obj["recvAtUs"] = .int(Int(recvAtUs)) }
@@ -459,6 +464,8 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
       return ["type": "session.ping", "id": .int(id), "sentAtMs": .int(Int(sentAtMs))]
     case .clipboard(let part):
       return part.json
+    case .clipboardTarget(let id):
+      return ["type": "clipboard.target", "id": .int(id)]
     }
   }
 }
@@ -468,7 +475,7 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
   case sessionReady(
     viewerId: String,
     mode: RemoteDesktopMode?,
-    displays: [RemoteDesktopDisplay],
+    displays: [RemoteDesktopDisplay]?,
     activeDisplayIndex: Int,
     codec: RemoteDesktopCodec,
     hardware: Bool,
@@ -491,6 +498,8 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
   case clipboard(RemoteDesktopClipboardPart)
   /// Something was copied there that is too long to be carried over.
   case clipboardLong
+  public enum ImageStatus: String, Sendable { case large, stored, pasted }
+  case clipboardImage(ImageStatus, id: Int?)
   case unknown(type: String)
 
   public init?(json value: JSONValue) {
@@ -499,11 +508,11 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
     case "session.ready":
       guard let viewerId = obj["viewerId"]?.stringValue else { return nil }
       let mode = obj["mode"]?.stringValue.flatMap(RemoteDesktopMode.init(rawValue:))
-      let displays: [RemoteDesktopDisplay] =
+      let displays: [RemoteDesktopDisplay]? =
         if case .array(let items)? = obj["displays"] {
           items.compactMap { try? $0.decode(as: RemoteDesktopDisplay.self) }
         } else {
-          []
+          nil
         }
       let activeDisplayIndex = obj["activeDisplayIndex"]?.intValue ?? 0
       let codec = obj["codec"]?.stringValue.flatMap(RemoteDesktopCodec.init(rawValue:)) ?? .h264
@@ -590,6 +599,16 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
     case "clipboard":
       guard let part = RemoteDesktopClipboardPart(json: obj) else { return nil }
       self = .clipboard(part)
+
+    case "clipboard.image":
+      guard let raw = obj["status"]?.stringValue, let status = ImageStatus(rawValue: raw) else { return nil }
+      let id = obj["id"]?.intValue
+      if let id {
+        guard UInt32(exactly: id) != nil else { return nil }
+      } else if status != .large || obj["id"] != nil {
+        return nil
+      }
+      self = .clipboardImage(status, id: id)
 
     case "clipboard.long":
       self = .clipboardLong
@@ -767,6 +786,37 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
   }
 
+  /// Repeats share the first down's fate. A real up completes the pair even before it drains.
+  final class KeyPress: Sendable {
+    enum Stage { case queued, started, cancelled }
+    private let stage = Mutex(Stage.queued)
+
+    func begin() -> Bool {
+      stage.withLock {
+        guard $0 != .cancelled else { return false }
+        $0 = .started
+        return true
+      }
+    }
+
+    func needsRelease() -> Bool {
+      stage.withLock { value in
+        defer { value = .cancelled }
+        return value == .started
+      }
+    }
+  }
+
+  struct Outbound: Sendable {
+    let message: RemoteDesktopViewerToHostControl
+    var sent: (@Sendable (Bool) -> Void)?
+    var focus: Int?
+    var pasteWindow: Int?
+    var finishesText: Int?
+    var inputGeneration: Int?
+    var press: KeyPress?
+  }
+
   /// The computer's viewer for this session, on one of the ways there.
   private struct VideoBinding: Equatable {
     var limited: Bool
@@ -784,16 +834,28 @@ public final class RemoteDesktopBinarySession: Sendable {
     var displayGeneration = 0
     var replacingVideo: Task<Void, Never>?
     var readingVideo: Task<Void, Never>?
+    var hasVideo: Bool { replacingVideo != nil || (video?.isClosed == false && video?.isRemoteEnded == false) }
     var offersAudio = false
     var audio: MuxStream?
+    var clip: MuxStream?
+    var images = false
+    var controls = false
+    var locked = false
+    var focus = 0
+    var sentFocus = 0
+    var writtenFocus = 0
+    var inputGeneration = 0
+    var heldKeys: [String: KeyPress] = [:]
+    var pasteWindow = 0
+    var pendingText: Int?
     /// What goes to the computer, in order.
-    var outbound: AsyncStream<JSONValue>.Continuation?
+    var outbound: AsyncStream<Outbound>.Continuation?
     let media: RDMediaSession?
     var mediaRoute: RemoteDesktopRouteKind?
 
-    func send(_ message: RemoteDesktopViewerToHostControl) {
+    func send(_ item: Outbound) {
       guard let outbound else { return }
-      if let media { media.write(message) } else { outbound.yield(message.json) }
+      if let media { media.write(item) } else { outbound.yield(item) }
     }
     var isLive = false
     /// How `control` closed before it was live.
@@ -804,6 +866,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       replacingVideo?.cancel()
       readingVideo?.cancel()
       outbound?.finish()
+      clip?.cancel()
       audio?.cancel()
       video?.cancel()
       control?.cancel()
@@ -991,12 +1054,13 @@ public final class RemoteDesktopBinarySession: Sendable {
     ownsLane: Bool = false
   ) -> RemoteDesktopBinarySession {
     let path = RDViewerDial.Path(way: lane.routeKind.way, viewerId: generateViewerId(), lane: lane)
-    return attach(on: path, params: params, ownsLane: ownsLane, mediaSystem: nil, mediaClock: .continuous)
+    return attach(path: path, params: params, ownsLane: ownsLane)
   }
 
   static func attach(
-    on path: RDViewerDial.Path, params: RemoteDesktopBinaryOpenParams, ownsLane: Bool,
-    mediaSystem: (any RDMediaSystem)?, mediaClock: RemoteDesktopWatchdogClock, networkCost: @escaping NetworkCost = { (false, false) }
+    path: RDViewerDial.Path, params: RemoteDesktopBinaryOpenParams, ownsLane: Bool,
+    mediaSystem: (any RDMediaSystem)? = nil, mediaClock: RemoteDesktopWatchdogClock = .continuous,
+    networkCost: @escaping NetworkCost = { (false, false) }
   ) -> RemoteDesktopBinarySession {
     let session = RemoteDesktopBinarySession(log: { $0.write() }, mediaSystem: mediaSystem, mediaClock: mediaClock, networkCost: networkCost)
     let task = Task<Void, Never> { [weak session] in
@@ -1028,7 +1092,27 @@ public final class RemoteDesktopBinarySession: Sendable {
     state.withLock { state in
       guard !state.closed else { return }
       if case .sessionSetQuality(let value) = message { state.quality = value }
-      state.viewer?.send(message)
+      var item = Outbound(message: message)
+      if case .input(let event) = message {
+        switch event {
+        case .key(let code, .up, _):
+          state.viewer?.heldKeys[code] = nil
+        case .mouseButton(_, .up, _, _, _, _):
+          break
+        default:
+          item.inputGeneration = state.viewer?.inputGeneration
+          if case .key(let code, .down, _) = event {
+            let press = state.viewer?.heldKeys[code] ?? KeyPress()
+            state.viewer?.heldKeys[code] = press
+            item.press = press
+          }
+        }
+      }
+      if message.changesClipboardFocus, state.viewer?.outbound != nil {
+        state.viewer?.focus &+= 1
+        item.focus = state.viewer?.focus
+      }
+      state.viewer?.send(item)
       guard state.viewer?.isLive != true else { return }
       if case .sessionSetMode(let mode) = message {
         state.mode = mode
@@ -1039,12 +1123,123 @@ public final class RemoteDesktopBinarySession: Sendable {
     if case .sessionSetQuality = message { refreshVideoLimit() }
   }
 
+  /// Focus stays on this page. Do not disturb the pointer or completed keyboard pairs.
+  public func releaseKeyboardKeys(_ releases: [RemoteDesktopInputEvent]) {
+    state.withLock { state in
+      for event in releases {
+        guard case .key(let code, .up, _) = event,
+          state.viewer?.heldKeys.removeValue(forKey: code)?.needsRelease() == true
+        else { continue }
+        state.viewer?.send(Outbound(message: .input(event)))
+      }
+    }
+  }
+
+  /// A lost target invalidates even the input waiting for the first byte of transport credit.
+  public func discardInputs() {
+    state.withLock {
+      $0.viewer?.inputGeneration &+= 1
+      $0.viewer?.heldKeys.removeAll()
+    }
+  }
+
+  var clipboardViewer: String? {
+    guard let viewer = state.withLock({ $0.closed || $0.receivedServerClose ? nil : $0.viewer }),
+      viewer.isLive, viewer.closing == nil, !viewer.path.lane.isClosed,
+      viewer.control?.isClosed == false, viewer.control?.isRemoteEnded == false,
+      viewer.hasVideo
+    else { return nil }
+    return viewer.path.viewerId
+  }
+
+  func openClipboard(for id: String) async throws -> MuxStream {
+    guard clipboardViewer == id, let viewer = state.withLock({ $0.viewer }),
+      viewer.path.viewerId == id, viewer.images, viewer.clip == nil
+    else { throw CancellationError() }
+    let stream = try await viewer.path.lane.openStream(
+      target: .plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.clipChannel),
+      initWindow: 32_768, meta: ["viewerId": .string(id), "v": 1])
+    let accepted = state.withLock { state in
+      guard !Task.isCancelled, !state.closed, !state.receivedServerClose, state.viewer?.path.viewerId == id,
+        state.viewer?.images == true, state.viewer?.clip == nil, state.viewer?.closing == nil
+      else { return false }
+      state.viewer?.clip = stream
+      return true
+    }
+    guard accepted, clipboardViewer == id else {
+      stream.cancel()
+      throw CancellationError()
+    }
+    return stream
+  }
+
+  func canShareImage(on stream: MuxStream) -> Bool {
+    guard !stream.isClosed, !stream.isRemoteEnded, let id = clipboardViewer else { return false }
+    return state.withLock {
+      $0.viewer?.path.viewerId == id && $0.viewer?.clip === stream && $0.viewer?.images == true
+        && $0.viewer?.controls == true && $0.viewer?.locked == false
+    }
+  }
+
+  /// The reader may already know about a lock before the UI receives its notice.
+  var acceptsKeyboardPaste: Bool {
+    state.withLock { $0.viewer?.images == true && $0.viewer?.controls == true && $0.viewer?.locked == false }
+  }
+
+  var clipboardFocus: Int { state.withLock { $0.viewer?.focus ?? 0 } }
+
+  /// Clipboard text and synthetic shortcuts belong to this window. A delayed click is ordinary
+  /// input in the same window, so it must not revoke an earlier paste while the transport drains.
+  func sendPaste(
+    _ message: RemoteDesktopViewerToHostControl, viewer id: String, focus: Int? = nil, change: Int? = nil
+  ) {
+    state.withLock { state in
+      guard !state.closed, !state.receivedServerClose, let viewer = state.viewer, viewer.path.viewerId == id,
+        viewer.isLive, viewer.controls, !viewer.locked, viewer.images, focus == nil || focus == viewer.focus
+      else { return }
+      var item = Outbound(message: message, pasteWindow: viewer.pasteWindow)
+      if let change, case .clipboard(let part) = message {
+        state.viewer?.pendingText = change
+        if part.part + 1 == part.parts { item.finishesText = change }
+      }
+      viewer.send(item)
+    }
+  }
+
+  /// An unsent text must be read again on the next explicit gesture.
+  func endPasteWindow(for id: String) -> Int? {
+    state.withLock { state in
+      guard state.viewer?.path.viewerId == id else { return nil }
+      state.viewer?.pasteWindow &+= 1
+      defer { state.viewer?.pendingText = nil }
+      return state.viewer?.pendingText
+    }
+  }
+
+  /// A click or release of all input must reach the host before a blocked image can trigger a paste.
+  func clipboardInputSent(after pending: Int?) -> Bool {
+    state.withLock {
+      guard let viewer = $0.viewer else { return false }
+      return viewer.sentFocus == viewer.focus && (pending.map { viewer.writtenFocus > $0 } ?? true)
+    }
+  }
+
+  /// The marker must actually leave on the ordered control stream before the binary offer.
+  func targetClipboard(_ id: Int, on stream: MuxStream, sent: @escaping @Sendable (Bool) -> Void) {
+    let queued = state.withLock { state in
+      guard let viewer = state.viewer, viewer.clip === stream, viewer.outbound != nil else { return false }
+      viewer.send(Outbound(message: .clipboardTarget(id), sent: sent))
+      return true
+    }
+    if !queued { sent(false) }
+  }
+
   /// A ready message can precede the video acknowledgement or come from a losing route.
   /// Only the path that actually opened both streams can carry its viewer's sound.
   var audioPath: RDViewerDial.Path? {
     guard let viewer = state.withLock({ $0.closed || $0.receivedServerClose ? nil : $0.viewer }),
       viewer.isLive, viewer.offersAudio, viewer.closing == nil, !viewer.path.lane.isClosed,
-      viewer.control?.isClosed == false, viewer.video?.isClosed == false, viewer.video?.isRemoteEnded == false
+      viewer.control?.isClosed == false, viewer.hasVideo
     else { return nil }
     return viewer.path
   }
@@ -1220,7 +1415,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
 
     let viewerRoute = RemoteDesktopRouteKind(dataLaneRoute: lane.routeKind)
-    let (messages, outbound) = AsyncStream.makeStream(of: JSONValue.self)
+    let (messages, outbound) = AsyncStream.makeStream(of: Outbound.self)
     let media = RDMediaSession(
       on: path, system: mediaSystem, clock: mediaClock, writer: outbound,
       replaceDisplay: { [weak self] in self?.refreshVideo(forDisplayOf: path.viewerId) },
@@ -1279,7 +1474,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       try use(control, by: outbound)
       // Start control reader & writer before opening `rd/video` so `session.ready` is processed immediately.
       registerTask(Task { [weak self] in await self?.readControlLoop(control, of: path, media: media) })
-      registerTask(Task { [weak self] in await self?.write(messages, to: control) })
+      registerTask(Task { [weak self] in await self?.write(messages, to: control, media: media) })
 
       // 2. Open `rd/video` SECOND on the exact same Data Lane (`initWindow: 1_048_576`).
       let video = try await openVideo(on: path, media: media)
@@ -1300,14 +1495,14 @@ public final class RemoteDesktopBinarySession: Sendable {
   }
 
   private func use(
-    _ control: MuxStream, by outbound: AsyncStream<JSONValue>.Continuation
+    _ control: MuxStream, by outbound: AsyncStream<Outbound>.Continuation
   ) throws {
     let isWanted = state.withLock { state -> Bool in
       guard !state.closed, state.viewer != nil else { return false }
       state.viewer?.control = control
       state.viewer?.outbound = outbound
-      if let mode = state.mode, mode != state.viewer?.mode { state.viewer?.send(.sessionSetMode(mode)) }
-      for message in state.early { state.viewer?.send(message) }
+      if let mode = state.mode, mode != state.viewer?.mode { state.viewer?.send(Outbound(message: .sessionSetMode(mode))) }
+      for message in state.early { state.viewer?.send(Outbound(message: message)) }
       return true
     }
     if !isWanted {
@@ -1356,7 +1551,7 @@ public final class RemoteDesktopBinarySession: Sendable {
             state.viewer?.replacingVideo = nil
             if let old = state.viewer?.video, !old.isClosed, !old.isRemoteEnded {
               media.bindVideo(old.id, allowTrack: state.viewer?.videoBinding == self.binding(state))
-              state.viewer?.send(.videoRequestKeyframe)
+              state.viewer?.send(Outbound(message: .videoRequestKeyframe))
             }
           }
         }
@@ -1461,15 +1656,26 @@ public final class RemoteDesktopBinarySession: Sendable {
         guard let messages = try? decoder.push(chunk) else { continue }
         for json in messages {
           guard let msg = RemoteDesktopHostToViewerControl(json: json) else { continue }
-          if case .sessionReady(let id, _, _, _, _, _, _, _, _, _, _, let capabilities) = msg {
+          if case .sessionReady(let id, let mode, _, _, _, _, _, _, _, _, let shares, let capabilities) = msg {
             state.withLock { state in
               guard state.viewer?.path.viewerId == path.viewerId else { return }
+              state.viewer?.images = id == path.viewerId && shares && capabilities.names.contains("clipboard.image")
+              state.viewer?.controls = mode == .control
               state.viewer?.offersAudio =
                 id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioListen)
             }
           }
+          if case .modeChanged(let id, let mode, _) = msg, id == path.viewerId {
+            state.withLock { if $0.viewer?.path.viewerId == id { $0.viewer?.controls = mode == .control } }
+          }
+          if case .notice(let code, _, _) = msg, code == .screenLocked || code == .screenUnlocked {
+            state.withLock {
+              if $0.viewer?.path.viewerId == path.viewerId { $0.viewer?.locked = code == .screenLocked }
+            }
+          }
           if case .sessionClosed(_, let reason, _) = msg {
             media?.stop()
+            state.withLock { $0.viewer?.clip }?.cancel()
             state.withLock { $0.receivedServerClose = true }
             traceEnd("\(reason)")
           } else if let media {
@@ -1480,6 +1686,8 @@ public final class RemoteDesktopBinarySession: Sendable {
         }
       case .end:
         media?.stop()
+        state.withLock { $0.viewer?.control === stream ? $0.viewer?.clip : nil }?.cancel()
+        continue
       case .closed(let error):
         await closed(path, with: Closing(error: error, wasOpen: true, hasLine: !path.lane.isClosed))
         return
@@ -1495,6 +1703,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
     guard let viewer else { return }
     viewer.media?.stop()
+    viewer.clip?.cancel()
     if isOver { return close() }
     guard viewer.isLive else {
       // Where it is being opened sees to it, and need not wait for the other stream.
@@ -1509,13 +1718,56 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
   }
 
-  private func write(_ messages: AsyncStream<JSONValue>, to stream: MuxStream) async {
-    for await message in messages {
+  private func write(_ messages: AsyncStream<Outbound>, to stream: MuxStream, media: RDMediaSession?) async {
+    for await item in messages {
       if isClosed || stream.isClosed { return }
+      let json = item.message.json
+      let message = media?.prepare(json) ?? json
       guard let encoded = try? RemoteDesktopBinaryCodec.encodeControlMessage(message) else { continue }
       do {
-        try await stream.write(encoded)
+        if let window = item.pasteWindow {
+          _ = try await stream.write(
+            encoded,
+            ifReady: {
+              self.state.withLock {
+                guard let viewer = $0.viewer else { return false }
+                return !($0.closed || $0.receivedServerClose) && viewer.control === stream && viewer.controls
+                  && viewer.images && !viewer.locked && viewer.pasteWindow == window
+              }
+            }
+          ) {
+            media?.sent(message)
+            if let change = item.finishesText {
+              self.state.withLock {
+                if $0.viewer?.control === stream, $0.viewer?.pendingText == change, $0.viewer?.pasteWindow == window {
+                  $0.viewer?.pendingText = nil
+                }
+              }
+            }
+          }
+          continue
+        }
+        let written = try await stream.write(
+          encoded,
+          ifReady: {
+            guard let generation = item.inputGeneration else { return true }
+            return self.state.withLock {
+              guard let viewer = $0.viewer, viewer.control === stream, viewer.inputGeneration == generation else {
+                return false
+              }
+              return item.press?.begin() ?? true
+            }
+          }, onSent: { media?.sent(message) })
+        if let focus = item.focus {
+          state.withLock {
+            guard $0.viewer?.control === stream else { return }
+            $0.viewer?.sentFocus = focus
+            if written { $0.viewer?.writtenFocus = focus }
+          }
+        }
+        item.sent?(written)
       } catch {
+        item.sent?(false)
         return
       }
     }
@@ -1541,11 +1793,13 @@ public final class RemoteDesktopBinarySession: Sendable {
           if let media { media.video(packet, from: stream.id) } else { emit(.video(packet)) }
         }
       case .end, .closed:
-        state.withLock { state in
-          guard !state.closed, state.viewer?.video === stream, state.viewer?.replacingVideo == nil else { return }
+        let clip = state.withLock { state -> MuxStream? in
+          guard !state.closed, state.viewer?.video === stream, state.viewer?.replacingVideo == nil else { return nil }
           media?.stop()
           if state.viewer?.offersAudio == true { eventContinuation.yield(.videoEnded) }
+          return state.viewer?.clip
         }
+        clip?.cancel()
         return
       }
     }
@@ -1660,11 +1914,22 @@ extension RemoteDesktopBinaryInbound {
 }
 
 extension RemoteDesktopViewerToHostControl {
+  fileprivate var changesClipboardFocus: Bool {
+    switch self {
+    case .inputReleaseAll, .input(.text): true
+    case .input(.key(_, let edge, _)): edge != .up
+    case .input(.mouseButton(_, let edge, _, _, _, _)): edge != .up
+    default: false
+    }
+  }
+
   /// Whether it holds for whichever viewer shows the desktop, and not just for the picture of one.
   var isSetting: Bool {
     switch self {
     case .videoPause, .sessionSetQuality, .sessionSelectDisplay, .sessionSetMode, .sessionSetLocalCursor: true
-    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionSetPrivacy, .sessionPing, .clipboard: false
+    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionSetPrivacy, .sessionPing, .clipboard,
+      .clipboardTarget, .inputReleaseAll:
+      false
     }
   }
 }

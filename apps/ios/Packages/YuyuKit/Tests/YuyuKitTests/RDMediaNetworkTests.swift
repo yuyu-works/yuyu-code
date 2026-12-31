@@ -3,6 +3,30 @@ import Testing
 @testable import YuyuKit
 
 @MainActor struct RDMediaNetworkTests {
+  @Test func endingReplacedVideoKeepsAudioAndClipboardOpen() async throws {
+    let host = try RDMediaDesktop(params: .init(quality: .auto, clipboard: true), expensive: true)
+    defer { host.close() }
+    let peer = try await host.start(sharing: true)
+    let id = try #require(host.viewer.stringValue)
+    let control = try #require(host.control)
+    let original = try #require(host.video)
+    let audio = try await host.session.openAudio(for: id)
+    let clip = try await host.session.openClipboard(for: id)
+    host.holdVideo = true
+    host.session.send(.sessionSetQuality(.crisp))
+    try await waitForMedia { host.pendingVideo != nil && peer.closed }
+    try await original.end()
+    try await host.barrier()
+    #expect(host.session.canShareImage(on: clip) && host.session.audioPath?.viewerId == id)
+    try host.acceptVideo()
+    try await host.picture(2)
+    try await waitForMedia { original.isClosed && host.pictures.last?.seq == 2 }
+    #expect(!audio.isClosed && !clip.isClosed && host.session.canShareImage(on: clip))
+    #expect(host.session.audioPath?.viewerId == id && host.endedVideo == 0)
+    #expect(host.control === control && !control.isClosed)
+    #expect(host.channels == ["rd/control", "rd/video", "rd/media", "rd/audio", "rd/clip", "rd/video"])
+  }
+
   @Test func eachNewMeteredAutoViewerCapsOnlyItsVideoStream() async throws {
     for (expensive, constrained, quality, advertised, limited) in [
       (false, false, RemoteDesktopQuality.auto, true, false), (true, false, .auto, true, true),

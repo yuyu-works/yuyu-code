@@ -120,6 +120,27 @@ import Testing
     #expect(host.decoding.first?.isCurrent == true && host.overflows == 0 && !peer.closed)
   }
 
+  @Test func lateDisplayMetadataAndSleepKeepTheSameVideoPort() async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    try await waitForMedia { host.video != nil }
+    let original = try #require(host.video)
+    try await host.say(["type": "session.ready", "viewerId": host.viewer, "mode": "control"])
+    try await host.barrier()
+    try await host.picture(1)
+    try await waitForMedia { host.pictures.last?.seq == 1 }
+    host.holdVideo = true
+    try await host.say(["type": "displays.changed", "activeDisplayIndex": 0, "displays": [["id": 5, "index": 0]]])
+    try await host.say(["type": "notice", "code": "display_asleep", "message": "asleep"])
+    try await host.say(["type": "notice", "code": "display_ready", "message": "ready"])
+    try await host.barrier()
+    try await host.picture(1)
+    try await host.picture(2)
+    try await waitForMedia { host.pictures.last?.seq == 2 && host.acks.count == 1 }
+    #expect(host.pictures.map(\.seq) == [1, 2] && host.acks.first?["seq"] == 1)
+    #expect(host.pendingVideo == nil && host.video === original && !original.isClosed)
+  }
+
   @Test(arguments: ["session.ready", "displays.changed"], [24, 25])
   func replacingAnUnpluggedDisplayRenewsOnlyVideo(_ type: String, rtt: Int) async throws {
     let host = try RDMediaDesktop()
@@ -135,6 +156,11 @@ import Testing
     host.session.send(.input(.key(code: "ShiftLeft", action: .down)))
     host.holdVideo = true
     try await host.say(["type": "displays.changed", "activeDisplayIndex": 1, "displays": []])
+    try await host.barrier()
+    // An index alone is not a new display list, even after the normal first-frame deadline.
+    host.time.skip(.seconds(16))
+    try await host.say(["type": "session.ready", "viewerId": host.viewer, "activeDisplayIndex": 0,
+      "codec": "h264", "mode": "control", "capabilities": ["video.rate"]])
     try await host.barrier()
     for seq: UInt32 in 91...94 { try await host.picture(seq, display: 1) }
     try await waitForMedia { host.acks.count == 4 }

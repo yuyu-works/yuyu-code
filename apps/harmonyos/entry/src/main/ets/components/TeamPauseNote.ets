@@ -44,6 +44,10 @@ export struct TeamPauseNote {
     return this.pause()?.isStillWrong === true;
   }
 
+  private showsCopy(): boolean {
+    return this.team()?.updateRequired === true || this.isStillWrong();
+  }
+
   private isChecking(): boolean {
     return this.team()?.isChecking === true;
   }
@@ -71,14 +75,14 @@ export struct TeamPauseNote {
       icon: 'alert',
       title: this.card().title,
       message: this.card().body,
-      action: this.isStillWrong() ? yuyuInstanceCopy(this.language).actionCopyDetails : this.checkText(),
-      actionIcon: this.isStillWrong() ? 'copy' : 'refresh',
-      second: this.isStillWrong() ? this.checkText() : '',
+      action: this.showsCopy() ? yuyuInstanceCopy(this.language).actionCopyDetails : this.checkText(),
+      actionIcon: this.showsCopy() ? 'copy' : 'refresh',
+      second: this.isStillWrong() && !this.team()?.updateRequired ? this.checkText() : '',
       isBusy: this.isChecking(),
       palette: this.palette,
       textSizeIndex: this.textSizeIndex,
       onAction: (): void => {
-        if (this.isStillWrong()) {
+        if (this.showsCopy()) {
           this.copy();
         } else {
           this.check();

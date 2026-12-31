@@ -1,0 +1,25 @@
+[
+  { "name": "split", "chunks": ["010200000000", "00010000000000000000"], "events": ["2:1"] },
+  {
+    "name": "joined",
+    "chunks": ["0102000000000001000000000000000001040000000000020000000000000000"],
+    "events": ["2:1", "4:2"]
+  },
+  { "name": "offer too long", "chunks": ["01010000000000010000000100001001"], "invalid": true },
+  { "name": "content too long", "chunks": ["01030000000000010000000000010001"], "invalid": true },
+  { "name": "wrong version", "chunks": ["02020000000000010000000000000000"], "invalid": true },
+  {
+    "name": "out of order",
+    "chunks": ["0103000000000001000000010000000100"],
+    "events": ["3:1"],
+    "offers": [1],
+    "cancelled": [1]
+  },
+  {
+    "name": "replaced",
+    "chunks": ["0103000000000001000000000000000100"],
+    "events": ["3:1"],
+    "offers": [1, 2],
+    "cancelled": [1]
+  }
+]

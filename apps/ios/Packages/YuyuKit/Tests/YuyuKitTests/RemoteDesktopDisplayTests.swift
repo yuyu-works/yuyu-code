@@ -4,6 +4,187 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct RemoteDesktopDisplayTests {
+  private let zero = RemoteDesktopDisplay(id: 10, index: 0, name: "", width: 640, height: 480)
+  private let main = RemoteDesktopDisplay(id: 11, index: 1, name: "", width: 640, height: 480, primary: true)
+  private let side = RemoteDesktopDisplay(id: 12, index: 2, name: "", width: 640, height: 480)
+
+  private func shownSide() throws -> RemoteDesktopDisplaySwitch {
+    var screen = RemoteDesktopDisplaySwitch()
+    _ = screen.receive(try binary("session.ready", index: 2, id: 12), foreground: true)
+    screen.rendered()
+    return screen
+  }
+
+  @Test(arguments: [false, true])
+  func returningRechecksTheHostListBeforeUsingThePicture(legacy: Bool) throws {
+    var screen = try shownSide()
+    var gate = RemoteDesktopFrameGate()
+    let pending = gate.receive(try frame(2), display: screen, showingJPEG: false)
+    let old = try #require(pending)
+    let other = try frame(0)
+    screen.begin(index: 0)
+    screen.reset()  // Lost before the manual switch rendered.
+    #expect(!screen.accepts(old))
+    #expect(screen.preferred(in: [zero, main, side]) == 2)
+    #expect(screen.preferred(in: []) == nil)
+    #expect(!screen.accepts(other))
+    var moved = side
+    moved.index = 3
+    let monitors = [zero, main, moved]
+    #expect(screen.preferred(in: monitors) == 3)
+    let change: RemoteDesktopDisplaySwitch.Change
+    if legacy {
+      change = screen.open(
+        .init(viewerId: "v", mode: .control, displays: monitors, activeDisplayIndex: 0, codec: .h264,
+          hardwareEncoder: false, width: 640, height: 480), foreground: true)
+    } else {
+      let ready = try #require(RemoteDesktopHostToViewerControl(json: [
+        "type": "session.ready", "viewerId": "v", "activeDisplayIndex": 0,
+        "displays": [["index": 0, "id": 10], ["index": 1, "id": 11, "primary": true], ["index": 3, "id": 12]],
+      ]))
+      change = screen.receive(ready, foreground: true)
+    }
+    #expect(change.select == 3 && screen.needsPicture)
+    #expect(!screen.accepts(other))
+    screen.begin(index: 3)
+    #expect(!screen.accepts(other))
+    let confirmed = screen.receive(.displaysChanged(displays: monitors, activeDisplayIndex: 3), foreground: true)
+    #expect(confirmed.select == nil && screen.needsPicture)
+    let next = try frame(3)
+    #expect(screen.accepts(next))
+    screen.rendered()
+    #expect(screen.shown?.index == 3 && screen.fitGeneration == 0)
+  }
+
+  @Test(arguments: ["session.ready", "displays.changed", "empty"], [0, 1])
+  func automaticSelectionFollowsTheFullListUntilRender(_ source: String, reported: Int) throws {
+    var screen = try shownSide()
+    screen.reset()
+    var sent: [Int] = []
+    func receive(_ type: String, _ index: Int, _ list: [JSONValue]) throws {
+      let control = try #require(RemoteDesktopHostToViewerControl(json: [
+        "type": .string(type), "viewerId": "v", "activeDisplayIndex": .int(index), "displays": .array(list),
+      ]))
+      let change = screen.receive(control, foreground: true)
+      if let target = change.select {
+        sent.append(target)
+        screen.begin(index: target, automatic: true)
+      }
+      #expect(screen.needsPicture && screen.shown?.index == 2)
+    }
+    let partial: [JSONValue] = [["index": 0, "id": 10], ["index": 1, "id": 11, "primary": true]]
+    let full = partial + metadata(3, id: 12)
+    try receive("session.ready", 0, partial)
+    try receive("displays.changed", 0, partial)
+    #expect(sent == [1])
+    if source == "empty" { try receive("displays.changed", 1, []) }
+    try receive(source == "session.ready" ? source : "displays.changed", reported, full)
+    try receive("displays.changed", reported, full)
+    #expect(sent == [1, 3])
+    let rejected = try frame(1)
+    #expect(!screen.accepts(rejected))
+    try receive("displays.changed", 3, full)
+    let restored = try frame(3)
+    #expect(screen.accepts(restored) && sent == [1, 3])
+    screen.rendered()
+    #expect(screen.shown?.index == 3 && !screen.needsPicture && screen.fitGeneration == 0)
+  }
+
+  @Test(arguments: [2, 3], [false, true])
+  func restoringByIdentityKeepsTheCaptureCutoffUntilRender(index: Int, legacy: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    _ = screen.receive(try binary("session.ready", index: 2, id: 12), foreground: true)
+    let first = gate.receive(try frame(2, rpc: legacy), display: screen, showingJPEG: false, atUs: 120_000)
+    let old = try #require(first)
+    screen.rendered()
+    let loss = screen.receive(
+      .displaysChanged(displays: [], activeDisplayIndex: 2), foreground: true, atUs: 160_000)
+    gate.lost()
+    #expect(loss.clearPicture && loss.releaseInput && screen.needsPicture && !screen.accepts(old))
+    var returned = side
+    returned.index = index
+    let restored = screen.receive(
+      .displaysChanged(displays: [main, returned], activeDisplayIndex: 1), foreground: true, atUs: 170_000)
+    #expect(restored.select == index && screen.needsPicture)
+    screen.begin(index: index)
+    let token = screen.generation
+    let ack: RemoteDesktopDisplaySwitch.Change
+    if legacy {
+      let reply = try JSONValue.object(["activeDisplayIndex": .int(index)]).decode(as: RemoteDesktopSelectDisplayResult.self)
+      ack = screen.selected(reply, foreground: true)
+    } else {
+      let ready = try #require(RemoteDesktopHostToViewerControl(json: [
+        "type": "session.ready", "viewerId": "v", "activeDisplayIndex": .int(index),
+      ]))
+      ack = screen.receive(ready, foreground: true, atUs: 180_000)
+    }
+    #expect(!ack.releaseInput && !ack.clearPicture && !screen.missing && screen.active == returned)
+    #expect(screen.generation == token && !screen.acceptsReply(token) && screen.needsPicture)
+    let stale = gate.receive(
+      try frame(index, capture: 60_000, rpc: legacy), display: screen, showingJPEG: false, atUs: 200_000)
+    #expect(stale == nil && screen.needsPicture)
+    let current = gate.receive(
+      try frame(index, capture: 90_000, rpc: legacy), display: screen, showingJPEG: false, atUs: 210_000)
+    let shown = try #require(current)
+    #expect(screen.accepts(shown) && screen.needsPicture)
+    screen.rendered()
+    #expect(!screen.needsPicture && screen.shown == returned && screen.fitGeneration == 0)
+  }
+
+  @Test func absentReusedAndAmbiguousScreensGoToPrimaryAndFit() throws {
+    var reused = side
+    reused.id = 90
+    var duplicate = side
+    duplicate.index = 3
+    let unknown = try JSONValue.object(["index": 2]).decode(as: RemoteDesktopDisplay.self)
+    for extra: [RemoteDesktopDisplay] in [[], [reused], [side, duplicate], [unknown]] {
+      var screen = try shownSide()
+      let list = [zero, main] + extra
+      #expect(screen.preferred(in: list) == 1)
+      #expect(screen.preferred(in: [zero]) == 0)
+      let report = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 2), foreground: true)
+      #expect(report.select == 1)
+      screen.begin(index: 1)
+      let old = try frame(2)
+      #expect(!screen.accepts(old))
+      _ = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 1), foreground: true)
+      screen.rendered()
+      #expect(screen.shown == main && screen.fitGeneration == 1)
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func absentListUsesTheDefaultButEmptyListWaits(legacy: Bool) throws {
+    for empty in [false, true] {
+      var screen = try shownSide()
+      screen.reset()
+      var fields: [String: JSONValue] = ["type": "session.ready", "viewerId": "v", "activeDisplayIndex": 0]
+      if empty { fields["displays"] = [] }
+      if legacy {
+        _ = screen.open(try JSONValue.object(fields).decode(as: RemoteDesktopOpenResult.self), foreground: true)
+      } else {
+        let ready = try #require(RemoteDesktopHostToViewerControl(json: .object(fields)))
+        _ = screen.receive(ready, foreground: true)
+      }
+      let first = try frame(0)
+      #expect(screen.accepts(first) == !empty)
+      if empty {
+        let list = [zero, main]
+        let back = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 0), foreground: true)
+        #expect(back.select == 1)
+        screen.begin(index: 1)
+        screen.begin(index: 0)
+        let late = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 1), foreground: true)
+        #expect(late.select == nil && screen.activeIndex == 0)
+        let other = try frame(1)
+        #expect(!screen.accepts(other))
+      }
+      screen.rendered()
+      #expect(screen.fitGeneration == 1)
+    }
+  }
+
   private func metadata(_ index: Int, id: Int?) -> [JSONValue] {
     guard let id else { return [] }
     return [["id": .int(id), "index": .int(index), "width": 640, "height": 480]]
@@ -44,6 +225,33 @@ import Testing
     var stream = RemoteDesktopVideoStreamDecoder()
     let packets = try stream.push(RemoteDesktopBinaryCodec.encodeVideoPacket(packet))
     return try #require(packets.first).asFrame(viewerId: "viewer")
+  }
+
+  @Test(arguments: [RemoteDesktopFrame.Kind.jpeg, .key], [false, true])
+  func reusedIndexNeedsANewCaptureBeforeInput(kind: RemoteDesktopFrame.Kind, legacy: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    _ = screen.receive(try binary("session.ready", index: 2, id: 12), foreground: true)
+    func job(_ capture: Int, _ arrival: Int64) throws -> RemoteDesktopFrameGate.Job? {
+      gate.receive(try frame(2, kind: kind, capture: capture, rpc: legacy),
+        display: screen, showingJPEG: false, atUs: arrival)
+    }
+    let first = try job(20_000, 120_000)
+    let old = try #require(first)
+    screen.rendered()
+    if legacy {
+      _ = screen.receive(try rpc(2, id: 90), foreground: true, atUs: 160_000)
+    } else {
+      _ = screen.receive(try binary("displays.changed", index: 2, id: 90), foreground: true, atUs: 160_000)
+    }
+    gate.lost()
+    let stale = try job(50_000, 200_000)
+    #expect(!screen.accepts(old) && stale == nil && screen.needsPicture && screen.shown?.id == 12)
+    let received = try job(90_000, 210_000)
+    let fresh = try #require(received)
+    #expect(screen.accepts(fresh) && screen.needsPicture && screen.shown?.id == 12)
+    screen.rendered()
+    #expect(!screen.needsPicture && screen.shown?.id == 90)
   }
 
   @Test(arguments: ["session.ready", "displays.changed", "rpc"])
@@ -315,6 +523,8 @@ import Testing
     var gate = RemoteDesktopFrameGate()
     _ = try notice(.displayAsleep, rpc: false, screen: &screen, atUs: 90_000)
     _ = screen.wake(hasControl: true, foreground: true)
+    let first = gate.receive(try frame(0, capture: 10_000), display: screen, showingJPEG: false, atUs: 110_000)
+    #expect(first == nil && screen.needsPicture)
     let jpeg = gate.receive(try frame(0), display: screen, showingJPEG: false, atUs: 120_000)
     let old = try #require(jpeg)
     let loss = try notice(code, rpc: true, screen: &screen, atUs: 160_000)
@@ -325,17 +535,163 @@ import Testing
     #expect(stale == nil)
   }
 
-  @Test(arguments: [true, false])
-  func recoveryAllowsRestartedClocksAndUntimedVideo(restarted: Bool) throws {
+  @Test(arguments: [false, true])
+  func emptyDisplayChangeBeforeMetadataStillMeansMissing(rpc legacy: Bool) throws {
     var screen = RemoteDesktopDisplaySwitch()
     var gate = RemoteDesktopFrameGate()
-    _ = gate.receive(try frame(0), display: screen, showingJPEG: false, atUs: 10_000)
+    if legacy {
+      _ = screen.receive(try rpc(0, id: nil), foreground: true, atUs: 40_000)
+    } else {
+      _ = screen.receive(try binary("displays.changed", index: 0, id: nil), foreground: true, atUs: 40_000)
+    }
+    _ = try notice(.screenUnlocked, rpc: legacy, screen: &screen, atUs: 50_000)
+    let missing = gate.receive(try frame(0, rpc: legacy), display: screen, showingJPEG: false, atUs: 60_000)
+    #expect(missing == nil && screen.needsPicture)
+    _ = screen.receive(try rpc(0, id: 1), foreground: true, atUs: 70_000)
+    let old = gate.receive(try frame(0, capture: 30_000, rpc: legacy), display: screen, showingJPEG: false, atUs: 75_000)
+    #expect(old == nil && screen.needsPicture)
+    let new = gate.receive(try frame(0, capture: 80_000, rpc: legacy), display: screen, showingJPEG: false, atUs: 90_000)
+    #expect(new?.step == .jpeg && screen.needsPicture)
+  }
+
+  @Test(arguments: ["displays.changed", "session.ready", "rpc", "sleep", "noScreen"])
+  func sameScreenNeedsNewCaptureAndRender(_ source: String) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    let legacy = source == "rpc"
+    let ready = try binary("session.ready", index: 0, id: 1)
+    _ = screen.receive(ready, foreground: true)
+    let first = gate.receive(try frame(0), display: screen, showingJPEG: false, atUs: 120_000)
+    let old = try #require(first)
     screen.rendered()
-    _ = try notice(.displayAsleep, rpc: false, screen: &screen, atUs: 20_000)
-    let early = gate.receive(try frame(0, capture: 0), display: screen, showingJPEG: false, atUs: 3_020_000)
-    #expect(early == nil)
-    let next = gate.receive(
-      try frame(0, capture: restarted ? 1 : 0), display: screen, showingJPEG: false, atUs: 3_020_001)
-    #expect(next?.step == .jpeg)
+    switch source {
+    case "rpc": _ = screen.receive(try rpc(0, id: nil), foreground: true, atUs: 160_000)
+    case "sleep", "noScreen":
+      _ = try notice(source == "sleep" ? .displayAsleep : .noActiveDisplay, rpc: false, screen: &screen, atUs: 160_000)
+    default: _ = screen.receive(try binary(source, index: 0, id: nil), foreground: true, atUs: 160_000)
+    }
+    gate.lost()
+    for code in [RemoteDesktopNoticeCode.screenLocked, .screenUnlocked] {
+      _ = try notice(code, rpc: legacy, screen: &screen, atUs: 170_000)
+      #expect(screen.needsPicture && !screen.accepts(old))
+    }
+    if legacy {
+      _ = screen.receive(try rpc(0, id: 1), foreground: true, atUs: 180_000)
+    } else {
+      _ = screen.receive(ready, foreground: true, atUs: 180_000)
+    }
+    func inputAllowed() -> Bool {
+      var queue = RemoteDesktopInputQueue()
+      queue.add(.mouseButton(button: .left, action: .click))
+      queue.add(.wheel(deltaX: 0, deltaY: 40))
+      return queue.next(canControl: !screen.needsPicture) != nil
+    }
+    for capture in [50_000, 60_000] {
+      let stale = gate.receive(
+        try frame(0, kind: .key, capture: capture, rpc: legacy), display: screen, showingJPEG: false, atUs: 200_000)
+      #expect(stale == nil && gate.waitingForKey && !inputAllowed())
+    }
+    let received = gate.receive(
+      try frame(0, kind: .key, capture: 90_000, rpc: legacy), display: screen, showingJPEG: false, atUs: 210_000)
+    let fresh = try #require(received)
+    #expect(screen.accepts(fresh) && fresh.step == .decode && !inputAllowed())
+    screen.rendered()
+    #expect(inputAllowed())
+  }
+
+  @Test(arguments: [false, true])
+  func motionWakesEvenBeforeFirstPictureAfterSelection(rpc legacy: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    screen.rendered()
+    screen.begin(index: 1)
+    _ = screen.receive(try rpc(1, id: 2), foreground: true)
+    #expect(screen.awaitingFrame && !screen.acceptsReply(screen.generation))
+    let delta = RemoteDesktopViewport.Point(x: 3, y: -2)
+    let notAsleep = screen.wake(hasControl: true, foreground: true, motion: delta)
+    #expect(notAsleep == nil)
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen, atUs: 10_000)
+    let stationary = screen.wake(hasControl: true, foreground: true, motion: .init(x: 0, y: 0))
+    let viewing = screen.wake(hasControl: false, foreground: true, motion: delta)
+    let inactive = screen.wake(hasControl: true, foreground: false, motion: delta)
+    #expect(stationary == nil && viewing == nil && inactive == nil)
+    let movement = screen.wake(hasControl: true, foreground: true, motion: delta)
+    let repeatMove = screen.wake(hasControl: true, foreground: true, motion: delta)
+    #expect(movement == .mouseMoveRel(dx: 3, dy: -2) && repeatMove == nil && screen.needsPicture)
+  }
+
+  @Test func duplicateSleepKeepsPendingLegacyMotionOnlyForThisWait() throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    _ = screen.receive(try rpc(0, id: 1), foreground: true)
+    screen.rendered()
+    _ = try notice(.displayAsleep, rpc: true, screen: &screen, atUs: 100_000)
+    let motion = RemoteDesktopViewport.Point(x: 1, y: 0)
+    let event = screen.wake(hasControl: true, foreground: true, motion: motion)
+    let token = screen.generation
+    _ = try notice(.displayAsleep, rpc: true, screen: &screen, atUs: 110_000)
+    #expect(screen.generation != token && screen.wakeGeneration == token)
+    #expect(event == .mouseMoveRel(dx: 1, dy: 0) && !screen.canWake(hasControl: true, foreground: true))
+    _ = try notice(.displayReady, rpc: true, screen: &screen, atUs: 120_000)
+    #expect(screen.wakeGeneration == nil)
+    _ = try notice(.displayAsleep, rpc: true, screen: &screen, atUs: 130_000)
+    _ = screen.wake(hasControl: true, foreground: true, motion: motion)
+    #expect(screen.wakeGeneration != token)
+    screen.begin(index: 1)
+    #expect(screen.wakeGeneration == nil)
+  }
+
+  @Test(arguments: [false, true], [RemoteDesktopFrame.Kind.jpeg, .key])
+  func untimedRecoveryWaitsStrictlyMoreThanThreeSeconds(legacy: Bool, kind: RemoteDesktopFrame.Kind) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    func receive(_ arrival: Int64) throws -> RemoteDesktopFrameGate.Job? {
+      gate.receive(try frame(0, kind: kind, capture: 0, rpc: legacy), display: screen, showingJPEG: false, atUs: arrival)
+    }
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    let first = try receive(10_000)
+    #expect(first != nil)
+    screen.rendered()
+    let loss: Int64 = 20_000
+    _ = screen.receive(.displaysChanged(displays: [], activeDisplayIndex: 0), foreground: true, atUs: loss)
+    gate.lost()
+    _ = screen.receive(try binary("displays.changed", index: 0, id: 1), foreground: true, atUs: loss + 500_000)
+    for elapsed: Int64 in [2_900_000, 3_000_000] {
+      let early = try receive(loss + elapsed)
+      #expect(early == nil && screen.needsPicture && gate.waitingForKey)
+    }
+    let late = try receive(loss + 3_100_000)
+    let job = try #require(late)
+    #expect(screen.accepts(job) && job.step == (kind == .key ? .decode : .jpeg) && screen.needsPicture)
+    screen.rendered()
+    #expect(!screen.needsPicture)
+  }
+
+  @Test func restartedCaptureClockRequestsAnotherKeyframeOnAStillDesktop() throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    var requests: [RemoteDesktopViewerToHostControl] = []
+    func receive(_ capture: Int, _ arrival: Int64) throws -> RemoteDesktopFrameGate.Job? {
+      gate.receive(try frame(0, kind: .key, capture: capture), display: screen, showingJPEG: false, atUs: arrival,
+        requestKeyframe: { requests.append(.videoRequestKeyframe) })
+    }
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    let first = try receive(20_000, 120_000)
+    #expect(first?.step == .decode && requests.isEmpty)
+    screen.rendered()
+    _ = try notice(.displayAsleep, rpc: false, screen: &screen, atUs: 160_000)
+    gate.lost()
+    // The clock restarted. Even after three seconds this timed frame only establishes the offset.
+    let baseline = try receive(1, 3_260_000)
+    #expect(baseline == nil && screen.needsPicture && gate.waitingForKey)
+    // A still desktop sends no more frames unless it receives the request.
+    var decoder = RemoteDesktopControlDecoder()
+    let request = try #require(requests.first)
+    let packets = try decoder.push(RemoteDesktopBinaryCodec.encodeControlMessage(request.json))
+    try #require(packets == [["type": "video.requestKeyframe"]])
+    let reply = try receive(2, 3_300_000)
+    let job = try #require(reply)
+    #expect(requests.count == 1 && job.step == .decode && screen.accepts(job) && screen.needsPicture)
+    screen.rendered()
+    #expect(!screen.needsPicture && screen.unavailable == nil)
   }
 }

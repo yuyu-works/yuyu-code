@@ -4,6 +4,61 @@ import Testing
 @testable import YuyuKit
 
 @MainActor struct RDMediaSideSessionTests {
+  @Test func onlyWrittenInputsTakeNumbersAndReachTheTrack() async throws {
+    let host = try RDMediaDesktop(params: .init(clipboard: true))
+    defer { host.device.resume(); host.close() }
+    let peer = try await host.start(sharing: true)
+    let id = try #require(host.viewer.stringValue)
+    let session = host.session
+    session.send(.input(.text("first")))
+    try await waitForMedia { host.messages.last?["n"] == 1 }
+
+    host.device.pause()
+    session.send(.input(.key(code: "KeyA", action: .down)))
+    try await waitForMedia { host.device.waitingForDrain }
+    session.releaseKeyboardKeys([.key(code: "KeyA", action: .up)])
+    session.send(.input(.key(code: "KeyB", action: .down)))
+    try await host.barrier()
+    #expect(peer.copies.isEmpty)
+    host.device.resume()
+    try await waitForMedia { host.messages.last?["n"] == 2 }
+    session.releaseKeyboardKeys([.key(code: "KeyB", action: .up)])
+    try await waitForMedia { host.messages.last?["n"] == 3 && peer.copies.count == 2 }
+
+    host.device.pause()
+    let stale = RemoteDesktopClipboardPart(id: 1, part: 0, parts: 1, text: "stale")
+    session.sendPaste(.clipboard(stale), viewer: id, change: 40)
+    try await waitForMedia { host.device.waitingForDrain }
+    session.sendPaste(.input(.text("cancelled")), viewer: id)
+    let pending = session.endPasteWindow(for: id)
+    #expect(pending == 40)
+    session.send(.input(.text("old display")))
+    session.discardInputs()
+    session.send(.inputReleaseAll)
+    let fresh = RemoteDesktopClipboardPart(id: 3, part: 0, parts: 1, text: "fresh")
+    session.sendPaste(.clipboard(fresh), viewer: id, change: 41)
+    session.sendPaste(.input(.key(code: "KeyV", action: .press)), viewer: id)
+    host.device.resume()
+    try await waitForMedia { host.messages.last?["n"] == 6 && peer.copies.count == 3 }
+    #expect(session.endPasteWindow(for: id) == nil)
+    let written = host.messages.filter { $0["n"] != nil }
+    #expect(written.compactMap { $0["n"]?.intValue } == Array(1...6))
+    #expect(written.compactMap { $0["event"]?["code"]?.stringValue } == ["KeyB", "KeyB", "KeyV"])
+    #expect(written.compactMap { $0["event"]?["action"]?.stringValue } == ["down", "up", "press"])
+    #expect(written[3]["type"] == "input.releaseAll" && written[4]["text"] == "fresh")
+    host.time.skip(.milliseconds(20))
+    try await waitForMedia { peer.copies.count == 4 }
+    for packet in peer.copies {
+      let entries = try JSONValue(parsing: packet).decode(as: [JSONValue].self)
+      for entry in entries {
+        let n = try #require(entry["n"]?.intValue)
+        try #require([2, 3, 6].contains(n))
+        #expect(entry["event"] == written[n - 1]["event"])
+        if n == 6 { #expect(entry["after"] == 5) }
+      }
+    }
+  }
+
   @Test func inputsStayReliableAcrossAttemptsAndCopiesRepeat() async throws {
     let host = try RDMediaDesktop()
     defer { host.close() }

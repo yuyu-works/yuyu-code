@@ -67,13 +67,13 @@ internal fun LazyListScope.quotaTiles(
     maxColumns: Int, list: LazyListState, reset: (PlanCardItem) -> Unit, navigate: (AppRoute) -> Unit,
 ) {
     val columns = if (rows.size <= 3) 1 else maxColumns
-    val title = pageTitle(rows.map { it.account }, left)
-    item("quota-heading") { QuotaHeading(title, now, state.sort, left, state::choose, app::setPlanLimitDisplayMode) }
+    item("quota-heading") { QuotaHeading(rows.size, state.sort, left, state::choose, app::setPlanLimitDisplayMode) }
     rows.chunked(columns).forEachIndexed { i, line ->
         item("quota-row-$i") {
-            val narrow = LocalConfiguration.current.screenWidthDp < 436 || columns > 2
+            val width = minOf(900, LocalConfiguration.current.screenWidthDp)
+            val tileWidth = (width.dp - 32.dp - 10.dp * (columns - 1)) / columns
             // A single column needs its natural height, including wrapped window labels.
-            val base = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+            val base = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp)
             Row(if (columns == 1) base else base.height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 line.forEachIndexed { j, row ->
@@ -85,7 +85,7 @@ internal fun LazyListScope.quotaTiles(
                                 state.move(rows, from, to)
                             }
                         else modifier
-                        QuotaTile(app, row, now, left, columns == 1, narrow, tile, state::open, reset, navigate)
+                        QuotaTile(app, row, now, left, columns == 1, tileWidth, tile, state::open, reset, navigate)
                     }
                 }
                 if (line.size < columns) Spacer(Modifier.weight((columns - line.size).toFloat()))

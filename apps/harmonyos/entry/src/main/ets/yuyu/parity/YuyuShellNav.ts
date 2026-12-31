@@ -27,6 +27,7 @@ export interface ParityRoute {
   visit?: number;
   agentId?: string;
   usageAgentId?: string;
+  openQuota?: boolean;
   providerCardId?: string;
   botId?: string;
   chatTab?: HomeTab;

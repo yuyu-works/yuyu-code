@@ -3,6 +3,13 @@ import Testing
 
 @testable import YuyuKit
 
+private extension RDMediaInputCopies {
+  mutating func take(_ message: JSONValue, now: Double) -> (reliable: JSONValue, copy: Data?) {
+    let reliable = prepare(message)
+    return (reliable, sent(reliable, now: now))
+  }
+}
+
 struct RDMediaCopiesTests {
   @Test func sideWireVectors() throws {
     let vectors = try rdMediaVectors()

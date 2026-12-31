@@ -30,14 +30,11 @@ struct InboxDetailPage: View {
     _current = State(initialValue: initialRoute)
   }
 
-  private var resolvedThread: InboxSenderThread? {
-    switch current {
-    case .sender(let hostId, let sender):
-      return app.agentInbox.senderThread(hostId: hostId, sender: sender)
-    case .message(let hostId, let itemId, let sessionId):
-      return app.agentInbox.state.messageThread(hostId: hostId, itemId: itemId, sessionId: sessionId)
-    }
+  private var resolvedDetail: InboxDetail? {
+    app.agentInbox.detail(for: current)
   }
+
+  private var resolvedThread: InboxSenderThread? { resolvedDetail?.thread }
 
   private struct AutoReadTrigger: Equatable {
     let route: InboxDetailRoute
@@ -62,8 +59,8 @@ struct InboxDetailPage: View {
 
   var body: some View {
     Group {
-      if let thread = resolvedThread {
-        senderPage(thread: thread)
+      if let detail = resolvedDetail {
+        senderPage(detail: detail).id(detail.draftKey)
       } else if loadingRoute == current {
         ProgressView()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -91,7 +88,7 @@ struct InboxDetailPage: View {
       syncAutoRead()
     }
     .task(id: missingLoadKey) {
-      guard let route = missingLoadKey, case .message(let hostId, _, _) = route,
+      guard let route = missingLoadKey, case .message(let hostId, _, _, _) = route,
         let host = app.pairedBotHomeHost(hostId)
       else { return }
       loadingRoute = route
@@ -102,7 +99,7 @@ struct InboxDetailPage: View {
 
   /// Cold-launch notifications can precede the first inbox list or the host reconnecting.
   private var missingLoadKey: InboxDetailRoute? {
-    guard case .message(let hostId, _, _) = current, resolvedThread == nil,
+    guard case .message(let hostId, _, _, _) = current, resolvedThread == nil,
       app.pairedBotHomeHost(hostId)?.state.isConnected == true
     else { return nil }
     return current
@@ -119,29 +116,22 @@ struct InboxDetailPage: View {
   }
 
   private func syncAutoRead() {
-    let thread = resolvedThread
-    guard
-      readTracker.shouldAutoMarkSenderRead(
-        thread: thread,
-        isPageVisible: isPageVisible,
-        isAppForeground: scenePhase == .active
-      ),
-      let thread,
-      let host = app.host(thread.hostId)
-    else { return }
-    if case .message = current {
-      app.agentInbox.markRead(host: host, item: thread.latest, unread: false)
-    } else {
-      app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
+    let reads = readTracker.automaticReads(
+      thread: resolvedThread, isPageVisible: isPageVisible, isAppForeground: scenePhase == .active)
+    for read in reads {
+      guard let host = app.host(read.hostId), !app.agentInbox.isSending(hostId: read.hostId, itemId: read.item.id)
+      else { continue }
+      app.agentInbox.markRead(host: host, item: read.item)
     }
   }
 
   // MARK: - Sender Message Page
 
-  private func senderPage(thread: InboxSenderThread) -> some View {
+  private func senderPage(detail: InboxDetail) -> some View {
+    let thread = detail.thread
     let info = InboxSenderInfo.resolve(thread: thread, in: app)
     let item = thread.latest
-    let route = InboxDetailRoute.message(hostId: thread.hostId, itemId: item.id)
+    let route = detail.draftKey
     let draft = app.agentInbox[draft: route]
     let host = info.host
     let generation = host?.welcomeGeneration
@@ -150,10 +140,10 @@ struct InboxDetailPage: View {
     let isSummary = item.autoArchiveSummary == true
     let replies =
       isSummary ? [item.replyText(for: item.done?.answer)].compactMap { $0 } : app.agentInbox.replies(for: thread)
-    let errMsg =
-      app.agentInbox.error(for: "\(thread.hostId)/\(item.id)") ?? app.agentInbox.error(for: thread.id)
+    let errMsg = detail.error(in: app.agentInbox.errors)
+    let others = detail.otherMessages
     let timestamp = host?.clock.local(item.createdAt) ?? item.createdAt
-    let isSessionArchived = host.map { app.agentInbox.isArchived(item, on: $0) } ?? (item.sessionArchived == true)
+    let archiveState = app.agentInbox.archiveState(item, on: host)
 
     return ScrollViewReader { proxy in
       ScrollView {
@@ -189,10 +179,10 @@ struct InboxDetailPage: View {
                 .foregroundStyle(Palette.ink3)
                 .monospacedDigit()
             }
-            if isSessionArchived {
+            if archiveState != .active {
               HStack(spacing: 4) {
                 Image(icon: .archive).font(Typography.icon(13.5))
-                Text("Session archived")
+                (archiveState == .session ? Text("Session archived") : Text("Archived"))
                   .font(Typography.scaled(13.5, relativeTo: .footnote))
               }
               .foregroundStyle(Palette.ink3)
@@ -218,7 +208,7 @@ struct InboxDetailPage: View {
 
           if !isSummary, let options = item.options, !options.isEmpty {
             messageOptionsView(item: item, options: options, host: host, route: route)
-              .disabled(isSessionArchived || sending)
+              .disabled(archiveState != .active || sending)
               .padding(.top, 18)
           } else {
             firstVisualPreview(item: item, host: host)
@@ -240,8 +230,8 @@ struct InboxDetailPage: View {
               .padding(.top, 16)
           }
 
-          if (isSummary || isSessionArchived), draft.hasNote {
-            Text(verbatim: draft.text)
+          if (isSummary || archiveState != .active), !draft.unsentText.isEmpty {
+            Text(verbatim: draft.unsentText)
               .textSelection(.enabled)
               .padding(.top, 16)
           }
@@ -260,8 +250,8 @@ struct InboxDetailPage: View {
             .id(SenderPageAnchor.error)
           }
 
-          if !thread.earlier.isEmpty {
-            earlierSection(items: thread.earlier, host: host)
+          if !others.isEmpty {
+            earlierSection(items: others, thread: thread, host: host)
               .padding(.top, 30)
           }
         }
@@ -287,7 +277,7 @@ struct InboxDetailPage: View {
         if connected == true { app.agentInbox.forgetError(for: "\(thread.hostId)/\(item.id)") }
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
-        if !isSummary && !isSessionArchived {
+        if !isSummary && archiveState == .active {
           InboxReplyFooter(
             senderName: info.name,
             suggestions: replies.isEmpty ? (item.suggestions ?? []) : [],
@@ -295,7 +285,7 @@ struct InboxDetailPage: View {
             isHandOffOpen: item.kind == .handOff && item.status == .open && item.renderKind != .approval,
             showDoneCheck: item.kind == .handOff && item.status == .done && replies.isEmpty,
             showApprovalRow: item.renderKind == .approval && item.status == .open,
-            hasSelectedOption: activeOption != nil && item.renderKind != .approval,
+            hasSelectedOption: activeOption != nil,
             connected: host?.state.isConnected == true,
             busy: sending,
             draft: Binding(
@@ -332,7 +322,7 @@ struct InboxDetailPage: View {
         if !isSummary {
           ToolbarItem(placement: .topBarTrailing) {
             PopButton {
-              moreMenu(thread: thread, host: host)
+              moreMenu(detail: detail, host: host)
             } label: {
               Image(icon: .more)
                 .frame(minWidth: 32, minHeight: 32)
@@ -348,16 +338,62 @@ struct InboxDetailPage: View {
 
   // MARK: - More Menu
 
-  private func moreMenu(thread: InboxSenderThread, host: HostModel?) -> [PopItem] {
+  private func perform(_ action: InboxItemAction, detail: InboxDetail, host: HostModel?) {
+    let item = detail.thread.latest
+    guard let host, isPageVisible, host.id == detail.thread.hostId,
+      let shown = resolvedDetail, shown.pinnedRoute == detail.pinnedRoute,
+      shown.thread.latest.answerTarget == item.answerTarget,
+      !app.agentInbox.isSending(hostId: host.id, itemId: item.id)
+    else { return }
+    // Pin before the optimistic write removes the message from its sender's visible list.
+    current = detail.pinnedRoute
+    if isSplitRoot, !embedded, initialRoute != current, app.paths[.home]?.last == .inboxDetail(initialRoute) {
+      app.replaceTop(.inboxDetail(current))
+    }
+    Task { @MainActor in
+      guard await app.agentInbox.updateSingleItem(action, host: host, item: item),
+        isPageVisible, current == detail.pinnedRoute, resolvedDetail?.draftKey == detail.draftKey,
+        action.shouldDismiss(draft: app.agentInbox[draft: detail.draftKey], inSplitView: embedded || isSplitRoot),
+        app.paths[.home]?.last == .inboxDetail(initialRoute)
+      else { return }
+      dismiss()
+    }
+  }
+
+  private func moreMenu(detail: InboxDetail, host: HostModel?) -> [PopItem] {
+    let thread = detail.thread
+    let item = thread.latest
+    let archiveState = app.agentInbox.archiveState(item, on: host)
+    let sending = app.agentInbox.isSending(hostId: thread.hostId, itemId: item.id)
+    let disabled = host?.state.isConnected != true || sending
     var items: [PopItem] = [
-      .row(String(localized: "Mark as unread"), icon: .mailOpen) {
-        guard let host else { return }
-        readTracker.didMarkUnread(sender: thread.scopedSender, latestItemId: thread.latest.id)
-        app.agentInbox.markRead(host: host, item: thread.latest, unread: true)
+      .row(String(localized: "Mark as unread"), icon: .mailOpen, disabled: sending || archiveState == .message) {
+        guard let host, !app.agentInbox.isSending(hostId: host.id, itemId: item.id),
+          resolvedDetail?.draftKey == detail.draftKey
+        else { return }
+        readTracker.didMarkUnread(sender: thread.scopedSender, latestItemId: item.id)
+        app.agentInbox.markRead(host: host, item: item, unread: true)
         if !embedded && !isSplitRoot { dismiss() }
       }
     ]
-    if thread.supportsSenderActions {
+    if item.autoArchiveSummary != true && archiveState.allowsItemActions {
+      if item.status == .open {
+        items.append(
+          .row(String(localized: "Inbox action: Later", defaultValue: "Later"), icon: .clock, disabled: disabled) {
+            perform(.later, detail: detail, host: host)
+          })
+        items.append(
+          .row(String(localized: "Archive"), icon: .archive, disabled: disabled) {
+            perform(.archive, detail: detail, host: host)
+          })
+      } else {
+        items.append(
+          .row(String(localized: "Reopen"), icon: .undo, disabled: disabled) {
+            perform(.reopen, detail: detail, host: host)
+          })
+      }
+    }
+    if let thread = detail.source, thread.supportsSenderActions {
       items.append(
         .row(
           thread.isMuted ? String(localized: "Unmute this sender") : String(localized: "Mute this sender"),
@@ -887,7 +923,7 @@ struct InboxDetailPage: View {
 
   // MARK: - Earlier Messages
 
-  private func earlierSection(items: [AgentInboxItem], host: HostModel?) -> some View {
+  private func earlierSection(items: [AgentInboxItem], thread: InboxSenderThread, host: HostModel?) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       Text("Earlier")
         .font(Typography.scaled(14, .medium, relativeTo: .subheadline))
@@ -906,7 +942,12 @@ struct InboxDetailPage: View {
 
           Button {
             guard let host, app.pairedBotHomeHost(host.id) === host else { return }
-            app.open(.inboxDetail(.message(hostId: host.id, itemId: old.id, sessionId: old.sessionId)))
+            let route = thread.messageRoute(for: old)
+            if embedded {
+              selectRoute(route)
+            } else {
+              app.replaceTop(.inboxDetail(route))
+            }
           } label: {
             HStack(alignment: .top, spacing: 12) {
               VStack(alignment: .leading, spacing: 2) {
@@ -964,7 +1005,8 @@ struct InboxDetailPage: View {
   private func submitApproval(
     host: HostModel?, generation: Int?, thread: InboxSenderThread, draft: InboxReplyDraft, action: AgentInboxApprovalAction
   ) {
-    let submission = AgentInboxApprovalSubmission.resolve(action: action, note: draft.reply)
+    let submission = AgentInboxApprovalSubmission.resolve(
+      action: action, note: draft.reply, selectedOption: draft.activeOption(for: thread.latest))
     let label: String? =
       switch submission.label {
       case .approved: String(localized: "Approved")
@@ -981,7 +1023,7 @@ struct InboxDetailPage: View {
       EmptyView()
     } actions: {
       // Older computers can omit the message from their list. Never substitute another message.
-      if case .message(let hostId, _, let sessionId?) = current,
+      if case .message(let hostId, _, let sessionId?, _) = current,
         !sessionId.isEmpty, let host = app.pairedBotHomeHost(hostId)
       {
         Button("Full session") {

@@ -67,6 +67,12 @@ struct RDMediaLineTests {
       #expect(!scope.take(media, meta: ["viewerId": "someone else"]))
       #expect(!scope.take(media, meta: meta.merging(changes: ["v": 1])))
       #expect(scope.take(media, meta: meta) == (scope === desktop))
+      for channel in ["rd/audio", "rd/clip"] {
+        let target = LaneTarget.plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: channel)
+        #expect(!scope.take(target, meta: meta))
+        #expect(!scope.take(target, meta: meta.merging(changes: ["v": 2])))
+        #expect(scope.take(target, meta: meta.merging(changes: ["v": 1])))
+      }
     }
     #expect(desktop.take(media, meta: meta))
   }

@@ -52,6 +52,7 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
   invalid: 'invalid_params',
   secret: 'invalid_params',
   full: 'conflict',
+  stale: 'conflict',
   not_found: 'not_found',
   conflict: 'conflict',
   off: 'unavailable',

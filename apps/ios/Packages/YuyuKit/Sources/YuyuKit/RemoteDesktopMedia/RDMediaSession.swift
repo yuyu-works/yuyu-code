@@ -8,7 +8,8 @@ final class RDMediaSession: @unchecked Sendable {
   private let system: any RDMediaSystem
   private let clock: RemoteDesktopWatchdogClock
   private let path: RDViewerDial.Path
-  private let writer: AsyncStream<JSONValue>.Continuation
+  typealias Outbound = RemoteDesktopBinarySession.Outbound
+  private let writer: AsyncStream<Outbound>.Continuation
   private let replaceDisplay: @Sendable () -> Void
   private let emit: @Sendable (RemoteDesktopBinaryInbound) -> Void
   private let route: @Sendable (RemoteDesktopRouteKind?) -> Void
@@ -41,7 +42,8 @@ final class RDMediaSession: @unchecked Sendable {
 
   init?(
     on path: RDViewerDial.Path, system: (any RDMediaSystem)?, clock: RemoteDesktopWatchdogClock,
-    writer: AsyncStream<JSONValue>.Continuation, replaceDisplay: @escaping @Sendable () -> Void, emit: @escaping @Sendable (RemoteDesktopBinaryInbound) -> Void,
+    writer: AsyncStream<Outbound>.Continuation, replaceDisplay: @escaping @Sendable () -> Void,
+    emit: @escaping @Sendable (RemoteDesktopBinaryInbound) -> Void,
     route: @escaping @Sendable (RemoteDesktopRouteKind?) -> Void
   ) {
     guard let system, path.lane.welcomeFeatures.contains(RemoteDesktopBinaryConstants.mediaFeature) else { return nil }
@@ -126,34 +128,46 @@ final class RDMediaSession: @unchecked Sendable {
   // A withheld packet still occupies a slot in the host's reliable video window.
   private func acknowledge(_ packet: RemoteDesktopVideoPacket) {
     let elapsed = ContinuousClock.now - RemoteDesktopReceiveAckScheduler.timeOrigin
-    writer.yield(RemoteDesktopViewerToHostControl.videoAck(
-      seq: Int(packet.seq), recvAtUs: max(0, Int64(elapsed / .microseconds(1))), bytes: packet.wireByteCount).json)
+    writer.yield(Outbound(message: .videoAck(
+      seq: Int(packet.seq), recvAtUs: max(0, Int64(elapsed / .microseconds(1))), bytes: packet.wireByteCount)))
   }
 
-  func write(_ message: RemoteDesktopViewerToHostControl) {
+  func write(_ item: Outbound) {
     queue.async { [self] in
-      switch message {
+      switch item.message {
       case .videoAck(let seq, _, _, let decodeMs) where switched != nil:
         let at = now
         guard let decodeMs, decodeMs.isFinite, at - lastAck >= 500 else { return }
         lastAck = at
-        writer.yield(RemoteDesktopViewerToHostControl.videoAck(seq: seq, decodeMs: decodeMs).json)
+        writer.yield(Outbound(message: .videoAck(seq: seq, decodeMs: decodeMs)))
         return
       case .videoPause(let value):
         paused = value
         if value { changed() }
       case .sessionSelectDisplay(let index):
-        displays.begin(index: index)
+        // Only the page knows whether the user selected this display or a saved view was restored.
+        displays.begin(index: index, automatic: true)
         viewer.forgetDisplay()
         changed()
       case .sessionSetQuality, .sessionSetMode, .sessionTakeOver:
         changed()
       default: break
       }
+      writer.yield(item)
+    }
+  }
+
+  func prepare(_ message: JSONValue) -> JSONValue {
+    guard RDMediaInputCopies.orders(message) else { return message }
+    return queue.sync { inputs.prepare(message) }
+  }
+
+  // The mux calls this after writing the final fragment, before preparing the next message.
+  func sent(_ message: JSONValue) {
+    guard RDMediaInputCopies.orders(message) else { return }
+    queue.async { [self] in
       let at = now
-      let input = inputs.take(message.json, now: at)
-      if case .terminated = writer.yield(input.reliable) { return }
-      if let bytes = input.copy { sendSide(bytes, now: at) }
+      if let bytes = inputs.sent(message, now: at) { sendSide(bytes, now: at) }
       schedule()
     }
   }
@@ -178,20 +192,20 @@ final class RDMediaSession: @unchecked Sendable {
   }
 
   private func updateDisplays(_ message: RemoteDesktopHostToViewerControl) {
-    let previous = displays.activeIndex
+    let previous = displays.active?.index
     let known = displays.hasTarget
     let change = displays.receive(message, foreground: visible)
     if change.clearPicture || change.lostPicture {
       viewer.forgetDisplay()
       changed()
-      // A recycled index cannot distinguish late packets from the removed monitor.
-      if change.clearPicture, known, previous == displays.activeIndex || displays.missing {
+      // Sleep clears the picture too, but only a removed or recycled monitor needs a new port.
+      if !change.lostPicture, known, previous == displays.activeIndex || displays.missing {
         if path.node == nil {
           needsVideoPort = true
           videoPort = nil
         } else {
           needsConfig = true
-          writer.yield(RemoteDesktopViewerToHostControl.videoRequestKeyframe.json)
+          writer.yield(Outbound(message: .videoRequestKeyframe))
         }
       }
     }
@@ -227,7 +241,7 @@ final class RDMediaSession: @unchecked Sendable {
     guard !stopped else { return }
     switch action {
     case .ping(let id):
-      writer.yield(RemoteDesktopViewerToHostControl.sessionPing(id: id, sentAtMs: 0).json)
+      writer.yield(Outbound(message: .sessionPing(id: id, sentAtMs: 0)))
     case .connect:
       let line = RDMediaConnection(queue: queue) { [weak self] in self?.handle($0) }
       connection = line

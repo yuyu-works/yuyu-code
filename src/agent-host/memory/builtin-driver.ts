@@ -680,11 +680,16 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     return (await this.saveWithRaw(this.layerFor(scope), id, draft, source)).entry
   }
 
-  async delete(scope: MemoryDriverScope, id: string): Promise<boolean> {
+  async delete(
+    scope: MemoryDriverScope,
+    id: string,
+    check?: (current: MemoryEntry) => void,
+  ): Promise<boolean> {
     const layer = this.layerFor(scope)
     return inLayerTurn(layer, async () => {
       const entry = await this.readEntry(layer, id)
       if (!entry) return false
+      check?.(entry)
       await this.removeEntry(layer, entry)
       return true
     })
