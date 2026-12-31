@@ -521,11 +521,15 @@ fun GenUiHtmlSandbox(
                 addJavascriptInterface(
                     object {
                         @JavascriptInterface
-                        fun saveState(stateJson: String, displayedJson: String) {
-                            if (currentReadOnly) return
-                            val displayed = parseHtmlState(displayedJson) ?: return
-                            val edited = parseHtmlState(stateJson) ?: return
-                            mainHandler.post { currentOnSaveState(GenUiHtmlEdit(displayed, edited)) }
+                        fun saveState(stateJson: String, displayedJson: String): Boolean {
+                            if (currentReadOnly) return false
+                            val displayed = parseHtmlState(displayedJson) ?: return false
+                            val edited = parseHtmlState(stateJson) ?: return false
+                            // Accept the delta into the main queue even during a submit. The draft
+                            // keeps it until that specific operation succeeds or fails.
+                            val edit = GenUiHtmlEdit(displayed, edited)
+                            val accept = currentOnSaveState
+                            return mainHandler.post { accept(edit) }
                         }
 
                         @JavascriptInterface
@@ -546,8 +550,8 @@ fun GenUiHtmlSandbox(
                                 edit = GenUiHtmlEdit(displayed, nextState),
                                 payload = payload,
                             )
-                            mainHandler.post { currentOnSubmit(event) }
-                            return true
+                            val accept = currentOnSubmit
+                            return mainHandler.post { accept(event) }
                         }
 
                         @JavascriptInterface
@@ -695,8 +699,9 @@ internal fun buildSandboxedGenUiDocument(
                 try {
                   if (window.KettuGenUiBridge && window.KettuGenUiBridge.saveState) {
                     var json = JSON.stringify(bridge.state || {});
-                    window.KettuGenUiBridge.saveState(json, displayedJson);
-                    displayedJson = json;
+                    if (window.KettuGenUiBridge.saveState(json, displayedJson)) {
+                      displayedJson = json;
+                    }
                   }
                 } catch (_) {}
               },

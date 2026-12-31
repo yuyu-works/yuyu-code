@@ -64,10 +64,53 @@ class GenUiHtmlSandboxTest {
         saved.complete(GenUiSaveResult.SAVED)
         val state = requireNotNull(pending.await())
         assertEquals(edited + host, state)
-        assertFalse(card.beginSubmission(edited))
-        assertTrue(card.beginSubmission(state))
-        card.endTerminalAction(succeeded = true)
+        assertNull(card.beginSubmission(edited))
+        val action = requireNotNull(card.beginSubmission(state))
+        card.endTerminalAction(action, succeeded = true)
         assertNull(card.flushAndAwait(forSubmit = true))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `HTML submit-only edits after reconnect read before sending`() = runTest {
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, _ -> GenUiSaveResult.SAVED })
+        val initial = mapOf("b" to GenUiValue.of("old"))
+        val card = store.open(GenUiCardKey("h", "s", "card"), initial, GenUiStatus.ACTIVE)
+        val host = mapOf("b" to GenUiValue.of("new"))
+        store.flushOwedForHost("h") { GenUiEntry("card", state = host) }
+        val edit = GenUiHtmlEdit(initial, initial + ("a" to GenUiValue.of("phone")))
+        card.replaceState(edit.applyTo(card.currentDraft()))
+        assertEquals(edit.edited + host, card.flushAndAwait(forSubmit = true))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `HTML changes accepted during submission survive failure and retry`() = runTest {
+        val writes = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, state ->
+            writes.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val shown = mapOf("a" to GenUiValue.of(1), "remove" to GenUiValue.of(true))
+        val card = store.open(GenUiCardKey("h", "s", "card"), shown, GenUiStatus.ACTIVE)
+        val action = requireNotNull(card.beginSubmission(shown))
+        val typed = shown + ("a" to GenUiValue.of(2))
+        val last = typed - "remove"
+        card.replaceState(GenUiHtmlEdit(shown, typed).applyTo(card.currentDraft()))
+        card.replaceState(GenUiHtmlEdit(typed, last).applyTo(card.currentDraft()))
+        runCurrent()
+        assertTrue(writes.isEmpty())
+        card.endTerminalAction(action, succeeded = false)
+        runCurrent()
+        assertEquals(last, card.currentDraft())
+        assertEquals(listOf(last), writes)
+        assertEquals(last, card.flushAndAwait(forSubmit = true))
+    }
+
+    @Test
+    fun `HTML save advances its displayed baseline only on native acceptance`() {
+        val doc = buildSandboxedGenUiDocument("<div></div>", LightYuyuColors, "{}", false)
+        assertTrue(doc.contains("if (window.KettuGenUiBridge.saveState(json, displayedJson))"))
     }
 
     @Test

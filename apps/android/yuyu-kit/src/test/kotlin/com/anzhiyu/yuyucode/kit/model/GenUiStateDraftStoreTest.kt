@@ -580,6 +580,299 @@ class GenUiStateDraftStoreTest {
         assertEquals(1, sent.size)
     }
 
+    private val reconnectKey = GenUiCardKey("host", "session", "card")
+    private val before = mapOf("b" to GenUiValue.of("old"))
+    private val computer = mapOf("b" to GenUiValue.of("computer"))
+    private val merged = computer + ("a" to GenUiValue.of("phone"))
+
+    @Test
+    fun `clean cards read once on first submit or promotion including cards opened after reconnect`() = runTest {
+        val reads = mutableListOf<String>()
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, _ -> error("unexpected write") })
+        val first = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        store.flushOwedForHost("host") {
+            reads.add(it.entryId)
+            GenUiEntry(it.entryId, state = computer)
+        }
+        val next = store.open(reconnectKey.copy(entryId = "next"), before, GenUiStatus.ACTIVE)
+        runCurrent()
+        assertTrue(reads.isEmpty())
+        assertEquals(computer, first.flushAndAwait(forSubmit = true))
+        assertEquals(computer, first.flushAndAwait())
+        assertEquals(computer, next.flushAndAwait())
+        assertEquals(listOf("card", "next"), reads)
+        store.flushOwedForHost("host") { null }
+        assertNull(first.flushAndAwait(forSubmit = true))
+        assertNull(next.flushAndAwait())
+        assertEquals(computer, first.currentDraft())
+    }
+
+    @Test
+    fun `reconnect covers the debounce window and the first edit after reconnect`() = runTest {
+        val writes = mutableListOf<RecordedSave>()
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { key, state ->
+            writes.add(RecordedSave(key, state))
+            GenUiSaveResult.SAVED
+        })
+        val pending = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        val later = store.open(reconnectKey.copy(entryId = "later"), before, GenUiStatus.ACTIVE)
+        pending.editField("a", GenUiValue.of("phone"))
+        val response = CompletableDeferred<Unit>()
+        store.flushOwedForHost("host") {
+            response.await()
+            GenUiEntry(it.entryId, state = computer)
+        }
+        later.editField("a", GenUiValue.of("phone"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertTrue(writes.isEmpty())
+        response.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(RecordedSave(pending.key, merged), RecordedSave(later.key, merged)), writes)
+    }
+
+    @Test
+    fun `late save results cannot settle or rewrite a reconnected card`() = runTest {
+        for (result in GenUiSaveResult.entries) {
+            val writes = mutableListOf<GenUiState>()
+            val release = CompletableDeferred<Unit>()
+            val store = GenUiStateDraftStore(backgroundScope, { true }, { _, state ->
+                writes.add(state)
+                if (writes.size == 1) {
+                    withContext(NonCancellable) { release.await() }
+                    result
+                } else {
+                    GenUiSaveResult.SAVED
+                }
+            })
+            val card = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+            card.editField("a", GenUiValue.of("phone"))
+            card.flushIfScheduled()
+            runCurrent()
+            var reads = 0
+            store.flushOwedForHost("host") {
+                reads++
+                GenUiEntry(it.entryId, state = computer)
+            }
+            runCurrent()
+            assertEquals(0, reads)
+            release.complete(Unit)
+            runCurrent()
+            assertFalse(card.isSettled(), result.name)
+            assertEquals(1, reads, result.name)
+            assertEquals(listOf(merged + before, merged), writes)
+            assertEquals(merged, card.flushAndAwait(forSubmit = true))
+        }
+    }
+
+    @Test
+    fun `a new action waits behind the previous write and uses edits made while it exits`() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val writes = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, state ->
+            writes.add(state)
+            release.await()
+            GenUiSaveResult.SAVED
+        })
+        val card = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        card.editField("a", GenUiValue.of("first"))
+        card.flushIfScheduled()
+        runCurrent()
+        store.flushOwedForHost("host") {
+            GenUiEntry(it.entryId, state = computer + ("a" to GenUiValue.of("desktop")))
+        }
+        val action = async { card.flushAndAwait(forSubmit = true) }
+        runCurrent()
+        assertFalse(action.isCompleted)
+        card.editField("a", GenUiValue.of("phone"))
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(merged, action.await())
+        assertEquals(merged, writes.last())
+        assertEquals(2, writes.size)
+    }
+
+    @Test
+    fun `disconnect invalidates an outstanding write before the next connection arrives`() = runTest {
+        var online = true
+        val release = CompletableDeferred<Unit>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, _ ->
+            release.await()
+            GenUiSaveResult.TERMINAL_REJECTED
+        })
+        val card = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        card.editField("a", GenUiValue.of("phone"))
+        card.flushIfScheduled()
+        runCurrent()
+        online = false
+        release.complete(Unit)
+        runCurrent()
+        assertFalse(card.isSettled())
+        assertTrue(store.hasOwedSave(reconnectKey))
+    }
+
+    @Test
+    fun `an unread draft is never flushed by detach or a failed background read`() = runTest {
+        val writes = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, state ->
+            writes.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val card = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        card.attach()
+        var canRead = false
+        store.flushOwedForHost("host") { if (canRead) GenUiEntry("card", state = computer) else null }
+        card.editField("a", GenUiValue.of("phone"))
+        card.dispose()
+        runCurrent()
+        assertTrue(writes.isEmpty())
+        assertTrue(store.hasOwedSave(card.key))
+        assertEquals(GenUiSyncIssue.READ_FAILED, card.syncIssue())
+        assertNull(card.flushAndAwait())
+        assertEquals(merged + before, card.currentDraft())
+        canRead = true
+        assertEquals(merged, card.flushAndAwait())
+        assertEquals(listOf(merged), writes)
+    }
+
+    @Test
+    fun `a submit from an old connection releases its slot before rereading even on success`() = runTest {
+        for (success in listOf(false, true)) {
+            val writes = mutableListOf<GenUiState>()
+            val store = GenUiStateDraftStore(backgroundScope, { true }, { _, state ->
+                writes.add(state)
+                GenUiSaveResult.SAVED
+            })
+            val card = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+            card.editField("a", GenUiValue.of("phone"))
+            val action = requireNotNull(card.beginSubmission(requireNotNull(card.flushAndAwait(forSubmit = true))))
+            var reads = 0
+            store.flushOwedForHost("host") {
+                reads++
+                GenUiEntry(it.entryId, state = computer)
+            }
+            runCurrent()
+            assertEquals(0, reads)
+            card.endTerminalAction(action, succeeded = success)
+            runCurrent()
+            assertFalse(card.isSettled())
+            assertEquals(1, reads)
+            assertEquals(listOf(merged), writes)
+        }
+    }
+
+    @Test
+    fun `a previous view cannot finish the next submission on the same connection`() = runTest {
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, _ -> error("unexpected write") })
+        val first = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        val second = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        val previous = requireNotNull(first.beginSubmission(before))
+        first.endTerminalAction(previous, succeeded = false)
+        val next = requireNotNull(second.beginSubmission(before))
+        first.endTerminalAction(previous, succeeded = true)
+        assertFalse(second.isSettled())
+        assertNull(first.flushAndAwait(forSubmit = true))
+        second.endTerminalAction(next, succeeded = false)
+        assertEquals(before, second.flushAndAwait(forSubmit = true))
+    }
+
+    @Test
+    fun `same field edited during reconnect survives session first`() = checkSameField(sessionFirst = true)
+
+    @Test
+    fun `same field edited during reconnect survives entry first`() = checkSameField(sessionFirst = false)
+
+    @Test
+    fun `the session can report a different value before the entry arrives`() =
+        checkSameField(sessionFirst = true, different = true)
+
+    @Test
+    fun `the session can report a different value after the entry arrives`() =
+        checkSameField(sessionFirst = false, different = true)
+
+    private fun checkSameField(sessionFirst: Boolean, different: Boolean = false) = runTest {
+        val writes = mutableListOf<GenUiState>()
+        var online = false
+        val drafts = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            writes.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val current = drafts.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        current.editField("a", GenUiValue.of(1))
+        online = true
+        val reply = CompletableDeferred<GenUiEntry>()
+        drafts.flushOwedForHost("host") { reply.await() }
+        val action = async { current.flushAndAwait(forSubmit = true) }
+        runCurrent()
+        current.replaceState(before + ("a" to GenUiValue.of(2)))
+        val remote = computer + ("a" to GenUiValue.of("desktop"))
+        if (sessionFirst) current.syncRemote(remote, GenUiStatus.ACTIVE)
+        val entry = if (different) computer + ("a" to GenUiValue.of("earlier")) else remote
+        reply.complete(GenUiEntry("card", state = entry))
+        runCurrent()
+        if (!sessionFirst) current.syncRemote(remote, GenUiStatus.ACTIVE)
+        val expected = computer + ("a" to GenUiValue.of(2))
+        assertEquals(expected, action.await())
+        assertEquals(expected, current.currentDraft())
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertEquals(listOf(expected), writes)
+    }
+
+    @Test
+    fun `a timeline patch cannot authorize a write after the entry read failed`() = runTest {
+        var online = false
+        val writes = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            writes.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val card = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        card.editField("a", GenUiValue.of("phone"))
+        online = true
+        val reply = CompletableDeferred<GenUiEntry?>()
+        store.flushOwedForHost("host") { reply.await() }
+        runCurrent()
+        card.syncRemote(computer, GenUiStatus.ACTIVE)
+        reply.complete(null)
+        runCurrent()
+        assertTrue(writes.isEmpty())
+        assertEquals(GenUiSyncIssue.READ_FAILED, card.syncIssue())
+        assertEquals(GenUiValue.of("phone"), card.currentDraft()["a"])
+    }
+
+    @Test
+    fun `ambiguous reconnect edits stay local and block both actions and autosave`() = runTest {
+        var online = false
+        val writes = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            writes.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val card = store.open(reconnectKey, before, GenUiStatus.ACTIVE)
+        card.editField("a", GenUiValue.of("phone"))
+        online = true
+        store.flushOwedForHost("host") {
+            GenUiEntry(it.entryId, state = computer + ("a" to GenUiValue.of("desktop")))
+        }
+        assertNull(card.flushAndAwait(forSubmit = true))
+        assertEquals(merged, card.currentDraft())
+        assertNull(card.flushAndAwait())
+        card.flushIfOwed()
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertTrue(writes.isEmpty())
+        assertEquals(GenUiSyncIssue.CONFLICT, card.syncIssue())
+        card.confirmDraft(before)
+        runCurrent()
+        assertTrue(writes.isEmpty())
+        card.confirmDraft(merged)
+        runCurrent()
+        assertNull(card.syncIssue())
+        assertEquals(listOf(merged), writes)
+        assertEquals(merged, card.flushAndAwait(forSubmit = true))
+    }
+
     @Test
     fun `a reconnect read keeps edits made while waiting and never sends an unread draft`() = runTest {
         var online = false
