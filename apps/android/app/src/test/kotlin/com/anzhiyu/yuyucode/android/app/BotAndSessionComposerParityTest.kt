@@ -428,7 +428,7 @@ class BotAndSessionComposerParityTest {
             channels = mapOf(key to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.FULL)),
         )
         var live = open
-        val options = listOf(codexOptions())
+        var options = listOf(codexOptions())
         val requests = mutableListOf<JsonObject>()
         val channel = FixtureChannel()
             .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
@@ -458,10 +458,24 @@ class BotAndSessionComposerParityTest {
             controller.sendFirstChatMessage(open, "g", options)
             assertEquals(2, requests.size)
             assertEquals(pending.requestId, requests.last().str("requestId"))
-            controller.pickPreSessionOption("mode", ConfigValue.Text("read-only"), "codex", options)
+            options = options.map { entry ->
+                entry.copy(config = entry.config.map { option ->
+                    if (option.category != ConfigOption.Category.MODE) option else option.copy(
+                        choices = option.choices.orEmpty().filterNot { it.value == "workspace-write" },
+                    )
+                })
+            }
+            host.refreshAgentOptions().getOrThrow()
             controller.sendFirstChatMessage(open, "g", options)
             assertEquals(2, requests.size)
             assertEquals(pending, controller.state.value.pendingSend)
+            controller.pickPreSessionOption("mode", ConfigValue.Text("read-only"), "codex", options)
+            controller.sendFirstChatMessage(open, "g", options)
+            assertEquals(3, requests.size)
+            val retry = requests.last()
+            assertEquals("read-only", retry.obj("start").str("mode"))
+            assertEquals("Keep me", retry.str("text"))
+            assertTrue(!retry.str("requestId").isNullOrBlank() && retry.str("requestId") != pending.requestId)
         } finally {
             controller.dispose()
             host.stop()

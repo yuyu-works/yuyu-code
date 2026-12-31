@@ -1088,7 +1088,6 @@ class BotComposerController(
                 val plan = resolveStartPlan(cur, current, entries)
                 val message = PendingSend.message(cur.content())
                 val options = cur.picksFingerprint()
-                val awaiting = cur.pendingSend?.takeIf { it.unsure && it.scope == botId && it.message == message }
                 val mode = plan.start?.mode
                 val chat = chatId?.let { current?.chat(it) }
                 // A restored mode must be resolved as a start option, never deferred to a live session.
@@ -1106,10 +1105,6 @@ class BotComposerController(
                             option.takes(ConfigValue.Text(normalized)) &&
                             BotPermissionMode.isAllowed(agent, normalized, limit, live.effectiveVersion)
                     }
-                }
-                if (awaiting != null && (awaiting.options != options || !allowed)) {
-                    failure = host.unsureWords
-                    return@update cur
                 }
                 if (!allowed) {
                     failure = YuyuStrings.t("This permission mode is unavailable in this chat. Choose another mode before sending.")
