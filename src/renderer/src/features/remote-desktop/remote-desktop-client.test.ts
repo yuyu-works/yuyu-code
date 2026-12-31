@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
+import { clipFrame } from '@shared/remote-desktop-clip'
 import type { Platform } from '@shared/platform'
 import type { HostConnection } from '@shared/remote/hosts'
 import {
@@ -2204,6 +2205,47 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
     await vi.advanceTimersByTimeAsync(1000)
     expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+  })
+
+  it('cancels visible image progress once when switching a live display', async () => {
+    const t = await paintedSession()
+    const write = vi.fn(async () => {})
+    t.fake.handle.writeClip = write
+    t.control({
+      type: 'session.ready',
+      viewerId: 'v',
+      mode: 'control',
+      codec: 'jpeg',
+      width: 800,
+      height: 600,
+      hardware: false,
+      displays: screens,
+      activeDisplayIndex: 0,
+      clipboard: true,
+      capabilities: ['clipboard.image'],
+    })
+    t.fake.emit({ type: 'clip', viewerId: 'v', open: true })
+    const offer = clipFrame(
+      1,
+      4,
+      256,
+      new TextEncoder().encode(
+        JSON.stringify({ kind: 'image', mime: 'image/png', width: 1, height: 1 }),
+      ),
+    )
+    t.fake.emit({ type: 'clip', viewerId: 'v', data: offer })
+    await vi.advanceTimersByTimeAsync(510)
+    expect(t.snapshot().clipboardNotice?.kind).toBe('progress')
+    await selectRemoteDesktopDisplay('pointer', 1)
+    expect(t.snapshot().clipboardNotice).toBeNull()
+    expect(t.fake.sent.filter((m) => m.type === 'session.selectDisplay')).toHaveLength(1)
+    expect(write).toHaveBeenCalledTimes(2)
+    t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+    t.frame(2, false, 1)
+    await flushMicrotasks()
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([enter])
+    disconnectRemoteDesktopSession('pointer')
   })
 
   it('drops pastes and input queued for a previous picture even after the next draw', async () => {

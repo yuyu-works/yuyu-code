@@ -8,7 +8,7 @@ import {
   clipboardParts,
   REMOTE_DESKTOP_CLIPBOARD_CHARS,
   typedText,
-  writesNewest,
+  clipboardWriter,
   type ClipboardText,
   type RemoteDesktopClipboardPart,
   type RemoteDesktopOwnClipboard,
@@ -31,10 +31,16 @@ export interface ViewerClipboardDeps {
   say(notice: ClipboardNotice | null): void
 }
 
+function sameImage(left: Uint8Array, right: Uint8Array): boolean {
+  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false
+  return true
+}
+
 export class ViewerClipboard {
   private link?: ClipTransfer
   private laneId?: string
-  private readonly pace = new ClipPace()
+  private pace = new ClipPace()
+  private nextImageId = 0
   private focus = 0
   private reading = 0
   private offered?: number
@@ -61,6 +67,7 @@ export class ViewerClipboard {
       this.laneId = event.viewerId
       this.link = new ClipTransfer({
         pace: this.pace,
+        nextId: () => (this.nextImageId = (this.nextImageId + 1) >>> 0),
         aim: this.deps.aim,
         active: this.deps.active,
         waitForReceipt: true,
@@ -71,13 +78,14 @@ export class ViewerClipboard {
         progress: (part) => this.progress(part),
         large: () => this.deps.say({ kind: 'large' }),
         failed: () => this.disconnect(),
-        image: async (bytes) => {
+        image: async (bytes, offer) => {
           this.progress(null)
+          if (!offer.current()) return
           const turn = ++this.writes
           const put = async () => {
             if (turn !== this.writes || !this.deps.own.writeImage) return
             try {
-              await this.deps.own.writeImage(bytes)
+              await this.writeNewest(bytes)
               if (turn === this.writes) {
                 this.both = null
                 this.deps.say(null)
@@ -96,20 +104,21 @@ export class ViewerClipboard {
     }
   }
   private disconnect(): void {
-    if (this.link) this.deps.say(null)
-    this.link?.close()
+    const link = this.link
     this.link = undefined
     this.laneId = undefined
     this.offered = undefined
     this.reading++
     this.writes++
+    this.pace = new ClipPace()
+    link?.close()
+    if (link) this.deps.say(null)
   }
   imageStatus(status: 'large' | 'stored' | 'pasted', id?: number): void {
     if (status === 'large') this.deps.say({ kind: 'large' })
     else if (id !== undefined && id === this.offered) {
+      this.both = null
       this.link?.receipt(id)
-      this.offered = undefined
-      this.progress(null)
       if (status === 'stored') this.deps.say({ kind: 'stored' })
     }
   }
@@ -117,8 +126,10 @@ export class ViewerClipboard {
     if (part === null) {
       clearTimeout(this.progressTimer)
       this.progressTimer = undefined
-      if (this.shown) this.deps.say(null)
+      const shown = this.shown
       this.shown = false
+      this.offered = undefined
+      if (shown) this.deps.say(null)
       return
     }
     const show = () => {
@@ -135,6 +146,8 @@ export class ViewerClipboard {
   async pasteImage(blob: { size: number; arrayBuffer(): Promise<ArrayBuffer> }): Promise<void> {
     const link = this.link
     if (!link) return
+    // A receipt can arrive while the browser is still reading a repeated paste.
+    const previous = link.sending
     const focus = this.focus
     const turn = ++this.reading
     if ((await this.held()).kind !== 'none' || turn !== this.reading) return
@@ -142,6 +155,7 @@ export class ViewerClipboard {
     try {
       const bytes = new Uint8Array(await blob.arrayBuffer())
       if (turn !== this.reading || link !== this.link) return
+      if (previous?.length === bytes.length && sameImage(previous, bytes)) return
       this.offered = link.offer(bytes, focus === this.focus)
     } catch {
       // An item the browser withdrew is not available to share.
@@ -152,7 +166,7 @@ export class ViewerClipboard {
   /** The text both sides have, which does not go over again. */
   private both: string | null = null
   private writing: Promise<void> = Promise.resolve()
-  private readonly writeNewest: (text: string) => Promise<void>
+  private readonly writeNewest: ReturnType<typeof clipboardWriter>
   private writes = 0
   private revision = 0
 
@@ -162,7 +176,7 @@ export class ViewerClipboard {
   private pasting: Promise<void> | null = null
 
   constructor(private readonly deps: ViewerClipboardDeps) {
-    this.writeNewest = writesNewest(async (text, signal) => deps.own.write(text, signal))
+    this.writeNewest = clipboardWriter(deps.own)
   }
 
   /** A new connection, whose computer may hold something else by now. */
@@ -173,11 +187,11 @@ export class ViewerClipboard {
 
   /** Stop pending reads and let the next display start its own queue. */
   cancelInput(): void {
-    this.link?.cancel()
     this.reading++
     this.offered = undefined
     this.revision++
     this.pasting = null
+    this.link?.cancel()
   }
 
   /** What was pasted and is not on its way yet. Input that follows it has to wait for it. */

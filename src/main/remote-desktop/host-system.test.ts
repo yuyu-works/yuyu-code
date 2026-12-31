@@ -1,3 +1,5 @@
+import type { SafeIpcHandle } from '../native-plugins/ipc'
+import { ownClipboard, registerPageClipboardIpc } from './clipboard'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildWindowsScreenLockScript,
@@ -9,7 +11,55 @@ import {
 } from './host-system'
 import { LOCK_RECHECK_MS, ScreenLockNotices, type ScreenLockViewer } from './screen-lock-notices'
 
-vi.mock('electron', () => ({ clipboard: {}, powerMonitor: {}, powerSaveBlocker: {} }))
+vi.mock('electron', () => ({
+  clipboard: {},
+  ClipboardItem: class {},
+  nativeImage: {},
+  powerMonitor: {},
+  powerSaveBlocker: {},
+}))
+
+it('orders a slow page image and host text on the same native clipboard', async () => {
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const writes: string[] = []
+  const clipboard = {
+    has: async () => false,
+    readText: async () => '',
+    read: async () => [],
+    write: async () => {
+      started.resolve()
+      await finish.promise
+      writes.push('image')
+    },
+    writeText: async (text: string) => {
+      writes.push(text)
+    },
+  }
+  try {
+    const handlers = new Map<string, (event: never, ...args: unknown[]) => unknown>()
+    registerPageClipboardIpc(
+      ((channel: string, _: number, handler: never) =>
+        void handlers.set(channel, handler)) as unknown as SafeIpcHandle,
+      clipboard,
+    )
+    const bytes = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    )
+    const image = handlers.get('remote-desktop:write-clipboard')!(undefined as never, bytes)
+    await Promise.race([started.promise, image as Promise<void>])
+    const text = ownClipboard(clipboard, 'linux').write('latest')
+    expect.soft(writes).toEqual([])
+    finish.resolve()
+    await Promise.all([image, text])
+    expect(writes).toEqual(['image', 'latest'])
+  } finally {
+    finish.resolve()
+  }
+})
 
 afterEach(() => {
   vi.useRealTimers()

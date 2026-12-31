@@ -106,7 +106,7 @@ import { PictureWrites } from '../../remote-host/rd-picture-writes'
 import { VideoDelivery } from './video-delivery'
 import { ControlWrites } from './control-writes'
 import { CLIP_CHANNEL } from '@shared/remote-desktop-clip'
-import { ClipboardShare, PASTE_MS, type CameText } from './clipboard'
+import { ClipboardShare, pasteKey, PASTE_MS, type CameText } from './clipboard'
 import {
   LocalRemoteDesktopPluginBridge,
   type RemoteDesktopPluginBridge,
@@ -1918,7 +1918,8 @@ export class RemoteDesktopHostService {
       write: async (data) => {
         if (closed || !acceptedStream || acceptedStream.closed) return
         const stream = acceptedStream
-        if (pictures) pictures.push(data, (part, start) => stream.write(part, { start }))
+        if (pictures)
+          pictures.push(data, (part, start) => stream.write(part, { start, sent: sink.picture }))
         else await stream.write(data)
       },
       close: (error) => {
@@ -2046,11 +2047,13 @@ export class RemoteDesktopHostService {
           this.sharesClipboard() &&
           !this.screenLock.locked &&
           viewer.viewerId === this.activeControllerId,
-        async (current) => {
-          await this.pauseAgentComputerUseIfNeeded()
-          if (current())
-            await this.sendPluginControl(viewer, { type: 'input', event: this.pasteKey() })
-        },
+        (current) =>
+          this.sendPluginControl(
+            viewer,
+            { type: 'input', event: pasteKey(this.platform) },
+            this.pauseAgentComputerUseIfNeeded(),
+            current,
+          ),
       )
       onLaneClosed = () => clip.close()
       return { viewer, created: false, afterAccept: () => clip.start() }
@@ -2088,6 +2091,9 @@ export class RemoteDesktopHostService {
           sink.media,
         )
         viewer.dataLaneVideo = Object.assign(sink, { controlId: viewer.dataLaneControl?.id })
+        sink.picture = (bytes) => {
+          if (viewer.dataLaneVideo === sink) viewer.clip?.picture(bytes)
+        }
         if (!wasOnDataLane) {
           viewer.dataLanePacketRemaining = 0
           viewer.dataLaneSkippingPacket = false
@@ -2338,6 +2344,9 @@ export class RemoteDesktopHostService {
     const target = viewer.inputTarget
     const current = () =>
       viewer.inputTarget === target && !viewer.closing && viewer.mode === 'control'
+    if (parsed.type === 'input.releaseAll' || parsed.type === 'clipboard.cancel')
+      viewer.clip?.blur()
+    if (parsed.type === 'clipboard.cancel') return viewer.clip?.link.cancel()
     if (target.paste && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
       if (!current()) return
       await target.paste
@@ -2359,9 +2368,9 @@ export class RemoteDesktopHostService {
         this.syncClipboard()
         const came = this.clipboard?.receive(parsed)
         if (!came) return
-        const work = (this.clipboardWork ?? Promise.resolve())
-          .then(() => this.handleClipboardText(viewer, came, current))
-          .catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
+        const work = this.clipboard!.enqueue(() =>
+          this.handleClipboardText(viewer, came, current),
+        ).catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
         target.paste = this.clipboardWork = work
         await work
         if (target.paste === work) target.paste = undefined
@@ -3088,7 +3097,6 @@ export class RemoteDesktopHostService {
       // Keep standalone viewers on this framing path even while rd/video is closed so packet
       // boundaries stay intact across video lane reopens.
       if (viewer.dataLaneVideo || (!viewer.portEntry && viewer.dataLaneControl)) {
-        viewer.clip?.picture(chunk.length)
         deliverDataLaneVideoBytes(viewer, chunk, () => {
           void this.sendPluginControl(viewer, { type: 'video.requestKeyframe' }).catch(() => {})
         })
@@ -4053,9 +4061,11 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
     message: RemoteDesktopHostToPluginControl,
     after?: Promise<unknown>,
+    current?: () => boolean,
   ): Promise<void> {
     const target = viewer.inputTarget
     const run = (): Promise<void> => {
+      if (current && !current()) return Promise.resolve()
       if (
         message.type === 'session.setMode' &&
         message.mode === 'control' &&
@@ -4489,20 +4499,9 @@ export class RemoteDesktopHostService {
   /** Shares the clipboard with the device that controls this computer now, if it can take part. */
   private syncClipboard(): void {
     const viewer = this.activeControllerId ? this.viewers.get(this.activeControllerId) : undefined
-    const shares =
-      viewer?.clipboard &&
-      viewer.dataLaneControl &&
-      !viewer.paused &&
-      this.screenLock.locked === false &&
-      this.sharesClipboard()
-    this.clipboard?.follow(
-      viewer && shares
-        ? {
-            viewerId: viewer.viewerId,
-            clip: () => viewer.clip,
-            send: (message) => this.sendDataLaneControl(viewer, message),
-          }
-        : null,
+    const enabled = this.screenLock.locked === false && this.sharesClipboard()
+    this.clipboard?.followViewer(enabled ? viewer : undefined, (v, message) =>
+      this.sendDataLaneControl(v, message),
     )
   }
 
@@ -4517,22 +4516,13 @@ export class RemoteDesktopHostService {
     const kept = this.sharesClipboard() && (await this.clipboard.keep(came))
     if (!came.paste || !current() || this.screenLock.locked) return
     await this.pauseAgentComputerUseIfNeeded()
-    const input: RemoteDesktopInputEvent[] = kept ? [this.pasteKey()] : typedText(came.text)
+    const input: RemoteDesktopInputEvent[] = kept ? [pasteKey(this.platform)] : typedText(came.text)
     for (const event of input) {
       if (!current() || this.screenLock.locked) return
       await this.sendPluginControl(viewer, { type: 'input', event }).catch(() => {})
     }
     // An app may take a moment to act on the shortcut, and would take an Enter that follows first.
     if (kept) await delay(PASTE_MS)
-  }
-
-  private pasteKey(): RemoteDesktopInputEvent {
-    return {
-      kind: 'key',
-      code: 'KeyV',
-      action: 'press',
-      modifiers: [this.platform === 'darwin' ? 'meta' : 'ctrl'],
-    }
   }
 
   private syncIndicator(): void {

@@ -522,8 +522,12 @@ function clipboardOf(entry: () => ManagedSession): ViewerClipboard {
     send: (part) => entry().binary?.send(part),
     type: (event) => sendInputNow(entry(), event),
     say: (clipboardNotice) => {
-      if (entry().snapshot.clipboardNotice !== clipboardNotice)
-        commitSnapshot(entry(), { clipboardNotice })
+      const session = entry()
+      if (session.snapshot.clipboardNotice === clipboardNotice) return
+      // A display reset already publishes the snapshot that cancels this progress.
+      if (!clipboardNotice && session.target.selecting)
+        session.snapshot = { ...session.snapshot, clipboardNotice }
+      else commitSnapshot(session, { clipboardNotice })
     },
   })
 }

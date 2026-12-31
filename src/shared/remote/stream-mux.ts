@@ -153,6 +153,8 @@ interface StreamWriteOptions {
   signal?: AbortSignal
   /** After waiting for credit, a producer may withdraw a write before its first byte only. */
   start?(): boolean
+  /** Bytes accepted by the transport, excluding writes withdrawn while waiting for credit. */
+  sent?(bytes: number): void
 }
 
 /** 一条多路复用的双向加密逻辑流。 */
@@ -446,6 +448,7 @@ class MuxStreamImpl implements MuxStream {
         this._sendCredit -= sendLen
         offset += sendLen
         await this.mux.transport.sendBytes(this.id, slice)
+        options?.sent?.(slice.byteLength)
       }
     }
 

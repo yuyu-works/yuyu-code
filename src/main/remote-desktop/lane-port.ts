@@ -13,6 +13,7 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
   | { type: 'lane.written' }
+  | { type: 'lane.picture'; bytes: number }
   | { type: 'lane.side'; data: Uint8Array }
   | { type: 'lane.backpressure'; bufferedBytes: number; stalled?: boolean; startedSeq?: number }
   | { type: 'lane.limits'; bitrateBps: number; fps: number }
@@ -25,6 +26,7 @@ export type RemoteDesktopLanePortMessage =
 
 export interface DataLaneOutputSink {
   delivery?: VideoDelivery
+  picture?(bytes: number): void
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
   side?(data: Uint8Array): void
@@ -170,6 +172,10 @@ export function connectLanePort(
   port.onMessage((raw) => {
     if (closed || !raw || typeof raw !== 'object') return
     const msg = raw as RemoteDesktopLanePortMessage
+    if (msg.type === 'lane.picture') {
+      if (Number.isSafeInteger(msg.bytes) && msg.bytes > 0) sink.picture?.(msg.bytes)
+      return
+    }
     if (msg.type === 'lane.written') {
       writes.shift()?.()
       return

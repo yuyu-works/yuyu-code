@@ -464,6 +464,7 @@ export type RemoteDesktopViewerToHostControl =
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'session.takeOver' }
   | { type: 'clipboard.target'; id: number }
+  | { type: 'clipboard.cancel' }
   | { type: 'session.ping'; id: number; sentAtMs: number }
   | RemoteDesktopClipboardPart
 
@@ -1182,6 +1183,8 @@ export function parseRemoteDesktopViewerControl(
         Number.isFinite(value.sentAtMs)
         ? { type: 'session.ping', id: value.id, sentAtMs: value.sentAtMs }
         : null
+    case 'clipboard.cancel':
+      return { type: 'clipboard.cancel' }
     case 'clipboard.target':
       return typeof value.id === 'number' &&
         Number.isInteger(value.id) &&

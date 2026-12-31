@@ -754,8 +754,11 @@ export class ViewerSession {
     const before = this.route()
     const picturedAt = performance.now()
     // Cancel the paste, but keep the original stream until control actually moves.
-    if (from.viewer.clip.connected)
+    if (from.viewer.clip.connected) {
+      // The input route may stay live while a key is held. Revoke the old paste on it now.
+      from.viewer.write({ type: 'clipboard.cancel' })
       this.options.send({ type: 'clip', viewerId: from.viewer.id, open: false })
+    }
     this.show(to)
     if (!(await this.handOver(from, to))) {
       if (this.over) return 'over'

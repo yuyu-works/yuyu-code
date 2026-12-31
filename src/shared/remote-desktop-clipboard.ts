@@ -29,7 +29,7 @@ export type ClipboardText = { kind: 'text'; text: string } | { kind: 'none' | 'p
 export interface RemoteDesktopOwnClipboard {
   read(): Promise<ClipboardText>
   readImage?(): Promise<Uint8Array | 'large' | null>
-  writeImage?(bytes: Uint8Array): Promise<void>
+  writeImage?(bytes: Uint8Array, signal?: AbortSignal): Promise<void>
   /**
    * Rejects when the clipboard does not get the text. A write that waits for its turn, or for
    * another program, gives up once `signal` is aborted.
@@ -41,14 +41,14 @@ export interface RemoteDesktopOwnClipboard {
  * Writes texts one after another. Of those that wait only the newest is written, and the one being
  * written is told by its signal to stop trying, so that the newest stays on the clipboard.
  */
-export function writesNewest(
-  write: (text: string, signal: AbortSignal) => Promise<void>,
-): (text: string) => Promise<void> {
+export function writesNewest<T = string>(
+  write: (text: T, signal: AbortSignal) => Promise<void>,
+): (text: T) => Promise<void> {
   let newest = new AbortController()
   let last: Promise<void> | null = null
   const writeAfter = async (
     before: Promise<void> | null,
-    text: string,
+    text: T,
     signal: AbortSignal,
   ): Promise<void> => {
     // Without a wait when there is none: a browser asks for the user's click just before.
@@ -71,6 +71,14 @@ export function writesNewest(
       if (last === writing) last = null
     }
   }
+}
+
+export function clipboardWriter(own: RemoteDesktopOwnClipboard) {
+  return writesNewest<string | Uint8Array>((value, signal) => {
+    if (typeof value === 'string') return own.write(value, signal)
+    if (!own.writeImage) throw new Error('Image clipboard unavailable')
+    return own.writeImage(value, signal)
+  })
 }
 
 /**

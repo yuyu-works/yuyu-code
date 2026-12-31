@@ -1078,6 +1078,7 @@ describe('moving a picture from a relay to a better way', () => {
         .filter(({ message }) => message.viewerId === node.id)
         .map(({ message }) => message.open),
     ).toEqual([true, false, true])
+    expect(node.read).toContainEqual({ type: 'clipboard.cancel' })
     await expect(t.session.writeClip(node.id, new Uint8Array(16))).resolves.toBeUndefined()
   })
 

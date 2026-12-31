@@ -425,8 +425,24 @@ export function bridgeRemoteDesktopDataLane(
       let stream: ReturnType<IncomingLaneRequest['accept']> | null = null
       let media: MediaHost | undefined
       let ended = false
+      // One report per short interval, even for a burst of small media packets.
+      let report: ReturnType<typeof setTimeout> | undefined
+      let pictureBytes = 0
+      const sent =
+        request.via === 'relay' && channel === REMOTE_DESKTOP_VIDEO_CHANNEL
+          ? (bytes: number) => {
+              if (ended) return
+              pictureBytes += bytes
+              report ??= setTimeout(() => {
+                report = undefined
+                if (!ended) port.send({ type: 'lane.picture', bytes: pictureBytes })
+                pictureBytes = 0
+              }, 32)
+            }
+          : undefined
       const closeMedia = (): void => {
         ended = true
+        clearTimeout(report)
         pictures?.close()
         if (!media) return
         media.close()
@@ -463,7 +479,7 @@ export function bridgeRemoteDesktopDataLane(
         }
         pictures.push(data, (part, start) =>
           to
-            .write(part, { signal: dedicated ? leaving.signal : undefined, start })
+            .write(part, { signal: dedicated ? leaving.signal : undefined, start, sent })
             .then(reportBackpressure),
         )
       }
@@ -496,6 +512,7 @@ export function bridgeRemoteDesktopDataLane(
             if (!ended && !to.closed) port.send({ type: 'lane.side', data })
           },
           writeVideo: (bytes) => write(to, bytes),
+          sent,
           target: (next) => {
             port.send(
               next

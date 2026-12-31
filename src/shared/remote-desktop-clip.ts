@@ -140,11 +140,13 @@ export interface IncomingClip {
   id: number
   paste: boolean
   current(): boolean
+  signal: AbortSignal
 }
 
 interface ClipOptions {
   write(bytes: Uint8Array): Promise<void>
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>
+  nextId?(): number
   offered?(id: number): void
   aim?(id: number): void
   waitForReceipt?: boolean
@@ -160,10 +162,15 @@ export class ClipTransfer {
   private incoming?: Transfer
   private outgoing?: Transfer
   private next = 0
+  private idle?: ReturnType<typeof setTimeout>
+  private committing?: AbortController
   private closed = false
   constructor(private readonly options: ClipOptions) {}
   private active(): boolean {
     return !this.closed && (this.options.active?.() ?? true)
+  }
+  get sending(): Uint8Array | undefined {
+    return this.outgoing?.bytes
   }
   offer(bytes: Uint8Array, paste = false): number | undefined {
     if (!this.active()) return
@@ -173,10 +180,10 @@ export class ClipTransfer {
       return
     }
     this.cancel()
-    const id = (this.next = (this.next + 1) >>> 0)
+    const id = this.options.nextId?.() ?? (this.next = (this.next + 1) >>> 0)
     this.options.aim?.(id)
     this.outgoing = { id, bytes, offset: 0, paste, image }
-    this.options.progress?.(0)
+    this.progress(0)
     this.send(
       clipFrame(OFFER, id, bytes.length, new TextEncoder().encode(JSON.stringify(image)), paste),
     )
@@ -223,7 +230,7 @@ export class ClipTransfer {
       }
       this.options.offered?.(id)
       this.incoming = { id, offset: 0, bytes: new Uint8Array(value), paste, image }
-      this.options.progress?.(0)
+      this.progress(0)
       this.send(clipFrame(WANT, id))
       return
     }
@@ -235,6 +242,7 @@ export class ClipTransfer {
       const out = this.outgoing
       if (out?.id === id && out.offset === 0) {
         out.offset = -1
+        this.progress(0)
         void this.transmit(out).catch(() => this.fail())
       }
       return
@@ -244,8 +252,9 @@ export class ClipTransfer {
     if (item.offset !== value || value + data.length > item.bytes.length) return this.cancel()
     item.bytes.set(data, value)
     item.offset += data.length
-    this.options.progress?.(item.offset / item.bytes.length)
-    if (item.offset !== item.bytes.length) return
+    this.progress(item.offset / item.bytes.length)
+    // A progress callback can synchronously switch displays or cancel this transfer.
+    if (this.incoming !== item || item.offset !== item.bytes.length) return
     const info = imageInfo(item.bytes)
     if (
       !info ||
@@ -256,14 +265,17 @@ export class ClipTransfer {
     )
       return this.cancel()
     const current = () => this.incoming === item && this.active()
-    void this.options.image(item.bytes, { id, paste: item.paste, current }).then(
-      () => {
-        if (current()) this.clear()
-      },
-      () => {
-        if (current()) this.cancel()
-      },
-    )
+    this.committing = new AbortController()
+    void this.options
+      .image(item.bytes, { id, paste: item.paste, current, signal: this.committing.signal })
+      .then(
+        () => {
+          if (current()) this.clear()
+        },
+        () => {
+          if (current()) this.cancel()
+        },
+      )
   }
   private async transmit(item: Transfer): Promise<void> {
     const current = () => this.outgoing === item && this.active()
@@ -274,7 +286,7 @@ export class ClipTransfer {
       await this.options.write(bytes)
       if (!current()) return
       item.offset = at + bytes.length - HEADER
-      this.options.progress?.(item.offset / item.bytes.length)
+      this.progress(item.offset / item.bytes.length)
     }
     if (current() && !this.options.waitForReceipt) this.clear()
   }
@@ -285,9 +297,20 @@ export class ClipTransfer {
   private send(bytes: Uint8Array): void {
     void this.options.write(bytes).catch(() => this.fail())
   }
+  private progress(fraction: number): void {
+    clearTimeout(this.idle)
+    this.idle = setTimeout(() => this.cancel(), 30_000)
+    this.options.progress?.(fraction)
+  }
   private clear(): void {
-    if (this.incoming || this.outgoing) this.options.progress?.(null)
+    const notify = this.incoming || this.outgoing
     this.incoming = this.outgoing = undefined
+    clearTimeout(this.idle)
+    this.idle = undefined
+    const committing = this.committing
+    this.committing = undefined
+    committing?.abort()
+    if (notify) this.options.progress?.(null)
   }
   cancel(): void {
     const item = this.incoming ?? this.outgoing

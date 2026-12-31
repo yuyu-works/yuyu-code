@@ -8,7 +8,7 @@ import {
   type MediaConnection,
   type BackReason,
 } from './line'
-import { MAX_FRAME } from './packet'
+import { HEADER, MAX_FRAME } from './packet'
 import { matchesConfig, VideoPackets } from './picture'
 import type { MediaLimits } from './rate'
 import { MediaSender } from './sender'
@@ -16,6 +16,7 @@ import { MediaTicks } from './ticks'
 
 interface HostOptions {
   writeVideo(bytes: Uint8Array): void
+  sent?(bytes: number): void
   target(rate: MediaLimits | null): void
   requestKey(): void
   limits?: MediaLimits
@@ -64,7 +65,9 @@ export class MediaHost {
           this.sender = new MediaSender({
             now: () => this.clock.now(),
             random: () => this.clock.random(),
-            send: (p) => line.send(p),
+            send: (p) => {
+              if (line.send(p) && p.length > HEADER) this.options.sent?.(p.length)
+            },
           })
           if (this.limits) this.sender.setLimits(this.limits)
           this.ticks.wake()
