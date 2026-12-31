@@ -1053,7 +1053,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   }
 
   public func hasDeferredReads(hostId: String) -> Bool {
-    localReads.values.contains { $0.original.hostId == hostId && $0.phase == .deferred }
+    readsBeforeFirstList[hostId]?.isEmpty == false
+      || localReads.values.contains { $0.original.hostId == hostId && $0.phase == .deferred }
   }
 
   public mutating func takeDeferredReads(hostId: String) -> [AgentInboxItem] {
