@@ -9,3 +9,11 @@ it.each(['en', 'zh-CN'] as const)('shows the team limit only when known in %s', 
   expect(fallback).not.toMatch(/\d/)
   expect(fallback).toMatch(/transfer|转让/i)
 })
+
+it.each(['en', 'zh-CN'] as const)('explains the shared project limit in %s', async (lang) => {
+  await applyLanguage(lang)
+  const message = formatTeamError(teamWorkspaceText, 'project_limit')
+  expect(message).toContain('20')
+  expect(message).toMatch(/transfer|转让/i)
+  expect(message).not.toMatch(/archive|delete|归档|删除/i)
+})

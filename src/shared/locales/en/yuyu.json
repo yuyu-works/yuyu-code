@@ -1890,7 +1890,7 @@
       "storage_full": "The team can’t store more resource versions, so nothing was published. Ask the team owner.",
       "team_limit": "This account owns as many teams as allowed. Transfer ownership of a team or dissolve one, then try again.",
       "teamLimitKnown": "This account can own up to {{limit}} teams. Transfer ownership of a team or dissolve one, then try again.",
-      "project_limit": "You’ve reached the limit for projects, so no new one was created.",
+      "project_limit": "The team owner has reached the limit of 20 projects across all their teams. Use an existing project or ask the owner to transfer one of their teams to another member.",
       "new_owner_limit": "They’ve reached the limit for teams or projects they can own, so nothing was transferred.",
       "validation": "Please check the entered information and try again.",
       "needs_server": "Add and verify this server before opening the invite.",
