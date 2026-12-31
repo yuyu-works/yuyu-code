@@ -15,6 +15,7 @@ import {
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
+import { answerSettingsCall } from '../settings-call'
 import { InMemorySyncKeyStore } from './crypto'
 import {
   DesktopLocalSyncAdapter,
@@ -93,6 +94,11 @@ async function makeDevice(
     platform: process.platform === 'win32' ? 'win32' : ('darwin' as Platform),
     home: dataDir,
     settings: () => settings.get().marketplace.skills,
+    rememberOrigin: (id, origin, originKind) =>
+      answerSettingsCall(
+        { kind: 'skillOrigin', id, origin, originKind },
+        { settings, desktop: true, facts: () => ({}) },
+      ),
     agents: () => [],
     configFolder: () => null,
     codexSkills: () => Promise.resolve(null),
@@ -327,6 +333,64 @@ describe('custom skills sync read error isolation (#12438)', () => {
     await device.settings.flush()
     return added
   }
+
+  it.each(['alpha.zip', 'kit.ZIP/alpha'])(
+    'keeps the folder type when the first phone put omits it (%s)',
+    async (relative) => {
+      const { a, b, settle, restartA } = await makePair()
+      const path = join(a.dataDir, relative)
+      const drive = join(a.dataDir, relative.split('/')[0]!)
+      const main = '---\nname: alpha\ndescription: Alpha.\n---\nVersion 1.\n'
+      await mkdir(path, { recursive: true })
+      await writeFile(join(path, 'SKILL.md'), main)
+      const phone = await a.skills.add({ kind: 'local', path })
+      delete phone.originKind
+      a.settings.update({ marketplace: { skillsEdit: { put: [phone] } } })
+      await a.settings.flush()
+      expect.soft(a.settings.get().marketplace.skills[0]?.originKind).toBe('folder')
+      await settle()
+      await rename(drive, drive + '-away')
+      await writeFile(drive, 'placeholder')
+      const peer = b.skills.managedSkillDir(b.settings.get().marketplace.skills[0]!)
+      await writeFile(join(peer, 'SKILL.md'), main.replace('Version 1.', 'Peer 2.'))
+      await writeFile(join(peer, 'only.md'), 'New file')
+      await b.manager.sync()
+      await a.manager.sync()
+      await a.skills.reloadSkill(phone.id, saveSkill(a))
+      await a.settings.flush()
+      await rm(drive)
+      await rename(drive + '-away', drive)
+      const next = await restartA()
+      expect
+        .soft(await next.skills.syncLocalSkills([{ id: phone.id }], saveSkill(next)))
+        .toEqual([{ id: phone.id, status: 'same' }])
+      const folder = next.skills.managedSkillDir(next.settings.get().marketplace.skills[0]!)
+      expect.soft(await readFile(join(folder, 'SKILL.md'), 'utf8')).toContain('Peer 2.')
+      expect(await readFile(join(folder, 'only.md'), 'utf8')).toBe('New file')
+    },
+  )
+
+  it.each(['restart', 'explicit', 'different path'])(
+    'limits the remembered origin to the first matching registration (%s)',
+    async (mode) => {
+      const { a, restartA } = await makePair()
+      const path = join(a.dataDir, 'alpha.zip')
+      await mkdir(path)
+      await writeFile(join(path, 'SKILL.md'), '---\nname: alpha\ndescription: Alpha.\n---\nOne.\n')
+      const entry = await a.skills.add({ kind: 'local', path })
+      const { settings } = mode === 'restart' ? await restartA() : a
+      delete entry.originKind
+      const put = (skill: typeof entry) =>
+        settings.update({ marketplace: { skillsEdit: { put: [skill] } } }).marketplace.skills[0]
+      if (mode === 'explicit') {
+        expect(put({ ...entry, originKind: 'archive' })?.originKind).toBe('archive')
+        settings.update({ marketplace: { skillsEdit: { remove: [entry.id] } } })
+      }
+      if (mode === 'different path') entry.origin += '-other'
+      expect(put(entry)?.originKind).toBeUndefined()
+      await settings.flush()
+    },
+  )
 
   it('keeps a local skill linked to its source across a pull and a restore', async () => {
     const { a, b, settle } = await makePair()

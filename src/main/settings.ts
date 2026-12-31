@@ -1130,6 +1130,13 @@ export class SettingsStore {
     return this.retrying
   }
 
+  // Older devices omit the origin kind between adding the files and keeping the entry.
+  private readonly skillOrigins = new Map<string, { origin: string; kind: 'folder' | 'archive' }>()
+
+  rememberSkillOrigin(id: string, origin: string, kind: 'folder' | 'archive'): void {
+    this.skillOrigins.set(id, { origin, kind })
+  }
+
   /**
    * Applies a patch from the renderer; throws a `SettingsError` and changes nothing if invalid.
    * Only the plugin service's own patch (`plugins`) may remove an item a plugin brought.
@@ -1138,6 +1145,13 @@ export class SettingsStore {
     const checked = validateSettingsPatch(patch)
     if (checked.marketplace?.mcpProjects) {
       throw new SettingsError('Project scope edits need write confirmation')
+    }
+    const added = checked.marketplace?.skillsEdit?.put
+    for (const skill of added ?? []) {
+      const saved = this.skillOrigins.get(skill.id)
+      if (saved && skill.source === 'local' && skill.origin === saved.origin) {
+        skill.originKind ??= saved.kind
+      }
     }
     const merged = mergeSettings(this.current, checked, options)
     let edited = false
@@ -1185,6 +1199,7 @@ export class SettingsStore {
         )
       : undefined
     const next = this.replace(withDirectPort(merged, randomDirectPort), 'edit', uninstalled)
+    for (const skill of added ?? []) this.skillOrigins.delete(skill.id)
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
   }

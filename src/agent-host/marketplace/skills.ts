@@ -465,6 +465,7 @@ export function opencodeEnv(env: Env, roots: readonly string[], log?: LogFn): En
 }
 
 export interface SkillsDeps {
+  rememberOrigin?(id: string, origin: string, kind: 'folder' | 'archive'): Promise<unknown>
   /** The settings could not be read, so what they do not name is not gone. */
   settingsUnread?(): boolean
   userDataPath: string
@@ -2541,6 +2542,8 @@ export class MarketSkillsService {
     const id = `local:${randomUUID()}`
     await this.keep(id, name, filesNamed(files, info, name))
     if (copy) await this.copies.installed(copy)
+    const originKind = copy ? 'archive' : 'folder'
+    await this.deps.rememberOrigin?.(id, origin, originKind)
     return {
       id,
       name,
@@ -2548,7 +2551,7 @@ export class MarketSkillsService {
       description: info.description,
       source: 'local',
       origin,
-      originKind: copy ? 'archive' : 'folder',
+      originKind,
       version: null,
       agents: 'all',
       on: true,

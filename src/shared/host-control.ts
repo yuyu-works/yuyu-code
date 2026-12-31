@@ -558,6 +558,7 @@ export interface SettingsSnapshot {
 
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
+  | { kind: 'skillOrigin'; id: string; origin: string; originKind: 'folder' | 'archive' }
   | { kind: 'read' }
   | { kind: 'confirmPluginKeys'; serverId: string; now: string[] }
   // `plugins` and `copies` are for the plugin and skill services' own patches.

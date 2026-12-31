@@ -13,7 +13,7 @@ import { SettingsError, validateSettingsPatch, type MergeOptions } from './setti
 
 export interface SettingsOwner {
   settings: Pick<SettingsStore, 'get' | 'update'> &
-    Partial<Pick<SettingsStore, 'confirmMcpKeys' | 'saveMcpProjects'>>
+    Partial<Pick<SettingsStore, 'confirmMcpKeys' | 'saveMcpProjects' | 'rememberSkillOrigin'>>
   /** Only the daemon accepts plugin confirmations through the host. */
   marketKeys?: Pick<MarketKeys, 'confirm'>
   /** The desktop app, whose window's and computer's rows apply. */
@@ -110,12 +110,22 @@ export async function answerSettingsCall(
     (call.kind !== 'read' &&
       call.kind !== 'change' &&
       call.kind !== 'addAgent' &&
+      call.kind !== 'skillOrigin' &&
       call.kind !== 'confirmPluginKeys')
   ) {
     return { error: 'Not a settings call.' }
   }
   let addedAgentId: AgentId | undefined
-  if (call.kind === 'confirmPluginKeys') {
+  if (call.kind === 'skillOrigin') {
+    const { id, origin, originKind } = call
+    if (
+      typeof id !== 'string' ||
+      typeof origin !== 'string' ||
+      (originKind !== 'folder' && originKind !== 'archive')
+    )
+      return { error: 'Invalid skill origin.' }
+    owner.settings.rememberSkillOrigin?.(id, origin, originKind)
+  } else if (call.kind === 'confirmPluginKeys') {
     const { serverId, now } = call
     const confirm = owner.settings.confirmMcpKeys?.bind(owner.settings)
     if (

@@ -2795,6 +2795,8 @@ export class AgentHost {
     })
     void this.marketBundles.sweep()
     this.marketSkills = new MarketSkillsService({
+      rememberOrigin: (id, origin, originKind) =>
+        this.settingsCall({ kind: 'skillOrigin', id, origin, originKind }),
       settingsUnread,
       userDataPath: options.userDataPath,
       file: skillsCatalogFile(options.userDataPath, log),
