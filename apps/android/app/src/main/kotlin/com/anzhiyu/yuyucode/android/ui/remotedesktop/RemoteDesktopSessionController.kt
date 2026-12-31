@@ -91,11 +91,11 @@ internal interface RemoteDesktopBinarySessionHandle {
     val canSwitchNode: Boolean get() = !isClosed
     fun send(message: RemoteDesktopViewerToHostControl)
     fun pictureShown() {}
-    fun refreshMedia(quality: RemoteDesktopQuality, metered: Boolean, networkChanged: Boolean) = false
+    fun networkChanged() {}
     fun close()
 }
 
-private class RealRemoteDesktopBinarySessionHandle(
+internal class RealRemoteDesktopBinarySessionHandle(
     private val delegate: RemoteDesktopBinarySession,
 ) : RemoteDesktopBinarySessionHandle {
     override val viewerToReplace get() = delegate.viewerToReplace
@@ -111,8 +111,7 @@ private class RealRemoteDesktopBinarySessionHandle(
     override val canSwitchNode: Boolean get() = delegate.canSwitchNode
     override fun send(message: RemoteDesktopViewerToHostControl) = delegate.send(message)
     override fun pictureShown() = delegate.pictureShown()
-    override fun refreshMedia(quality: RemoteDesktopQuality, metered: Boolean, networkChanged: Boolean) =
-        delegate.refreshMedia(quality, metered, networkChanged)
+    override fun networkChanged() = delegate.networkChanged()
     override fun close() = delegate.close()
 }
 
@@ -334,7 +333,10 @@ internal class RemoteDesktopSessionController(
             changes = scope.launch {
                 launch {
                     remoteTransport.networks.drop(1).collect {
-                        if (!pausedByLifecycle && !refreshMedia(networkChanged = true)) retry.networkChanged()
+                        if (!pausedByLifecycle) {
+                            binarySession?.networkChanged()
+                            retry.networkChanged()
+                        }
                     }
                 }
                 remoteTransport.sessions.drop(1).collect {
@@ -522,7 +524,7 @@ internal class RemoteDesktopSessionController(
                 val bin = binarySession
                 if (currentPhase is RemoteDesktopSessionUiState.Phase.Paused && bin != null && !bin.isClosed) {
                     _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Live) }
-                    if (refreshMedia(networkChanged = true)) return
+                    bin.networkChanged()
                     bin.send(RemoteDesktopViewerToHostControl.VideoPause(false))
                     requestFreshKeyframe(force = true)
                     startFirstFrameWatchdog(generation)
@@ -573,22 +575,12 @@ internal class RemoteDesktopSessionController(
     private fun longClipboardText(): String =
         YuyuStrings.t("The text you copied is too long to carry over. The limit is a million characters.")
 
-    // A budget change requires a new rd/video open. Preserve the displayed
-    // picture and viewer intent through the normal automatic reconnect.
-    private fun refreshMedia(networkChanged: Boolean): Boolean {
-        val bin = binarySession ?: return false
-        if (bin.isClosed || pausedByLifecycle || stopped || media == null) return false
-        if (!bin.refreshMedia(_uiState.value.quality, metered(), networkChanged)) return false
-        openSession(bypassBackoff = true, automatic = true)
-        return true
-    }
-
     fun setQuality(quality: RemoteDesktopQuality) {
         if (stopped) return
         _uiState.update { it.copy(quality = quality) }
         val bin = binarySession
         if (bin != null && !bin.isClosed) {
-            if (!refreshMedia(networkChanged = false)) bin.send(RemoteDesktopViewerToHostControl.SessionSetQuality(quality))
+            bin.send(RemoteDesktopViewerToHostControl.SessionSetQuality(quality))
             return
         }
         val vid = _uiState.value.viewerId ?: return

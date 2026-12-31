@@ -10,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -987,13 +988,98 @@ class RemoteDesktopBinarySession internal constructor(
     /** Called only for an actual presentation, never a skipped decoder output. */
     fun pictureShown() { synchronized(lock) { media?.pictureShown() } }
 
-    /** A new video budget travels on rd/video, not the optional signaling stream. */
-    fun refreshMedia(quality: RemoteDesktopQuality, metered: Boolean, networkChanged: Boolean): Boolean =
+    private var changingVideo = false
+
+    fun networkChanged() {
         synchronized(lock) {
-            val path = media ?: return@synchronized false
-            if (networkChanged) path.reset()
-            path.capped != mediaBudget(quality,metered)
+            media?.reset()
+            refreshVideoLocked()
         }
+    }
+
+    // The host pairs its new video sink before acknowledging the open. Fence the
+    // old reader before sending the request, even if its close arrives first.
+    private fun refreshVideoLocked() {
+        val current = media ?: return
+        val control = controlStream ?: return
+        val previous = videoStream ?: return
+        val path = lane ?: return
+        if (changingVideo || _closed || deciding || current.budget() == current.capped) return
+        changingVideo = true
+        audio?.bindVideo(null)
+        val route = RemoteDesktopRouteKind.fromDataLaneRoute(path.routeKind)
+        registerJob(rdBinaryScope.launch {
+            while (true) {
+                val next = try {
+                    installVideo(path, control, previous, current)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // A rejected replacement does not end the viewer or its controls.
+                    if (isClosed || path.isClosed || control.isClosed) return@launch
+                    delay(1000)
+                    continue
+                }
+                readVideoLoop(next, route)
+                return@launch
+            }
+        })
+    }
+
+    private suspend fun installVideo(
+        path: ClientDataLane,
+        control: MuxStream,
+        previous: MuxStream?,
+        optional: RemoteDesktopMediaPath?,
+    ): MuxStream {
+        fun checkOwner() {
+            if (_closed || deciding || controlStream !== control || control.isClosed ||
+                videoStream !== previous || media !== optional
+            ) throw HostRpcException("unavailable", "Control stream ended")
+        }
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val capped = synchronized(lock) {
+                checkOwner()
+                optional?.budget() == true
+            }
+            val stream = path.openStream(
+                target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
+                initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
+                meta = buildJsonObject {
+                    put("viewerId", viewerId)
+                    if (optional != null) put("media", true)
+                    if (capped) put("maxBitrateBps", 4_000_000)
+                },
+            )
+            var adopted = false
+            try {
+                currentCoroutineContext().ensureActive()
+                synchronized(lock) {
+                    checkOwner()
+                    if (optional != null && capped != optional.budget()) return@synchronized
+                    optional?.capped = capped
+                    if (previous == null) {
+                        audio = RemoteDesktopAudioPath(path, viewerId, control, stream)
+                        node = path.rdNode
+                        viewerToReplace = viewerId
+                        early.clear()
+                    } else {
+                        audio?.bindVideo(stream)
+                    }
+                    videoStream = stream
+                    changingVideo = false
+                    adopted = true
+                }
+            } finally {
+                if (!adopted) stream.cancel()
+            }
+            if (adopted) {
+                previous?.cancel()
+                return stream
+            }
+        }
+    }
 
     private var audioAllowed = false
     private var audio: RemoteDesktopAudioPath? = null
@@ -1002,7 +1088,7 @@ class RemoteDesktopBinarySession internal constructor(
     val audioPath: RemoteDesktopAudioPath?
         get() = synchronized(lock) {
             if (_closed || deciding || !audioAllowed || controlStream?.isClosed != false ||
-                videoStream?.isClosed != false
+                (!changingVideo && videoStream?.isClosed != false)
             ) return@synchronized null
             audio
         }
@@ -1040,6 +1126,7 @@ class RemoteDesktopBinarySession internal constructor(
             val path = media
             val json = if (path == null) message.toJson() else path.take(message) ?: return
             outbound?.trySend(json)
+            if (message is RemoteDesktopViewerToHostControl.SessionSetQuality) refreshVideoLocked()
         }
     }
 
@@ -1069,12 +1156,12 @@ class RemoteDesktopBinarySession internal constructor(
     }
 
     private suspend fun closeOnStreamClosed(
-        error: HostRpcException?, routeKind: RemoteDesktopRouteKind, video: Boolean = false,
+        error: HostRpcException?, routeKind: RemoteDesktopRouteKind, video: MuxStream? = null,
     ) {
         // Drain any final session.closed before a simultaneous video close wins.
-        if (video && controlStream?.isClosed == true) controlReader?.join()
+        if (video != null && controlStream?.isClosed == true) controlReader?.join()
         val (path, sound) = synchronized(lock) {
-            if (_closed || deciding) return
+            if (_closed || deciding || video != null && (changingVideo || video !== videoStream)) return
             deciding = true
             media?.close()
             media = null
@@ -1248,11 +1335,7 @@ class RemoteDesktopBinarySession internal constructor(
             return true
         }
         var control: MuxStream? = null
-        // Cancellation can discard a completed child's result at await. Keep the video stream
-        // until the session takes ownership, even when this lane belongs to another viewer.
-        var pendingVideo: MuxStream? = null
         val offerMedia = mediaOffered(path, opening)
-        val capped = offerMedia && mediaBudget(opening.quality, runCatching { opening.metered() }.getOrDefault(true))
         try {
             val first = path.openStream(
                 target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.CONTROL_CHANNEL),
@@ -1272,7 +1355,7 @@ class RemoteDesktopBinarySession internal constructor(
                 controlStream = first
                 outbound = messages
                 media = if (offerMedia) RemoteDesktopMediaPath(
-                    lock, path, first, viewerId, opening, capped, { messages.trySend(it) }, ::emit,
+                    lock, path, first, viewerId, opening, { messages.trySend(it) }, ::emit,
                 ) else null
                 pendingMode?.takeIf { it != opening.mode }?.let {
                     messages.trySend(RemoteDesktopViewerToHostControl.SessionSetMode(it).toJson())
@@ -1283,15 +1366,7 @@ class RemoteDesktopBinarySession internal constructor(
             // transport loss can still leave another candidate for this dial.
             val video = supervisorScope {
                 val waiting = async(start = CoroutineStart.LAZY) {
-                    path.openStream(
-                        target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
-                        initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
-                        meta = buildJsonObject {
-                            put("viewerId", viewerId)
-                            if (offerMedia) put("media",true)
-                            if (capped) put("maxBitrateBps",4_000_000)
-                        },
-                    ).also { pendingVideo = it }
+                    installVideo(path, first, null, synchronized(lock) { media })
                 }
                 controlReader = rdBinaryScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     readControlLoop(first, route, waiting)
@@ -1305,21 +1380,7 @@ class RemoteDesktopBinarySession internal constructor(
                 }
             }
             params.trace?.step(RdDesktopTrace.Stage.VIDEO)
-            val live = synchronized(lock) {
-                if (_closed || first.isClosed) return@synchronized false
-                videoStream = video
-                audio = RemoteDesktopAudioPath(path, viewerId, first, video)
-                pendingVideo = null
-                node = path.rdNode
-                viewerToReplace = viewerId
-                early.clear()
-                true
-            }
-            if (!live) {
-                video.cancel()
-                if (isClosed) return true
-                throw first.finalError ?: HostRpcException("unavailable", "Control stream ended")
-            }
+            if (isClosed) return true
             emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, route, path.rdNodeName))
             registerJob(rdBinaryScope.launch { readVideoLoop(video, route) })
             return true
@@ -1363,8 +1424,6 @@ class RemoteDesktopBinarySession internal constructor(
                 ownsLane = false
             }
             return false
-        } finally {
-            pendingVideo?.cancel()
         }
     }
 
@@ -1441,7 +1500,9 @@ class RemoteDesktopBinarySession internal constructor(
     private suspend fun readVideoLoop(stream: MuxStream, routeKind: RemoteDesktopRouteKind) {
         val decoder = RemoteDesktopVideoStreamDecoder()
         for (event in stream.events) {
-            if (isClosed) return
+            synchronized(lock) {
+                if (_closed || deciding || changingVideo || videoStream !== stream) return
+            }
             when (event) {
                 is MuxStreamEvent.Data -> {
                     val packets = try {
@@ -1449,6 +1510,10 @@ class RemoteDesktopBinarySession internal constructor(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
+                        synchronized(lock) {
+                            if (_closed || deciding || changingVideo || videoStream !== stream) return
+                            deciding = true
+                        }
                         closeWithEvent(
                             RemoteDesktopBinaryInbound.Error(
                                 HostRpcException(
@@ -1463,7 +1528,7 @@ class RemoteDesktopBinarySession internal constructor(
                     stream.consume(event.data.size)
                     for (packet in packets) {
                         synchronized(lock) {
-                            if (_closed || deciding || videoStream !== stream) return
+                            if (_closed || deciding || changingVideo || videoStream !== stream) return
                             val path = media
                             if (path == null) emit(RemoteDesktopBinaryInbound.Video(packet))
                             else path.video(packet)
@@ -1472,7 +1537,7 @@ class RemoteDesktopBinarySession internal constructor(
                 }
                 MuxStreamEvent.End -> continue
                 is MuxStreamEvent.Closed -> {
-                    closeOnStreamClosed(event.error, routeKind, video = true)
+                    closeOnStreamClosed(event.error, routeKind, video = stream)
                     return
                 }
             }
@@ -1488,6 +1553,7 @@ class RemoteDesktopBinarySession internal constructor(
         val cancelNow = synchronized(lock) {
             if (_closed) true else {
                 jobs.add(job)
+                job.invokeOnCompletion { synchronized(lock) { jobs.remove(job) } }
                 false
             }
         }

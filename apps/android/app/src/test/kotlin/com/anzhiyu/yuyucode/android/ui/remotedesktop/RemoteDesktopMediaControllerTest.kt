@@ -38,7 +38,7 @@ class RemoteDesktopMediaControllerTest {
         }
     }
 
-    @Test fun costChangeReopensWithNewBudgetAndLateStatusCannotChangeTheRoute() = runTest {
+    @Test fun costAndQualityChangesKeepTheCurrentController() = runTest {
         var expensive = false
         val h = createHarness(media = factory, metered = { expensive })
         try {
@@ -49,21 +49,15 @@ class RemoteDesktopMediaControllerTest {
             bringToLive(viewer, RemoteDesktopRouteKind.LAN_DIRECT)
             renderVideo(viewer)
             viewer.openParams.mediaChanged(true)
-            viewer.renewVideo = true
             expensive = true
             transport.networks.value++
             runCurrent()
-            assertEquals(Triple(RemoteDesktopQuality.AUTO, true, true), viewer.mediaRefreshes.single())
-            assertTrue(viewer.isClosed)
-            val next = transport.openedSessions.last()
-            assertNotSame(next, viewer)
-            assertTrue(next.openParams.metered())
-            viewer.openParams.mediaChanged(true)
-            assertFalse(h.controller.uiState.value.mediaActive)
-            bringToLive(next, RemoteDesktopRouteKind.DIRECT)
+            assertEquals(1, viewer.mediaRefreshes)
+            assertTrue(viewer.openParams.metered())
             h.controller.setQuality(RemoteDesktopQuality.CRISP)
-            assertEquals(Triple(RemoteDesktopQuality.CRISP, true, false), next.mediaRefreshes.single())
-            assertTrue(next.sentMessages.contains(RemoteDesktopViewerToHostControl.SessionSetQuality(RemoteDesktopQuality.CRISP)))
+            assertSame(viewer, transport.openedSessions.single())
+            assertFalse(viewer.isClosed)
+            assertTrue(viewer.sentMessages.contains(RemoteDesktopViewerToHostControl.SessionSetQuality(RemoteDesktopQuality.CRISP)))
         } finally {
             h.tearDown()
         }
@@ -81,10 +75,10 @@ class RemoteDesktopMediaControllerTest {
             h.controller.setLifecyclePaused(true)
             transport.networks.value++
             runCurrent()
-            assertTrue(viewer.mediaRefreshes.isEmpty())
+            assertEquals(0, viewer.mediaRefreshes)
             assertTrue(viewer.sentMessages.contains(RemoteDesktopViewerToHostControl.VideoPause(true)))
             h.controller.setLifecyclePaused(false)
-            assertEquals(Triple(RemoteDesktopQuality.AUTO, false, true), viewer.mediaRefreshes.single())
+            assertEquals(1, viewer.mediaRefreshes)
             assertTrue(viewer.sentMessages.contains(RemoteDesktopViewerToHostControl.VideoPause(false)))
         } finally {
             h.tearDown()

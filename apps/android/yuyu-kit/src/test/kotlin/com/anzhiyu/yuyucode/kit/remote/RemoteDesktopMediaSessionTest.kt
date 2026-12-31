@@ -18,6 +18,7 @@ class RemoteDesktopMediaSessionTest {
     private lateinit var control: MuxStream
     private lateinit var video: MuxStream
     private lateinit var events: RemoteDesktopMediaEvents
+    @Volatile private var expensive = true
     private val time = AtomicLong(100)
     private val active = Channel<Boolean>(Channel.UNLIMITED)
     private val closed = CompletableDeferred<Unit>()
@@ -40,12 +41,13 @@ class RemoteDesktopMediaSessionTest {
         block: suspend () -> Unit,
     ): Unit = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        expensive = metered
         val enabled = feature && route != DataLaneRouteKind.OWN_RELAY
         val h = createInMemoryDataLaneHarness(scope, routeKind = route, media = feature) { incoming.trySend(it) }
         try {
             withTimeout(8000) {
                 session = RemoteDesktopBinarySession.attach(h.lane, RemoteDesktopBinaryOpenParams(
-                    quality = quality, media = factory, metered = { metered }, mediaNow = time::get,
+                    quality = quality, media = factory, metered = { expensive }, mediaNow = time::get,
                     mediaChanged = { active.trySend(it) },
                 ))
                 val first = incoming.receive()
@@ -243,14 +245,74 @@ class RemoteDesktopMediaSessionTest {
         assertFalse(session.isClosed)
     }
 
+    @Test fun pendingControlAndVideoAlwaysUseTheLatestBudget(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            for (duringVideo in listOf(false, true)) {
+                for (change in listOf("crisp", "auto", "metered")) {
+                    val h = createInMemoryDataLaneHarness(scope, media = true) { incoming.trySend(it) }
+                    expensive = change != "metered"
+                    val initial = if (change == "auto") RemoteDesktopQuality.CRISP else RemoteDesktopQuality.AUTO
+                    val quality = if (change == "crisp") RemoteDesktopQuality.CRISP else RemoteDesktopQuality.AUTO
+                    val capped = change != "crisp"
+                    session = RemoteDesktopBinarySession.attach(h.lane, RemoteDesktopBinaryOpenParams(
+                        quality = initial, media = factory, metered = { expensive },
+                    ))
+                    try {
+                        withTimeout(4000) {
+                            val first = incoming.receive()
+                            assertEquals("rd/control", (first.target as LaneTarget.Plugin).channel)
+                            val stale = if (duringVideo) {
+                                control = first.accept()
+                                incoming.receive()
+                            } else null
+                            if (change == "metered") {
+                                // No notification: both open and adoption must read the network directly.
+                                expensive = true
+                            } else session.send(Control.SessionSetQuality(quality))
+                            if (stale != null) {
+                                assertEquals("rd/video", (stale.target as LaneTarget.Plugin).channel)
+                                assertEquals(!capped, "maxBitrateBps" in stale.meta.orEmpty())
+                                stale.accept()
+                            } else control = first.accept()
+                            val next = incoming.receive()
+                            assertEquals("rd/video", (next.target as LaneTarget.Plugin).channel)
+                            assertEquals(session.viewerId, next.meta.str("viewerId"))
+                            assertEquals(4_000_000.takeIf { capped }, next.meta.int("maxBitrateBps"))
+                            if (change != "metered") assertEquals(quality.rawValue, read(control).str("quality"))
+                            assertTrue(session.events.tryReceive().isFailure)
+                            video = next.accept()
+                            assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.PhaseChanged)
+                            reliable(1)
+                            assertFalse(control.isClosed)
+                        }
+                    } finally {
+                        session.close()
+                        h.close()
+                    }
+                }
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun changingNetworkResetsMediaAndRechecksAutoBudget() = exercise {
         switch()
-        assertTrue(session.refreshMedia(RemoteDesktopQuality.AUTO, metered = false, networkChanged = true))
+        expensive = false
+        session.networkChanged()
         closed.await()
         assertFalse(active.receive())
-        assertFalse(session.refreshMedia(RemoteDesktopQuality.AUTO, metered = true, networkChanged = false))
-        assertTrue(session.refreshMedia(RemoteDesktopQuality.CRISP, metered = true, networkChanged = false))
+        val old = video
+        val next = incoming.receive()
+        assertEquals("rd/video", (next.target as LaneTarget.Plugin).channel)
+        assertNull(next.meta.int("maxBitrateBps"))
+        old.cancel()
+        session.send(Control.SessionTakeOver)
+        assertEquals("session.takeOver", read(control).str("type"))
+        video = next.accept()
         reliable(4)
+        assertFalse(control.isClosed)
     }
 
     @Test fun qualityChangeClosesTheTrackAndKeepsControl() = exercise {
@@ -258,7 +320,14 @@ class RemoteDesktopMediaSessionTest {
         session.send(Control.SessionSetQuality(RemoteDesktopQuality.CRISP))
         closed.await()
         assertEquals("session.setQuality", read(control).str("type"))
+        val next = incoming.receive()
+        assertNull(next.meta.int("maxBitrateBps"))
+        val old = video
+        video = next.accept()
         reliable(4)
+        old.cancel()
+        reliable(5)
+        assertFalse(control.isClosed)
     }
 
     @Test fun displayChangeClosesTheTrackAndIgnoresOldCallbacks() = exercise {

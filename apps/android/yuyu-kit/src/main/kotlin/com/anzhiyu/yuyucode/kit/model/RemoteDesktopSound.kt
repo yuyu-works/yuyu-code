@@ -34,12 +34,14 @@ class RemoteDesktopAudioPath internal constructor(
     private val lane: ClientDataLane,
     private val viewerId: String,
     private val control: MuxStream,
-    private val video: MuxStream,
+    @Volatile private var video: MuxStream?,
 ) {
     private var reader: Job? = null
     private var stream: MuxStream? = null
     @Volatile private var retired = false
-    internal val live get() = !retired && !lane.isClosed && !control.isClosed && !video.isClosed
+    // The audio stream belongs to the viewer. Keep it alive during a video-only swap.
+    internal fun bindVideo(stream: MuxStream?) { video = stream }
+    internal val live get() = !retired && !lane.isClosed && !control.isClosed && video?.isClosed != true
 
     internal fun retire() {
         val (job, opened) = synchronized(this) {

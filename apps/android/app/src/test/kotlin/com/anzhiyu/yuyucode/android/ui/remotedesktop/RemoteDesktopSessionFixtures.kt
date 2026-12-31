@@ -3,7 +3,6 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMediaFactory
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -51,6 +50,11 @@ internal class InlineDecoderExecutor : DecoderExecutor {
     private val queue = ArrayDeque<Runnable>()
     private var running = false
     private var quit = false
+    var blocked = false
+        set(value) {
+            field = value
+            if (!value) drain()
+        }
 
     override val isCurrentThread: Boolean
         get() = running
@@ -79,7 +83,7 @@ internal class InlineDecoderExecutor : DecoderExecutor {
     }
 
     private fun drain() {
-        if (running) return
+        if (running || blocked) return
         running = true
         try {
             while (queue.isNotEmpty()) {
@@ -97,13 +101,9 @@ internal class FakeBinarySession(
 ) : RemoteDesktopBinarySessionHandle {
     override val audioPath: RemoteDesktopAudioPath? = null
     var shown = 0
-    var renewVideo = false
-    val mediaRefreshes = mutableListOf<Triple<RemoteDesktopQuality, Boolean, Boolean>>()
+    var mediaRefreshes = 0
     override fun pictureShown() { shown++ }
-    override fun refreshMedia(quality: RemoteDesktopQuality, metered: Boolean, networkChanged: Boolean): Boolean {
-        mediaRefreshes.add(Triple(quality, metered, networkChanged))
-        return renewVideo
-    }
+    override fun networkChanged() { mediaRefreshes++ }
     private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
     override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = eventChannel
 
@@ -166,7 +166,9 @@ internal class FakeRemoteTransport(
         closeP2pCount.incrementAndGet()
     }
 
+    var openReal: ((RemoteDesktopBinaryOpenParams) -> RemoteDesktopBinarySessionHandle)? = null
     override fun openBinarySession(params: RemoteDesktopBinaryOpenParams): RemoteDesktopBinarySessionHandle {
+        openReal?.let { return it(params) }
         val idx = nextSessionIndex.getAndIncrement()
         return FakeBinarySession(viewerId = "rd_test_$idx", openParams = params).also {
             openedSessions.add(it)
@@ -236,6 +238,7 @@ internal fun TestScope.createHarness(
     phoneClipboard: RemoteDesktopPhoneClipboard? = null,
     mainExecutor: (() -> Unit) -> Unit = { it() },
     attachSurface: Boolean = true,
+    decoderExecutor: DecoderExecutor = InlineDecoderExecutor(),
     media: RemoteDesktopMediaFactory? = null,
     metered: () -> Boolean = { false },
     confirm: suspend (String) -> Boolean = { false },
@@ -262,7 +265,7 @@ internal fun TestScope.createHarness(
         sound = null,
         media = media,
         metered = metered,
-        decoderExecutor = InlineDecoderExecutor(),
+        decoderExecutor = decoderExecutor,
         codecFactory = codecFactory,
         phoneClipboard = phoneClipboard,
     )

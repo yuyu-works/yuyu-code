@@ -40,12 +40,14 @@ internal class RemoteDesktopMediaPath(
     private val control: MuxStream,
     private val viewerId: String,
     private val params: RemoteDesktopBinaryOpenParams,
-    val capped: Boolean,
     private val write: (JsonObject) -> Unit,
     private val emit: (RemoteDesktopBinaryInbound) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val clock = params.mediaNow
+    private var quality = params.quality
+    var capped = false
+    fun budget() = mediaBudget(quality, runCatching { params.metered() }.getOrDefault(true))
     private var cycle: Job? = null
     private var epoch = 0
     private var line: MediaLine? = null
@@ -116,7 +118,11 @@ internal class RemoteDesktopMediaPath(
                 paused = message.paused
                 reset()
             }
-            is Control.SessionSelectDisplay, is Control.SessionSetQuality -> reset()
+            is Control.SessionSelectDisplay -> reset()
+            is Control.SessionSetQuality -> {
+                quality = message.quality
+                reset()
+            }
             is Control.VideoAck -> if (switched != null) {
                 val now = clock()
                 if (message.decodeMs?.let { it.isFinite() && it >= 0 } != true ||
