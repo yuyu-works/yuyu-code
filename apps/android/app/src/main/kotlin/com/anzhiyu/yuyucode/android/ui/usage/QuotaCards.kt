@@ -108,12 +108,14 @@ internal fun QuotaOrder(
 }
 
 @Composable
-internal fun QuotaRings(row: AccountRow, left: Boolean, diameter: Int) {
+internal fun QuotaRings(
+    row: AccountRow, left: Boolean, diameter: Int, strokeWidth: Float = diameter * .09f, gap: Float = strokeWidth * .36f,
+) {
     val colors = usageColors
     val stopped = row.account.attention in listOf("login", "stopped")
     val visible = row.rings.show.takeUnless { stopped }.orEmpty()
     Canvas(Modifier.size(diameter.dp)) {
-        val stroke = (diameter * .09f).dp.toPx()
+        val stroke = strokeWidth.dp.toPx()
         if (visible.isEmpty()) {
             val dash = if (row.account.state == "reading") null
                 else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
@@ -123,7 +125,7 @@ internal fun QuotaRings(row: AccountRow, left: Boolean, diameter: Int) {
         for ((i, ring) in visible.withIndex()) {
             val analysis = ring.source?.analysis
             val color = colors.tone(analysis?.tone)
-            val inset = stroke * (.5f + i * 1.36f)
+            val inset = stroke / 2 + i * (stroke + gap.dp.toPx())
             val side = size.width - 2 * inset
             val origin = Offset(inset, inset)
             val box = androidx.compose.ui.geometry.Size(side, side)
@@ -170,7 +172,10 @@ internal fun VisiblePlan(row: AccountRow, visible: MutableSet<Pair<String, Strin
 }
 
 @Composable
-internal fun Recovery(app: AppModel, row: AccountRow, navigate: (AppRoute) -> Unit) {
+internal fun Recovery(
+    app: AppModel, row: AccountRow, navigate: (AppRoute) -> Unit,
+    actions: SubscriptionActions? = null, showAge: Boolean = true,
+) {
     val card = row.card
     val context = LocalContext.current
     val login = row.account.attention == "login"
@@ -181,8 +186,8 @@ internal fun Recovery(app: AppModel, row: AccountRow, navigate: (AppRoute) -> Un
             navigate(AppRoute.AgentDetail(ref.hostId, ref.agentId))
         }
         row.failed -> {
-            row.age?.let { UsageCaption(it, size = 12) }
-            SubscriptionFeedback(card, rememberSubscriptionActions(app), showsFailure = true)
+            if (showAge) row.age?.let { UsageCaption(it, size = 12) }
+            SubscriptionFeedback(card, actions ?: rememberSubscriptionActions(app), showsFailure = true)
             if (PlanReadError.OFFLINE in card.status.errors.values && ref != null) {
                 PlanButton(words("Check connection and proxy", "检查网络或代理")) {
                     navigate(AppRoute.HostSettings(ref.hostId))

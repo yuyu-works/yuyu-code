@@ -93,16 +93,3 @@ internal fun LazyListScope.quotaTiles(
         }
     }
 }
-
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-internal fun QuotaDrawer(app: AppModel, state: QuotaListState, navigate: (AppRoute) -> Unit) {
-    val (id, key) = state.opened ?: return
-    val host = app.hostById(id) ?: return
-    val close = { state.opened = null }
-    ModalBottomSheet(onDismissRequest = close,
-        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Palette.colors.app) {
-        PlanLimitsDetailScreen(app, host, key, close) { route -> close(); navigate(route) }
-    }
-}

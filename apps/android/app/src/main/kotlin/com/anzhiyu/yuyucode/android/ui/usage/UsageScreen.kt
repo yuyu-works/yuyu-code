@@ -787,7 +787,7 @@ fun UsageTabScreen(
     }
 
     AccountSearch(app, rows, plans, displayMode.showsRemaining, onNavigate)
-    QuotaDrawer(app, plans, onNavigate)
+    QuotaDrawer(app, plans, accounts, nowMs, displayMode.showsRemaining, { activeResetCard = it }, onNavigate)
     chooser?.let { mode ->
         val account = mode == "account" || mode == "other"
         val choices = when (mode) {
@@ -933,7 +933,7 @@ internal fun usageRangeShortLabel(range: UsageRange): String = when (range) {
 
 /** Compact Used / Left segmented toggle synced globally via AppModel. */
 @Composable
-private fun PlanLimitDisplaySwitch(
+internal fun PlanLimitDisplaySwitch(
     mode: PlanLimitDisplayMode,
     onSelect: (PlanLimitDisplayMode) -> Unit,
     modifier: Modifier = Modifier,
@@ -1275,150 +1275,10 @@ fun PlanLimitsDetailScreen(
                             }
                         }
                     }
-                    Text(
-                        text = if (appState.planLimitDisplayMode == PlanLimitDisplayMode.LEFT) {
-                            YuyuStrings.t("At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
-                        } else {
-                            YuyuStrings.t("At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
-                        },
-                        style = YuyuType.facts,
-                        color = colors.ink3,
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                    )
+                    PlanWindowNote(appState.planLimitDisplayMode == PlanLimitDisplayMode.LEFT)
                 }
 
-                // 3. 余额明细（若有）
-                if (card.balances.isNotEmpty()) {
-                    YuyuSectionHeader(title = trU(isZh, "Balances", "可用余额"))
-                    YuyuCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val detailBalanceLocale = YuyuStrings.activeLocale()
-                            card.balanceTotal?.let { total ->
-                                UsageRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = trU(isZh, "Total", "合计"),
-                                        style = YuyuType.rowTitle,
-                                        color = colors.ink,
-                                    )
-                                    Text(
-                                        text = formatPlanBalance(total.amount, total.currency, detailBalanceLocale),
-                                        style = YuyuType.navTitle.tabular,
-                                        color = colors.ink,
-                                    )
-                                }
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                            }
-                            card.balances.forEach { bal ->
-                                val expiry = bal.expiryNote(nowMs = nowMs, locale = detailBalanceLocale)
-                                UsageRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = bal.localizedLabel(detailBalanceLocale).ifBlank {
-                                                localizedBalanceLabel("Balance", detailBalanceLocale)
-                                            },
-                                            style = YuyuType.facts,
-                                            color = colors.ink2,
-                                        )
-                                        if (expiry != null) {
-                                            Text(text = expiry, style = YuyuType.tag, color = colors.ink3)
-                                        }
-                                    }
-                                    Text(
-                                        text = bal.formattedAmount(detailBalanceLocale),
-                                        style = YuyuType.buttonSmall.tabular,
-                                        color = colors.ink,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4. Reset Credits 详情区
-                val resets = card.resets
-                if (resets != null) {
-                    YuyuSectionHeader(title = trU(isZh, "Reset credits", "速率重置额度"))
-                    YuyuCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            UsageRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = trU(
-                                        isZh,
-                                        CountForms.english("%lld {credit|credits} available", resets.count),
-                                        "当前持有 ${resets.count} 次重置额度",
-                                    ),
-                                    style = YuyuType.rowTitle.tabular,
-                                    color = colors.ink,
-                                )
-                                YuyuButton(
-                                    text = trU(isZh, "Use one…", "使用 1 次…"),
-                                    style = YuyuButtonStyle.Primary,
-                                    compact = true,
-                                    enabled = card.canSpendReset,
-                                    onClick = { showResetSheet = true },
-                                )
-                            }
-
-                            if (!resets.error.isNullOrBlank()) {
-                                SelectionContainer {
-                                    Text(
-                                        text = resets.error!!,
-                                        style = YuyuType.facts,
-                                        color = colors.danger,
-                                    )
-                                }
-                            }
-
-                            val each = resets.each.orEmpty()
-                            if (each.isNotEmpty()) {
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                each.forEachIndexed { idx, credit ->
-                                    UsageRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = trU(isZh, "Credit #${idx + 1}", "额度 #${idx + 1}"),
-                                            style = YuyuType.facts.tabular,
-                                            color = colors.ink2,
-                                        )
-                                        Text(
-                                            text = credit.until?.let {
-                                                trU(isZh, "Expires ${formatExactDateTime(it, isZh)}", "过期于 ${formatExactDateTime(it, isZh)}")
-                                            } ?: trU(isZh, "No expiration", "永不过期"),
-                                            style = YuyuType.facts.tabular,
-                                            color = colors.ink3,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                PlanBalancesAndCredits(card, nowMs) { showResetSheet = true }
 
                 if (!card.isProvider && card.hosts.isNotEmpty()) {
                     val owner = card.hosts.firstOrNull { it.hostId == host.id } ?: card.hosts.first()
@@ -1435,81 +1295,7 @@ fun PlanLimitsDetailScreen(
                     }
                 }
 
-                // 5. 多主机分布（Used on）：非 OpenCode 供应商卡支持点击直达对应主机的智能体详情页
-                if (card.hosts.isNotEmpty()) {
-                    YuyuSectionHeader(title = trU(isZh, "Used on", "用在"))
-                    YuyuCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            card.hosts.forEachIndexed { idx, ref ->
-                                if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                val canOpenAgent = !card.isProvider && app.hostById(ref.hostId) != null
-                                val agentNaming = if (!ref.harnessName.isNullOrBlank() && ref.harnessName != ref.agentName) {
-                                    "${ref.harnessName} · ${ref.agentName}"
-                                } else {
-                                    ref.harnessName?.takeIf { it.isNotBlank() } ?: ref.agentName
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .then(
-                                            if (canOpenAgent) {
-                                                Modifier.clickable {
-                                                    onNavigate(AppRoute.AgentDetail(ref.hostId, ref.agentId))
-                                                }
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
-                                        .padding(vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    HostSystemIcon(system = ref.platform, size = 18.dp, tint = colors.ink2)
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                                    ) {
-                                        Text(
-                                            text = ref.hostName,
-                                            style = YuyuType.rowTitle,
-                                            color = colors.ink,
-                                            maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = trU(isZh, "as $agentNaming", "作为 $agentNaming"),
-                                            style = YuyuType.facts,
-                                            color = colors.ink3,
-                                            maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    val dotState = if (ref.isOnline) {
-                                        com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual.Online
-                                    } else {
-                                        com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual.Offline
-                                    }
-                                    if (subscriptionPlansEnabled) {
-                                        Text(YuyuStrings.t(if (ref.isOnline) "Online" else "Offline"),
-                                            style = YuyuType.tag, color = colors.ink2)
-                                    } else ConnectionStatusDot(dotState, size = 7.dp)
-                                    if (canOpenAgent) {
-                                        YuyuIconView(
-                                            icon = YuyuIcon.ChevronRight,
-                                            size = 16.dp,
-                                            tint = colors.faint,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                PlanComputers(app, card, onNavigate)
             }
         }
     }
@@ -1527,6 +1313,240 @@ fun PlanLimitsDetailScreen(
             },
             onDismiss = { showResetSheet = false },
         )
+    }
+}
+
+@Composable
+internal fun PlanWindowNote(left: Boolean) {
+    val colors = Palette.colors
+    Text(
+        text = if (left) {
+            YuyuStrings.t("At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
+        } else {
+            YuyuStrings.t("At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
+        },
+        style = YuyuType.facts,
+        color = colors.ink3,
+        modifier = Modifier.padding(horizontal = 20.dp),
+    )
+}
+
+@Composable
+internal fun PlanBalancesAndCredits(card: PlanCardItem, nowMs: Double, onReset: () -> Unit) {
+    val colors = Palette.colors
+    val isZh = YuyuStrings.isChinese()
+    // 3. 余额明细（若有）
+    if (card.balances.isNotEmpty()) {
+        YuyuSectionHeader(title = trU(isZh, "Balances", "可用余额"))
+        YuyuCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val detailBalanceLocale = YuyuStrings.activeLocale()
+                card.balanceTotal?.let { total ->
+                    UsageRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = trU(isZh, "Total", "合计"),
+                            style = YuyuType.rowTitle,
+                            color = colors.ink,
+                        )
+                        Text(
+                            text = formatPlanBalance(total.amount, total.currency, detailBalanceLocale),
+                            style = YuyuType.navTitle.tabular,
+                            color = colors.ink,
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                }
+                card.balances.forEach { bal ->
+                    val expiry = bal.expiryNote(nowMs = nowMs, locale = detailBalanceLocale)
+                    UsageRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = bal.localizedLabel(detailBalanceLocale).ifBlank {
+                                    localizedBalanceLabel("Balance", detailBalanceLocale)
+                                },
+                                style = YuyuType.facts,
+                                color = colors.ink2,
+                            )
+                            if (expiry != null) {
+                                Text(text = expiry, style = YuyuType.tag, color = colors.ink3)
+                            }
+                        }
+                        Text(
+                            text = bal.formattedAmount(detailBalanceLocale),
+                            style = YuyuType.buttonSmall.tabular,
+                            color = colors.ink,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Reset Credits 详情区
+    val resets = card.resets
+    if (resets != null) {
+        YuyuSectionHeader(title = trU(isZh, "Reset credits", "速率重置额度"))
+        YuyuCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                UsageRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = trU(
+                            isZh,
+                            CountForms.english("%lld {credit|credits} available", resets.count),
+                            "当前持有 ${resets.count} 次重置额度",
+                        ),
+                        style = YuyuType.rowTitle.tabular,
+                        color = colors.ink,
+                    )
+                    YuyuButton(
+                        text = trU(isZh, "Use one…", "使用 1 次…"),
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        enabled = card.canSpendReset,
+                        onClick = onReset,
+                    )
+                }
+
+                if (!resets.error.isNullOrBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = resets.error!!,
+                            style = YuyuType.facts,
+                            color = colors.danger,
+                        )
+                    }
+                }
+
+                val each = resets.each.orEmpty()
+                if (each.isNotEmpty()) {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                    each.forEachIndexed { idx, credit ->
+                        UsageRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = trU(isZh, "Credit #${idx + 1}", "额度 #${idx + 1}"),
+                                style = YuyuType.facts.tabular,
+                                color = colors.ink2,
+                            )
+                            Text(
+                                text = credit.until?.let {
+                                    trU(isZh, "Expires ${formatExactDateTime(it, isZh)}", "过期于 ${formatExactDateTime(it, isZh)}")
+                                } ?: trU(isZh, "No expiration", "永不过期"),
+                                style = YuyuType.facts.tabular,
+                                color = colors.ink3,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlanComputers(app: AppModel, card: PlanCardItem, onNavigate: (AppRoute) -> Unit) {
+    val colors = Palette.colors
+    val isZh = YuyuStrings.isChinese()
+    // 5. 多主机分布（Used on）：非 OpenCode 供应商卡支持点击直达对应主机的智能体详情页
+    if (card.hosts.isNotEmpty()) {
+        YuyuSectionHeader(title = trU(isZh, "Used on", "用在"))
+        YuyuCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                card.hosts.forEachIndexed { idx, ref ->
+                    if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                    val canOpenAgent = !card.isProvider && app.hostById(ref.hostId) != null
+                    val agentNaming = if (!ref.harnessName.isNullOrBlank() && ref.harnessName != ref.agentName) {
+                        "${ref.harnessName} · ${ref.agentName}"
+                    } else {
+                        ref.harnessName?.takeIf { it.isNotBlank() } ?: ref.agentName
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .then(
+                                if (canOpenAgent) {
+                                    Modifier.clickable {
+                                        onNavigate(AppRoute.AgentDetail(ref.hostId, ref.agentId))
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        HostSystemIcon(system = ref.platform, size = 18.dp, tint = colors.ink2)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = ref.hostName,
+                                style = YuyuType.rowTitle,
+                                color = colors.ink,
+                                maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = trU(isZh, "as $agentNaming", "作为 $agentNaming"),
+                                style = YuyuType.facts,
+                                color = colors.ink3,
+                                maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val dotState = if (ref.isOnline) {
+                            com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual.Online
+                        } else {
+                            com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual.Offline
+                        }
+                        if (subscriptionPlansEnabled) {
+                            Text(YuyuStrings.t(if (ref.isOnline) "Online" else "Offline"),
+                                style = YuyuType.tag, color = colors.ink2)
+                        } else ConnectionStatusDot(dotState, size = 7.dp)
+                        if (canOpenAgent) {
+                            YuyuIconView(
+                                icon = YuyuIcon.ChevronRight,
+                                size = 16.dp,
+                                tint = colors.faint,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

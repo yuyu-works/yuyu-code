@@ -99,7 +99,11 @@ private fun accountRow(card: PlanCardItem, name: String, now: Double, today: Loc
         if (attention == PlanAttention.SOON && status.subscription?.date?.source == "estimated")
             listOfNotNull(it.top, it.bottom).joinToString(" · ") else it.top
     }
-    val age = card.readAt?.let { remaining(now, it) }?.let { words("$it ago", "${it}前的数") }
+    val age = card.readAt?.let {
+        val hours = ((now - it) / 3_600_000).toInt()
+        val age = if (hours in 1..23) words("${hours}h", "$hours 小时") else remaining(now, it)
+        words("$age ago", "${age}前的数")
+    }
     return AccountRow(card, name, account, sort, account.rings(), date, account.message(now), age)
 }
 
