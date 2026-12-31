@@ -401,7 +401,9 @@ async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResul
     setDesktopLocked() {},
     setForeground() {},
     async connect() {},
-    async send(raw) {
+    async send(raw, _upload, _onRaw, canSend) {
+      // As on the real link, check the caller's request just before writing.
+      if (canSend && !canSend(false, true)) throw new hostSessions.HostRequestNotStarted('Request changed');
       const req = JSON.parse(raw);
       sent.push(req);
       const client = store.clients.get('h1');
@@ -539,16 +541,49 @@ for (const [stop, need, button, method] of [
       type('one more thing');
       return reply(raw);
     };
+    const oldButton = controls(dock).find(c => c.label.includes(button));
     await press();
     assert.equal(dock.noteText, 'one more thing');
 
     link.send = reply;
+    // The successful reply removed the request. Its old button cannot submit the new note.
+    assert.equal(controls(dock).some(c => c.label.includes(button)), false);
+    oldButton.press();
+    await settle();
+    assert.equal(sent.length, 2);
+    assert.equal(dock.noteText, 'one more thing');
+
+    // The same step now needs help again. The edit made in flight is still available.
+    store.taskViews['h1/t1'] = parseTaskView(rawTask([{ stepId: 'build', ...need }]), 'h1', 'Mac');
+    dock.onTaskViewChange();
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    assert.equal(dock.noteText, 'one more thing');
     await press();
     assert.deepEqual(sent.map(({ method, params }) => [method, params.note]),
       ['keep going', 'keep going', 'one more thing'].map(note => [method, note]));
     assert.equal(dock.noteText, '');
   });
 }
+
+test('retry cannot act on a replacement request before the task dock refreshes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const blocked = tool => ({ kind: 'blocked', stepId: 'build', reason: { kind: 'tools', missing: [tool] } });
+  const { store, screen, dock, sent } = await screenWithNeeds([blocked('git')]);
+  const shown = store.taskViews['h1/t1'];
+  screen.displayedView = shown;
+  dock.taskView = shown;
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  const retry = controls(dock).find(c => c.label.includes('Retry step'));
+  store.taskViews['h1/t1'] = parseTaskView(rawTask([blocked('files')]), 'h1', 'Mac');
+  retry.press();
+  await settle();
+  assert.equal(sent.length, 0);
+  store.taskViews['h1/t1'] = shown;
+  retry.press();
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'tasks.retry');
+});
 
 test('TaskDock shows blocked agent names, elsewhere guidance, and stuck reason plus detail; library and RequestCopy recognize circuit_breaker', async () => {
   const blocked = await screenWithNeeds([

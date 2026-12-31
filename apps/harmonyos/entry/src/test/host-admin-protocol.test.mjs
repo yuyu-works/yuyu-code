@@ -2243,3 +2243,46 @@ test('LiveSessions parses compaction entry status & trigger and SessionStrings f
   assert.equal(compactionLabel('failed', undefined, 'en'), "Couldn't compact the context");
   assert.equal(compactionLabel('cancelled', undefined, 'zh-CN'), '已取消压缩');
 });
+
+test('SessionUsage and LiveSessions apply autoCompactWindow as the effective context cap', () => {
+  assert.equal(kit.effectiveContextSize({ used: 467_000, size: 1_000_000, autoCompactWindow: 500_000 }), 500_000);
+  assert.equal(kit.effectiveContextSize({ used: 467_000, size: 1_000_000 }), 1_000_000);
+  assert.equal(kit.effectiveContextSize({ used: 100_000, size: 200_000, autoCompactWindow: 500_000 }), 200_000);
+  assert.equal(kit.effectiveContextSize(undefined), 0);
+
+  const wire = new LiveSessions('h1', 'Mac');
+  const [, openReq] = wire.openSession('s-compact');
+  const opened = wire.receive({
+    type: 'response',
+    id: openReq.id,
+    result: {
+      session: {
+        id: 's-compact',
+        agentId: 'claude-code',
+        status: 'ready',
+        projectPath: '/repo',
+        usage: { used: 467_000, size: 1_000_000, autoCompactWindow: 500_000 },
+      },
+      seq: 1,
+      entries: [],
+    },
+  });
+  assert.equal(opened.thread.usage.size, 1_000_000);
+  assert.equal(opened.thread.usage.autoCompactWindow, 500_000);
+  assert.equal(Math.round(opened.thread.contextPercent), 93);
+
+  const summaryRes = wire.receive({
+    type: 'event',
+    event: {
+      type: 'session.summary',
+      summary: {
+        id: 's-compact',
+        agentId: 'claude-code',
+        status: 'ready',
+        updatedAt: 2000,
+        usage: { used: 467_000, size: 1_000_000, autoCompactWindow: 500_000 },
+      },
+    },
+  });
+  assert.equal(Math.round(summaryRes.sessions[0].contextPercent), 93);
+});

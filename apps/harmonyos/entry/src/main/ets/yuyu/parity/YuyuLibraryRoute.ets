@@ -459,8 +459,7 @@ export struct YuyuLibraryRoute {
         Button(this.strings.actionCancel).enabled(!this.retryBusy).onClick((): void => {
           if (!this.retryBusy && this.target?.key === target.key) this.clearRetry();
         });
-        Button(target.need.kind === 'blocked' ? workflowCopy(this.strings.language).blockedRetry :
-          workflowCopy(this.strings.language).stuckRetry)
+        Button(workflowCopy(this.strings.language).blockedRetry)
           .backgroundColor(this.palette.control).enabled(!this.retryBusy)
           .onClick((): void => { void this.retryStep(target); });
       }
