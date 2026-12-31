@@ -600,7 +600,7 @@ export class AgentManager {
       refreshProviders: (slot, force) => this.refreshProviders(slot, force),
       chosenFolder: (slot) => this.chosenFolder(slot),
       readZCodeSignIn: (slot) => this.readZCodeSignIn(slot),
-      signInWaits: (slot) => this.codexSignIns.waits(slot),
+      codexHandoff: (slot) => this.codexSignIns.handoff(slot),
       emit: (slot) => this.emit(slot),
     })
     this.codexSignIns = new CodexSignIns({
@@ -8475,7 +8475,7 @@ export class AgentManager {
    */
   signedIn(agentId: AgentId, options?: { verified?: boolean }): void {
     const slot = this.slots.get(agentId)
-    if (!slot) return
+    if (!slot || this.codexSignIns.retiring(slot)) return
     if (slot.credentialExpired && options?.verified !== true) return
     const staleNone = slot.account?.kind === 'none'
     // A resumed Antigravity session can still answer after auth/status reported sign-out.

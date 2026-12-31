@@ -360,26 +360,18 @@ export class AgentFolders {
     const confirmed = expectedLoginId !== undefined
     if (confirmed || (codex && statuses)) {
       const changed = new SettingsError('The account changed. Refresh and confirm again.')
-      if (codex && (trash || permanent || !confirmed)) throw changed
+      if (codex && (trash || permanent || typeof expectedLoginId !== 'string' || !expectedLoginId)) {
+        throw changed
+      }
       const list = codex ? await statuses?.(agentId).catch(() => []) : await statuses?.()
       const status = list?.find((item) => item.id === agentId)
       if (!status || this.settings.get() !== before) throw changed
       if (codex && status.configDir && status.configDir.runs !== agent.configDir) throw changed
-      if (codex && expectedLoginId === `signed-out:${agentId}`) {
-        if (
-          !status.registered ||
-          status.signInPending ||
-          status.signInWaits ||
-          status.signIn !== 'required' ||
-          status.account?.kind !== 'none' ||
-          status.account.id ||
-          status.account.email
-        ) {
-          throw changed
-        }
-      } else {
-        if (codex && !status.account?.id && !status.account?.email?.trim()) throw changed
-        if (!matchesLogin(status, expectedLoginId)) throw changed
+      // After logout a phone can still show the registration name until the first account read.
+      const byName = codex && !status.account?.id && !status.account?.email?.trim()
+      if (byName && (status.signIn !== 'required' || status.account?.kind !== 'none')) throw changed
+      if (!matchesLogin(status, expectedLoginId)) {
+        if (!byName || !matchesLogin({ ...status, account: null }, expectedLoginId)) throw changed
       }
     }
     if (!trash || !agent?.created || !this.inRoot(agent.configDir)) {

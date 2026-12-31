@@ -39,6 +39,8 @@ export interface CodexSignInHost {
 interface Change {
   readonly signedIn: boolean
   readonly replaceRun: boolean
+  /** Publish an independent account read once the old process is gone. */
+  publish?: () => Promise<void>
   /** The run of the agent that was going meanwhile, and the account that run had. */
   readonly run: number
   readonly before: AgentAccount | null
@@ -90,11 +92,11 @@ export class CodexSignIns {
     return this.changes.get(slot)?.reading === true || this.waits(slot)
   }
 
-  flags(slot: Slot): Pick<AgentStatus, 'canVerifyLogin' | 'signInPending' | 'signInWaits'> {
+  flags(slot: Slot): Pick<AgentStatus, 'signInPending' | 'signInWaits'> {
     if (slot.def.id !== 'codex') return {}
-    const pending = this.changes.get(slot)?.signedIn || (slot.added && !this.confirmed(slot))
+    const change = this.changes.get(slot)
+    const pending = change?.signedIn || change?.replaceRun || (slot.added && !this.confirmed(slot))
     return {
-      ...(slot.added ? { canVerifyLogin: true } : {}),
       ...(pending ? { signInPending: true } : {}),
       ...(this.waits(slot) ? { signInWaits: true } : {}),
     }
@@ -119,6 +121,16 @@ export class CodexSignIns {
     }
   }
 
+  /** An old turn finishing during verification cannot confirm the new login. */
+  retiring(slot: Slot): boolean {
+    const change = this.changes.get(slot)
+    return change?.run === slot.runGeneration && !!change.publish
+  }
+
+  handoff(slot: Slot) {
+    return { signedIn: this.waits(slot), publish: this.changes.get(slot)?.publish }
+  }
+
   /** Return only the current registration. An inconclusive read never falls back to the list. */
   async forRemoval(slot: Slot): Promise<AgentStatus[]> {
     if (!slot.added || slot.def.id !== 'codex') return []
@@ -127,7 +139,7 @@ export class CodexSignIns {
     const run = slot.runGeneration
     const before = slot.account
     const runtime = slot.runtime
-    const current = (): boolean =>
+    const current = (expected = change, owner = runtime): boolean =>
       !this.host.stopped() &&
       !slot.removing &&
       !slot.signInAbort &&
@@ -136,31 +148,41 @@ export class CodexSignIns {
       this.host.slots.get(slot.id) === slot &&
       this.host.deps.settings() === settings &&
       slot.runGeneration === run &&
-      slot.runtime === runtime &&
+      slot.runtime === owner &&
       slot.account === before &&
-      this.changes.get(slot) === change
-    if (!current() || this.pending(slot)) return []
+      this.changes.get(slot) === expected
+    if (!current() || this.pending(slot) || this.retiring(slot)) return []
     // A terminal outside the app can update the folder without notifying this process.
-    const read = this.readOnce(slot, slot.added.configDir)
-    const account = await trackAccountRefresh(slot, read).catch(() => null)
-    if (!current() || !account) return []
+    const folder = slot.added.configDir
+    const read = await trackAccountRefresh(slot, this.readOnce(slot, folder)).catch(() => null)
+    if (!current() || !read) return []
+    const { account, stamp } = read
     const signedOut = account.kind === 'none' && !account.id && !account.email
     const identified = account.kind === 'account' && (account.id || account.email?.trim())
     if (!signedOut && !identified) return []
     if (before?.id && !account.id && sameAccount(before, account)) return []
+    const apply = (): void => {
+      this.changes.delete(slot)
+      this.said.set(slot, { run, account })
+      this.host.setAccount(slot, account)
+    }
     if (runtime && (!sameAccount(before, account) || before?.id !== account.id)) {
-      // Use the usual idle handoff and ask the user to confirm the new account separately.
-      const finish = this.terminalChange(slot)
+      // A verification can retire a process. Only an explicit sign-in can resume a message.
+      const handoff = this.change(slot, false, true)
+      handoff.publish = async () => {
+        delete handoff.publish
+        const latest = await loginStamp(folder).catch(() => undefined)
+        if (latest === stamp && current(handoff, null)) apply()
+      }
       try {
         await this.host.replaceProcess(slot)
+        if (!slot.runtime) await handoff.publish?.()
       } finally {
-        finish?.()
+        if (!slot.codexRestartPending) delete handoff.publish
       }
       return []
     }
-    this.changes.delete(slot)
-    this.said.set(slot, { run, account })
-    this.host.setAccount(slot, account)
+    apply()
     return [this.host.status(slot.id)]
   }
 
@@ -169,7 +191,10 @@ export class CodexSignIns {
   }
 
   /** A stopped agent stays stopped. Use its existing program and folder for one account/read. */
-  private async readOnce(slot: Slot, folder: string): Promise<AgentAccount | null> {
+  private async readOnce(
+    slot: Slot,
+    folder: string,
+  ): Promise<{ account: AgentAccount; stamp: string | null } | null> {
     const { deps, timings } = this.host
     const spec = startSpec(slot, this.host.stopped())
     const driver = this.host.driver(slot)
@@ -211,7 +236,7 @@ export class CodexSignIns {
       await child.stop().finally(() => this.checks.delete(child))
       if (!child.hasExited) await child.kill()
     }
-    return (await loginStamp(folder)) === stamp ? answer : null
+    return answer && (await loginStamp(folder)) === stamp ? { account: answer, stamp } : null
   }
 
   /** Whether the running process goes on without the last login until no session is busy in it. */
