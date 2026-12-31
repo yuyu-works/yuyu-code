@@ -3395,9 +3395,18 @@ class SessionModel(
             )
         }
 
-        val modelOpt = cur.sessionView?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }
+        val modelOpt = cur.sessionView?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
         val modelOptionId = modelOpt?.id
         val previousModelValue = (modelOpt?.value as? ConfigValue.Text)?.value.orEmpty()
+        if (nextView == null &&
+            currentBase == null &&
+            cur.sessionView?.pendingProvider == null &&
+            cur.providerSwitchNotice == null &&
+            modelOpt != null &&
+            modelOpt.matchesPending(ConfigValue.Text(selection.modelId))
+        ) {
+            return
+        }
 
         when (decision) {
             is ProviderSelectionDecision.BlockHandoff -> {

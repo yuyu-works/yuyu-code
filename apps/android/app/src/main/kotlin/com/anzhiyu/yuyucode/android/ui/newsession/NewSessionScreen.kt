@@ -108,6 +108,7 @@ import com.anzhiyu.yuyucode.android.app.AppSection
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
@@ -234,6 +235,9 @@ import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.harnessOf
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.modelWords
+import com.anzhiyu.yuyucode.kit.model.phoneStepPick
+import com.anzhiyu.yuyucode.kit.model.workflowStartOptions
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
@@ -1284,7 +1288,7 @@ private fun submitNewSession(
     form.errorText = null
     scope.launch {
         val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath, selectedAgent.sessionLoginId())
-        val (startOpts, candidateId, pickedOpts) = preparedController.optionsForStart(
+        val (startOpts, candidateId, pickedOpts, usedConfig) = preparedController.optionsForStart(
             h, latestKey, agentId, draftProvider, roleRef, hints,
         )
         if (!stillSelected()) {
@@ -1306,13 +1310,23 @@ private fun submitNewSession(
             val wt = if (worktreeSnapshot.enabled && worktreeSnapshot.base != null) {
                 TaskStart.Worktree(base = worktreeSnapshot.base, branch = customFullBranch)
             } else null
+            val hostState = h.state.value
+            val givenConfig = hostState.agentOptions.firstOrNull { it.agentId == agentId }?.startConfig().orEmpty()
+            val workflowOpts = workflowStartOptions(
+                options = startOpts,
+                picked = pickedOpts,
+                givenConfig = givenConfig,
+                agentId = agentId,
+                hostVersion = hostState.version,
+                usedConfig = usedConfig,
+            )
             val req = TaskStart(
                 projectPath = effectiveProjectPath,
                 workflowId = selectedWorkflow.id,
                 text = promptText,
                 pace = paceSnapshot,
                 agentId = agentId,
-                options = startOpts,
+                options = workflowOpts,
                 pins = pinsSnapshot,
                 worktree = wt,
             )
@@ -1729,6 +1743,7 @@ private fun NewSessionBodyList(
                 item(key = "workflow_section") {
                     WorkflowTaskConfigSection(
                         host = selectedHost,
+                        hostUi = selectedHostState,
                         workflows = form.workflowList,
                         loading = form.loadingWorkflows,
                         selectedWorkflowId = form.selectedWorkflowId,
@@ -2706,9 +2721,26 @@ private fun NewSessionAttachmentSheet(
     }
 }
 
+internal fun workflowStepDefaultChipLabel(
+    workflowPin: StepPick?,
+    agents: List<AgentStatus>,
+    formatModel: (agentId: String, model: String?) -> String?,
+    autoLabel: String,
+): String {
+    if (workflowPin == null) return autoLabel
+    val agentName = agents.firstOrNull { it.id == workflowPin.agentId }?.name ?: workflowPin.agentId
+    val modelLabel = workflowPin.model?.takeIf { it.isNotBlank() }?.let { formatModel(workflowPin.agentId, it) ?: it }
+    return modelWords(agentName, modelLabel)
+}
+
+internal fun newSessionStepPin(agentId: String, workflowPin: StepPick?): StepPick =
+    phoneStepPick(StepPick(agentId = agentId), own = null, workflow = workflowPin)
+        ?: StepPick(agentId = agentId)
+
 @Composable
 private fun WorkflowTaskConfigSection(
     host: HostModel?,
+    hostUi: HostUiState?,
     workflows: List<WorkflowEntry>,
     loading: Boolean,
     selectedWorkflowId: String?,
@@ -2849,7 +2881,7 @@ private fun WorkflowTaskConfigSection(
                             color = colors.ink,
                             modifier = Modifier.weight(1f),
                         )
-                        val pinnedCount = stepPins.size
+                        val pinnedCount = agentSteps.count { stepPins.containsKey(it.id) || selectedEntry?.pins?.containsKey(it.id) == true }
                         Text(
                             text = if (pinnedCount == 0) YuyuStrings.t("Auto") else YuyuStrings.tf("%lld pinned", pinnedCount),
                             style = YuyuType.facts,
@@ -2869,26 +2901,47 @@ private fun WorkflowTaskConfigSection(
                             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                             agentSteps.forEach { step ->
                                 val picked = stepPins[step.id]
+                                val workflowPin = selectedEntry?.pins?.get(step.id)
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(text = step.name, style = YuyuType.buttonSmall, color = colors.ink)
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         item(key = "auto:${step.id}") {
-                                            val isAuto = picked == null
+                                            val isDefault = picked == null
+                                            val pinnedAgent = workflowPin?.let { pin -> agents.firstOrNull { it.id == pin.agentId } }
+                                            val defaultLabel = workflowStepDefaultChipLabel(
+                                                workflowPin = workflowPin,
+                                                agents = agents,
+                                                formatModel = { agId, model -> hostUi?.formatModelChoiceLabel(agId, model) },
+                                                autoLabel = YuyuStrings.t("Auto"),
+                                            )
                                             Row(
                                                 modifier = Modifier
                                                     .clip(CircleShape)
-                                                    .background(if (isAuto) colors.violetTint else colors.subtle)
-                                                    .border(0.5.dp, if (isAuto) colors.violet else colors.line, CircleShape)
+                                                    .background(if (isDefault) colors.violetTint else colors.subtle)
+                                                    .border(0.5.dp, if (isDefault) colors.violet else colors.line, CircleShape)
                                                     .clickable { stepPins.remove(step.id) }
                                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(if (workflowPin != null) 5.dp else 4.dp),
                                             ) {
-                                                YuyuIconView(icon = YuyuIcon.Sparkles, size = 12.dp, tint = colors.violet)
+                                                if (workflowPin != null) {
+                                                    AgentMark(
+                                                        agentId = workflowPin.agentId,
+                                                        size = 14.dp,
+                                                        color = pinnedAgent?.color,
+                                                        dotRingColor = if (isDefault) {
+                                                            colors.violetTint.compositeOver(colors.card)
+                                                        } else {
+                                                            colors.subtle
+                                                        },
+                                                    )
+                                                } else {
+                                                    YuyuIconView(icon = YuyuIcon.Sparkles, size = 12.dp, tint = colors.violet)
+                                                }
                                                 Text(
-                                                    text = YuyuStrings.t("Auto"),
+                                                    text = defaultLabel,
                                                     style = YuyuType.pill,
-                                                    color = if (isAuto) colors.violet else colors.ink2,
+                                                    color = if (isDefault) colors.violet else colors.ink2,
                                                 )
                                             }
                                         }
@@ -2902,7 +2955,7 @@ private fun WorkflowTaskConfigSection(
                                                     .clip(CircleShape)
                                                     .background(if (isChosen) colors.controlTint else colors.subtle)
                                                     .border(0.5.dp, if (isChosen) colors.control else colors.line, CircleShape)
-                                                    .clickable { stepPins[step.id] = StepPick(agentId = agent.id) }
+                                                    .clickable { stepPins[step.id] = newSessionStepPin(agent.id, workflowPin) }
                                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp),

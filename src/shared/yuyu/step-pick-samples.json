@@ -1,0 +1,374 @@
+{
+  "cases": [
+    {
+      "name": "another model of the same agent keeps the rest",
+      "pick": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask"
+      },
+      "workflow": null,
+      "sent": {
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      }
+    },
+    {
+      "name": "another agent drops only the speed",
+      "pick": {
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask"
+      },
+      "workflow": null,
+      "sent": {
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask",
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      }
+    },
+    {
+      "name": "only the effort changed",
+      "pick": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "low"
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask"
+      },
+      "workflow": null,
+      "sent": {
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "low"
+      }
+    },
+    {
+      "name": "back to Auto",
+      "pick": null,
+      "own": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask"
+      },
+      "workflow": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask"
+      },
+      "sent": null
+    },
+    {
+      "name": "nothing was set before",
+      "pick": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      },
+      "own": null,
+      "workflow": null,
+      "sent": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      }
+    },
+    {
+      "name": "a pick with only the three fields gains nothing",
+      "pick": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      },
+      "own": {
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      },
+      "workflow": null,
+      "sent": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      }
+    },
+    {
+      "name": "cleared fields stay cleared",
+      "pick": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": null,
+        "fast": null,
+        "host": null,
+        "project": null,
+        "permissionMode": null
+      },
+      "workflow": null,
+      "sent": {
+        "host": null,
+        "project": null,
+        "permissionMode": null,
+        "fast": null,
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      }
+    },
+    {
+      "name": "cleared fields stay cleared for another agent",
+      "pick": {
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": null,
+        "fast": null,
+        "host": null,
+        "project": null,
+        "permissionMode": null
+      },
+      "workflow": null,
+      "sent": {
+        "host": null,
+        "project": null,
+        "permissionMode": null,
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      }
+    },
+    {
+      "name": "speed off is kept too",
+      "pick": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null,
+        "fast": false
+      },
+      "workflow": null,
+      "sent": {
+        "fast": false,
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      }
+    },
+    {
+      "name": "only a permission was set",
+      "pick": {
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null,
+        "permissionMode": "read-only"
+      },
+      "workflow": null,
+      "sent": {
+        "permissionMode": "read-only",
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      }
+    },
+    {
+      "name": "only a computer was set",
+      "pick": {
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null,
+        "host": "studio"
+      },
+      "workflow": null,
+      "sent": {
+        "host": "studio",
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      }
+    },
+    {
+      "name": "a first pick takes the speed of the workflow for the same agent",
+      "pick": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      },
+      "own": null,
+      "workflow": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask"
+      },
+      "sent": {
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      }
+    },
+    {
+      "name": "a first pick of another agent takes nothing from the workflow",
+      "pick": {
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      },
+      "own": null,
+      "workflow": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask"
+      },
+      "sent": {
+        "agentId": "codex",
+        "model": "gpt",
+        "effort": "low"
+      }
+    },
+    {
+      "name": "the workflow is not asked once the task has a pick",
+      "pick": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": null
+      },
+      "workflow": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask"
+      },
+      "sent": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      }
+    },
+    {
+      "name": "the task’s own pick wins over the workflow",
+      "pick": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      },
+      "own": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null,
+        "fast": false,
+        "host": "mini"
+      },
+      "workflow": {
+        "agentId": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "fast": true,
+        "serviceTier": "ultrafast",
+        "host": "studio",
+        "project": "/srv/api",
+        "permissionMode": "ask"
+      },
+      "sent": {
+        "host": "mini",
+        "fast": false,
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": null
+      }
+    }
+  ]
+}

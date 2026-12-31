@@ -317,4 +317,36 @@ private let baseSettingsObject: [String: JSONValue] = [
     #expect(!settings.continuesAfterReset("other"))
     #expect(!settings.continuesAfterReset("unconfigured"))
   }
+
+  @Test func listsSetUpAgentsWithOwnQuotaPolicy() throws {
+    let setUp = ["claude-code", "codex", "claude-code~work"]
+
+    // Host older than per-agent atLimit omits the map completely.
+    let older = try JSONValue.object(baseSettingsObject).decode(as: HostSettings.self)
+    #expect(older.agentsWithOwnQuotaPolicy(in: setUp).isEmpty)
+
+    // Host supports atLimit, but no agent has its own rule.
+    var emptyObj = baseSettingsObject
+    emptyObj["atLimit"] = [:]
+    let empty = try JSONValue.object(emptyObj).decode(as: HostSettings.self)
+    #expect(empty.agentsWithOwnQuotaPolicy(in: setUp).isEmpty)
+
+    // One set-up agent has its own rule.
+    var oneObj = baseSettingsObject
+    oneObj["atLimit"] = ["codex": ["mode": "stop"]]
+    let one = try JSONValue.object(oneObj).decode(as: HostSettings.self)
+    #expect(one.agentsWithOwnQuotaPolicy(in: setUp) == ["codex"])
+
+    // Rules for uninstalled agents are excluded while set-up agents keep their order.
+    var mixedObj = baseSettingsObject
+    mixedObj["atLimit"] = [
+      "opencode": ["mode": "stop"],
+      "claude-code~work": ["mode": "wait"],
+      "codex": ["mode": "stop"],
+    ]
+    let mixed = try JSONValue.object(mixedObj).decode(as: HostSettings.self)
+    #expect(mixed.agentsWithOwnQuotaPolicy(in: setUp) == ["codex", "claude-code~work"])
+    let paired = setUp.map { (id: $0, label: $0.uppercased()) }
+    #expect(mixed.agentsWithOwnQuotaPolicy(in: paired, id: { $0.id }).map(\.id) == ["codex", "claude-code~work"])
+  }
 }

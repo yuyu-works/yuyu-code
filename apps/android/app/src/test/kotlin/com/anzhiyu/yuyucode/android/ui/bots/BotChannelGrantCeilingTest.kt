@@ -1,7 +1,12 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotView
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class BotChannelGrantCeilingTest {
@@ -42,5 +47,42 @@ class BotChannelGrantCeilingTest {
                 "$fnName must use channelSelectableGrantLevels(...)",
             )
         }
+    }
+
+    @Test
+    fun `channel detail screen uses channel defaultReplyMode when binding has none`() {
+        val file = java.io.File(
+            "src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotEntriesAndWebhookScreens.kt",
+        )
+        assertTrue(file.isFile)
+        val text = file.readText()
+        assertTrue("binding?.replyMode ?: channel.defaultReplyMode" in text)
+    }
+
+    @Test
+    fun `chat footer projects button opens Access settings when Bot has grants and legacy sheet otherwise`() {
+        val withGrants = BotView(
+            id = "bot-1",
+            name = "Dev",
+            grants = listOf(BotGrant.Project(hostId = null, path = "/repo", level = BotGrantLevel.WRITE)),
+        )
+        assertEquals(
+            AppRoute.BotSettings(hostId = "h1", botId = "bot-1", tab = BotSettingsTab.Access),
+            botChatProjectsRoute("h1", withGrants),
+        )
+        val emptyGrants = BotView(id = "bot-2", name = "Fresh", grants = emptyList())
+        assertEquals(
+            AppRoute.BotSettings(hostId = "h1", botId = "bot-2", tab = BotSettingsTab.Access),
+            botChatProjectsRoute("h1", emptyGrants),
+        )
+        val legacyBot = BotView(id = "bot-old", name = "Old", grants = null)
+        assertNull(botChatProjectsRoute("h1", legacyBot))
+
+        val chatFile = java.io.File(
+            "src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotChatScreen.kt",
+        )
+        assertTrue(chatFile.isFile)
+        val chatText = chatFile.readText()
+        assertTrue("val accessRoute = botChatProjectsRoute(host.id, bot)" in chatText)
     }
 }

@@ -1003,6 +1003,60 @@ describe('the task engine', () => {
     expect(pinned.rounds.find((r) => r.stepId === 'build')?.pickedBy).toEqual({ kind: 'task_pin' })
   })
 
+  it('keeps what a step may do and where it runs when a phone changes its model', async () => {
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      agents: [agent('claude-code', ['opus', 'sonnet']), agent('codex', ['gpt'])],
+    })
+    const task = await h.start('reviewed')
+    const whole: StepPick = {
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+      fast: true,
+      host: 'studio',
+      permissionMode: 'ask',
+    }
+    const sonnet: StepPick = { agentId: 'claude-code', model: 'sonnet', effort: null }
+    const pinned = async (pick: StepPick | null, fromPhone?: boolean) =>
+      (await h.engine.pinStep(task.id, 'build', pick, fromPhone)).pins.build
+    await pinned(whole)
+    expect(await pinned(sonnet, true)).toEqual({ ...whole, ...sonnet })
+    expect(await pinned(null, true)).toBeUndefined()
+    // A computer sends the whole pick, so what it leaves out is gone.
+    await pinned(whole)
+    expect(await pinned(sonnet)).toEqual(sonnet)
+
+    // The workflow's own pick: the task reads the permission from it, but not the speed.
+    await pinned(null)
+    const local: StepPick = { ...whole, host: null }
+    await h.library.setPin(task.workflowId, 'build', local)
+    expect(await pinned(sonnet, true)).toEqual({ ...sonnet, fast: true })
+    const kept = await h.library.setPin(task.workflowId, 'build', sonnet, true)
+    expect(kept.pins.build).toEqual({ ...local, ...sonnet })
+  })
+
+  it('changes nothing but where a step runs when it is taken to this computer', async () => {
+    const h = await harness({ workflows: { reviewed: REVIEWED } })
+    const task = await h.start('reviewed')
+    const remote: StepPick = {
+      agentId: 'codex',
+      model: 'gpt',
+      effort: 'high',
+      fast: true,
+      host: 'studio',
+      project: '/srv/api',
+      permissionMode: 'ask',
+    }
+    await h.engine.pinStep(task.id, 'build', remote)
+    const here = { host: null, project: null }
+    expect((await h.engine.runLocal(task.id, 'build')).pins.build).toEqual({ ...remote, ...here })
+    // An agent without a model of its own does not get the one of the task's agent.
+    const own: StepPick = { agentId: 'codex', model: null, effort: null, host: 'studio' }
+    await h.engine.pinStep(task.id, 'build', own)
+    expect((await h.engine.runLocal(task.id, 'build')).pins.build).toEqual({ ...own, ...here })
+  })
+
   it(`works at most ${DEFAULT_WORKING_STEPS} step sessions at once across tasks`, async () => {
     const h = await harness({ workflows: { parallel: PARALLEL } })
     for (let i = 0; i < DEFAULT_WORKING_STEPS + 1; i++) await h.start('parallel')

@@ -120359,6 +120359,46 @@
           }
         }
       }
+    },
+    "Agents listed here have their own setting and don’t follow the switch.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列在这里的智能体单独设过，不跟着上面的开关。"
+          }
+        }
+      }
+    },
+    "you and people you let in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你，和你放行的人"
+          }
+        }
+      }
+    },
+    "You, and people you let in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你，和你放行的人"
+          }
+        }
+      }
+    },
+    "Chosen channel by channel on the computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上按渠道定"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

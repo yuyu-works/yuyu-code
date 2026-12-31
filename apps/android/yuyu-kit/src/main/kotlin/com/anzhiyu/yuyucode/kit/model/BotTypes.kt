@@ -688,8 +688,14 @@ data class BotChannelView(
     val mode: BotChannelMode? = null,
     val connection: BotChannelConnectionSpec? = null,
     val connections: List<BotChannelConnectionView>? = null,
+    @Serializable(with = LenientOptionalBooleanSerializer::class)
+    val replyReview: Boolean? = null,
 ) {
     val id: String get() = channelKey
+
+    /** Default reply mode when a Bot binding has not selected one. */
+    val defaultReplyMode: String
+        get() = if (replyReview == false) BotChannelReplyModes.AUTO else BotChannelReplyModes.REVIEW_FIRST
 
     /** Effective operating mode for this channel (defaults to [BotChannelMode.SHARED] on legacy hosts). */
     val effectiveMode: BotChannelMode

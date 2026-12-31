@@ -557,7 +557,7 @@ fun BotChannelEntryScreen(
 
                     // Group reply mode
                     Box {
-                        val replyMode = binding?.replyMode ?: BotChannelReplyModes.REVIEW_FIRST
+                        val replyMode = binding?.replyMode ?: channel.defaultReplyMode
                         val replyLabel = when (replyMode) {
                             BotChannelReplyModes.REVIEW_FIRST -> YuyuStrings.t("Review before sending")
                             BotChannelReplyModes.AUTO -> YuyuStrings.t("Reply automatically")

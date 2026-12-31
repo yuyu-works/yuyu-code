@@ -112,10 +112,35 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowStep
 import com.anzhiyu.yuyucode.kit.model.WorkflowVersionDiff
 import com.anzhiyu.yuyucode.kit.model.WorkflowVersionReviewPolicy
 import com.anzhiyu.yuyucode.kit.model.modelWords
+import com.anzhiyu.yuyucode.kit.model.phoneStepPick
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+
+internal sealed class WorkflowDetailPinAction {
+    data object DismissOnly : WorkflowDetailPinAction()
+    data class Send(val pick: StepPick?) : WorkflowDetailPinAction()
+}
+
+internal fun workflowDetailPinAction(
+    currentPin: StepPick?,
+    tappedAgentId: String?,
+): WorkflowDetailPinAction {
+    if (tappedAgentId == null) {
+        return if (currentPin == null) {
+            WorkflowDetailPinAction.DismissOnly
+        } else {
+            WorkflowDetailPinAction.Send(null)
+        }
+    }
+    if (currentPin?.agentId == tappedAgentId) {
+        return WorkflowDetailPinAction.DismissOnly
+    }
+    return WorkflowDetailPinAction.Send(
+        phoneStepPick(StepPick(agentId = tappedAgentId), own = currentPin),
+    )
+}
 
 // ============================================================================
 // WorkflowDetailScreen：Workflow 详情页（流程图、步骤指派、依赖、审批、启停与启动）
@@ -931,6 +956,7 @@ fun WorkflowDetailScreen(
 
     // 步骤 Agent 指派 Sheet
     pinStepTarget?.let { step ->
+        val currentPin = entry?.pins?.get(step.id)
         ModalBottomSheet(
             onDismissRequest = { pinStepTarget = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -953,34 +979,65 @@ fun WorkflowDetailScreen(
                         .fillMaxWidth()
                         .clickable {
                             pinStepTarget = null
-                            scope.launch {
-                                runCatching {
-                                    val updated = host.client.pinWorkflowStep(workflowId, step.id, null)
-                                    snapshot = snapshot.onEntryUpdated(updated)
-                                }.onFailure { error = it.message }
+                            when (val action = workflowDetailPinAction(currentPin, tappedAgentId = null)) {
+                                WorkflowDetailPinAction.DismissOnly -> Unit
+                                is WorkflowDetailPinAction.Send -> scope.launch {
+                                    runCatching {
+                                        val updated = host.client.pinWorkflowStep(workflowId, step.id, action.pick)
+                                        snapshot = snapshot.onEntryUpdated(updated)
+                                    }.onFailure { error = it.message }
+                                }
                             }
                         },
                     backgroundColor = colors.card,
                 ) {
-                    Text(text = YuyuStrings.t("Auto pick (recommended)"), style = YuyuType.rowTitle, color = colors.ink)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = YuyuStrings.t("Auto pick (recommended)"),
+                            style = YuyuType.rowTitle,
+                            color = colors.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (currentPin == null) {
+                            YuyuIconView(icon = YuyuIcon.Check, size = 18.dp, tint = colors.control)
+                        }
+                    }
                 }
                 hostUi.agents.forEach { ag ->
+                    val isSelected = currentPin?.agentId == ag.id
+                    val modelDetail = currentPin?.takeIf { isSelected }?.let { pin ->
+                        modelWords(
+                            hostUi.formatModelChoiceLabel(pin.agentId, pin.model),
+                            hostUi.formatEffortChoiceLabel(pin.agentId, pin.model, pin.effort),
+                        ).takeIf { it.isNotEmpty() }
+                    }
                     YuyuCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
                                 pinStepTarget = null
-                                scope.launch {
-                                    runCatching {
-                                        val updated = host.client.pinWorkflowStep(workflowId, step.id, StepPick(agentId = ag.id))
-                                        snapshot = snapshot.onEntryUpdated(updated)
-                                    }.onFailure { error = it.message }
+                                when (val action = workflowDetailPinAction(currentPin, tappedAgentId = ag.id)) {
+                                    WorkflowDetailPinAction.DismissOnly -> Unit
+                                    is WorkflowDetailPinAction.Send -> scope.launch {
+                                        runCatching {
+                                            val updated = host.client.pinWorkflowStep(workflowId, step.id, action.pick)
+                                            snapshot = snapshot.onEntryUpdated(updated)
+                                        }.onFailure { error = it.message }
+                                    }
                                 }
                             },
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             AgentMark(agentId = ag.id, size = 20.dp)
-                            Text(text = ag.name, style = YuyuType.rowTitle, color = colors.ink)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = ag.name, style = YuyuType.rowTitle, color = colors.ink)
+                                if (modelDetail != null) {
+                                    Text(text = modelDetail, style = YuyuType.facts, color = colors.ink3)
+                                }
+                            }
+                            if (isSelected) {
+                                YuyuIconView(icon = YuyuIcon.Check, size = 18.dp, tint = colors.control)
+                            }
                         }
                     }
                 }

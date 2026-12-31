@@ -515,13 +515,13 @@ import {
 import {
   WORKSPACE_SCOPED_HARNESSES,
   legacyView,
-  legacyScopeOf,
   mergeGrantEdit,
   withoutGrantHold,
   botAuthorizesRemoteHost,
   enrichBotCreateProposal,
   resolveBotGrantDisplayNames,
 } from './grants'
+import { othersAskFirst, placesOfOlderEdit } from './older-grants'
 import { botGrants } from '../validate/bots'
 import { markRequestWaitingLimit, plannedLimitContinueAt } from './work-state'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
@@ -5620,9 +5620,8 @@ export class BotManager {
   }
 
   /**
-   * The grants a draft or change asks for, or null when it names none. Without `grants`, an
-   * allowlist of computers from an older client becomes grants at its scope (full access when it
-   * asked for it), keeping the SSH grants it cannot show.
+   * The grants a draft or change asks for, or null when it names none. An older client sends no
+   * `grants` but an allowlist of computers and a scope: what it cannot show stays as it was.
    */
   private grantsOfInput(
     input: BotDraft | BotChanges,
@@ -5643,11 +5642,8 @@ export class BotManager {
       if (input.scope !== undefined && !isPermissionScope(input.scope)) {
         throw invalidParams('Invalid Bot scope.')
       }
-      const scopeLevel = input.scope?.level ?? legacyScopeOf(current)?.level ?? ('edit' as const)
-      const level: BotGrantLevel =
-        input.ownerPermissionMode === 'full-access' ? 'full' : grantLevelOfScope(scopeLevel)
       grants = normalizeBotGrants([
-        ...grantsFromAuthorizedHosts(hosts, level),
+        ...placesOfOlderEdit(input, current, (hostId) => this.platformOfHost(hostId)),
         ...current.filter((grant) => grant.kind === 'ssh' || grant.kind === 'mcp_tool'),
       ])
     } else {
@@ -5663,10 +5659,12 @@ export class BotManager {
    * case-insensitive Windows paths) while keeping the project grant at the higher level.
    */
   private deduplicatePlatformProjectFolders(grants: readonly BotGrant[]): BotGrant[] {
-    const byId = new Map(this.targets.remoteTargetsCache.map((h) => [h.hostId, h.platform]))
-    const platformOf = (hostId: string | null): Platform =>
-      hostId === null ? this.deps.platform : (byId.get(hostId) ?? 'linux')
-    return deduplicateBotGrants(grants, platformOf)
+    return deduplicateBotGrants(grants, (hostId) => this.platformOfHost(hostId))
+  }
+
+  private platformOfHost(hostId: string | null): Platform {
+    if (hostId === null) return this.deps.platform
+    return this.targets.remoteTargetsCache.find((h) => h.hostId === hostId)?.platform ?? 'linux'
   }
 
   /** Refuses what `create` would refuse, without creating anything. */
@@ -9083,6 +9081,7 @@ export class BotManager {
     botId: string,
     channelKey: string,
     patch: BotChannelBindingPatch,
+    fromPhone = false,
   ): Promise<BotView> {
     await this.load()
     const bot = this.bots.get(botId)
@@ -9093,7 +9092,7 @@ export class BotManager {
     if (patch.start?.agentId) {
       assertBotAgentUsable(patch.start.agentId, this.deps.agents(), this.deps.settings())
     }
-    const next = await this.setChannelBinding(bot.id, channelKey, patch)
+    const next = await this.setChannelBinding(bot.id, channelKey, patch, fromPhone)
     await this.channels.syncAll()
     await this.recapChangedChannels(bot, next)
     return this.emitBotChanged(next)
@@ -9122,6 +9121,7 @@ export class BotManager {
     botId: string,
     channelKey: string,
     patch: BotChannelBindingPatch,
+    fromPhone = false,
   ): Promise<Bot> {
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     let saved: Bot | null = null
@@ -9135,10 +9135,11 @@ export class BotManager {
         access: suggestedRoleAccess(this.channels.rolesOf(channelKey, botId)),
       }
       const roles = rolePatchOf(patch)
-      const before =
+      const kept =
         !prev.access && Object.keys(roles).length > 0
           ? { ...prev, access: this.channels.accessBeforeRoles(bot, channelKey) }
           : prev
+      const before = fromPhone ? othersAskFirst(kept, patch) : kept
       const merged: BotChannelBinding = {
         ...before,
         ...withRolePatch(before, roles),

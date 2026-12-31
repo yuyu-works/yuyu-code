@@ -23,7 +23,6 @@ import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.double
 import com.anzhiyu.yuyucode.kit.core.int
-import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.util.Locale
@@ -394,18 +393,117 @@ private object WorkflowApprovalSerializer : KSerializer<WorkflowApproval> {
     override fun deserialize(decoder: Decoder): WorkflowApproval = WorkflowApproval.fromRaw(decoder.decodeString())
 }
 
-/** 某个步骤指定的执行 Agent、模型与推理档位。 */
-@Serializable
+private val STEP_PICK_PLACE_KEYS = listOf("host", "project", "permissionMode")
+private val STEP_PICK_SPEED_KEYS = listOf("fast", "serviceTier")
+internal val STEP_PICK_EXTRA_KEYS = listOf("fast", "serviceTier", "host", "project", "permissionMode")
+
+/** 某个步骤指定的执行 Agent、模型、推理档位与电脑端保留字段。 */
+@Serializable(with = StepPickSerializer::class)
 data class StepPick(
     val agentId: String,
     val model: String? = null,
     val effort: String? = null,
+    val extra: Map<String, JsonElement> = emptyMap(),
 ) {
-    /** 主机要求显式输出 null（不能省略 model/effort 键）。 */
-    fun toWireJson(): JsonObject = jsonObjNullable(
-        "agentId" to agentId,
-        "model" to model,
-        "effort" to effort,
+    /** 主机要求显式输出 null（不能省略 model/effort 键），另外五项按原样键/值回传。 */
+    fun toWireJson(): JsonObject = buildJsonObject {
+        for (key in STEP_PICK_EXTRA_KEYS) {
+            extra[key]?.let { put(key, it) }
+        }
+        put("agentId", agentId)
+        put("model", model?.let(::JsonPrimitive) ?: JsonNull)
+        put("effort", effort?.let(::JsonPrimitive) ?: JsonNull)
+    }
+}
+
+private object StepPickSerializer : KSerializer<StepPick> {
+    override val descriptor = buildClassSerialDescriptor("StepPick")
+
+    override fun serialize(encoder: Encoder, value: StepPick) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("StepPick 仅支持 JSON")
+        jsonEncoder.encodeJsonElement(value.toWireJson())
+    }
+
+    override fun deserialize(decoder: Decoder): StepPick {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("StepPick 仅支持 JSON")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("StepPick 必须是 JSON 对象")
+        val agentId = obj.str("agentId")?.takeIf { it.isNotEmpty() }
+            ?: throw SerializationException("StepPick 缺少 agentId")
+        val model = obj.str("model")?.takeIf { it.isNotEmpty() }
+        val effort = obj.str("effort")?.takeIf { it.isNotEmpty() }
+        val extra = LinkedHashMap<String, JsonElement>()
+        for (key in STEP_PICK_EXTRA_KEYS) {
+            if (key in obj) {
+                extra[key] = obj.getValue(key)
+            }
+        }
+        return StepPick(agentId = agentId, model = model, effort = effort, extra = extra)
+    }
+}
+
+private fun decodeLenientStepPickMap(element: JsonElement): Map<String, StepPick> {
+    val obj = element as? JsonObject ?: return emptyMap()
+    val result = LinkedHashMap<String, StepPick>()
+    for ((key, value) in obj) {
+        if (value is JsonNull) continue
+        val decoded = runCatching { ModelJson.decodeFromJsonElement<StepPick>(value) }.getOrNull()
+        if (decoded != null) result[key] = decoded
+    }
+    return result
+}
+
+private object LenientStepPickMapSerializer : KSerializer<Map<String, StepPick>> {
+    override val descriptor = buildClassSerialDescriptor("LenientStepPickMap")
+
+    override fun serialize(encoder: Encoder, value: Map<String, StepPick>) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("StepPickMap 仅支持 JSON")
+        jsonEncoder.encodeJsonElement(JsonObject(value.mapValues { it.value.toWireJson() }))
+    }
+
+    override fun deserialize(decoder: Decoder): Map<String, StepPick> {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("StepPickMap 仅支持 JSON")
+        return decodeLenientStepPickMap(jsonDecoder.decodeJsonElement())
+    }
+}
+
+/**
+ * Keeps computer-only step settings (`host`, `project`, `permissionMode`, and `fast`/`serviceTier`
+ * while the agent stays the same) from the existing pick, matching host `phoneStepPick`.
+ */
+fun phoneStepPick(
+    pick: StepPick?,
+    own: StepPick?,
+    workflow: StepPick? = null,
+): StepPick? {
+    if (pick == null) return null
+    val extra = LinkedHashMap<String, JsonElement>()
+    if (own != null) {
+        for (key in STEP_PICK_PLACE_KEYS) {
+            own.extra[key]?.let { extra[key] = it }
+        }
+    }
+    val speed = own ?: workflow
+    val keepsSpeed = speed?.agentId == pick.agentId &&
+        "fast" !in pick.extra &&
+        "serviceTier" !in pick.extra
+    if (keepsSpeed && speed != null) {
+        for (key in STEP_PICK_SPEED_KEYS) {
+            speed.extra[key]?.let { extra[key] = it }
+        }
+    }
+    for (key in STEP_PICK_EXTRA_KEYS) {
+        pick.extra[key]?.let { extra[key] = it }
+    }
+    return StepPick(
+        agentId = pick.agentId,
+        model = pick.model,
+        effort = pick.effort,
+        extra = extra,
     )
 }
 
@@ -426,6 +524,7 @@ data class WorkflowEntry(
     val approvedAt: Double? = null,
     /** When an approved workflow's file changed; null while unchanged, unapproved, or on an older host. */
     val changedAt: Double? = null,
+    @Serializable(with = LenientStepPickMapSerializer::class)
     val pins: Map<String, StepPick> = emptyMap(),
     /** 工作流是否启用；旧版主机省略时默认为 true。 */
     val enabled: Boolean = true,
@@ -1535,7 +1634,7 @@ private object TaskViewSerializer : KSerializer<TaskView> {
             ),
             workflowHash = obj.str("workflowHash") ?: "",
             pins = obj["pins"]?.takeIf { it !is JsonNull }
-                ?.let { ModelJson.decodeFromJsonElement<Map<String, StepPick>>(it) } ?: emptyMap(),
+                ?.let(::decodeLenientStepPickMap) ?: emptyMap(),
             notes = obj["notes"]?.takeIf { it !is JsonNull }
                 ?.let { ModelJson.decodeFromJsonElement<List<TaskNote>>(it) } ?: emptyList(),
             rounds = obj["rounds"]?.takeIf { it !is JsonNull }
