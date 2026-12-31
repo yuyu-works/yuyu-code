@@ -18,6 +18,7 @@ export interface DesktopSpace {
   side: number;
   aspect: number;
   showsLatency?: boolean;
+  avoidLatencyOverlap?: boolean;
   shortcuts?: boolean;
   buttons?: boolean;
   shortcutCount?: number;
@@ -195,7 +196,7 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     sideways, free, picture, bar, latency, cells, left, right, middle, wheel, panel, aside: !phone || sideways,
   };
   if (space.shortcuts) reserveShortcuts(layout, space);
-  if (space.shortcuts && !sideways && space.showsLatency) {
+  if ((space.shortcuts || space.avoidLatencyOverlap) && !sideways && space.showsLatency) {
     // The label starts 8 vp inside this slot and can grow to its full width on a poor connection.
     const hit = rect(latency.x + 8, latency.y, latency.width, latency.height);
     if (overlaps(hit, layout.picture) || overlaps(hit, bar) ||

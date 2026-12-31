@@ -480,6 +480,7 @@ struct DesktopStage {
     const space: DesktopSpace = {
       width: this.areaWidth, height: this.fullHeight, top: this.top, bottom: this.bottom, side: this.side,
       showsLatency: this.showsLatency, buttons: this.buttons(),
+      avoidLatencyOverlap: this.areaWidth > this.fullHeight ? this.landscapeKeys : this.portraitKeys,
       aspect: this.videoSize.height > 0 ? this.videoSize.width / this.videoSize.height : 0,
     };
     const base = desktopLayout(space);
@@ -1148,7 +1149,7 @@ struct DesktopStage {
 
   private latencyWords(): string {
     if (!this.showsLatency || this.displayedPlan().latency.height === 0 ||
-      (this.zoomed && !this.plan.sideways && this.showsShortcuts())) return '';
+      ((this.zoomed || this.pinchFree) && !this.plan.sideways && this.showsShortcuts())) return '';
     if (this.reconnecting || this.info.askingHost) return this.copy().reconnecting;
     if (this.info.phase !== 'live' || !this.info.rtt) return '';
     const format = this.info.poor ? this.copy().poorNetwork : this.copy().milliseconds;
@@ -1190,7 +1191,7 @@ struct DesktopStage {
             .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
         }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
       }
-      if (!this.showsLatency && (this.reconnecting || this.info.askingHost)) {
+      if ((this.reconnecting || this.info.askingHost) && !this.latencyWords()) {
         Text(this.copy().reconnecting).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
           .backgroundColor('#B3000000').padding(11).borderRadius(15);
       } else if (this.notice()) {

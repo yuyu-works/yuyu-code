@@ -1552,3 +1552,21 @@ for (const [width, height] of [[390, 844], [874, 402]]) {
     });
   }
 }
+
+test('a tall picture keeps a hidden strip from exposing a latency tap over the desktop', () => {
+  const f = desktop();
+  Object.assign(f.stage, { areaWidth: 390, windowWidth: 390, areaHeight: 844, windowHeight: 844, bottom: 28,
+    videoSize: { width: 9, height: 20 } });
+  f.stage.arrange();
+  f.live({ hasPicture: true, rtt: 320, poor: true });
+  const label = () => controls(f.stage).find(item => item.label.includes('320 ms'));
+  assert.equal(label(), undefined);
+  f.stage.chrome = false;
+  assert.equal(label(), undefined);
+  f.live({ hasPicture: true, askingHost: true });
+  assert.match(textOn(f.stage), /Reconnecting/);
+  assert.ok(!controls(f.stage).some(item => item.label.includes('Reconnecting')));
+  f.stage.showShortcuts(false);
+  controls(f.stage).find(item => item.label.includes('Reconnecting')).press();
+  assert.equal(f.stage.panel, true);
+});
