@@ -831,6 +831,47 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     expect(harness.relays.relay(MAIN).sockets).toHaveLength(1)
   })
 
+  it('registers only permitted own relays and retires only the withdrawn registration', async () => {
+    const other = 'https://second.example.com:8443'
+    const owns = [OWN, other].map((url, i) => ({
+      id: `own-${i + 1}`,
+      url,
+      pin: null,
+      key: ACCESS_KEY,
+    }))
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        for (const { url } of owns) relays.relay(url).useAccessKey(ACCESS_KEY)
+      },
+      relayInit: { token: 'tok-1', own: owns[0]!, owns, allowedRelayOrigins: [other] },
+    })
+    const relay = (url: string) => harness.relays.relay(url)
+    const active = (url: string) => relay(url).hosts.has(harness.relayId)
+    const update = (allowedRelayOrigins?: string[]) =>
+      harness.send({
+        type: 'remote-host:relay',
+        enabled: true,
+        own: owns[0]!,
+        owns,
+        ...(allowedRelayOrigins ? { allowedRelayOrigins } : {}),
+      })
+    await expect.poll(() => active(other) && active(MAIN)).toBe(true)
+    expect(relay(OWN).sockets).toHaveLength(0)
+    expect(mockState.infoRequests.some((url) => url.startsWith(OWN))).toBe(false)
+    update([OWN, other])
+    await expect.poll(() => active(OWN)).toBe(true)
+    update([other])
+    await expect.poll(() => active(OWN)).toBe(false)
+    expect(active(other)).toBe(true)
+    expect(relay(other).sockets).toHaveLength(1)
+    update([])
+    await expect.poll(() => active(other)).toBe(false)
+    expect(active(MAIN)).toBe(true)
+    expect(relay(MAIN).sockets).toHaveLength(1)
+    update()
+    await expect.poll(() => active(OWN) && active(other)).toBe(true)
+  })
+
   it('keeps self-hosted own relays connected across cloud token transitions', async () => {
     const { harness } = await createHarness({
       setupRelays: (relays) => {

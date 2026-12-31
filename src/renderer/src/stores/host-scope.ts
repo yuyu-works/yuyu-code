@@ -274,6 +274,8 @@ function readThemes({ installed, failed, failedPlugins }: HostThemes): HostTheme
 
 interface OtherScope {
   scope: HostScope
+  connection: number
+  sharingLink?: 'resuming' | 'opening'
   part: UseBoundStore<StoreApi<{ part: HostSettingsPart | null }>>
   remote: UseBoundStore<StoreApi<RemoteStore>>
   remoteSync: { rev: number }
@@ -319,6 +321,7 @@ function ensureScope(hostId: string): OtherScope {
   if (!other) {
     other = createScope(hostId)
     scopes.set(hostId, other)
+    watchSharingLink(hostId, other)
     void load(other)
   }
   return other
@@ -657,10 +660,41 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
   }
 }
 
+// A short drop keeps the session port. Only watch peers that have sent a policy.
+function watchSharingLink(hostId: string, other: OtherScope): void {
+  const off = other.scope.sharing.useSharingStore.subscribe(({ checksPolicy }) => {
+    if (!checksPolicy) return
+    off()
+    useHostsStore.subscribe(({ status }, previous) => {
+      if (status === previous.status || other.sharingLink === 'opening') return
+      const now = status?.hosts?.find((h) => h.id === hostId)?.connection.state
+      const was = previous.status?.hosts?.find((h) => h.id === hostId)?.connection.state
+      if (!now || now === was) return
+      if (was === 'online') {
+        other.sharingLink = 'resuming'
+        other.scope.sharing.invalidateStatus()
+      } else if (now === 'online' && other.sharingLink === 'resuming') {
+        other.sharingLink = undefined
+        void other.scope.sharing.loadStatus().catch(() => {})
+      }
+    })
+  })
+}
+
+/** The artifact list can arrive before host.info. Retire the old permission immediately. */
+export function invalidateHostSharing(hostId: string): void {
+  const other = scopes.get(hostId)
+  if (!other?.scope.sharing.useSharingStore.getState().checksPolicy) return
+  other.sharingLink = 'opening'
+  other.connection++
+  other.scope.sharing.invalidateStatus()
+}
+
 /** A new session with the host opened: what changed while away is read again. */
 export function hostScopeOpened(hostId: string): void {
   const other = scopes.get(hostId)
   if (other) {
+    other.sharingLink = undefined
     other.scope.useMarketplaceStore.getState().resetCommunity()
     marketPublishedChanged(hostId, true)
     void load(other)
@@ -696,8 +730,12 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
 }
 
 async function load(other: OtherScope): Promise<void> {
-  const { scope } = other
+  const { scope, connection } = other
   const admin = adminCall(scope.hostId!)
+  // A known sharing host can be checked even if its new host.info is slow or unavailable.
+  const checkSharing =
+    scope.sharing.useSharingStore.getState().checksPolicy &&
+    other.info.getState().info?.sharing === true
   const reads: Promise<unknown>[] = [
     admin('settings.get').then(
       (part) => other.part.setState({ part }),
@@ -710,15 +748,10 @@ async function load(other: OtherScope): Promise<void> {
       },
     ),
     admin('host.info').then(async (info) => {
+      if (connection !== other.connection) return
       other.info.setState({ info })
       const extra: Promise<unknown>[] = []
-      if (info.sharing) {
-        extra.push(
-          admin('sharing.status').then((status) => {
-            scope.sharing.setStatus(status)
-          }),
-        )
-      }
+      if (info.sharing && !checkSharing) extra.push(scope.sharing.loadStatus())
       if (info.diagnostics) {
         extra.push(
           admin('diagnostics.status').then((status) => {
@@ -744,6 +777,7 @@ async function load(other: OtherScope): Promise<void> {
     scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
     scope.loadGitTools(),
   ]
+  if (checkSharing) reads.push(scope.sharing.loadStatus())
   marketPluginsChanged(scope.useMarketplaceStore)
   for (const result of await Promise.allSettled(reads)) {
     if (result.status === 'rejected') console.warn('Could not read a host', result.reason)
@@ -1187,7 +1221,7 @@ function createScope(hostId: string): OtherScope {
     useSettingsStore: settings,
     useAgentsStore: agents,
     useRemoteStore: remote,
-    sharing: createSharing(() => sharingApi),
+    sharing: createSharing(() => sharingApi, true),
     useUsageStore: usage,
     useGitStore: gitToolsStore(hostId),
     loadGitTools: () => loadGitTools(hostId),
@@ -1200,6 +1234,7 @@ function createScope(hostId: string): OtherScope {
   }
   return {
     scope,
+    connection: 0,
     part,
     remote,
     remoteSync,

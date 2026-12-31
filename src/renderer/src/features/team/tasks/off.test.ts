@@ -28,7 +28,7 @@ vi.mock(import('@shared/yuyu/features'), async (original) => ({
 }))
 
 import { useTeamsStore } from '@renderer/stores/teams'
-import { openTeamTasks, useViewStore } from '@renderer/stores/view'
+import { openTeamModels, openTeamTasks, useViewStore } from '@renderer/stores/view'
 import { useTaskStore, waitingTeamTasks } from './store'
 import { openWaitingTeamTask, tasksTeam } from './tasks-nav'
 
@@ -94,8 +94,12 @@ describe('team tasks behind their switch', () => {
   ])('has no entry and opens nothing with $teams for teams and $tasks for tasks', (off) => {
     Object.assign(flags, off)
     expect(tasksTeam(team)).toBeNull()
+    openTeamModels('t1')
+    expect(useViewStore.getState().main).toBe(start)
     openWaitingTeamTask(item)
+    expect(useViewStore.getState().main).toBe(start)
     openTeamTasks('t1')
+    expect(useViewStore.getState().main).toBe(start)
     openTeamTasks('t1', { projectId: 'p1', taskId: 'k1' })
     expect(useViewStore.getState().main).toBe(start)
   })

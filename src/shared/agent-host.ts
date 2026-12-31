@@ -5558,7 +5558,7 @@ export interface HostContract
     result: { ok: true }
   }
   'teamIsolation.getRun': {
-    params: { runId: string }
+    params: { runId: string; retryResultSave?: boolean }
     result: TeamIsolatedRunSnapshot | null
   }
   'teamIsolation.listRuns': {

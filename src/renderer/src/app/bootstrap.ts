@@ -282,7 +282,7 @@ import {
   receiveAgentProviderHostEvent,
 } from '@renderer/stores/agent-providers'
 import { receiveExternalQuotasChanged } from '@renderer/stores/external-quotas'
-import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
+import { hostScopeEvent, hostScopeOpened, invalidateHostSharing } from '@renderer/stores/host-scope'
 import {
   fleetHostClosed,
   fleetHostEvent,
@@ -1478,6 +1478,7 @@ export function bootstrap(): Promise<unknown> {
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
       connected: (hostId) => {
+        invalidateHostSharing(hostId)
         // A fresh notice can arrive before the lists finish loading and opened runs.
         receiveAppIssue(hostId, null)
         rewatchHost(hostId)
@@ -1517,6 +1518,7 @@ export function bootstrap(): Promise<unknown> {
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
       },
       closed: (hostId) => {
+        invalidateHostSharing(hostId)
         pages?.closed(hostId)
         draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)

@@ -375,31 +375,33 @@ export function DockNote({
   )
 }
 
-/** Under a page that could not be read: why, and another try. */
+/** Why a read or save failed, with another try when possible. */
 export function ReadFailed({
   title,
   failure,
   onRetry,
 }: {
   title: string
-  failure: Pick<TeamTaskFailure, 'code'>
-  onRetry: () => void
+  failure?: Pick<TeamTaskFailure, 'code'>
+  onRetry?: () => void
 }) {
   const t = useTaskText()
   // The notice about the connection already says these, and what to do.
-  const said = failure.code === 'offline' || failure.code === 'signed_out'
+  const said = !failure || failure.code === 'offline' || failure.code === 'signed_out'
   return (
     <div className="yy-task-empty" role="alert">
       <b>{title}</b>
       {!said && <span>{failureText(t, failure)}</span>}
-      <Button
-        size="md"
-        variant="secondary"
-        icon={<TeamIcon icon={RefreshIcon} size={14} />}
-        onClick={onRetry}
-      >
-        {t('board.retry')}
-      </Button>
+      {onRetry && (
+        <Button
+          size="md"
+          variant="secondary"
+          icon={<TeamIcon icon={RefreshIcon} size={14} />}
+          onClick={onRetry}
+        >
+          {t('board.retry')}
+        </Button>
+      )}
     </div>
   )
 }

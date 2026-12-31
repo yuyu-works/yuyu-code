@@ -1,10 +1,15 @@
 import type { HostPairingFailure } from '@shared/remote/hosts'
 
-/** Failures of signing a computer in to the account, which upstream has no words for. */
-export type OwnFailure = Extract<
-  HostPairingFailure,
-  'conflict' | 'request_revoked' | 'save_failed' | 'unconfirmed'
->
+/** Pairing failures which upstream has no words for. */
+const OWN_FAILURES = [
+  'conflict',
+  'request_revoked',
+  'save_failed',
+  'unconfirmed',
+  'relay_not_allowed',
+] as const satisfies readonly HostPairingFailure[]
+
+export type OwnFailure = (typeof OWN_FAILURES)[number]
 
 export const isOwnFailure = (reason: string): reason is OwnFailure =>
-  ['conflict', 'request_revoked', 'save_failed', 'unconfirmed'].includes(reason)
+  OWN_FAILURES.some((failure) => failure === reason)

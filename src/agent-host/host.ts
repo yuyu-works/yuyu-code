@@ -14759,13 +14759,14 @@ export class AgentHost {
         await this.teamIsolation.sendPrompt(runId, text)
         return { ok: true }
       },
-      'teamIsolation.getRun': ({ runId }, { device }) => {
+      'teamIsolation.getRun': async ({ runId, retryResultSave }, { device }) => {
         if (device) {
           throw new HostError(
             'forbidden',
             'Team isolated execution controls are only available on the local desktop.',
           )
         }
+        if (retryResultSave) await this.teamIsolation.retryResultSave(runId)
         return this.teamIsolation.getRun(runId)
       },
       'teamIsolation.listRuns': (_params, { device }) => {

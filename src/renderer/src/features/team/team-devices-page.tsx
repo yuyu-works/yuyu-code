@@ -12,6 +12,7 @@ import {
   Shield01Icon,
   SmartPhone01Icon,
 } from '@hugeicons/core-free-icons'
+import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
 import type {
   Method4PreviewConfirmation,
   PreparedRecoveryCode,
@@ -23,6 +24,8 @@ import type {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { monthDayTime } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
+import { useAccountStore } from '@renderer/stores/account'
+import { cancelInstanceSignIn, signInInstance, useInstancesStore } from '@renderer/stores/instances'
 import {
   selectActiveTeam,
   syncAllTeams,
@@ -32,7 +35,7 @@ import {
   useTeamPolling,
   useTeamsStore,
 } from '@renderer/stores/teams'
-import { openNewSession } from '@renderer/stores/view'
+import { openNewSession, openSettings } from '@renderer/stores/view'
 import { useConfirmDialog } from './confirm-dialog'
 import { OwnDeviceCard } from './own-device-card'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
@@ -100,15 +103,17 @@ export interface TeamDevicesPageProps {
 
 export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const { t } = useTeamWorkspaceText()
-  const { t: ty } = useTeamText()
   const loaded = useTeamsStore((s) => s.loaded)
   const syncing = useTeamsStore((s) => s.syncing)
   const detail = useTeamDetail(teamId)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
-  const [recoverCode, setRecoverCode] = useState('')
-  const [recoverNewDraft, setRecoverNewDraft] = useState<PreparedRecoveryCode | null>(null)
-  const [recoverNewAnswers, setRecoverNewAnswers] = useState<Record<number, string>>({})
+  const officialId = useAccountStore((s) =>
+    s.status?.state === 'signed-in' ? s.status.account.id : null,
+  )
+  const session = useInstancesStore((s) =>
+    detail ? s.snapshot?.accounts[detail.summary.instanceId] : undefined,
+  )
 
   const [rotateYtrkDraft, setRotateYtrkDraft] = useState<PreparedRecoveryCode | null>(null)
   const [rotateYtrkAnswers, setRotateYtrkAnswers] = useState<Record<number, string>>({})
@@ -172,6 +177,14 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     openNewSession(null, null)
   }
   const { instanceId, myAccountId } = detail.summary
+  // Sign-in can change the account before the team snapshot catches up.
+  const official = instanceId === OFFICIAL_INSTANCE_ID
+  const signingIn = !official && session?.state === 'signing-in'
+  const signedInId = official
+    ? officialId
+    : signingIn || session?.state === 'signed-in'
+      ? session?.account?.id
+      : null
   const removing =
     requested?.teamId === teamId &&
     requested.instanceId === instanceId &&
@@ -265,7 +278,6 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const canRekey = !isWebShrinkOnly && isApproved && isManager && (!isLocked || badKey)
   const notice = teamLockNotice(t, detail.summary, canRekey)
   const blocked = busy !== null || isTeamAway(detail.summary)
-  const isYcrsInput = isYcrsShareInput(recoverCode)
   const others = otherOwnDevices(detail)
   const status = detail.summary.myDeviceStatus
   const toConfirm = isWebShrinkOnly ? null : detail.summary.method4Confirmation
@@ -355,108 +367,6 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         }),
     })
   }
-
-  const recoverTeam = (
-    <>
-      <Head title={t('teamWorkspace.devices.recoverTeamHeading')} />
-      <TeamCard>
-        <TeamLine
-          title={t('teamWorkspace.devices.recoverCodeLabel')}
-          note={recoverNewDraft ? undefined : t('teamWorkspace.devices.recoverTeamHint')}
-        />
-        <div className="pr-3 pb-4 pl-4">
-          <div className="yy-team-input-row">
-            <SetInput
-              type="text"
-              spellCheck={false}
-              autoComplete="off"
-              aria-invalid={isYcrsInput || undefined}
-              aria-label={t('teamWorkspace.devices.recoverCodeLabel')}
-              placeholder={t('teamWorkspace.devices.recoverCodePlaceholder')}
-              value={recoverCode}
-              onChange={(e) => setRecoverCode(e.target.value)}
-            />
-            {!recoverNewDraft && (
-              <Button
-                size="sm"
-                disabled={!recoverCode.trim() || isYcrsInput || blocked || isLocked}
-                onClick={() =>
-                  void runAction('recover-prep', async () => {
-                    const prep = await window.kettu?.teams?.prepareRecoveryCode(3)
-                    if (prep?.ok) {
-                      setRecoverNewDraft(prep.data)
-                      setRecoverNewAnswers({})
-                    } else if (prep) {
-                      setError(formatTeamError(t, prep.code))
-                    }
-                  })
-                }
-              >
-                {ty('teamInstances.common.next')}
-              </Button>
-            )}
-          </div>
-          {isYcrsInput && (
-            <div className="mt-2">
-              <ControlError wrap error={t('teamWorkspace.devices.ycrsBlocked')} />
-            </div>
-          )}
-        </div>
-        {recoverNewDraft && (
-          <>
-            <RecoveryCodeConfirmPanel
-              inCard
-              prepared={recoverNewDraft}
-              answers={recoverNewAnswers}
-              onAnswerChange={(idx, val) =>
-                setRecoverNewAnswers((prev) => ({ ...prev, [idx]: val }))
-              }
-            />
-            <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  void window.kettu?.teams?.cancelRecoveryDraft(recoverNewDraft.draftToken)
-                  setRecoverNewDraft(null)
-                }}
-              >
-                {t('teamWorkspace.common.cancel')}
-              </Button>
-              <Button
-                size="sm"
-                disabled={
-                  !recoverCode.trim() ||
-                  isYcrsInput ||
-                  !recoveryAnswersMatch(recoverNewDraft, recoverNewAnswers) ||
-                  blocked ||
-                  isLocked
-                }
-                onClick={() =>
-                  void runAction('recover-team', async () => {
-                    const res = await window.kettu?.teams?.recoverTeamWithCode({
-                      teamId,
-                      recoveryCode: recoverCode.trim(),
-                      newRecoveryDraftToken: recoverNewDraft.draftToken,
-                      confirmedGroups: buildConfirmedGroups(recoverNewDraft, recoverNewAnswers),
-                    })
-                    if (res?.ok) {
-                      setRecoverCode('')
-                      setRecoverNewDraft(null)
-                    } else if (res) {
-                      setError(formatTeamError(t, res.code))
-                    }
-                  })
-                }
-              >
-                {t('teamWorkspace.devices.recoverTeamBtn')}
-              </Button>
-            </div>
-          </>
-        )}
-      </TeamCard>
-    </>
-  )
 
   return (
     <TeamPageLayout
@@ -625,14 +535,29 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         <OwnDeviceCard
           detail={detail}
           busy={busy !== null}
-          blocked={blocked}
+          blocked={blocked || !!detail.summary.pendingRecovery}
           onRequest={requestApproval}
           onReveal={revealCode}
           onAnswer={answerCode}
         />
       )}
 
-      {notIn && isOwner && recoverTeam}
+      {(notIn || (!isWebShrinkOnly && detail.summary.pendingRecoveryId)) &&
+        isOwner &&
+        signedInId === myAccountId && (
+          <OwnerRecovery
+            key={`${instanceId}/${teamId}/${myAccountId}`}
+            teamId={teamId}
+            instanceId={instanceId}
+            blocked={blocked || isLocked}
+            submitting={busy === 'recover-team'}
+            pending={!!detail.summary.pendingRecovery}
+            retryPending={detail.summary.pendingRecoveryId}
+            signingIn={signingIn}
+            runAction={runAction}
+            setError={setError}
+          />
+        )}
 
       {!toConfirm && (!notIn || devices.length > 0) && (
         <>
@@ -688,7 +613,9 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     ? t('teamWorkspace.devices.rekeyAlarm')
                     : detail.rekeyTasks.length > 0
                       ? t('teamWorkspace.devices.rekeyPending', { count: detail.rekeyTasks.length })
-                      : t('teamWorkspace.devices.rekeyHealthy')
+                      : detail.summary.rekeyPending
+                        ? formatTeamError(t, 'rekey_pending')
+                        : t('teamWorkspace.devices.rekeyHealthy')
               }
             >
               {canRekey && (
@@ -1038,6 +965,223 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         </>
       )}
     </TeamPageLayout>
+  )
+}
+
+/** The original code belongs only to this account on this server, for as long as this form lives. */
+function OwnerRecovery({
+  teamId,
+  instanceId,
+  blocked,
+  submitting,
+  pending,
+  retryPending,
+  signingIn,
+  runAction,
+  setError,
+}: {
+  teamId: string
+  instanceId: string
+  blocked: boolean
+  submitting: boolean
+  pending: boolean
+  retryPending?: string
+  signingIn: boolean
+  runAction: (key: string, fn: () => Promise<void>) => Promise<void>
+  setError: (message: string) => void
+}) {
+  const { t } = useTeamWorkspaceText()
+  const { t: ty } = useTeamText()
+  const [recoverCode, setRecoverCode] = useState('')
+  const [recoverNewDraft, setRecoverNewDraft] = useState<PreparedRecoveryCode | null>(null)
+  const [recoverNewAnswers, setRecoverNewAnswers] = useState<Record<number, string>>({})
+  const [needsSignIn, setNeedsSignIn] = useState(false)
+  const [wasPending, setWasPending] = useState(pending)
+  // A background refresh may resolve the proposal while this form is still open.
+  if (pending !== wasPending) {
+    setWasPending(pending)
+    if (!pending) {
+      setRecoverNewDraft(null)
+      setRecoverNewAnswers({})
+    }
+  }
+  const isYcrsInput = isYcrsShareInput(recoverCode)
+  const official = instanceId === OFFICIAL_INSTANCE_ID
+
+  const signInAgain = () => {
+    if (official) {
+      // An official sign-in already in use can only be replaced from account settings.
+      setRecoverCode('')
+      openSettings('account')
+    } else if (signingIn) {
+      void cancelInstanceSignIn(instanceId)
+    } else {
+      void signInInstance(instanceId, { toast: true })
+    }
+  }
+
+  return (
+    <>
+      <Head title={t('teamWorkspace.devices.recoverTeamHeading')} />
+      {needsSignIn && (
+        <div className="yy-team-banner mb-4" data-tone="warn" role="status">
+          <div className="yy-team-banner__content">
+            {official
+              ? t('teamWorkspace.devices.recoverAccountSignIn')
+              : t('teamWorkspace.devices.recoverSignIn')}
+          </div>
+          <Button size="sm" variant="secondary" onClick={signInAgain}>
+            {signingIn
+              ? ty('teamInstances.account.cancelSignIn')
+              : ty('teamInstances.common.signInAgain')}
+          </Button>
+        </div>
+      )}
+      <TeamCard>
+        {retryPending && (
+          <TeamLine title={t('teamWorkspace.devices.recoverTeamBtn')}>
+            <Button
+              size="sm"
+              disabled={blocked || signingIn || submitting}
+              onClick={() =>
+                void runAction('recover-team', async () => {
+                  const result = await window.kettu?.teams?.recoverTeamWithCode({
+                    teamId,
+                    retryPending,
+                  })
+                  if (result && !result.ok) {
+                    if (result.code === 'reauth_required') setNeedsSignIn(true)
+                    else setError(formatTeamError(t, result.code))
+                  } else if (result?.ok) {
+                    setRecoverCode('')
+                  }
+                })
+              }
+            >
+              {t('teamWorkspace.common.retry')}
+            </Button>
+          </TeamLine>
+        )}
+        {!retryPending && (
+          <>
+            <TeamLine
+              title={t('teamWorkspace.devices.recoverCodeLabel')}
+              note={recoverNewDraft ? undefined : t('teamWorkspace.devices.recoverTeamHint')}
+            />
+            <div className="pr-3 pb-4 pl-4">
+              <div className="yy-team-input-row">
+                <SetInput
+                  type="text"
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-invalid={isYcrsInput || undefined}
+                  aria-label={t('teamWorkspace.devices.recoverCodeLabel')}
+                  placeholder={t('teamWorkspace.devices.recoverCodePlaceholder')}
+                  value={recoverCode}
+                  readOnly={submitting || pending}
+                  onChange={(e) => setRecoverCode(e.target.value)}
+                />
+                {!recoverNewDraft && (
+                  <Button
+                    size="sm"
+                    disabled={!recoverCode.trim() || isYcrsInput || blocked || signingIn || pending}
+                    onClick={() =>
+                      void runAction('recover-prep', async () => {
+                        const prep = await window.kettu?.teams?.prepareRecoveryCode(3)
+                        if (prep?.ok) {
+                          setNeedsSignIn(false)
+                          setRecoverNewDraft(prep.data)
+                          setRecoverNewAnswers({})
+                        } else if (prep) {
+                          setError(formatTeamError(t, prep.code))
+                        }
+                      })
+                    }
+                  >
+                    {ty('teamInstances.common.next')}
+                  </Button>
+                )}
+              </div>
+              {isYcrsInput && (
+                <div className="mt-2">
+                  <ControlError wrap error={t('teamWorkspace.devices.ycrsBlocked')} />
+                </div>
+              )}
+            </div>
+          </>
+        )}
+        {recoverNewDraft && (
+          <>
+            <RecoveryCodeConfirmPanel
+              inCard
+              prepared={recoverNewDraft}
+              answers={recoverNewAnswers}
+              onAnswerChange={(idx, val) =>
+                setRecoverNewAnswers((prev) => ({ ...prev, [idx]: val }))
+              }
+            />
+            <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={submitting || pending}
+                onClick={() => {
+                  void window.kettu?.teams?.cancelRecoveryDraft(recoverNewDraft.draftToken)
+                  setRecoverNewDraft(null)
+                  setRecoverNewAnswers({})
+                }}
+              >
+                {t('teamWorkspace.common.cancel')}
+              </Button>
+              <Button
+                size="sm"
+                disabled={
+                  !recoverCode.trim() ||
+                  isYcrsInput ||
+                  !recoveryAnswersMatch(recoverNewDraft, recoverNewAnswers) ||
+                  pending ||
+                  blocked ||
+                  signingIn
+                }
+                onClick={() =>
+                  void runAction('recover-team', async () => {
+                    const res = await window.kettu?.teams?.recoverTeamWithCode({
+                      teamId,
+                      recoveryCode: recoverCode.trim(),
+                      newRecoveryDraftToken: recoverNewDraft.draftToken,
+                      confirmedGroups: buildConfirmedGroups(recoverNewDraft, recoverNewAnswers),
+                    })
+                    if (!res) return
+                    // The connection notice handles sign-in during reconciliation. The replacement
+                    // may already be active, so never tell the owner to discard it in that case.
+                    if (!res.ok && res.recoveryDraft === 'pending') return
+                    if (
+                      res.ok ||
+                      res.recoveryDraft === 'discard' ||
+                      res.code === 'reauth_required'
+                    ) {
+                      if (!res.ok)
+                        void window.kettu?.teams?.cancelRecoveryDraft(recoverNewDraft.draftToken)
+                      setRecoverNewDraft(null)
+                      setRecoverNewAnswers({})
+                    }
+                    if (res.ok) {
+                      setRecoverCode('')
+                    } else if (res.code === 'reauth_required') {
+                      setNeedsSignIn(true)
+                    } else {
+                      setError(formatTeamError(t, res.code))
+                    }
+                  })
+                }
+              >
+                {t('teamWorkspace.devices.recoverTeamBtn')}
+              </Button>
+            </div>
+          </>
+        )}
+      </TeamCard>
+    </>
   )
 }
 

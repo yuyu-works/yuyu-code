@@ -103,6 +103,7 @@ function localStore(): Storage | null {
 }
 
 const PAIR_FAILURES: Record<RelayProblem, PairFailure> = {
+  relay_not_allowed: 'unreachable',
   host_offline: 'host_offline',
   wrong_account: 'wrong_account',
   unreachable: 'unreachable',
@@ -110,6 +111,7 @@ const PAIR_FAILURES: Record<RelayProblem, PairFailure> = {
 }
 
 const DISCOVERY_FAILURES: Record<RelayProblem, DiscoveryPairFailure> = {
+  relay_not_allowed: 'unreachable',
   host_offline: 'host_offline',
   wrong_account: 'wrong_account',
   unreachable: 'unreachable',

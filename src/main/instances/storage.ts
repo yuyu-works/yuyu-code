@@ -19,6 +19,7 @@ import {
   parseReceiptVerifyKeyList,
   withinServerLimit,
   type CertificateTrustRecord,
+  type InstanceDiscoveryDocument,
   type ManagedDevicePolicy,
   type NormalizeOriginOptions,
   type SavedInstanceRecord,
@@ -50,6 +51,10 @@ export interface InstanceRegistryFile {
   version: 1
   activeInstanceId: string
   instances: SavedInstanceRecord[]
+  /** Directory keys removed from the list but not yet confirmed gone from disk. */
+  pendingRemovals?: string[]
+  /** Unlisted directory key to installation ID, including removals awaiting cleanup. */
+  previousDirectories?: Record<string, string>
 }
 
 export interface StoredInstanceAccountMeta {
@@ -134,6 +139,60 @@ function parseCertificateTrustRecord(raw: unknown): CertificateTrustRecord | nul
     trustedAt: raw.trustedAt,
     trustedBy: raw.trustedBy,
     ...(previousSha256 ? { previousSha256 } : {}),
+  }
+}
+
+export function savedServer(
+  discovery: InstanceDiscoveryDocument,
+  normalizedOrigin: string,
+  certificate: CertificateTrustRecord | null,
+  existing: SavedInstanceRecord | null,
+  managedPolicy: ManagedDevicePolicy | null,
+  now: number,
+): SavedInstanceRecord {
+  // Reconfirming trust may withdraw access but cannot restore it at the same revision.
+  const previous =
+    existing?.id === discovery.instanceId && existing.origin === normalizedOrigin
+      ? existing.policy
+      : null
+  let policy = discovery.policy ?? null
+  if (previous && !policy) {
+    policy = { ...previous }
+    delete policy.allowedRelayOrigins
+  } else if (
+    previous &&
+    policy?.policyVersion === previous.policyVersion &&
+    policy.allowedRelayOrigins?.length
+  ) {
+    policy = { ...policy, allowedRelayOrigins: previous.allowedRelayOrigins }
+  }
+  return {
+    id: discovery.instanceId,
+    storageKey: instanceStorageKey(normalizedOrigin, discovery.instanceId),
+    origin: normalizedOrigin,
+    name: discovery.name,
+    mode: discovery.mode,
+    egress: discovery.egress,
+    recovery: discovery.recovery,
+    minimumClientVersion: discovery.minimumClientVersion,
+    identityProviders: discovery.identityProviders,
+    endpoints: discovery.endpoints,
+    modules: discovery.modules,
+    ...(discovery.receiptPk ? { receiptPk: discovery.receiptPk } : {}),
+    ...(discovery.receiptVerifyKeys ? { receiptVerifyKeys: discovery.receiptVerifyKeys } : {}),
+    ...(discovery.companyRecoveryKey ? { companyRecoveryKey: discovery.companyRecoveryKey } : {}),
+    certificate,
+    policy,
+    lastPolicyVersion: Math.max(
+      existing?.lastPolicyVersion ?? 0,
+      discovery.policy?.policyVersion ?? 0,
+    ),
+    managedLocked: Boolean(
+      managedPolicy?.lockedInstanceOrigin === normalizedOrigin ||
+      managedPolicy?.lockedInstanceId === discovery.instanceId,
+    ),
+    addedAt: existing?.addedAt ?? now,
+    lastVerifiedAt: now,
   }
 }
 
@@ -278,7 +337,31 @@ export async function readInstanceRegistry(
       if (instances.length < saved.length) {
         warn(`Dropped ${saved.length - instances.length} saved instances beyond the limit`)
       }
-      return { version: REGISTRY_VERSION, activeInstanceId, instances }
+      // Never replay a cleanup against a listed server, even one this client cannot load.
+      const listed = new Set(rawInstances.map((item) => (isRecord(item) ? item.storageKey : null)))
+      const history = read.value.previousDirectories
+      const previousDirectories: Record<string, string> = {}
+      if (isRecord(history)) {
+        for (const [key, id] of Object.entries(history)) {
+          if (/^[0-9a-f]{32}$/.test(key) && !listed.has(key) && isValidInstanceId(id)) {
+            previousDirectories[key] = id
+          }
+        }
+      }
+      const pending = read.value.pendingRemovals
+      const pendingRemovals = Array.isArray(pending)
+        ? pending.filter(
+            (key): key is string =>
+              typeof key === 'string' && /^[0-9a-f]{32}$/.test(key) && !listed.has(key),
+          )
+        : []
+      return {
+        version: REGISTRY_VERSION,
+        activeInstanceId,
+        instances,
+        ...(pendingRemovals.length && { pendingRemovals }),
+        ...(Object.keys(previousDirectories).length && { previousDirectories }),
+      }
     }
   }
   warn(`Invalid instance registry at ${path}; quarantining file`)
@@ -298,25 +381,29 @@ export async function writeInstanceRegistry(
   await writeFileAtomic(path, `${JSON.stringify(registry, null, 2)}\n`, FILE_MODE)
 }
 
-/** Reads an instance's isolated account metadata, verifying strict (origin, instanceId) match. */
+/** Null means absent or for another server. Undefined means we could not verify the account. */
 export async function readInstanceAccountMeta(
   userDataPath: string,
   instance: Pick<SavedInstanceRecord, 'id' | 'origin' | 'storageKey'>,
-): Promise<StoredInstanceAccountMeta | null> {
+): Promise<StoredInstanceAccountMeta | null | undefined> {
   const path = instanceAccountFilePath(userDataPath, instance.storageKey)
   const read = await readJsonFile(path)
-  if (read.kind !== 'ok' || !isRecord(read.value)) return null
+  if (read.kind === 'missing') return null
+  if (read.kind !== 'ok' || !isRecord(read.value)) return undefined
   const v = read.value
   if (
     v.version !== ACCOUNT_META_VERSION ||
-    v.instanceId !== instance.id ||
-    v.origin !== instance.origin ||
+    typeof v.instanceId !== 'string' ||
+    !v.instanceId ||
+    typeof v.origin !== 'string' ||
+    !v.origin ||
     typeof v.accountId !== 'string' ||
     v.accountId.length === 0 ||
     typeof v.instanceAdmin !== 'boolean'
   ) {
-    return null
+    return undefined
   }
+  if (v.instanceId !== instance.id || v.origin !== instance.origin) return null
   return {
     version: ACCOUNT_META_VERSION,
     instanceId: v.instanceId,

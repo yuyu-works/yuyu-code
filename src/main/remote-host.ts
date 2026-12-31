@@ -24,7 +24,6 @@ import type {
   RemoteSyncHandoffConfirmPrompt,
   RemoteSyncHandoffResult,
   RemoteSyncPeerNotificationWire,
-  OwnRelayInit,
 } from '@shared/host-control'
 import type { InboxAsk, InboxRecentItem } from '@shared/remote/inbox'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
@@ -106,7 +105,7 @@ import type {
   OwnRelayInput,
   UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
-import type { NodeTokens, RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
+import type { NodeTokens, RelayRoutingMode } from '@shared/remote/relay'
 import { sortOfficialRelayNodes } from '@shared/remote/relay-regions'
 import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
@@ -117,6 +116,7 @@ import type { StoredDevices } from './remote-devices'
 import type { PendingActivity } from '../remote-host/activity'
 import { DeviceKeyDecryptionError, type RemoteIdentity } from './remote-identity'
 import { deriveDeviceId, OutboundDevice, type DeviceKeyResult } from './remote-device-key'
+import { relayFields, type HostRelaySettings } from './remote-host-relay'
 import { isRemoteHostStatus } from './remote-host-status'
 import { UtilityHost } from './utility-host'
 
@@ -159,17 +159,7 @@ export interface RemoteHostDeps {
   /** The push gateway's origin. */
   pushUrl: string
   /** The relays to sign in to, as the settings and per-ID access keys are now. */
-  relay(): {
-    enabled: boolean
-    officialEnabled?: boolean
-    communityEnabled?: boolean
-    relayGroups?: RelayGroup[]
-    mode?: RelayRoutingMode
-    order?: string[]
-    own: OwnRelayInit | null
-    owns?: OwnRelayInit[]
-    regions?: string[] | null
-  }
+  relay(): HostRelaySettings
   /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
   relayPreference?(): string
   /** Whether Use official nodes only is on. */
@@ -977,22 +967,7 @@ export class RemoteHost {
     const relay = this.deps.relay()
     const sent = JSON.stringify(relay)
     if (sent === this.relayOn) return
-    if (
-      this.host?.post({
-        type: 'remote-host:relay',
-        enabled: relay.enabled,
-        ...(relay.officialEnabled !== undefined ? { officialEnabled: relay.officialEnabled } : {}),
-        ...(relay.communityEnabled !== undefined
-          ? { communityEnabled: relay.communityEnabled }
-          : {}),
-        ...(relay.relayGroups !== undefined ? { relayGroups: relay.relayGroups } : {}),
-        ...(relay.mode !== undefined ? { mode: relay.mode } : {}),
-        ...(relay.order !== undefined ? { order: relay.order } : {}),
-        own: relay.own,
-        ...(relay.owns !== undefined ? { owns: relay.owns } : {}),
-        regions: relay.regions ?? null,
-      })
-    ) {
+    if (this.host?.post({ type: 'remote-host:relay', ...relayFields(relay) })) {
       this.relayOn = sent
     }
   }
@@ -2097,15 +2072,7 @@ export class RemoteHost {
     const key = serving ? this.relayIdentity?.privateKey : undefined
     return {
       url: this.deps.relayUrl,
-      enabled: relay.enabled,
-      ...(relay.officialEnabled !== undefined ? { officialEnabled: relay.officialEnabled } : {}),
-      ...(relay.communityEnabled !== undefined ? { communityEnabled: relay.communityEnabled } : {}),
-      ...(relay.relayGroups !== undefined ? { relayGroups: relay.relayGroups } : {}),
-      ...(relay.mode !== undefined ? { mode: relay.mode } : {}),
-      ...(relay.order !== undefined ? { order: relay.order } : {}),
-      own: relay.own,
-      ...(relay.owns !== undefined ? { owns: relay.owns } : {}),
-      regions: relay.regions ?? null,
+      ...relayFields(relay),
       preference,
       officialOnly: this.officialOnlyOn,
       token: this.token,

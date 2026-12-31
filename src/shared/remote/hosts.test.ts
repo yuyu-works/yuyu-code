@@ -546,6 +546,11 @@ describe('parseHostStatus', () => {
     })
   })
 
+  it('keeps a relay refusal by company policy on an offline connection', () => {
+    const blocked = { state: 'offline', relay: 'relay_not_allowed' }
+    expect(connection(blocked)).toEqual(blocked)
+  })
+
   it('keeps retrying on offline connections only when strictly true', () => {
     expect(connection({ state: 'offline', retrying: true })).toEqual({
       state: 'offline',
@@ -653,6 +658,11 @@ describe('parseHostPairingState', () => {
     expect(parseHostPairingState({ state: 'added', host, updated: 'yes' })).not.toHaveProperty(
       'updated',
     )
+  })
+
+  it('keeps a relay refusal by company policy as the pairing failure reason', () => {
+    const blocked = { state: 'failed', reason: 'relay_not_allowed' }
+    expect(parseHostPairingState(blocked)).toEqual(blocked)
   })
 
   it('accepts other_host as a pairing failure reason', () => {

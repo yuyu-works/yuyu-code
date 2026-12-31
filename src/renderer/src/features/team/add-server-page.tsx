@@ -286,7 +286,11 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
       if (!result.ok) {
         // A check holds for ten minutes. Do it again, so that trying again can work.
         if (result.code === 'not-probed') await runProbe(probe.normalizedOrigin, true)
-        setSaveError(t('teamInstances.addServer.errTrustFailed'))
+        setSaveError(
+          result.code === 'cleanup-pending'
+            ? t('teamInstances.info.cleanupPending')
+            : t('teamInstances.addServer.errTrustFailed'),
+        )
         return
       }
       applyInstancesSnapshot(result.snapshot)

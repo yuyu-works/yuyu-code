@@ -21,7 +21,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { canChange } from '@renderer/stores/sharing'
+import { canChange, useHostPublishing } from '@renderer/stores/sharing'
 import { openSettings } from '@renderer/stores/view'
 import { NotSavedError, savedVersion } from './saved-version'
 
@@ -74,6 +74,10 @@ export function useShare(
 ) {
   const { sharing, hostId } = useHostScope()
   const status = sharing.useSharingStore((s) => s.status)
+  const statusRead = sharing.useSharingStore((s) => s.statusRead)
+  const checksPolicy = sharing.useSharingStore((s) => s.checksPolicy)
+  const mayPublish = useHostPublishing(sharing)
+  const limited = hostId !== null && !mayPublish
   const cloudOff = useCloudOffHere() || !CLOUD_SHARING
   const signingIn = useAccountStore((s) => s.status?.state === 'signing-in')
   const cloudflare = status?.cloudflare ?? null
@@ -173,11 +177,16 @@ export function useShare(
   }
 
   // How the service has the pages and the storage now, each time the panel opens.
-  // A self-hosted page also needs its embedded diagrams checked, but only for its owner.
-  const ownsPage = canManage && page?.target === 'cloudflare'
+  // Personal and older peers only refresh on open for a signed-in cloud account.
+  const ownsPage = (hostId === null || checksPolicy) && canManage && page?.target === 'cloudflare'
   useEffect(() => {
-    if (open && (ownsPage || (signedIn && !cloudOff))) void sharing.refresh().then(settle)
-  }, [open, ownsPage, signedIn, cloudOff, sharing])
+    // Retry on opening, not on each failure while the panel stays open.
+    if (open && hostId !== null) sharing.retryStatus()
+  }, [open, hostId, sharing])
+  useEffect(() => {
+    if (open && !limited && (ownsPage || (signedIn && !cloudOff)))
+      void sharing.refresh().then(settle)
+  }, [open, limited, ownsPage, signedIn, cloudOff, sharing])
 
   const fail = (next: ShareFailure): void => {
     setFailure(next)
@@ -214,23 +223,26 @@ export function useShare(
       CUSTOM_SHARE_CODES && target === 'kettu' && wanted === 'code' ? parseAccessCode(draft) : null
     run(
       { kind: 'publish' },
-      async () =>
-        sharing.publish(
+      async () => {
+        const version = await savedVersion({ id, version: shown, canvas, latest })
+        return sharing.publish(
           id,
-          await savedVersion({ id, version: shown, canvas, latest }),
+          version,
           target,
           // Cloudflare has no levels: whoever has a Worker's address opens it.
           target === 'kettu' ? wanted : 'public',
           own,
-        ),
+        )
+      },
       () => setDraft(null),
     )
   }
 
   const update = (): void =>
-    run({ kind: 'update' }, async () =>
-      sharing.update(id, await savedVersion({ id, version: head, canvas, latest: true })),
-    )
+    run({ kind: 'update' }, async () => {
+      const version = await savedVersion({ id, version: head, canvas, latest: true })
+      return sharing.update(id, version)
+    })
 
   const setAccess = (next: ShareAccess): void => {
     if (!page) {
@@ -280,7 +292,7 @@ export function useShare(
   }
 
   // Changes to a published artifact become a version as the panel opens, so Update offers them.
-  const saves = open && latest && canManage
+  const saves = open && !limited && latest && canManage
   const saveFirst = (): void => {
     again.current = saveFirst
     setFailure((now) => (now?.failed === 'unsaved' ? null : now))
@@ -301,6 +313,9 @@ export function useShare(
 
   return {
     loaded: status !== null,
+    limited,
+    statusRead,
+    retryStatus: sharing.retryStatus,
     page,
     pending,
     /** The account's pages were read, and which one the publish without an answer made is open. */

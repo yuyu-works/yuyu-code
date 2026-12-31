@@ -692,6 +692,7 @@ export function HostAway({ host, inline = false }: { host: OtherHost; inline?: b
       connection.state === 'offline' &&
       !connection.disconnected &&
       !connection.wslPaused &&
+      connection.relay !== 'relay_not_allowed' &&
       connection.relay !== 'signed_out' &&
       connection.relay !== 'wrong_account'
     return (

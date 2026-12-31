@@ -14,7 +14,7 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import type { TeamAuditEvent, TeamExecutionManifest } from '@shared/team-isolation'
-import type { TeamTaskRun } from '@shared/teams'
+import type { TeamTaskLocalStep, TeamTaskRun } from '@shared/teams'
 import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
@@ -26,7 +26,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { Skel, TeamMarks, type TeamMarkEntry } from '../team-parts'
 import { commandText, hostOf, shortSha } from './model'
-import { questionOf } from './store'
+import { ANSWERED, questionOf } from './store'
 import { useTaskText, type TaskTranslate } from './text'
 import '@renderer/features/board/board.css'
 
@@ -38,11 +38,13 @@ type Tab = (typeof TABS)[number]['id']
 
 export function RunPane({
   run,
+  steps,
   covers,
   onClose,
   onKeyDown,
 }: {
   run: TeamTaskRun
+  steps?: TeamTaskLocalStep[]
   /** It covers the run, so it takes the focus and has a button to close it. */
   covers: boolean
   onClose: () => void
@@ -130,7 +132,7 @@ export function RunPane({
         className="kp-body yy-task-run__pane-body"
       >
         {tab === 'asked' ? (
-          <Asked run={run} />
+          <Asked run={run} steps={steps} />
         ) : manifest ? (
           <Loaded manifest={manifest} />
         ) : (
@@ -273,28 +275,30 @@ function Loaded({ manifest }: { manifest: TeamExecutionManifest }) {
   )
 }
 
-const ANSWERED = {
-  tool_confirmation_allowed: { kind: 'ok', text: 'run.askedAllowed' },
-  tool_confirmation_rejected: { kind: 'bad', text: 'run.askedRefused' },
-  tool_confirmation_timeout: { kind: 'warn', text: 'run.askedTimeout' },
-} as const
-
 type Answered = keyof typeof ANSWERED
 
-function askedMark(t: TaskTranslate, { at, action, requestId, toolName }: TeamAuditEvent) {
+function askedMark(
+  t: TaskTranslate,
+  { at, action, requestId, toolName }: TeamAuditEvent,
+  runId: string,
+  saved: Map<string, TeamTaskLocalStep>,
+) {
   const { kind, text } = ANSWERED[action as Answered]
-  const question = questionOf(requestId)
+  const question = questionOf(requestId, runId)
+  const step = requestId ? saved.get(requestId) : undefined
+  const description = step?.action === action ? step.description : toolName
   return {
     kind,
-    text: <code className="yy-team-mono">{question ? commandText(question) : toolName}</code>,
+    text: <code className="yy-team-mono">{question ? commandText(question) : description}</code>,
     note: t(text, { time: clockTime(at) }),
   }
 }
 
-function Asked({ run }: { run: TeamTaskRun }) {
+function Asked({ run, steps = [] }: { run: TeamTaskRun; steps?: TeamTaskLocalStep[] }) {
   const t = useTaskText()
   const waiting = run.run?.pendingConfirmations ?? []
-  const answered = (run.run?.audit ?? []).filter(({ action }) => Object.hasOwn(ANSWERED, action))
+  const saved = new Map(steps.map((step) => [step.requestId, step]))
+  const answered = (run.run?.audit ?? steps).filter(({ action }) => Object.hasOwn(ANSWERED, action))
   const refused = answered.some(({ action }) => action !== 'tool_confirmation_allowed')
   if (waiting.length + answered.length === 0) {
     return (
@@ -309,7 +313,7 @@ function Asked({ run }: { run: TeamTaskRun }) {
       <Section title={t('run.askedHead')} count={waiting.length + answered.length}>
         <TeamMarks
           items={[
-            ...answered.map((event) => askedMark(t, event)),
+            ...answered.map((event) => askedMark(t, event, run.attemptId, saved)),
             ...waiting.map((question) => ({
               kind: 'warn' as const,
               text: <code className="yy-team-mono">{commandText(question)}</code>,

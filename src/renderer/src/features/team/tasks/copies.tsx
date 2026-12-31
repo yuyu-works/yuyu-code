@@ -1,7 +1,7 @@
 // The copies of the code that runs of a task left on this computer. Nothing removes them but the
 // member, who first sees what is only in there.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Folder01Icon } from '@hugeicons/core-free-icons'
 import type { MembershipScope, TeamProjectSummary, TeamTaskSummary } from '@shared/teams'
 import { matchesCopy } from '@shared/teams/task-copies'
@@ -11,6 +11,7 @@ import { useTeamDetail } from '@renderer/stores/teams'
 import { Button, Head, SettingsStyles, TeamCard, TeamIcon, TeamItem, TeamMono } from '../team-parts'
 import { useAsked } from './asked'
 import { ask } from './client'
+import { CopyChanges } from './copy-changes'
 import { TaskDialog } from './dialogs'
 import { findLeft, type Left } from './left'
 import { changesText, holdsWork, lookInto, type Look } from './look'
@@ -162,6 +163,7 @@ function CopyList({ kept, scope }: { kept: Kept[]; scope: MembershipScope }) {
   const [deleted, setDeleted] = useState<string[]>([])
   const deleting = useAsked<Kept>()
   const [opening, setOpening] = useState<string | null>(null)
+  const [viewing, setViewing] = useState<string | null>(null)
   const other = scope.projectId === null
 
   // One that somebody already deleted by hand is nothing to clean up.
@@ -177,42 +179,63 @@ function CopyList({ kept, scope }: { kept: Kept[]; scope: MembershipScope }) {
       />
       <TeamCard>
         {shown.map(({ runId, run, look }) => (
-          <TeamItem
-            key={runId}
-            mark={<TeamIcon icon={Folder01Icon} size={18} />}
-            name={
-              <TeamMono>
-                {look?.found?.branch ?? run.run?.manifest.repository.branch ?? '—'}
-              </TeamMono>
-            }
-            lines={
-              <>
-                {changesText(t, look)}
-                {mayGoOn(run) && <span className="block">{t('copies.stuck')}</span>}
-              </>
-            }
-          >
-            <OpenCopy runId={runId} />
-            {!mayGoOn(run) && (
+          <Fragment key={runId}>
+            <TeamItem
+              mark={<TeamIcon icon={Folder01Icon} size={18} />}
+              name={
+                <TeamMono>
+                  {look?.found?.branch ?? run.run?.manifest.repository.branch ?? '—'}
+                </TeamMono>
+              }
+              lines={
+                <>
+                  {changesText(t, look)}
+                  {mayGoOn(run) && <span className="block">{t('copies.stuck')}</span>}
+                </>
+              }
+            >
               <Button
                 size="md"
                 variant="secondary"
-                disabled={!look || opening !== null}
-                loading={opening === runId}
-                onClick={async () => {
-                  setOpening(runId)
-                  const preview = await lookInto(runId)
-                  setOpening(null)
-                  if (!preview.found?.exists || !preview.found.contentDigest) {
-                    return toast(t('copies.unknown'), undefined, { tone: 'warning' })
-                  }
-                  deleting.ask({ runId, run, look: preview })
-                }}
+                aria-expanded={viewing === runId}
+                onClick={() => setViewing(viewing === runId ? null : runId)}
               >
-                {t('copies.delete')}
+                {t(viewing === runId ? 'changes.close' : 'changes.open')}
               </Button>
+              <OpenCopy runId={runId} />
+              {!mayGoOn(run) && (
+                <Button
+                  size="md"
+                  variant="secondary"
+                  disabled={!look || opening !== null}
+                  loading={opening === runId}
+                  onClick={async () => {
+                    setOpening(runId)
+                    const preview = await lookInto(runId)
+                    setOpening(null)
+                    if (!preview.found?.exists || !preview.found.contentDigest) {
+                      return toast(t('copies.unknown'), undefined, { tone: 'warning' })
+                    }
+                    deleting.ask({ runId, run, look: preview })
+                  }}
+                >
+                  {t('copies.delete')}
+                </Button>
+              )}
+            </TeamItem>
+            {viewing === runId && (
+              <CopyChanges
+                key={scope.myAccountId}
+                request={{
+                  teamId: scope.teamId,
+                  projectId: run.projectId,
+                  taskId: run.taskId,
+                  myAccountId: scope.myAccountId,
+                  attemptId: runId,
+                }}
+              />
             )}
-          </TeamItem>
+          </Fragment>
         ))}
       </TeamCard>
       {deleting.asked &&

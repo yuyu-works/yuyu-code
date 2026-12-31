@@ -47,6 +47,17 @@ export class SharingError extends Error {
   }
 }
 
+/** A local restriction says nothing about whether the service itself still accepts pages. */
+export class PublishingBlocked extends SharingError {
+  constructor() {
+    super('sharing_disabled', 'Page publishing is disabled for this company space.')
+  }
+}
+
+export function checkPublishing(allowed?: () => boolean): void {
+  if (allowed?.() === false) throw new PublishingBlocked()
+}
+
 /**
  * A publish failed after a remote resource may have been created, and deleting it during rollback
  * also failed. The caller keeps `ref` for later cleanup or retry instead of losing track of it.

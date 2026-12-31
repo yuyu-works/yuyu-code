@@ -9,6 +9,7 @@ import type { ShareAccess } from '@shared/sharing'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useSharePanel } from '@renderer/stores/sharing'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,6 +20,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { artifactSharing } from './artifact-host'
 import { ArtifactHostScope } from './artifact-host-scope'
 import { SharePanel } from './share-panel'
 import { useShare, type ShareProps } from './use-share'
@@ -48,6 +50,8 @@ export type SharedWith = Exclude<ShareAccess, 'private'> | null
 
 /** Publishing happens on the artifact's host, with that host's accounts. */
 export function ShareButton(props: ShareButtonProps) {
+  // A card can keep its popover mounted after the user changes spaces.
+  if (!useSharePanel(artifactSharing(props.id), props.id)) return null
   return (
     <ArtifactHostScope id={props.id}>
       {/* Another artifact in the same viewer starts afresh: nothing typed or said carries over. */}

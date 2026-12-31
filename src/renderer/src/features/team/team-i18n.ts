@@ -106,6 +106,10 @@ export function formatTeamError(
       return t('teamWorkspace.errors.rolled_back_changed')
     case 'list_rolled_back':
       return t('teamWorkspace.errors.list_rolled_back')
+    case 'list_original_needed':
+      return t('teamWorkspace.errors.list_original_needed')
+    case 'list_withdrawals_incomplete':
+      return t('teamWorkspace.errors.list_withdrawals_incomplete')
     case 'last_lead':
       return t('teamWorkspace.errors.last_lead')
     case 'invalid_code':
@@ -134,6 +138,8 @@ export function formatTeamError(
       return t('teamWorkspace.errors.scope_locked')
     case 'device_limit':
       return t('teamWorkspace.errors.device_limit')
+    case 'rate_limited':
+      return t('teamWorkspace.errors.rate_limited')
     case 'too_many_requests':
       return t('teamWorkspace.errors.too_many_requests')
     case 'owner_device':

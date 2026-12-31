@@ -480,7 +480,8 @@ const api: YuyuApi = {
           trustAndAdd: (input: Parameters<NonNullable<YuyuApi['instances']>['trustAndAdd']>[0]) =>
             invoke('instances:trust-and-add', input),
           switchInstance: (targetId: string) => invoke('instances:switch', targetId),
-          removeInstance: (instanceId: string) => invoke('instances:remove', instanceId),
+          removeInstance: (instanceId: string, myAccountId: string | null) =>
+            invoke('instances:remove', instanceId, myAccountId),
           signIn: (instanceId: string) => invoke('instances:sign-in', instanceId),
           cancelSignIn: (instanceId: string) => invoke('instances:cancel-sign-in', instanceId),
           signOut: (instanceId: string) => invoke('instances:sign-out', instanceId),
@@ -517,6 +518,7 @@ const api: YuyuApi = {
           confirmMethod4Join: (teamId, accept) => invoke('teams:confirm-method4', teamId, accept),
           changeMemberRole: (teamId, accountId, newRole) =>
             invoke('teams:member-role', teamId, accountId, newRole),
+          restoreMember: (input) => invoke('teams:member-restore', input),
           removeOrSuspendMember: (params) => invoke('teams:member-remove-suspend', params),
           togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
             invoke('teams:post-removal-toggle', teamId, memberAccountId, itemId),
@@ -531,6 +533,7 @@ const api: YuyuApi = {
           replayRestoreHistory: (teamId) => invoke('teams:replay-restore', teamId),
           leave: (input) => invoke('teams:leave', input),
           createProject: (input) => invoke('teams:project-create', input),
+          updateProjectMetadata: (input) => invoke('teams:project-update', input),
           setProjectMemberRole: (params) => invoke('teams:project-member-role', params),
           removeProjectMember: (teamId, projectId, accountId) =>
             invoke('teams:project-member-remove', teamId, projectId, accountId),
@@ -545,6 +548,14 @@ const api: YuyuApi = {
           publishResourceVersion: (input) => invoke('teams:resource-publish', input),
           activateProjectResources: (params) => invoke('teams:resource-activate', params),
           withdrawResourceVersion: (input) => invoke('teams:resource-withdraw', input),
+          republishRestoredList: (teamId, projectId, kind) =>
+            invoke('teams:republish-restored-list', teamId, projectId, kind),
+          rebuildRestoredList: (teamId, projectId, kind, publishedVersion) =>
+            invoke('teams:republish-restored-list', teamId, projectId, {
+              action: 'rebuild',
+              kind,
+              publishedVersion,
+            }),
           resyncScope: (teamId, projectId) => invoke('teams:resync-scope', teamId, projectId),
           acceptRolledBack: (teamId, shown) => invoke('teams:accept-rolled-back', teamId, shown),
           dismissRemovedTeam: (teamId) => invoke('teams:dismiss-removed', teamId),
@@ -582,6 +593,11 @@ const api: YuyuApi = {
           ackRemoval: (input) => invoke('team-tasks:ack-removal', input),
           answerConfirmation: (input) => invoke('team-tasks:answer-confirmation', input),
           stop: (input) => invoke('team-tasks:stop', input),
+          modelPolicy: (input) => invoke('team-tasks:model-policy', input),
+          inspectOrigin: (input) => invoke('team-tasks:inspect-origin', input),
+          copyChanges: (input) => invoke('team-tasks:copy-changes', input),
+          localResult: (input) => invoke('team-tasks:local-result', input),
+          recoveryCopies: (input) => invoke('team-tasks:recovery-copies', input),
           inspectWorktree: (input) => invoke('team-tasks:inspect-worktree', input),
           openWorktree: (input) => invoke('team-tasks:open-worktree', input),
           removeWorktree: (input) => invoke('team-tasks:remove-worktree', input),

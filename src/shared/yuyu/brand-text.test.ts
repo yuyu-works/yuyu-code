@@ -495,6 +495,14 @@ describe('YUYU_STRINGS', () => {
     }
   })
 
+  it('explains a relay refusal by company policy in host and hosted web messages', () => {
+    const branded = brandResources({ en: { hosts: {}, web: {} }, 'zh-CN': { hosts: {}, web: {} } })
+    for (const key of ['hosts.remote.relayNotAllowed', 'web.hosted.problem.relay_not_allowed']) {
+      expect(at(branded.en, key)).toBe('Your company has not allowed this relay')
+      expect(at(branded['zh-CN'], key)).toBe('公司没有允许这个中继')
+    }
+  })
+
   it('replaces only strings upstream still has', () => {
     for (const [locale, namespaces] of Object.entries(YUYU_STRINGS)) {
       for (const [namespace, strings] of Object.entries(namespaces)) {
