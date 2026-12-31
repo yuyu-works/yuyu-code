@@ -178,6 +178,7 @@ async function desktop(t, {
     const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
       ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
       DesktopChoices, DesktopViewState, RemoteDesktopViewer, DesktopSound: system.DesktopSound,
+      desktopChange: () => 1,
       RemoteDesktopVideoController: class {
         submit(packet) { view.video(packet); }
         resetDisplay(presented) { view.resetDisplay(presented); }
