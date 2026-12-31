@@ -1,5 +1,5 @@
 // Advanced & Diagnostics page for a paired computer (mirrors HostSettingsPage Advanced + HostDiagnosticsSection.swift):
-// - Network Proxy mode & custom URL
+// - Network Proxy mode, custom URL and exceptions
 // - HostDiagnosticsSection (Record steps, 24h verbose toggle, Logs path, Debug Mode, Restart normally, Report)
 // - Danger Zone: Remove all sessions
 
@@ -21,25 +21,36 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 export struct HostDiagnosticsPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('loadProxy') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
   onOpenReport: (span?: RecordedSpan) => void = () => {};
 
-  @State proxyUrlDraft: string = '';
+  @State proxyUrlDraft: string | undefined = undefined;
+  @State noProxyDraft: string | undefined = undefined;
   @State enteringProxy: boolean = false;
   @State saving: boolean = false;
   @State confirmRemoveSessions: boolean = false;
 
   aboutToAppear(): void {
-    void this.store.loadHostAdminCore(this.hostId).then((): void => {
-      const st = this.settings();
-      if (st !== undefined) {
-        this.proxyUrlDraft = st.proxy.url;
-      }
-    });
+    this.loadProxy();
+  }
+
+  private loadProxy(): void {
+    this.enteringProxy = false;
+    this.proxyUrlDraft = undefined;
+    this.noProxyDraft = undefined;
+    void this.store.loadHostAdminCore(this.hostId);
+  }
+
+  private proxyAddress(): string {
+    return this.proxyUrlDraft ?? this.settings()?.proxy.url ?? '';
+  }
+
+  private proxyExceptions(): string {
+    return this.noProxyDraft ?? this.settings()?.proxy.noProxy ?? '';
   }
 
   private settings(): HostSettings | undefined {
@@ -68,15 +79,20 @@ export struct HostDiagnosticsPage {
   }
 
   private async saveProxyUrl(): Promise<void> {
-    if (this.saving) return;
+    const kept = this.settings()?.proxy;
+    const host = this.hostId;
+    const url = this.proxyAddress().trim();
+    if (!kept || !url || this.saving || this.proxyMode() !== 'custom') return;
     this.saving = true;
     try {
-      const kept = this.settings()?.proxy;
-      await this.store.updateHostSettingsPatch(this.hostId, {
+      await this.store.updateHostSettingsPatch(host, {
         proxy: {
-          mode: 'custom', url: this.proxyUrlDraft.trim(), noProxy: kept?.noProxy, applyToBrowser: kept?.applyToBrowser,
+          mode: 'custom', url, noProxy: this.proxyExceptions().trim(), applyToBrowser: kept.applyToBrowser,
         },
       });
+      if (host !== this.hostId) return;
+      this.proxyUrlDraft = undefined;
+      this.noProxyDraft = undefined;
       this.enteringProxy = false;
       showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
     } catch (err) {
@@ -147,23 +163,36 @@ export struct HostDiagnosticsPage {
                 if (this.proxyMode() === 'custom') {
                   Row({ space: 8 }) {
                     TextInput({
-                      text: this.proxyUrlDraft,
+                      text: this.proxyAddress(),
                       placeholder: hostAdminStrings(this.strings.language).proxyUrlPlaceholder,
                     })
                       .placeholderColor(this.palette.faint)
                       .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                       .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.ink).layoutWeight(1)
-                      .onChange((val: string): void => { this.proxyUrlDraft = val; });
+                      .enabled(!this.saving)
+                      .onChange((val: string): void => {
+                        if (val !== this.proxyAddress()) this.proxyUrlDraft = val;
+                      });
 
                     Button(hostAdminStrings(this.strings.language).save)
                       .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
                       .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(600)
                       .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
-                      .enabled(!this.saving && this.proxyUrlDraft.trim().length > 0)
+                      .enabled(!this.saving && this.proxyAddress().trim().length > 0)
                       .onClick((): void => { void this.saveProxyUrl(); });
                   }
                   .width('100%');
+                  Text(this.strings.language === 'zh-CN' ? '不经过代理' : 'Not through the proxy')
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%');
+                  TextInput({ text: this.proxyExceptions(), placeholder: 'localhost, .internal' })
+                    .placeholderColor(this.palette.faint)
+                    .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
+                    .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink).width('100%').enabled(!this.saving)
+                    .onChange((val: string): void => {
+                      if (val !== this.proxyExceptions()) this.noProxyDraft = val;
+                    });
                 }
               }
               .padding(14)

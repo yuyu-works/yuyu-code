@@ -1861,6 +1861,7 @@ export interface ProviderModel {
 }
 
 export interface ProviderBalance {
+  scope?: 'account' | 'key';
   fetchedAt?: number;
   limit?: number;
   unlimited?: boolean;

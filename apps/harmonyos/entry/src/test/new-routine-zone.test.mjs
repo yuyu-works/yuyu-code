@@ -296,7 +296,7 @@ test('picking Claude Code and a model fixes the runner while retaining the Bot',
   const { page, drafts, store } = copyForm();
   button(page, /Agent /).press();
   button(page, /^Claude Code$/).press();
-  assert.match(textOn(page), /Agent Claude Code.*Model Default.*Effort Default/);
+  assert.match(textOn(page), /Agent Claude Code.*Model Claude Sonnet 4.6.*Effort High/);
   button(page, /Model /).press();
   button(page, /^Claude Opus 4\.6$/).press();
   store.bots = [{ ...ops, name: 'Changed', agentId: 'codex' }];
@@ -399,4 +399,46 @@ test('fixed copies keep their own runner with or without a Bot', async () => {
     assert.equal(draft.agentId, 'codex');
     assert.deepEqual(draft.options, [{ id: 'model', value: 'gpt-5' }]);
   }
+});
+
+test('a manually reselected Bot agent previews inherited settings without writing overrides', async () => {
+  const { page, drafts } = copyForm({ bot: { ...ops, model: 'claude-opus-4-6' } });
+  button(page, /Agent /).press();
+  button(page, /^Claude Code$/).press();
+  assert.match(textOn(page), /Model Claude Opus 4.6.*Effort High/);
+  button(page, /Model /).press();
+  button(page, /^Claude Sonnet 4.6$/).press();
+  assert.match(textOn(page), /Model Claude Sonnet 4.6.*Effort Default/);
+  button(page, /Model /).press();
+  button(page, /Default.*check$|^Default/).press();
+  assert.match(textOn(page), /Model Claude Opus 4.6.*Effort High/);
+  await page.submit();
+  assert.deepEqual(drafts[0][1].options, []);
+});
+
+test('switching computers keeps the selected runner and only compatible choices', async () => {
+  const { page, store, drafts } = copyForm({ duplicateFrom: baseBotRoutine({ botId: undefined,
+    inheritBotAgent: false, projectPath: '/build', options: [{ id: 'model', value: 'gpt-5-mini' }, { id: 'old', value: true }] }) });
+  store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+  store.hostProjectsByHost.york = [{ name: 'Build', path: '/build' }];
+  for (const name of [/^York$/, /^Tokyo$/]) {
+    button(page, /Computer /).press();
+    button(page, name).press();
+    assert.match(textOn(page), /Project Build.*Agent Codex.*Model GPT-5 mini/);
+    assert.deepEqual(page.options, [{ id: 'model', value: 'gpt-5-mini' }]);
+  }
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'codex');
+});
+
+test('an offline original computer still offers the only online destination', async () => {
+  const { page, store, drafts } = copyForm();
+  store.hosts[0].signal = 'offline';
+  store.isHostConnected = id => id === 'york';
+  assert.equal(page.canSubmit(), false);
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  await page.submit();
+  assert.equal(drafts[0][0], 'york');
+  assert.equal(drafts[0][1].botId, undefined);
 });
