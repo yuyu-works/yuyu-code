@@ -20,6 +20,20 @@ class UsagePageRulesTest {
     private fun JsonObject.accounts() = read<List<PageAccount>>("accounts")
 
     @Test
+    fun blockedBudgetOverridesHealthyWeeklyQuota() {
+        val week = PageWindow("7d", 10080, 10, false, false, false, now + 1000, null)
+        val budget = PageWindow("Monthly budget", null, 100, true, false, true, now + 5000, null)
+        val account = accountWith(week, budget)
+        assertEquals(budget, account.statusWindow)
+        assertEquals("allUsed", pageTitle(listOf(account)).big.kind)
+        assertEquals(budget.resetsAt, account.backAt)
+        assertEquals(week, accountWith(week, budget.copy(covered = true)).statusWindow)
+        assertEquals(week, accountWith(week, budget.copy(reached = false)).statusWindow)
+        assertEquals(week, account.copy(groups = listOf(PageGroup("main", null, listOf(week)),
+            PageGroup("extra", null, listOf(budget)))).statusWindow)
+    }
+
+    @Test
     fun accountStatesAndWindows() {
         for (c in cases("accounts")) {
             val a = c.read<PageAccount>("account")

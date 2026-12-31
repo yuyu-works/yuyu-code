@@ -46,7 +46,10 @@ data class PageAccount(
     @Transient private val plain = groups.filter { g -> g.kind != "extra" && g.windows.any { !it.money } }
     @Transient val lead = plain.firstOrNull()?.windows.orEmpty().filterNot { it.money }
     @Transient val fullest = lead.minWithOrNull(tightestFirst)
-    @Transient private val used = lead.filter { it.reached && !it.covered }
+    @Transient val blockedBudget = groups.firstOrNull { it.kind == "main" }?.windows
+        ?.filter { it.money && it.reached && !it.covered }
+        ?.maxByOrNull { it.resetsAt ?: Double.POSITIVE_INFINITY }
+    @Transient private val used = blockedBudget ?: lead.filter { it.reached && !it.covered }
         .maxByOrNull { it.resetsAt ?: Double.POSITIVE_INFINITY }
     @Transient private val extra = lead.firstOrNull { it.reached && it.covered }
     @Transient private val early = lead.filter { it.runsOutAt != null }.minByOrNull { it.runsOutAt!! }

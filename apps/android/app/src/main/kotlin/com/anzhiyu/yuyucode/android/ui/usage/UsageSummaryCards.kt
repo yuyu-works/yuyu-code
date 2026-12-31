@@ -45,6 +45,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal class QuotaSummaryData(accounts: List<PageAccount>, left: Boolean) {
+    val blockedBudget = accounts.firstNotNullOfOrNull { it.blockedBudget }
     val counts = pageCounts(accounts)
     val title = pageTitle(accounts, left)
     val early = accounts.count { it.kind == "early" && it.outAt != null }
@@ -262,6 +263,13 @@ private fun ColumnScope.QuotaSummary(
             SummaryFigure(held.ringLabel(left), held.name, colors.status(held, Palette.colors.ink))
             val window = held.previewRing?.source?.takeUnless { held.unavailable }
             AnnotatedString(listOfNotNull(window?.name, held.message.takeIf { it.isNotBlank() }).joinToString(" · "))
+        }
+        data.blockedBudget != null -> {
+            val budget = data.blockedBudget
+            val label = budget.name
+            Text(words("$label used up", "${label}已用完"), Modifier.heightIn(min = 34.dp),
+                style = usageLabel(22), color = colors.red)
+            AnnotatedString(budget.resetText(now) ?: words("Requests blocked", "暂时无法发送请求"))
         }
         need > 0 && detail != null -> {
             SummaryFigure(need.toString(), words(if (need == 1) "account needs attention" else "accounts need attention",
