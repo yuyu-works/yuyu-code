@@ -678,7 +678,7 @@ export function RemoteDesktopViewer({
   )
   const showShortcutAccess = useSystemKeys(
     hostId,
-    capturing && (hasFirstFrame || wakesOnInput),
+    capturing && (wakesOnInput || (hasFirstFrame && !hasBlankOverlay)),
     phase,
     mode,
     fullscreen.active ? 'fullscreen' : pageRef,

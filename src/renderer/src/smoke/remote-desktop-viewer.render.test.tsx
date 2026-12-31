@@ -429,6 +429,35 @@ it('keeps shortcut capture while tabbing into a confirmation, then releases it a
   }
 })
 
+it.each([
+  ['a missing display', { notice: { code: 'no_active_display', message: '' } }],
+  ['a legacy lock', { locked: 'dark' }],
+] as const)('lets go of system keys while %s covers the picture', (_, covered) => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const api = window.kettu.remoteDesktop
+  const stop = vi.fn()
+  const capture = vi.fn(() => stop)
+  Object.assign(window.kettu, { remoteDesktop: { ...api, systemKeys: { capture } } })
+  try {
+    const { container } = mount()
+    fireEvent.click(container.querySelector('.k-rd-bar-shortcuts')!)
+    container.querySelector('textarea')!.focus()
+    expect(capture).toHaveBeenCalledOnce()
+    // The last painted picture stays known under the cover.
+    patch(covered)
+    expect(store.getState().byKey[key]!.hasFirstFrame).toBe(true)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(capture).toHaveBeenCalledOnce()
+    patch({ notice: null, locked: null })
+    expect(capture).toHaveBeenCalledTimes(2)
+    // A sleeping display still takes the key that wakes it.
+    patch({ hasFirstFrame: false, notice: { code: 'display_asleep', message: '' } })
+    expect(capture.mock.calls.length - stop.mock.calls.length).toBe(1)
+  } finally {
+    Object.assign(window.kettu, { remoteDesktop: api })
+  }
+})
+
 it('distinguishes a lock frame boundary of zero from a legacy host', () => {
   mount({ locked: 'dark', hasFirstFrame: false })
   expect(screen.getByText(/Unlock it at the computer itself/)).toBeTruthy()
