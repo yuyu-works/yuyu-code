@@ -579,6 +579,84 @@ class GenUiStateDraftStoreTest {
     }
 
     @Test
+    fun `a reconnect read keeps edits made while waiting and never sends an unread draft`() = runTest {
+        var online = false
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            sent.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val key = GenUiCardKey("h", "s", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.WAITING)
+        store.open(key.copy(entryId = "clean"), emptyMap(), GenUiStatus.WAITING)
+        card.editField("a", GenUiValue.of("before"))
+        online = true
+        val reads = mutableListOf<GenUiCardKey>()
+        val reply = CompletableDeferred<GenUiEntry>()
+        store.flushOwedForHost("h") {
+            reads.add(it)
+            if (reads.size <= 2) error("connection lost")
+            reply.await()
+        }
+        runCurrent()
+        assertEquals(listOf(key), reads)
+        card.flushIfOwed()
+        runCurrent()
+        assertEquals(listOf(key, key), reads)
+        assertTrue(store.hasOwedSave(key))
+        assertTrue(sent.isEmpty())
+
+        card.editField("a", GenUiValue.of("retry"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertEquals(listOf(key, key, key), reads)
+        card.editField("a", GenUiValue.of("after"))
+        store.flushAllScheduled()
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        val host = mapOf("a" to GenUiValue.of("earlier"), "b" to GenUiValue.of("computer"))
+        reply.complete(GenUiEntry("card", status = GenUiStatus.WAITING, state = host))
+        runCurrent()
+        assertEquals(listOf(host + ("a" to GenUiValue.of("after"))), sent)
+        assertEquals(sent.single(), card.currentDraft())
+        assertFalse(store.hasOwedSave(key))
+    }
+
+    @Test
+    fun `a late reconnect read cannot replace a live update or a settled card`() = runTest {
+        var online = false
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            sent.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val key = GenUiCardKey("h", "s", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.WAITING)
+        val other = store.open(key.copy(entryId = "other"), emptyMap(), GenUiStatus.WAITING)
+        for (session in listOf(card, other)) {
+            session.attach()
+            session.editField("a", GenUiValue.of("local"))
+        }
+        val release = CompletableDeferred<Unit>()
+        online = true
+        store.flushOwedForHost("h") {
+            release.await()
+            GenUiEntry(it.entryId, status = GenUiStatus.WAITING, state = mapOf("b" to GenUiValue.of("old")))
+        }
+        runCurrent()
+        val newer = mapOf("b" to GenUiValue.of("new"))
+        card.syncRemote(newer, GenUiStatus.WAITING)
+        other.syncRemote(newer, GenUiStatus.SUBMITTED)
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(newer + ("a" to GenUiValue.of("local"))), sent)
+        assertEquals(sent.single(), card.currentDraft())
+        assertTrue(other.isSettled())
+        assertEquals(newer, other.currentDraft())
+    }
+
+    @Test
     fun `reset goes through shared draft and persists initial state`() = runTest {
         val sent = mutableListOf<GenUiState>()
         val store = GenUiStateDraftStore(
