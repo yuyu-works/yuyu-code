@@ -142,38 +142,26 @@ export const useRemoteDesktopSessionsStore = create<RemoteDesktopSessionsState>(
   recentActivity: [],
 }))
 
-const {
-  applyHandoff,
-  probe,
-  prepareCardWindow,
-  alignComputerPane,
-  takeOverComputer,
-  paneMode,
-  mergeWindowChoice,
-  markHandBack,
-  handBackComputer,
-  setRemoteDesktopMode,
-  takeOverRemoteDesktopSession,
-  toggleRemoteDesktopReadOnly,
-} = createViewerControl(
+const { applyHandoff, probe, ...viewerControl } = createViewerControl(
   managed,
   getOrCreateEntry,
   (...args) => transport.request(...args),
   commitSnapshot,
   releaseEntryInputs,
 )
-export {
+export const {
   prepareCardWindow,
   alignComputerPane,
   takeOverComputer,
   paneMode,
+  canControlPane,
   mergeWindowChoice,
   markHandBack,
   handBackComputer,
   setRemoteDesktopMode,
   takeOverRemoteDesktopSession,
   toggleRemoteDesktopReadOnly,
-}
+} = viewerControl
 
 function syncNativeCursor(entry: ManagedSession): void {
   const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
@@ -565,6 +553,7 @@ function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void 
   const trigger = (): void => {
     if (entry.connectEpoch !== epoch) return
     if (entry.snapshot.phase !== 'live' || entry.snapshot.hasFirstFrame) return
+    if (entry.snapshot.resumingPreview) commitSnapshot(entry, { resumingPreview: false })
     recoverDisplay(entry, false)
   }
   const timeout = (): void => {
@@ -649,6 +638,7 @@ function recordFrameMetrics(
     return
   commitSnapshot(entry, {
     hasFirstFrame: true,
+    resumingPreview: false,
     heldFrame: false,
     lastFrameDataUrl: null,
     ...(awake || entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
@@ -981,6 +971,7 @@ function startConnection(
     bypassP2pBackoff?: boolean
     /** Continues the dropped connection: its activity entry, start time and last picture stay. */
     automatic?: boolean
+    retry?: boolean
   },
 ): void {
   const { mode: requestedMode, ...selection } = entry.access.open(entry.snapshot, options)
@@ -1017,6 +1008,7 @@ function startConnection(
       viewerId: null,
       codec: requestedCodec,
       hasFirstFrame: false,
+      resumingPreview: false,
       notice: null,
       locked: null,
       closedReason: null,
@@ -1474,7 +1466,13 @@ export function attachRemoteDesktopViewer(
       {
         attached: true,
         ...selection,
-        ...(changed ? { hasFirstFrame: false } : {}),
+        ...(changed
+          ? {
+              hasFirstFrame: false,
+              resumingPreview:
+                resume && !!entry.snapshot.lastFrameDataUrl && entry.snapshot.hasFirstFrame,
+            }
+          : {}),
         heldFrame: false,
         ...(resume ? { phase: 'live' as const, pausedAt: null, pauseExpiresAt: null } : {}),
       },
@@ -1719,7 +1717,11 @@ export function reconnectRemoteDesktopSession(
   options?: { initialMode?: RemoteDesktopMode },
 ): void {
   const entry = getOrCreateEntry(hostId, hostName ?? '')
-  startConnection(entry, { bypassP2pBackoff: true, initialMode: options?.initialMode })
+  startConnection(entry, {
+    bypassP2pBackoff: true,
+    initialMode: options?.initialMode,
+    retry: entry.snapshot.attached && !options?.initialMode,
+  })
 }
 
 export function toggleRemoteDesktopPrivacy(hostId: string | null): void {

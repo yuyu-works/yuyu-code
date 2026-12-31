@@ -946,6 +946,7 @@ export function RemoteDesktopViewer({
     reconnecting ||
     (phase === 'live' &&
       !hasFirstFrame &&
+      !session?.resumingPreview &&
       !noActiveDisplay &&
       !displayAsleep &&
       !lockedDark &&
