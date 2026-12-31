@@ -9,6 +9,8 @@ export interface YuyuUiCopy {
   versionNumber: string;
   imageFallback: string;
   // Bots
+  botPermissionSync: string;
+  botPermissionRetry: string;
   scopePlaceholder: string;
   discardChangeTitle: string;
   discardChangeBody: string;
@@ -134,6 +136,8 @@ export interface YuyuUiCopy {
 const EN: YuyuUiCopy = {
   versionNumber: 'Version {n}',
   imageFallback: 'Image',
+  botPermissionSync: 'Syncing',
+  botPermissionRetry: 'Couldn’t sync group permissions. Tap to retry.',
   scopePlaceholder: 'e.g. yuyu-works/yuyu-code',
   discardChangeTitle: 'Discard this change?',
   discardChangeBody: 'This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.',
@@ -253,6 +257,8 @@ const EN: YuyuUiCopy = {
 const ZH: YuyuUiCopy = {
   versionNumber: '第 {n} 版',
   imageFallback: '图片',
+  botPermissionSync: '同步中',
+  botPermissionRetry: '没能同步群聊权限，点这里重试。',
   scopePlaceholder: '例如：yuyu-works/yuyu-code',
   discardChangeTitle: '丢弃这次改动？',
   discardChangeBody: '电脑上的工作树和本地分支会被删掉，没提交、没推送的改动也一起删掉。无法恢复。',

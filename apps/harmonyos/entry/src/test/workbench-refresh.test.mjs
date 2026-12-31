@@ -181,7 +181,9 @@ for (const stays of [true, false]) {
     assert.match(textOn(sheet), /old output/);
     const pending = sheet.openTaskOutput(task);
     store.live = false;
-    assert.match(textOn(sheet), /Connecting/);
+    assert.match(textOn(sheet), /Connecting.*old output/);
+    assert.equal(sheet.taskOutputBusy, false);
+    assert.equal(sheet.hasSubView(), true);
     store.tasks = stays ? [{ ...task, title: 'Build again' }] : [];
     store.live = true;
     textOn(sheet);
@@ -196,3 +198,18 @@ for (const stays of [true, false]) {
     assert.deepEqual(reads, Array(stays ? 3 : 2).fill(['h/s', 'cmd']));
   });
 }
+
+test('offline task output keeps its contents until Back', () => {
+  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+    scaledFont: n => n, MONO_FONT_FAMILY: 'mono', boardStatusLabel: () => 'Disconnected',
+  });
+  const sheet = Object.assign(new SessionPanelSheet.struct(), {
+    palette: {}, strings: { language: 'en' }, store: { boardWork: () => ({ live: false }) },
+    taskOutputTitle: 'Build', taskOutputText: 'last line', sessionArtifacts: () => [],
+  });
+  sheet.build = sheet.BoardBody;
+  assert.match(textOn(sheet), /last line/);
+  assert.match(textOn(sheet), /Disconnected/);
+  sheet.closeSubView();
+  assert.equal(sheet.hasSubView(), false);
+});

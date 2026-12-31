@@ -532,6 +532,7 @@ export interface IpcInvokeContract
   'settings:test-proxy': { args: [url: string]; result: ProxyTestResult }
   'settings:update': { args: [patch: SettingsUpdate]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
+  'login-item:open-settings': { args: []; result: void }
   'themes:get': { args: []; result: ThemesState }
   'themes:refresh': { args: []; result: ThemesState }
   'themes:install': { args: []; result: ThemeInstallResult }
@@ -2241,6 +2242,7 @@ export interface YuyuApi
   }
   loginItem: {
     getStatus(): Promise<LoginItemStatus>
+    openSettings(): Promise<void>
   }
   dialogs: {
     openProject(): Promise<string | null>

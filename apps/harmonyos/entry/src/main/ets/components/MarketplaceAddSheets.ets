@@ -1,7 +1,7 @@
 // Sheets launched from Installed space:
 // 1. MarketplaceImportAllSheet: unified external MCP + external Skills importer
 // 2. MarketplaceAddGitHubSheet: add a Skill, Plugin (with inspect consent), or Workflow from a GitHub URL
-// 3. MarketplaceAddFolderSheet: pick a folder on the host via HostFolderBrowser to add Skill / Plugin / .mcpb bundle
+// 3. MarketplaceAddFolderSheet: pick a folder on the host via HostFolderBrowser to add a skill, plugin, workflow or .mcpb bundle
 // 4. MarketplaceBuiltInSheet: view Kettu's built-in MCP server & toggle kettu-* built-in skills
 
 import { PluginRiskLabel } from './PluginRiskLabel';
@@ -10,6 +10,8 @@ import {
   displayBuiltinSkillName,
   formatMemoryLayerList,
   groupPluginAllowances,
+  hostFolderJoin,
+  hostFolderListing,
   isHostVersionKnownOlderThan,
   listPluginPermissions,
   orderedContents,
@@ -59,7 +61,34 @@ import {
 } from '../yuyu/YuyuMarketText';
 
 type AddGitHubKind = 'skill' | 'plugin' | 'workflow';
-type AddFolderKind = 'skill' | 'plugin' | 'bundle';
+type AddFolderKind = 'skill' | 'plugin' | 'bundle' | 'workflow';
+
+interface FolderEntry {
+  name: string;
+  kind: string;
+}
+
+interface FolderContents {
+  folder: string;
+  entries: FolderEntry[];
+  error?: string;
+}
+
+interface WorkflowSourceFile {
+  path: string;
+  name: string;
+}
+
+interface WorkflowContents {
+  kind: string;
+  path: string;
+  text?: string;
+}
+
+interface FolderQuery {
+  path: string;
+  asText?: boolean;
+}
 
 type SkillImportChoice = 'skip' | 'replace' | 'rename';
 
@@ -1031,6 +1060,9 @@ export struct MarketplaceAddFolderSheet {
   onClose: () => void = () => {};
 
   @State private kind: AddFolderKind = 'skill';
+  @State private workflowFiles: WorkflowSourceFile[] = [];
+  @State private workflowPath: string = '';
+  private workflowCurrent?: () => boolean;
   @State private folderPath: string = '';
   @State private browsing: boolean = false;
   @State private busy: boolean = false;
@@ -1060,6 +1092,7 @@ export struct MarketplaceAddFolderSheet {
   }
 
   private cleanupPlans(): void {
+    this.resetWorkflow();
     this.folderGeneration++;
     if (this.pluginPlan !== null) {
       const tok = this.pluginPlan.token;
@@ -1089,7 +1122,9 @@ export struct MarketplaceAddFolderSheet {
     this.busy = true;
     this.errorText = '';
     try {
-      if (this.kind === 'skill') {
+      if (this.kind === 'workflow') {
+        await this.continueWorkflow(host, trimmed, generation);
+      } else if (this.kind === 'skill') {
         await this.store.installMarketSkill(this.hostId, 'local', trimmed, 'all');
         this.onAdded();
         this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
@@ -1136,10 +1171,73 @@ export struct MarketplaceAddFolderSheet {
         this.bundlePlan = plan;
       }
     } catch (err) {
+      if (generation !== this.folderGeneration || host !== this.hostId) return;
       this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       this.busy = false;
     }
+  }
+
+  private resetWorkflow(): void {
+    this.workflowFiles = [];
+    this.workflowPath = '';
+    this.workflowCurrent = undefined;
+  }
+
+  private async findWorkflows(host: string, path: string, current: () => boolean): Promise<WorkflowSourceFile[]> {
+    if (/\.ya?ml$/i.test(path)) {
+      return [{ name: path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1), path }];
+    }
+    const query: FolderQuery = { path: hostFolderListing(path, this.windows ? 'windows' : 'linux') };
+    const listing = await this.store.requestHost(host, 'paths.complete', query, undefined, current) as FolderContents | null;
+    if (!listing || listing.error || !Array.isArray(listing.entries)) {
+      throw new Error(this.strings.language === 'zh-CN' ? '无法读取文件夹' : "Couldn't read folder");
+    }
+    const files: WorkflowSourceFile[] = [];
+    for (const entry of listing.entries) {
+      if (entry?.kind !== 'file' || typeof entry.name !== 'string' || !/^[^/\\\0]+\.ya?ml$/i.test(entry.name)) continue;
+      files.push({ name: entry.name, path: hostFolderJoin(listing.folder || path, entry.name) });
+    }
+    const preferred = files.find(file => file.name === 'workflow.yaml') ??
+      files.find(file => file.name.toLowerCase() === 'workflow.yaml');
+    if (preferred) return [preferred];
+    return files.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private async continueWorkflow(host: string, path: string, generation: number): Promise<void> {
+    const zh = this.strings.language === 'zh-CN';
+    const allowed = this.store.hostWriteGuard(host);
+    const current = (): boolean => this.folderGeneration === generation && this.hostId === host &&
+      this.kind === 'workflow' && this.folderPath.trim() === path && allowed();
+    if (!current()) return;
+    if (this.workflowFiles.length === 0 || !this.workflowCurrent?.()) {
+      this.resetWorkflow();
+      const files = await this.findWorkflows(host, path, current);
+      if (!current()) return;
+      if (files.length === 0) throw new Error(zh ? '没有找到工作流文件' : 'No workflow files found');
+      this.workflowCurrent = allowed;
+      this.workflowFiles = files;
+      this.workflowPath = files[0].path;
+      return;
+    }
+    const file = this.workflowFiles.find(item => item.path === this.workflowPath);
+    if (!file) return;
+    const selected = (): boolean => current() && this.workflowPath === file.path;
+    const query: FolderQuery = { path: file.path, asText: true };
+    const content = await this.store.requestHost(host, 'fs.read', query, undefined, selected) as WorkflowContents | null;
+    if (!selected()) return;
+    if (content?.kind === 'too-large') throw new Error(zh ? '文件过大' : 'File is too large');
+    if (content?.kind !== 'text' || typeof content.text !== 'string') {
+      throw new Error(zh ? '无法读取文件' : "Couldn't read file");
+    }
+    const receivedName = content.path?.slice(Math.max(content.path.lastIndexOf('/'), content.path.lastIndexOf('\\')) + 1);
+    if (receivedName !== file.name) throw new Error(zh ? '无法读取文件' : "Couldn't read file");
+    const added = await this.store.addWorkflowFile(host, file.name, content.text, selected);
+    if (!selected()) return;
+    this.onAdded();
+    this.store.showToast(zh ? '已添加 ' + added.name + '。在「已安装」中批准后即可开始任务。' :
+      'Added ' + added.name + '. Approve it in Installed to start tasks.');
+    this.onClose();
   }
 
   private folderPlanBlocked(): boolean {
@@ -1292,6 +1390,7 @@ export struct MarketplaceAddFolderSheet {
         onPickPath: (picked: string): void => {
           this.folderPath = picked;
           this.browsing = false;
+          this.resetWorkflow();
         },
       });
     } else {
@@ -1310,7 +1409,7 @@ export struct MarketplaceAddFolderSheet {
           .width(36)
           .height(36)
           .backgroundColor(this.palette.subtle)
-          .onClick((): void => this.onClose());
+          .onClick((): void => { this.cleanupPlans(); this.onClose(); });
         }
         .width('100%')
         .padding({ left: 20, right: 16, top: 16, bottom: 12 });
@@ -1546,6 +1645,8 @@ export struct MarketplaceAddFolderSheet {
                   this.FolderKindRow('plugin', this.ms().catPlugins);
                   Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
                   this.FolderKindRow('bundle', 'MCP bundle (.mcpb)');
+                  Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
+                  this.FolderKindRow('workflow', this.ms().catWorkflows);
                 }
                 .width('100%')
                 .borderRadius(20)
@@ -1557,7 +1658,8 @@ export struct MarketplaceAddFolderSheet {
 
               Column({ space: 8 }) {
                 Row({ space: 8 }) {
-                  TextInput({ text: this.folderPath, placeholder: this.ms().addFolderPathPlaceholder })
+                  TextInput({ text: this.folderPath, placeholder: this.kind === 'workflow'
+                    ? '/path/to/workflow.yaml' : this.ms().addFolderPathPlaceholder }).enabled(!this.busy)
                     .height(44)
                     .borderRadius(16)
                     .backgroundColor(this.palette.card)
@@ -1568,9 +1670,10 @@ export struct MarketplaceAddFolderSheet {
                     .padding({ left: 14, right: 14 })
                     .layoutWeight(1)
                     .onChange((val: string): void => {
+                      if (this.folderPath !== val) this.resetWorkflow();
                       this.folderPath = val;
                     });
-                  Button(this.ms().addFolderPickCta)
+                  Button(this.ms().addFolderPickCta).enabled(!this.busy)
                     .type(ButtonType.Capsule)
                     .height(40)
                     .padding({ left: 14, right: 14 })
@@ -1584,6 +1687,26 @@ export struct MarketplaceAddFolderSheet {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center);
+                if (this.kind === 'workflow' && this.workflowFiles.length > 0) {
+                  if (this.workflowFiles.length > 1) {
+                    Text(this.strings.language === 'zh-CN' ? '选择工作流' : 'Choose a workflow')
+                      .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
+                  }
+                  ForEach(this.workflowFiles, (file: WorkflowSourceFile) => {
+                    Row({ space: 10 }) {
+                      Text(file.name).layoutWeight(1).fontSize(scaledFont(15, this.textSizeIndex))
+                        .fontColor(this.palette.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+                      if (this.workflowPath === file.path) {
+                        YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+                      }
+                    }.width('100%').padding(14).backgroundColor(this.palette.card).borderRadius(16)
+                    .enabled(!this.busy).onClick((): void => {
+                      if (this.busy) return;
+                      this.workflowPath = file.path;
+                      this.errorText = '';
+                    });
+                  }, (file: WorkflowSourceFile): string => file.path);
+                }
               }
               .width('100%');
             }
@@ -1610,7 +1733,8 @@ export struct MarketplaceAddFolderSheet {
                 void this.confirmInstall();
               });
           } else {
-            Button(this.busy ? this.ms().actionInstalling : this.ms().addGitHubSubmit)
+            Button(this.busy ? this.ms().actionInstalling : this.workflowFiles.length > 0 ?
+              (this.strings.language === 'zh-CN' ? '添加工作流' : 'Add workflow') : this.ms().addGitHubSubmit)
               .type(ButtonType.Capsule)
               .width('100%')
               .height(40)
@@ -1631,7 +1755,7 @@ export struct MarketplaceAddFolderSheet {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control)
             .backgroundColor(this.palette.subtle)
-            .onClick((): void => this.onClose());
+            .onClick((): void => { this.cleanupPlans(); this.onClose(); });
         }
         .width('100%')
         .padding({ left: 20, right: 20, top: 8, bottom: 24 });
@@ -1655,6 +1779,9 @@ export struct MarketplaceAddFolderSheet {
     .width('100%')
     .padding({ left: 16, right: 16, top: 13, bottom: 13 })
     .onClick((): void => {
+      if (this.busy || this.kind === value) return;
+      this.resetWorkflow();
+      this.errorText = '';
       this.kind = value;
     });
   }
