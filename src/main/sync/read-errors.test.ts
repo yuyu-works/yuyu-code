@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { encodeSyncItemId } from '@shared/config-sync'
+import { encodeSyncItemId, isConflictNoticeGroup } from '@shared/config-sync'
 import type { HostSyncSnapshot, SyncUnavailableItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
@@ -928,7 +928,12 @@ describe('custom skills sync read error isolation (#12438)', () => {
       if (order === 'local first') expect(conflict!.localChecksum).toBe('deleted')
 
       await uninstall(b, peerFolder)
-      expect(vaultEntry(vault, 'skills', itemId)?.deleted).toBe(true)
+      const removed = vaultEntry(vault, 'skills', itemId)
+      expect(removed?.deleted).toBe(true)
+      const notice = [...vault.store.values()].find((entry) =>
+        isConflictNoticeGroup(entry.domain, entry.itemId),
+      )
+      expect(notice?.deleted).toBe(false)
       const revision = vault.revision
       if (order !== 'local first') {
         expect((await a.manager.sync()).status).toBe('ok')
@@ -962,7 +967,13 @@ describe('custom skills sync read error isolation (#12438)', () => {
           expect(await fileExists(join(dir, 'SKILL.md'))).toBe(false)
           expect(await fileExists(join(dir, 'notes.md'))).toBe(false)
         }
-        expect(vault.revision).toBe(revision)
+        // Only the peer notice is withdrawn. The deleted skill must stay untouched.
+        expect(vaultEntry(vault, 'skills', itemId)).toEqual(removed)
+        expect(vault.store.get(notice!.itemId)).toMatchObject({
+          deleted: true,
+          revision: revision + 1,
+        })
+        expect(vault.revision).toBe(revision + 1)
       }
     },
   )
