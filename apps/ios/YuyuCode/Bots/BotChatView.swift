@@ -17,6 +17,7 @@ struct BotChatView: View {
     var model: String?
     var effort: String?
     var mode: String? = nil
+    var modeOptionId: String? = nil
   }
 
   let host: HostModel
@@ -1606,15 +1607,15 @@ struct BotChatView: View {
     guard case .string(let stringValue) = value else { return }
     let options = firstOptions(for: bot)
     guard let option = options.first(where: { $0.id == optionId }) else { return }
-    let active = activeBotModel(for: bot)
+    var active = activeBotModel(for: bot)
     switch option.category {
     case .mode:
       let ceiling = bot.chatCeiling(for: chat)
       guard BotPermissionMode.isAllowed(agentId: active.agentId, mode: stringValue, ceiling: ceiling, hostVersion: hostVersion) else {
         return
       }
-      pendingModel = PendingBotModel(
-        agentId: active.agentId, model: active.model, effort: active.effort, mode: stringValue)
+      active.mode = stringValue
+      active.modeOptionId = option.id
     case .model:
       guard active.model != stringValue else { return }
       let entry = host.agentOptions.first { $0.agentId == active.agentId }
@@ -1628,16 +1629,15 @@ struct BotChatView: View {
       } else {
         keepEffort = true
       }
-      let nextEffort = keepEffort ? active.effort : nil
-      pendingModel = PendingBotModel(
-        agentId: active.agentId, model: stringValue, effort: nextEffort, mode: active.mode)
+      active.model = stringValue
+      if !keepEffort { active.effort = nil }
     case .thoughtLevel:
       guard active.effort != stringValue else { return }
-      pendingModel = PendingBotModel(
-        agentId: active.agentId, model: active.model, effort: stringValue, mode: active.mode)
+      active.effort = stringValue
     default:
-      break
+      return
     }
+    pendingModel = active
   }
 
   private func switchFirstAgent(_ picked: String, for bot: BotView) {
@@ -1670,6 +1670,7 @@ struct BotChatView: View {
       text: trimmed, attachments: saved.items.map { $0.attachment.id }, surfaces: saved.surfaces.map(\.token))
     guard let (token, made) = firstSendState.beginFirstMessage(
       for: target, bot: live, start: chosenStart, hostVersion: hostVersion,
+      agentOptions: host.agentOptions, modeOptionId: pendingModel?.modeOptionId,
       message: message, after: includeAttachments ? firstPending : starterPending,
       modeError: String(localized: "This permission mode is unavailable in this chat. Choose another mode before sending."),
       items: saved.items, shareGate: app.shareGate)

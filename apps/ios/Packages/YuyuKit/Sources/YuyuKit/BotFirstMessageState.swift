@@ -147,7 +147,8 @@ public struct BotFirstMessageState: Equatable, Sendable {
   /// Validate the explicit pick against the latest host snapshot before the editor releases any files.
   public mutating func beginFirstMessage(
     for target: BotFirstMessageTarget, bot: BotView, start: BotChatStart?, hostVersion: String?,
-    message: String, after pending: PendingSend?, modeError: String, items: [SessionDraft.Item] = [],
+    agentOptions: [AgentOptions], modeOptionId: String?, message: String, after pending: PendingSend?,
+    modeError: String, items: [SessionDraft.Item] = [],
     shareGate: @autoclosure () -> ShareRequestGate? = nil
   ) -> (BotFirstMessageToken, PendingSend)? {
     guard target.botId == bot.id, !isSending(for: target) else { return nil }
@@ -157,9 +158,14 @@ public struct BotFirstMessageState: Equatable, Sendable {
     if awaiting && pending?.options != options { return nil }
     if let mode = start?.mode, !mode.isEmpty {
       let chat = bot.chat(id: target.chatId)
-      guard chat != nil || target.chatId == "main",
+      let agent = start?.agentId ?? bot.agentId
+      let normalized = BotPermissionMode.normalizedPick(agentId: agent, mode: mode, hostVersion: hostVersion)
+      let entries = agentOptions.filter { $0.agentId == agent }
+      guard chat != nil || target.chatId == "main", entries.count == 1,
+        let option = entries[0].config.first(where: { $0.category == .mode && !$0.isBoolean }),
+        option.id == modeOptionId, option.takes(.string(normalized)),
         BotPermissionMode.isAllowed(
-          agentId: start?.agentId ?? bot.agentId, mode: mode, ceiling: bot.chatCeiling(for: chat), hostVersion: hostVersion)
+          agentId: agent, mode: normalized, ceiling: bot.chatCeiling(for: chat), hostVersion: hostVersion)
       else {
         lastError = awaiting ? nil : ScopedValue(target: target, value: modeError)
         return nil

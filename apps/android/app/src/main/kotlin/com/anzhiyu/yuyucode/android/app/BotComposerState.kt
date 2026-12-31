@@ -285,7 +285,10 @@ data class BotPreSessionState(
     val unsentStarts: Map<String, BotUnsentStart> = emptyMap(),
     /** The draft's send that got no answer, so it may have arrived; the draft emptied drops it. */
     val pendingSend: PendingSend? = null,
+    val modePick: ModePick? = null,
 ) {
+    data class ModePick(val agentId: String, val optionId: String)
+
     /** True when an agent, a model or an option was picked for this conversation. */
     val hasPicks: Boolean
         get() = agentId != null || preSessionPicks.isNotEmpty() || provider != null
@@ -478,7 +481,9 @@ class BotComposerController(
 
     /** Forgets what was picked, once the conversation has a session with picks of its own. */
     fun clearPicks() {
-        _state.update { if (it.sending) it else it.copy(agentId = null, preSessionPicks = emptyMap(), provider = null) }
+        _state.update {
+            if (it.sending) it else it.copy(agentId = null, preSessionPicks = emptyMap(), modePick = null, provider = null)
+        }
     }
 
     fun updateDraft(text: String) {
@@ -582,6 +587,7 @@ class BotComposerController(
             val nextOverride = cleaned.takeIf { it != bot.agentId }
             cur.copy(
                 agentId = nextOverride,
+                modePick = null,
                 preSessionPicks = emptyMap(),
                 provider = null,
             )
@@ -615,7 +621,13 @@ class BotComposerController(
             } else {
                 LinkedHashMap(cur.preSessionPicks).apply { put(optionId, value) }
             }
-            cur.copy(preSessionPicks = next)
+            val mode = entry?.config?.firstOrNull { it.id == optionId && it.category == ConfigOption.Category.MODE }
+            if (mode == null) return@update cur.copy(preSessionPicks = next)
+            val previous = cur.modePick?.optionId?.takeIf { it != optionId }
+            cur.copy(
+                preSessionPicks = if (previous == null) next else next - previous,
+                modePick = BotPreSessionState.ModePick(agentId, optionId),
+            )
         }
     }
 
@@ -1068,7 +1080,8 @@ class BotComposerController(
                     return@update cur
                 }
                 val live = host.state.value
-                val current = live.bots.firstOrNull { it.id == botId } ?: bot
+                val liveBot = live.bots.firstOrNull { it.id == botId }
+                val current = liveBot ?: bot
                 val agent = current?.let { cur.effectiveAgentId(it) } ?: cur.agentId
                 val entries = live.agentOptions.takeIf { list -> list.any { it.agentId == agent } } ?: agentOptions
                 val plan = resolveStartPlan(cur, current, entries)
@@ -1079,10 +1092,18 @@ class BotComposerController(
                 val chat = chatId?.let { current?.chat(it) }
                 // A restored mode must be resolved as a start option, never deferred to a live session.
                 val allowed = when {
-                    mode == null -> "mode" !in plan.extraPostPicks
-                    current == null || agent == null -> false
+                    mode == null -> cur.modePick == null && "mode" !in plan.extraPostPicks
+                    liveBot == null || agent == null -> false
                     chatId != null && chatId != "main" && chat == null -> false
-                    else -> BotPermissionMode.isAllowed(agent, mode, current.chatCeiling(chat), live.effectiveVersion)
+                    else -> {
+                        val option = live.agentOptions.singleOrNull { it.agentId == agent }?.config
+                            ?.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
+                        val normalized = BotPermissionMode.normalizedPick(agent, mode, live.effectiveVersion)
+                        option != null &&
+                            (cur.modePick == null || cur.modePick == BotPreSessionState.ModePick(agent, option.id)) &&
+                            option.takes(ConfigValue.Text(normalized)) &&
+                            BotPermissionMode.isAllowed(agent, normalized, liveBot.chatCeiling(chat), live.effectiveVersion)
+                    }
                 }
                 if (awaiting != null && (awaiting.options != options || !allowed)) {
                     failure = host.unsureWords
@@ -1211,6 +1232,7 @@ class BotComposerController(
                                 sending = false,
                                 agentId = null,
                                 preSessionPicks = emptyMap(),
+                                modePick = null,
                                 provider = null,
                             )
                         }

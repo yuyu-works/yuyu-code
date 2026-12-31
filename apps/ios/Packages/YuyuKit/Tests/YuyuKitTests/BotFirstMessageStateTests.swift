@@ -373,6 +373,7 @@ struct BotFirstMessageStateTests {
     var draft = ""
     var bot: BotView?
     var start: BotChatStart?
+    var agentOptions: [AgentOptions] = []
     var version: String?
     var pending: PendingSend?
     var attachments: [String] = []
@@ -417,6 +418,7 @@ struct BotFirstMessageStateTests {
       guard !state.isSending(for: target),
         let (token, _) = state.beginFirstMessage(
           for: target, bot: snapshot, start: start, hostVersion: version,
+          agentOptions: agentOptions, modeOptionId: "mode",
           message: message, after: pending, modeError: "Choose another permission mode")
       else { return nil }
       if includeAttachments { attachments.removeAll() }
@@ -523,6 +525,41 @@ struct BotFirstMessageStateTests {
     var errorDescription: String? { message }
   }
 
+  private func modeOptions(_ agent: String, _ values: [String], id: String = "mode") -> AgentOptions {
+    let option = ConfigOption(
+      id: id, name: "Mode", description: nil, category: .mode, type: "select", value: .string(values.first ?? ""),
+      choices: values.map { ConfigOption.Choice(value: $0, name: $0) }, idleOnly: nil)
+    return AgentOptions(agentId: agent, config: [option], remembered: [:], observedAt: 1)
+  }
+
+  @Test @MainActor func firstSendRequiresTheSelectedAgentsCurrentModeChoice() async throws {
+    let harness = AsyncBotChatHarness(initialTarget: mainTarget)
+    harness.bot = BotView(id: mainTarget.botId, name: "Dev", handle: "dev", agentId: "claude-code", chatLevel: .read)
+    let pick = BotChatStart(agentId: "codex", model: "m", effort: "high", mode: "danger-full-access-ask")
+    let codex = modeOptions("codex", ["read-only", "danger-full-access-ask"])
+    var removed = codex
+    removed.config = []
+    let other = modeOptions("claude-code", ["danger-full-access-ask"])
+    harness.draft = "Review"
+    harness.attachments = ["file"]
+    harness.start = pick
+    harness.agentOptions = [codex, other]
+    for options in [
+      [modeOptions("codex", ["read-only"]), other], [removed, other], [other],
+      [modeOptions("codex", ["danger-full-access-ask"], id: "other")],
+    ] {
+      harness.agentOptions = options
+      #expect(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments) == nil)
+      #expect(harness.sendError == "Choose another permission mode")
+      #expect(harness.draft == "Review" && harness.attachments == ["file"])
+      #expect(harness.start == pick)
+    }
+    harness.agentOptions = [other, codex]
+    let sent = try #require(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments))
+    #expect(sent == 1)
+    await harness.finishSend(sent, with: .success("s"))
+  }
+
   @Test @MainActor func firstSendRechecksDroidBeforeTakingTheDraft() async throws {
     let key = "plugin:tg:bot"
     let group = BotChat(id: chatBTarget.chatId, kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
@@ -531,6 +568,7 @@ struct BotFirstMessageStateTests {
       chats: [group])
     let harness = AsyncBotChatHarness(initialTarget: chatBTarget)
     harness.bot = bot
+    harness.agentOptions = [modeOptions("droid", ["spec"]), modeOptions("codex", ["read-only"])]
     harness.draft = "Review the spec"
     harness.attachments = ["file"]
     let spec = BotChatStart(agentId: "droid", model: "m", effort: "high", mode: "spec")
@@ -563,7 +601,9 @@ struct BotFirstMessageStateTests {
       -> PendingSend? {
       var state = BotFirstMessageState(target: target)
       return state.beginFirstMessage(
-        for: target, bot: bot, start: mode, hostVersion: version, message: message, after: after, modeError: "Choose again")?.1
+        for: target, bot: bot, start: mode, hostVersion: version,
+        agentOptions: [modeOptions("droid", ["spec", "normal", "auto-high"])], modeOptionId: "mode",
+        message: message, after: after, modeError: "Choose again")?.1
     }
     #expect(attempt(chatBTarget, nil, "0.2.18") != nil)
     #expect(attempt(mainTarget, spec, "0.2.18") != nil)

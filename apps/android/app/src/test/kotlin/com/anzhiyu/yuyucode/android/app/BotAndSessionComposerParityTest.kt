@@ -235,6 +235,62 @@ class BotAndSessionComposerParityTest {
     }
 
     @Test
+    fun `first send requires the picked agents current mode option and choice`() = runBlocking {
+        val bot = BotView(id = "b", name = "Dev", agentId = "codex", chatLevel = BotGrantLevel.READ)
+        var live = bot
+        val pick = ConfigValue.Text("danger-full-access-ask")
+        val codex = codexOptions()
+        val full = codex.copy(config = codex.config.map {
+            if (it.id == "mode") it.copy(choices = it.choices.orEmpty() + ConfigOption.Choice(pick.value, "Ask")) else it
+        })
+        val other = full.copy(agentId = "codex~other")
+        val original = listOf(full, other)
+        var options = original
+        val sent = mutableListOf<JsonObject>()
+        val channel = FixtureChannel()
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(live))) }
+            .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
+            .handle("bots.sendMain") {
+                sent.add(it)
+                YuyuJson.parseToJsonElement("""{"sessionId":"s","bot":{"id":"b","name":"Dev"}}""")
+            }
+        val host = sampleHost(channel)
+        val controller = BotComposerController(botId = bot.id, host = host)
+        try {
+            host.refreshBots()
+            host.refreshAgentOptions()
+            controller.updateDraft("Review")
+            controller.pickPreSessionOption("mode", pick, bot.agentId, original)
+            val before = controller.state.value
+            for (entries in listOf(
+                listOf(codex, other),
+                listOf(full.copy(config = full.config.filterNot { it.id == "mode" }), other),
+                listOf(other),
+                original,
+            )) {
+                options = entries
+                if (entries == original) live = bot.copy(agentId = other.agentId)
+                host.refreshAgentOptions()
+                host.refreshBots()
+                var error: String? = null
+                controller.sendFirstMessage(bot, original, onFailure = { error = it })
+                assertTrue(error.orEmpty().contains("permission mode"))
+                assertTrue(sent.isEmpty())
+                assertEquals(before, controller.state.value)
+            }
+            controller.selectPreSessionAgent("codex", live, original)
+            controller.pickPreSessionOption("mode", pick, "codex", original)
+            controller.sendFirstMessage(live, original)
+            val start = sent.single().obj("start")
+            assertEquals("codex", start.str("agentId"))
+            assertEquals(pick.value, start.str("mode"))
+        } finally {
+            controller.dispose()
+            host.stop()
+        }
+    }
+
+    @Test
     fun `first send rechecks Droid after the version arrives and preserves the restored draft`() = runBlocking {
         val key = "plugin:tg:bot"
         val group = BotChat(id = "g", kind = BotChatKind.CHANNEL, channel = BotChatChannel(key, chatId = "g"))
@@ -254,6 +310,7 @@ class BotAndSessionComposerParityTest {
         val options = listOf(droid, codexOptions())
         val sent = mutableListOf<JsonObject>()
         val channel = FixtureChannel()
+            .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
             .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
             .respondJson("host.info", """{"name":"Studio","version":"0.2.18","system":"macOS","updates":false}""")
             .handle("bots.sendChat") {
@@ -263,6 +320,7 @@ class BotAndSessionComposerParityTest {
         val folder = Files.createTempDirectory("bot-mode").toFile()
         val host = sampleHost(channel, drafts = DraftStore(folder = folder, delayMillis = 0L))
         try {
+            host.refreshAgentOptions()
             host.refreshBots()
             assertNull(host.state.value.effectiveVersion)
             val draftKey = "bot-chat/b/g"
@@ -280,7 +338,7 @@ class BotAndSessionComposerParityTest {
             try {
                 controller.pickPreSessionOption("mode", ConfigValue.Text("spec"), "droid", options)
                 val before = controller.state.value
-                assertEquals(saved, before)
+                assertEquals(saved.copy(modePick = BotPreSessionState.ModePick("droid", "mode")), before)
                 assertEquals(ConfigValue.Text("spec"), resolveBotModeOption(
                     bot, group, emptyList(), options, before.preSessionPicks, before.agentId,
                 )?.value)
@@ -319,6 +377,7 @@ class BotAndSessionComposerParityTest {
         val options = listOf(codexOptions())
         val requests = mutableListOf<JsonObject>()
         val channel = FixtureChannel()
+            .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
             .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(live))) }
             .handle("bots.sendChat") {
                 requests.add(it)
@@ -327,6 +386,7 @@ class BotAndSessionComposerParityTest {
         val host = sampleHost(channel)
         val controller = BotComposerController(botId = open.id, host = host)
         try {
+            host.refreshAgentOptions()
             host.refreshBots()
             controller.updateDraft("Keep me")
             controller.selectPreSessionAgent("codex", open, options)

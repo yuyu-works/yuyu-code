@@ -862,6 +862,11 @@ object BotPermissionMode {
         return widestAllowedRankedMode(harness, tier, allowFullAccess = false, choices = null) ?: trimmed
     }
 
+    fun normalizedPick(agentId: String, mode: String, hostVersion: String?): String {
+        val id = harness(agentId)
+        return if (usesModeRules(id, hostVersion)) normalizeModeAlias(id, mode) else mode.trim()
+    }
+
     /** Returns true when native permission [mode] is within [ceiling], matching `botModeAllowedByCeiling`. */
     fun isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel, hostVersion: String? = null): Boolean {
         if (ceiling == BotGrantLevel.FULL) return true
@@ -1016,7 +1021,7 @@ object BotPermissionMode {
         // 1. Explicit composer pick (outside groups remain capped at their entry ceiling).
         val trimmedExplicit = explicitMode?.trim().orEmpty()
         if (trimmedExplicit.isNotEmpty()) {
-            val normalized = if (ranked) normalizeModeAlias(harnessId, trimmedExplicit) else trimmedExplicit
+            val normalized = normalizedPick(agentId, trimmedExplicit, hostVersion)
             if (normalized in choiceSet && (!outside || isAllowed(agentId, normalized, ceiling, hostVersion))) {
                 return normalized
             }
