@@ -114,7 +114,7 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         viewport: TrackpadViewportState, area: DesktopMouseArea,
         enabled: Boolean, takesClicks: Boolean,
         modifiers: List<RemoteDesktopModifier> = emptyList(), wheel: DesktopMouseWheel? = null,
-        onWheel: () -> Unit = {},
+        beforeTakeover: (() -> Unit)? = null, onWheel: () -> Unit = {},
     ): TrackpadViewportState {
         if (!enabled) {
             reset()
@@ -145,6 +145,7 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         if (!pointing && atX == x && atY == y) {
             if (kind == Kind.ENTER || kind == Kind.MOVE && (!pressing || added == 0)) return viewport
         }
+        if (!pointing) beforeTakeover?.invoke()
         x = atX
         y = atY
         pointing = true

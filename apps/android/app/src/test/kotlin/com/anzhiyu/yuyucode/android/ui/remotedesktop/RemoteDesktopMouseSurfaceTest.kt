@@ -29,6 +29,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Wheel
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOWN
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.UP
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.MIDDLE
@@ -66,6 +67,7 @@ class RemoteDesktopMouseSurfaceTest {
 
     private val sent = mutableListOf<RemoteDesktopInputEvent>()
     private var armed = emptyList<RemoteDesktopModifier>()
+    private var takesClicks = true
     private var view = TrackpadViewportState()
     private var origin = Offset.Zero
     private val allowed = mutableStateOf(true)
@@ -82,7 +84,7 @@ class RemoteDesktopMouseSurfaceTest {
         try {
             activity.setContent {
                 val scope = rememberCoroutineScope()
-                val input = remember { RemoteDesktopInput(scope, { true }) { sent += it } }
+                val input = remember { RemoteDesktopInput(scope, { takesClicks }) { sent += it } }
                 val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
                 surface = rememberDesktopMouse(
                     input, scroll, area.value, allowed.value, "viewer", display.value,
@@ -230,6 +232,23 @@ class RemoteDesktopMouseSurfaceTest {
         dispatch(MotionEvent.ACTION_HOVER_ENTER, 100f, device = 4)
         dispatch(MotionEvent.ACTION_HOVER_MOVE, 100f, device = 4)
         assertEquals(MouseMove(0.25, 0.5), sent.last())
+    }
+
+    @Test
+    fun releasedLegacyTapPrecedesTheFirstMouseMoveAtItsOriginalPoint() = scene {
+        takesClicks = false
+        dispatch(MotionEvent.ACTION_DOWN, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        dispatch(MotionEvent.ACTION_UP, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        assertTrue(sent.isEmpty())
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 300f)
+        idle(400)
+        val tap = sent.filterIsInstance<MouseButton>().single()
+        assertEquals(RemoteDesktopMouseAction.CLICK, tap.action)
+        assertNull(tap.clicks)
+        assertEquals(0.25, requireNotNull(tap.x), 0.0001)
+        assertEquals(0.5, requireNotNull(tap.y), 0.0001)
+        assertTrue(sent.indexOf(tap) < sent.indexOf(MouseMove(0.75, 0.5)))
+        assertEquals(0.75f, view.cursorX, 0.0001f)
     }
 
     @Test

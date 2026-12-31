@@ -196,6 +196,24 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
         if (modifiers.isNotEmpty()) onConsumeOneShotModifiers()
     }
 
+    fun rememberReleasedTap() {
+        val pending = taps.last ?: return
+        if (taps.deadline == null) return
+        // Keep the desktop coordinates from lift, before any cursor echo or relayout.
+        val (x, y) = aim.at?.let(::desktopPoint) ?: getViewport().let { it.cursorX to it.cursorY }
+        val modifiers = aim.modifiers
+        input.finishPictureTap = finish@{
+            input.finishPictureTap = null
+            if (taps.last !== pending || taps.deadline == null || mouseMoved()) return@finish
+            taps.forget()
+            if (!getCanControl() || input.keyHeld) return@finish
+            input.send(RemoteDesktopInputEvent.MouseButton(
+                RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK, x.toDouble(), y.toDouble(), modifiers,
+            ))
+            if (modifiers.isNotEmpty()) onConsumeOneShotModifiers()
+        }
+    }
+
     fun pressLeft(at: Offset?, modifiers: List<RemoteDesktopModifier>) {
         val point = at?.let(::pointAt) ?: getViewport().let { it.cursorX.toDouble() to it.cursorY.toDouble() }
         input.press(
@@ -270,6 +288,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                 if (mouseMoved() || time - (trackpad.deadline ?: break) > STALE_MS) taps.forget()
                 trackpad.tick(time).forEach(::perform)
             }
+            if (taps.deadline == null) input.finishPictureTap = null
         }
     }
 
@@ -529,6 +548,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                             aimTap()
                             act(taps.tap(downPosition / density, time))
                         }
+                        rememberReleasedTap()
                     }
                     break
                 }

@@ -291,7 +291,7 @@ internal class DesktopMouseSurface(
         val view = viewport()
         if (!allowed()) return stop()
         val next = mouse.handle(kind, buttons, x, y, time, view, area, true, input.takesClicks(),
-            (modifiers + armed()).distinct(), wheel, onWheel = consume)
+            (modifiers + armed()).distinct(), wheel, beforeTakeover = input.finishPictureTap, onWheel = consume)
         overPicture = mouse.overPicture
         if (!overPicture) {
             pan?.cancel()

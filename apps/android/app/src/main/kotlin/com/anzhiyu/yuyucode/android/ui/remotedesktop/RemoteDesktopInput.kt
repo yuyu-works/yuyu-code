@@ -36,6 +36,9 @@ internal class RemoteDesktopInput(
     // Some touchpads use a finger tool with a mouse source. Set during the initial event pass.
     var touchpadSample = false
 
+    /** Only a completed tap on a computer without click counts can still be waiting. */
+    var finishPictureTap: (() -> Unit)? = null
+
     /** Presses of the left key in a row, which all go with the modifiers of the first one. */
     private class Presses(
         val count: Int,
