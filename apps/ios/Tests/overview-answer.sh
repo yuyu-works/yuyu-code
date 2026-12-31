@@ -14,7 +14,7 @@ view=YuyuCode/Overview/OverviewView.swift
   echo 'import Foundation'
   echo 'import YuyuKit'
   echo 'enum OverviewAnswerPage {'
-  sed -n '/^  static func open(in app:/,/^  }$/p; /^  private static func botSource(/,/^  }$/p' "$page"
+  sed -n '/^  static func open(in app:/,/^  }$/p; /^  private static func excludedSource(/,/^  }$/p' "$page"
   echo '}'
   echo 'extension MenuHarness {'
   echo '  func selectFromMenu() {'

@@ -744,6 +744,12 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/OverviewAnswerBatch.swift": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Comparison only. Check the untrimmed title of an input-free tool against the Overview line limit."
+    },
     "apps/ios/Packages/YuyuKit/Sources/YuyuKit/Push/PushNotice.swift": {
       "reads": {
         ".requestText": 1

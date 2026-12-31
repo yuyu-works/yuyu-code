@@ -41,7 +41,7 @@ struct OverviewAnswerPage: View {
       let rowId = item.id
       return .init(
         hostId: host.id, computer: host.displayName, sessionId: session, title: item.title, folder: item.folder,
-        tool: tool, bot: botSource(item, asks: asks), filter: filter, client: host.client,
+        tool: tool, excludedSource: excludedSource(item, asks: asks), filter: filter, client: host.client,
         check: { [weak app, weak host] in
           guard let app, let host, app.host(host.id) === host, host.state.isConnected, !host.wasRemoved,
             host.welcomeGeneration == generation, !app.lock.locked
@@ -50,7 +50,7 @@ struct OverviewAnswerPage: View {
           guard let current = asks.ask(host, session, entryId: entry) else { return .gone }
           guard current == .permission(tool),
             let live = app.requests.standing(in: app).first(where: { $0.id == rowId && $0.host === host }),
-            live.sessionId == session, !botSource(live, asks: asks)
+            live.sessionId == session, !excludedSource(live, asks: asks)
           else { return .skipped }
           return .current
         },
@@ -58,14 +58,11 @@ struct OverviewAnswerPage: View {
     })
   }
 
-  private static func botSource(_ item: NeedItem, asks: PendingAsks) -> Bool {
+  private static func excludedSource(_ item: NeedItem, asks: PendingAsks) -> Bool {
     guard let session = item.sessionId, let entry = item.entryId,
       !asks.isBotWork(item.host, session, entryId: entry) else { return true }
-    switch item.kind {
-    case .session(let summary): return summary.isBotMain || summary.isBotWork || summary.bot != nil
-    case .run(let need): return need.routine.botId?.isEmpty == false
-    case .task: return true
-    }
+    guard case .session(let summary) = item.kind else { return true }
+    return summary.origin == .routine || summary.isBotMain || summary.isBotWork || summary.bot != nil
   }
 
   var body: some View {

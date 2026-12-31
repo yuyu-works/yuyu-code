@@ -59,8 +59,13 @@ final class HostModel {
 }
 
 struct NeedItem {
-  struct Summary { var isBotMain = false; var isBotWork = false; var bot: String? }
-  struct Run { var routine: Run { self }; let botId: String? }
+  struct Summary {
+    var isBotMain = false
+    var isBotWork = false
+    var bot: String?
+    var origin: SessionOrigin = .user
+  }
+  struct Run { let botId: String? }
   enum Kind { case session(Summary), run(Run), task }
   let host: HostModel
   var kind: Kind = .session(Summary())
@@ -120,7 +125,7 @@ func overviewMenuToConfirmedWrites(allow: Bool) async throws {
   #expect(ui.batch == nil)
   ui.app.hostFilter = nil
   for origin in [NeedItem.Kind.session(.init(isBotMain: true)), .session(.init(isBotWork: true)),
-                 .run(.init(botId: "bot"))] {
+                 .session(.init(origin: .routine)), .run(.init(botId: nil)), .run(.init(botId: "bot"))] {
     ui.app.items[1].kind = origin
     ui.selectFromMenu()
     #expect(ui.batch == nil)
@@ -162,4 +167,20 @@ func overviewMenuToConfirmedWrites(allow: Bool) async throws {
     #expect(await host.computer.writes == [expected])
   }
   #expect(await c.computer.writes.isEmpty)
+}
+
+@Test func routineAppearingBeforeConfirmationIsSkipped() async throws {
+  let ui = MenuHarness()
+  let a = try HostModel("A"), b = try HostModel("B")
+  ui.app.items = [NeedItem(host: a), NeedItem(host: b)]
+  ui.selectFromMenu()
+  let batch = try #require(ui.batch)
+  ui.tapRow(0)
+  ui.tapRow(1)
+  ui.choose(allow: true)
+  ui.app.items[1].kind = .run(.init(botId: nil))
+  await ui.confirm()
+  #expect(batch.result?.sent == 1 && batch.result?.skipped == 1)
+  #expect(await a.computer.writes.count == 1)
+  #expect(await b.computer.writes.isEmpty)
 }

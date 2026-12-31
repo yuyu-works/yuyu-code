@@ -42,8 +42,17 @@ private final class BatchComputer: HostChannel {
     ]
   }
 
-  @MainActor func row(_ host: String, mustAsk: Bool = false, id: String? = nil) throws -> OverviewAnswerBatch.Row {
-    let entry = Self.read(id ?? host, mustAsk: mustAsk, suffix: host)
+  static func command(_ host: String, _ line: String) -> JSONValue {
+    var entry = read(host, file: line, suffix: host).objectValue!
+    entry["toolKind"] = "execute"
+    entry["title"] = "Run"
+    return .object(entry)
+  }
+
+  @MainActor func row(
+    _ host: String, mustAsk: Bool = false, id: String? = nil, command: String? = nil
+  ) throws -> OverviewAnswerBatch.Row {
+    let entry = command.map { Self.command(host, $0) } ?? Self.read(id ?? host, mustAsk: mustAsk, suffix: host)
     entries.withLock { $0 = [entry] }
     guard case .tool(let tool) = ThreadEntry(json: try #require(entry.objectValue)) else {
       throw CancellationError()
@@ -128,7 +137,7 @@ struct OverviewAnswerBatchTests {
     func eligible(_ edit: (inout ToolEntry) -> Void) -> Bool {
       var tool = base
       edit(&tool)
-      return OverviewAnswerBatch.choices(tool, hostId: "A", filter: "A", bot: false) != nil
+      return OverviewAnswerBatch.choices(tool, hostId: "A", filter: "A", excludedSource: false) != nil
     }
     #expect(!eligible { tool in
       tool.question = "Pick one"
@@ -146,18 +155,42 @@ struct OverviewAnswerBatchTests {
     #expect(eligible { $0.rawInput = String(repeating: "a", count: 60) })
     #expect(eligible { $0.toolKind = .execute; $0.rawInput = "ls"; $0.permission?.risky = false })
     #expect(!eligible { $0.toolKind = .execute; $0.rawInput = "ls && pwd" })
-    #expect(OverviewAnswerBatch.choices(base, hostId: "A", filter: "B", bot: false) == nil)
-    #expect(OverviewAnswerBatch.choices(base, hostId: "A", filter: nil, bot: true) == nil)
+    #expect(OverviewAnswerBatch.choices(base, hostId: "A", filter: "B", excludedSource: false) == nil)
+    #expect(OverviewAnswerBatch.choices(base, hostId: "A", filter: nil, excludedSource: true) == nil)
     var raw = try #require(BatchComputer.read().objectValue)
     raw["content"] = [["type": "diff", "path": "a.ts", "oldText": "a", "newText": "b"]]
     guard case .tool(let edit) = ThreadEntry(json: raw) else { throw CancellationError() }
     #expect(edit.content.count == 1)
-    #expect(OverviewAnswerBatch.choices(edit, hostId: "A", filter: nil, bot: false) == nil)
+    #expect(OverviewAnswerBatch.choices(edit, hostId: "A", filter: nil, excludedSource: false) == nil)
     var codex = base
     codex.permission?.options = [.init(id: "cancel", name: "Stop", kind: .rejectOnce),
                                   .init(id: "once", name: "Once", kind: .allowOnce),
                                   .init(id: "decline", name: "Continue", kind: .rejectOnce)]
-    #expect(OverviewAnswerBatch.choices(codex, hostId: "A", filter: nil, bot: false)?.deny == "decline")
+    #expect(OverviewAnswerBatch.choices(codex, hostId: "A", filter: nil, excludedSource: false)?.deny == "decline")
+  }
+
+  @Test func overviewChecksUntrimmedCommandsAndCountsUnicodeScalars() async throws {
+    let a = BatchComputer(), b = BatchComputer()
+    let one = try a.row("A", command: String(repeating: "汉", count: 30))
+    let edge = String(repeating: "x", count: 58) + "\u{2705}"
+    let long = "x" + edge
+    for line in [long, String(repeating: "汉", count: 31), "\nls", "ls\n", "ls\t-a", "ls\u{7F}",
+                 String(repeating: "x", count: 59) + "\u{250}"] {
+      let other = try b.row("B", command: line)
+      #expect(OverviewAnswerBatch.open([one, other]) == nil)
+    }
+    let latin = try b.row("B", command: String(repeating: "x", count: 59) + "\u{24F}")
+    #expect(OverviewAnswerBatch.open([one, latin]) != nil)
+    let two = try b.row("B", command: edge)
+    let page = try #require(OverviewAnswerBatch.open([one, two]))
+    page.toggle(0)
+    page.toggle(1)
+    page.ask(allow: true)
+    b.entries.withLock { $0 = [BatchComputer.command("B", long)] }
+    await page.confirm(inFlight: InFlightAnswers(), authorize: { true })
+    #expect(page.result?.sent == 1 && page.result?.skipped == 1)
+    #expect(a.writes.withLock { $0.count } == 1)
+    #expect(b.writes.withLock { $0.isEmpty })
   }
 
   @Test func aRetrySendsOnlyTheFailedOriginal() async throws {

@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 
 /// Neither a batch check nor its answer may wait for a new connection.
@@ -10,16 +11,42 @@ public final class OverviewAnswerBatch: Identifiable {
   public enum State { case current, gone, skipped, disconnected, readFailed, sendFailed }
   public enum Problem { case changed, connection, read, send }
 
+  // Check the original text before any card trims whitespace or shortens a preview.
+  private nonisolated static func fitsOverviewLine(_ tool: ToolEntry) -> Bool {
+    func hasControl(_ text: String) -> Bool {
+      text.unicodeScalars.contains {
+        $0.value < 0x20 || (0x7F...0x9F).contains($0.value) || $0.value == 0x2028 || $0.value == 0x2029
+      }
+    }
+    guard !hasControl(tool.rawInput ?? ""), !tool.locations.contains(where: { hasControl($0.path) }) else {
+      return false
+    }
+    let subject = AskedSubject(tool)
+    guard !subject.isIncomplete, let line = subject.text ?? (subject.kind == .input ? tool.title : nil),
+      !hasControl(line), !line.allSatisfy(\.isWhitespace), !line.contains(String(repeating: " ", count: 16)),
+      VisibleText.marked(line) == line
+    else { return false }
+    var columns = 0
+    for scalar in line.unicodeScalars {
+      let c = scalar.value
+      if scalar.properties.generalCategory == .format { return false }
+      columns += (0x20...0x7E).contains(c) || (0xA0...0x24F).contains(c) ? 1 : 2
+      if columns > 60 { return false }
+    }
+    return subject.kind != .command || !["&&", "||", ";", "|"].contains { line.contains($0) }
+  }
+
   /// Overview accepts only unambiguous one-time decisions. Codex also offers cancel-and-stop.
   public nonisolated static func choices(
-    _ tool: ToolEntry, hostId: String, filter: String?, bot: Bool
+    _ tool: ToolEntry, hostId: String, filter: String?, excludedSource: Bool
   ) -> (allow: String, deny: String)? {
-    guard !bot, filter == nil || hostId == filter, !tool.id.allSatisfy(\.isWhitespace),
+    guard !excludedSource, filter == nil || hostId == filter, !tool.id.allSatisfy(\.isWhitespace),
       let permission = tool.permission, !permission.requestId.allSatisfy(\.isWhitespace),
       tool.question == nil, permission.questions == nil, tool.elicitation == nil, tool.planVersion == nil,
       tool.content.isEmpty, tool.description?.isEmpty != false, tool.label?.isEmpty != false,
       tool.commandInput == nil, permission.commandPreview == nil, permission.reason?.isEmpty != false,
-      permission.risky != true, tool.isBatchSafePermission(),
+      permission.risky != true, permission.plan == nil, permission.elicitation == nil,
+      tool.effectivePermissionRisk == .safe, tool.allowsQuickApproval, !tool.asksForAccess, fitsOverviewLine(tool),
       Set(permission.options.map(\.id)).count == permission.options.count
     else { return nil }
     let grants = permission.options.filter { $0.kind == .allowOnce }
@@ -42,7 +69,7 @@ public final class OverviewAnswerBatch: Identifiable {
     public let title: String
     public let folder: String?
     public let tool: ToolEntry
-    let bot: Bool
+    let excludedSource: Bool
     let filter: String?
     let client: HostClient
     let check: @MainActor () -> State
@@ -50,7 +77,7 @@ public final class OverviewAnswerBatch: Identifiable {
 
     public init(
       hostId: String, computer: String, sessionId: String, title: String, folder: String?, tool: ToolEntry,
-      bot: Bool = false, filter: String? = nil, client: HostClient,
+      excludedSource: Bool = false, filter: String? = nil, client: HostClient,
       check: @escaping @MainActor () -> State, refresh: @escaping @MainActor () -> Void
     ) {
       self.hostId = hostId
@@ -59,7 +86,7 @@ public final class OverviewAnswerBatch: Identifiable {
       self.title = title
       self.folder = folder
       self.tool = tool
-      self.bot = bot
+      self.excludedSource = excludedSource
       self.filter = filter
       self.client = client
       self.check = check
@@ -95,7 +122,7 @@ public final class OverviewAnswerBatch: Identifiable {
   /// A page owns the exact requests shown when the menu opened. No live list can replace a row.
   public static func open(_ candidates: [Row]) -> OverviewAnswerBatch? {
     let rows = candidates.filter {
-      choices($0.tool, hostId: $0.hostId, filter: $0.filter, bot: $0.bot) != nil
+      choices($0.tool, hostId: $0.hostId, filter: $0.filter, excludedSource: $0.excludedSource) != nil
     }
     return rows.count >= 2 ? OverviewAnswerBatch(rows) : nil
   }
@@ -161,7 +188,7 @@ public final class OverviewAnswerBatch: Identifiable {
         let entries = latest.entries.map { ThreadEntry(json: $0) }.filter { $0.id == row.tool.id }
         guard !entries.isEmpty else { return .gone }
         guard entries.count == 1, case .tool(let tool) = entries[0], tool == row.tool,
-          let choices = Self.choices(tool, hostId: row.hostId, filter: row.filter, bot: row.bot)
+          let choices = Self.choices(tool, hostId: row.hostId, filter: row.filter, excludedSource: row.excludedSource)
         else { return .skipped }
         writing = true
         try await row.client.respondToPermission(
