@@ -1305,6 +1305,123 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(!a.sameRegistration(as: other))
   }
 
+  @Test func defaultAgentUnsetSwitchesBetweenLastAndAskAndPreservesDisabledAgents() async throws {
+    let lastGeneralJSON: JSONValue = [
+      "sessionTitles": true, "defaultAgent": nil, "defaultAgentUnset": "last",
+    ]
+    let askGeneralJSON: JSONValue = [
+      "sessionTitles": true, "defaultAgent": nil, "defaultAgentUnset": "ask",
+    ]
+    let legacyGeneralJSON: JSONValue = [
+      "sessionTitles": true, "defaultAgent": nil,
+    ]
+    let pinnedGeneralJSON: JSONValue = [
+      "sessionTitles": true, "defaultAgent": "codex", "defaultAgentUnset": "last",
+    ]
+
+    let lastGeneral = try lastGeneralJSON.decode(as: HostSettings.General.self)
+    #expect(lastGeneral.defaultAgent == nil)
+    #expect(lastGeneral.defaultAgentUnset == "last")
+    #expect(lastGeneral.supportsLastUsedDefaultAgent)
+    #expect(lastGeneral.defaultAgentSetting == .lastUsed)
+
+    let encodedLast = try JSONEncoder().encode(lastGeneral)
+    let decodedLast = try JSONDecoder().decode(HostSettings.General.self, from: encodedLast)
+    #expect(decodedLast == lastGeneral)
+
+    let askGeneral = try askGeneralJSON.decode(as: HostSettings.General.self)
+    #expect(askGeneral.defaultAgentUnset == "ask")
+    #expect(askGeneral.supportsLastUsedDefaultAgent)
+    #expect(askGeneral.defaultAgentSetting == .ask)
+
+    let legacyGeneral = try legacyGeneralJSON.decode(as: HostSettings.General.self)
+    #expect(legacyGeneral.defaultAgentUnset == nil)
+    #expect(!legacyGeneral.supportsLastUsedDefaultAgent)
+    #expect(legacyGeneral.defaultAgentSetting == .ask)
+
+    // Unreadable or unknown defaultAgentUnset values decode as absent without failing settings decode.
+    for rawBad in [JSONValue.int(1), .bool(true), .string(""), .string("other"), .array([]), .null] {
+      let badJSON: JSONValue = ["sessionTitles": true, "defaultAgent": nil, "defaultAgentUnset": rawBad]
+      let decoded = try badJSON.decode(as: HostSettings.General.self)
+      #expect(decoded.defaultAgentUnset == nil)
+      #expect(!decoded.supportsLastUsedDefaultAgent)
+      #expect(decoded.defaultAgentSetting == .ask)
+    }
+
+    // A pinned default agent stays .agent(id) even if disabled or unlisted, while sessionDefault filters it out.
+    let pinnedGeneral = try pinnedGeneralJSON.decode(as: HostSettings.General.self)
+    #expect(pinnedGeneral.defaultAgentSetting == .agent("codex"))
+    #expect(pinnedGeneral.supportsLastUsedDefaultAgent)
+    var disabledSettings = try settings.decode(as: HostSettings.self)
+    disabledSettings.general = pinnedGeneral
+    disabledSettings.disabledAgents = ["codex"]
+    let codex = try account("codex")
+    #expect(disabledSettings.sessionDefault(in: [codex]) == nil)
+    #expect(disabledSettings.general.defaultAgentSetting == .agent("codex"))
+    var unlistedGeneral = pinnedGeneral
+    unlistedGeneral.defaultAgent = "ghost~1"
+    #expect(unlistedGeneral.defaultAgentSetting == .agent("ghost~1"))
+
+    var hostInLast = try settings.decode(as: HostSettings.self)
+    hostInLast.general = lastGeneral
+    var hostInAsk = hostInLast
+    hostInAsk.general = askGeneral
+    var hostPinned = hostInLast
+    hostPinned.general = pinnedGeneral
+    var legacyHost = hostInLast
+    legacyHost.general = legacyGeneral
+
+    // Switching from "last" to "Ask each time" sends defaultAgent=nil and defaultAgentUnset="ask".
+    let askChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostInAsk)])
+    let askReply = try await HostClient(channel: askChannel).changeAccount(.use(nil), from: hostInLast)
+    #expect(askChannel.requests.last?.params == [
+      "patch": ["general": ["defaultAgent": nil, "defaultAgentUnset": "ask"]],
+    ])
+    #expect(askReply.general.defaultAgent == nil)
+    #expect(askReply.general.defaultAgentUnset == "ask")
+
+    // Switching from "ask" to "Last used" sends defaultAgent=nil and defaultAgentUnset="last".
+    let lastChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostInLast)])
+    let lastReply = try await HostClient(channel: lastChannel).changeAccount(.useLast, from: hostInAsk)
+    #expect(lastChannel.requests.last?.params == [
+      "patch": ["general": ["defaultAgent": nil, "defaultAgentUnset": "last"]],
+    ])
+    #expect(lastReply.general.defaultAgent == nil)
+    #expect(lastReply.general.defaultAgentUnset == "last")
+
+    // Pinning a specific agent leaves defaultAgentUnset out of the patch.
+    let pinChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostPinned)])
+    _ = try await HostClient(channel: pinChannel).changeAccount(.use("codex"), from: hostInLast)
+    #expect(pinChannel.requests.last?.params == [
+      "patch": ["general": ["defaultAgent": "codex"]],
+    ])
+
+    // Reply mismatches fail verification for both .use(nil) and .useLast.
+    let stuckLastChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostInLast)])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await HostClient(channel: stuckLastChannel).changeAccount(.use(nil), from: hostInLast)
+    }
+    let stuckAskChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostInAsk)])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await HostClient(channel: stuckAskChannel).changeAccount(.useLast, from: hostInAsk)
+    }
+
+    // Older host without defaultAgentUnset: .use(nil) sends only defaultAgent=nil; .useLast refuses without sending.
+    let legacyAskChannel = RecordingChannel(["settings.update": try JSONValue(encoding: legacyHost)])
+    _ = try await HostClient(channel: legacyAskChannel).changeAccount(.use(nil), from: legacyHost)
+    #expect(legacyAskChannel.requests.last?.params == [
+      "patch": ["general": ["defaultAgent": nil]],
+    ])
+    let legacyLastChannel = RecordingChannel()
+    do {
+      _ = try await HostClient(channel: legacyLastChannel).changeAccount(.useLast, from: legacyHost)
+      Issue.record("Expected unknown_method when host does not report defaultAgentUnset")
+    } catch let error as HostRequestError {
+      #expect(error.code == "unknown_method")
+    }
+    #expect(legacyLastChannel.requests.isEmpty)
+  }
+
   @Test func unavailableDefaultsAndLateSettings() throws {
     let a = try account("a")
     var b = try account("b")

@@ -120439,6 +120439,16 @@
           }
         }
       }
+    },
+    "Last used": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次使用的"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
