@@ -9146,6 +9146,17 @@
         }
       }
     },
+    "Mixed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不一致"
+          }
+        }
+      }
+    },
     "Model: %@": {
       "extractionState": "manual",
       "localizations": {
