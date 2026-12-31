@@ -243,6 +243,25 @@ describe('usage changes across computers', () => {
     hostAt.mockClear()
   }
 
+  it('marks a tile unavailable only while none of its computers can read usage', async () => {
+    let localReady = false
+    hostAt.mockImplementation(
+      (hostId: string | null, _method: string, params: HostParams<'usage.summary'>) => {
+        const empty = answer([], params)
+        return Promise.resolve(
+          hostId === null && localReady ? empty : { ...empty, unavailable: true },
+        )
+      },
+    )
+    await loadUsagePage()
+    expect(useUsageStore.getState().tile?.unavailable).toBe(true)
+    localReady = true
+    await loadUsagePage()
+    const tile = useUsageStore.getState().tile
+    expect(tile?.unavailable).toBeUndefined()
+    expect(tile?.todayTokens).toBe(0)
+  })
+
   it('combines today, its hours and yesterday on each legacy host with one summary', async () => {
     const today = dayOf(Date.now())
     used.set(null, [

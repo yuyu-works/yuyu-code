@@ -1285,9 +1285,7 @@ export class UsageManager {
       agents,
       pricesAsOf: PRICES.asOf,
     }
-    if (!store || this.unavailable) {
-      return empty
-    }
+    if (!store || this.unavailable) return { ...empty, unavailable: true }
     // Filtering and grouping must agree even if a worktree moves during the database read.
     let lookup: ((path: string) => string | null) | undefined
     const projectOf = (folder: string) => {

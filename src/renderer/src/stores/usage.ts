@@ -161,6 +161,7 @@ export type AwaitedWindow = Pick<WindowChoice, 'card' | 'window' | 'resetsAt'>
  * so that both give one day the same total.
  */
 export interface UsageTileSnapshot extends UsageTileStats {
+  unavailable?: true
   key: string
   scope: UsageScope
   /** The day they were read on, no longer today once midnight has passed. */
@@ -616,7 +617,13 @@ function tileOf(
 ): UsageTileSnapshot {
   const { key, filters, today } = page
   const days = dayTotals(summary, starts, 'all')
-  return { key, scope: filters.scope, today, ...usageTileStats(days, today) }
+  return {
+    key,
+    scope: filters.scope,
+    today,
+    ...(summary.unavailable ? { unavailable: true } : {}),
+    ...usageTileStats(days, today),
+  }
 }
 
 /** Whether a page's days hold its tile: they reach back a year whatever the range. */
