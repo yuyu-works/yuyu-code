@@ -2,7 +2,7 @@
 // on in a new process once the user has signed in again, and no turn is cut off for that.
 
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer, type AddressInfo, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -331,6 +331,8 @@ it.each(['restart', 'disable'])('checks the added Codex login after %s', async (
   const { configDir } = store.get().addedAgents[0]!
   const marker = join(configDir, 'marker')
   await writeFile(marker, 'keep')
+  const auth = join(configDir, 'auth.json')
+  await writeFile(auth, '{}')
   const first = await start(store)
   const { cli } = first
   const busy = await first.create()
@@ -374,7 +376,10 @@ it.each(['restart', 'disable'])('checks the added Codex login after %s', async (
     await expect(remove(ADA)).rejects.toThrow('confirm again')
     expect(status().signInPending).toBe(true)
     // Even a matching answer cannot confirm a login that changed during the read.
-    cli.beforeAccountRead = () => writeFile(join(configDir, 'auth.json'), '{}')
+    cli.beforeAccountRead = async () => {
+      await writeFile(auth + '.next', '{}')
+      await rename(auth + '.next', auth)
+    }
     await expect(remove(GRACE)).rejects.toThrow('confirm again')
     expect(status().signInPending).toBe(true)
     expect(status().account?.email).toBe(ADA)
