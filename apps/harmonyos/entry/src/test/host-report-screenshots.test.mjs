@@ -693,6 +693,7 @@ test('an uncertain phone upload keeps the draft and requires a feedback check be
 
 test('computer receipts copy separately before and after the phone succeeds', async () => {
   const { page, env } = report('host', true, true);
+  page.includeComputer = true;
   await page.buildBundle();
   const send = env.accountSession.submitReport;
   env.accountSession.submitReport = async () => { throw new kit.AccountError('network'); };
