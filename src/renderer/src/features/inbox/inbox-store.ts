@@ -605,7 +605,7 @@ inboxUndoQueue.subscribe((banner) => {
 
 const flushReplies = () => inboxUndoQueue.flushBeforeClose()
 inboxUndoQueue.subscribeWork((pending, hasInput) =>
-  setPendingFlush(flushReplies, pending && !hasInput ? 'background' : pending),
+  setPendingFlush(flushReplies, hasInput ? 'inbox' : pending ? 'background' : false),
 )
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

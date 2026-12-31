@@ -135,6 +135,8 @@
     "titleClose": "Close the window?",
     "saveFailed": "Could not confirm these files were saved.",
     "flush": {
+      "inboxFailed": "An Inbox reply couldn’t be sent.",
+      "inboxPending": "An Inbox reply is still waiting to be sent.",
       "failed": "A reply couldn’t be sent or a draft couldn’t be saved.",
       "changed": "There are new unsaved changes.",
       "pending": "This window hasn’t finished sending or saving.",

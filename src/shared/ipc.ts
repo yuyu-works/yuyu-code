@@ -1593,7 +1593,7 @@ export interface IpcSendContract
   /** The page finished flushing pending work requested by `app:flush-before-quit`. */
   'app:flush-before-quit-done': [id: number, succeeded: boolean]
   /** Whether the page holds pending work that must flush before main stops background hosts. */
-  'app:set-pending-flush': [pending: boolean | 'background']
+  'app:set-pending-flush': [pending: boolean | 'inbox' | 'background']
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
   /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
@@ -1728,8 +1728,8 @@ export interface YuyuApi
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     /** Flush before closing a window or stopping hosts. False keeps a single window open. */
     onBeforeQuitFlush?(listener: () => Promise<boolean | void> | void): () => void
-    /** Report true for edits, background for work without user input, false when done. */
-    setPendingFlush?(pending: boolean | 'background'): void
+    /** Report inbox for replies, true for other edits, background for work without input, false when done. */
+    setPendingFlush?(pending: boolean | 'inbox' | 'background'): void
     setUnsaved(files: UnsavedFile[]): void
     setUnsavedGuards(names: string[]): void
     setPageVisibility?(hidden: boolean): void

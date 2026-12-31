@@ -97,6 +97,7 @@ export interface QuitDeps {
 type Phase = 'idle' | 'asking' | 'stopping' | 'done'
 type FlushStatus = 'pending' | 'saved' | 'failed'
 interface PendingFlush {
+  inbox: boolean
   background: boolean
   version: number
   warned: boolean
@@ -436,7 +437,7 @@ export class QuitFlow {
   }
 
   /** Each true signal reports new work, even if older work is still in flight. */
-  setPendingFlush(webContents: WebContents, pending: boolean | 'background'): void {
+  setPendingFlush(webContents: WebContents, pending: boolean | 'inbox' | 'background'): void {
     const id = webContents.id
     const previous = this.pendingFlush.get(id)
     if (!pending) {
@@ -445,6 +446,7 @@ export class QuitFlow {
     } else if (!webContents.isDestroyed()) {
       const leave = previous?.leave ?? onPageGone(webContents, () => this.pendingFlush.delete(id))
       this.pendingFlush.set(id, {
+        inbox: pending === 'inbox',
         background: pending === 'background',
         version: this.nextFlushVersion++,
         warned: false,
@@ -628,14 +630,38 @@ export class QuitFlow {
     }
   }
 
+  // Resolve any reply warning before asking the user to save or discard files.
+  // Otherwise retrying after the warning asks about those same files twice.
+  private async checkRepliesBeforeFiles(page?: number): Promise<boolean> {
+    const pending = new Map(
+      [...this.pendingFlush].filter(
+        ([id, batch]) => (page === undefined || page === id) && batch.inbox && !batch.warned,
+      ),
+    )
+    if (!pending.size) return true
+    const results = await this.flushPendingWindows([...pending.keys()], page === undefined)
+    if (this.systemShuttingDown || this.queuedAfterClose) return false
+    for (const [id, batch] of this.pendingFlush) {
+      if (page !== undefined && page !== id) continue
+      if (!batch.inbox || batch.warned || !this.windowFor(id)) continue
+      const failed = pending.get(id)?.version === batch.version && results.get(id) === 'failed'
+      this.warnBeforeClose(id, failed ? 'failed' : 'pending')
+      return false
+    }
+    return true
+  }
+
   private async confirmClose(window: BrowserWindow, contentsId: number): Promise<void> {
     if (this.phase !== 'idle') return
     this.phase = 'asking'
     this.askingClose = true
     let answer: QuitAnswer = true
     try {
+      if (this.hasUnsavedForWindow(contentsId) && this.pendingFlush.get(contentsId)?.inbox) {
+        answer = await this.checkRepliesBeforeFiles(contentsId)
+      }
       const guardNames = this.unsavedGuards.get(contentsId) ?? []
-      if (guardNames.length > 0) {
+      if (answer && guardNames.length > 0) {
         ;({ answer } = await this.ask(
           {
             id: this.nextId++,
@@ -806,6 +832,19 @@ export class QuitFlow {
               this.deps.busyTerminals(BUSY_TIMEOUT_MS),
             ])
           : [[], []]
+      if (
+        !isUpdate &&
+        !this.systemShuttingDown &&
+        this.pendingFlush.size &&
+        (this.unsavedFiles().length || this.unsavedGuardCount())
+      ) {
+        const ready = await this.checkRepliesBeforeFiles()
+        if (!ready && !this.systemShuttingDown) {
+          this.relaunch = null
+          this.phase = 'idle'
+          return
+        }
+      }
       const unsaved = this.unsavedFiles()
       const guardCount = this.unsavedGuardCount()
       if (
@@ -1179,7 +1218,10 @@ export class QuitFlow {
     void dialog
       .showMessageBox(window, {
         type: 'warning',
-        message: t(`quit.flush.${reason}`),
+        message:
+          batch?.inbox && reason !== 'changed'
+            ? t(reason === 'failed' ? 'quit.flush.inboxFailed' : 'quit.flush.inboxPending')
+            : t(`quit.flush.${reason}`),
         detail: t('quit.flush.review'),
         signal: warning.signal,
       })

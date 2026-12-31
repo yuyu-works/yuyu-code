@@ -3277,7 +3277,7 @@ export function registerIpcHandlers({
   })
 
   on('app:set-pending-flush', (event, pending) => {
-    if (typeof pending === 'boolean' || pending === 'background')
+    if (typeof pending === 'boolean' || pending === 'background' || pending === 'inbox')
       quit.setPendingFlush(event.sender, pending)
     else log.warn('Rejected "app:set-pending-flush" with invalid pending flag')
   })
