@@ -233,6 +233,63 @@ it.each(['report', 'hand_off', 'failed'])(
   },
 )
 
+it.each(['options', 'approval'])(
+  'keeps a report with %s open when a hand-off reply starts the next turn',
+  async (kind) => {
+    const { host, window, id } = await readySession()
+    const handOff = await callMcpTool(host, id, 'post_inbox', {
+      kind: 'hand_off',
+      title: 'Review the draft',
+    })
+    const postReport = async () => {
+      const report = await callMcpTool(host, id, 'post_inbox', {
+        kind: 'report',
+        title: 'Choose the next step',
+        ...(kind === 'approval'
+          ? { renderKind: 'approval' }
+          : {
+              options: [
+                { id: 'send', title: 'Send' },
+                { id: 'hold', title: 'Wait' },
+              ],
+            }),
+      })
+      expect(report.isError).toBeUndefined()
+      return String(report.structuredContent?.id)
+    }
+    const waitForAnswer = async (inboxId: string) => {
+      await window.untilEntry(
+        id,
+        (entry) =>
+          entry.kind === 'user' &&
+          entry.from?.event?.kind === 'inbox_answer' &&
+          entry.from.event.inboxId === inboxId,
+      )
+      await window.untilStatus(id, 'ready')
+    }
+    const handOffId = String(handOff.structuredContent?.id)
+    const reportId = await postReport()
+    await window.request('agentInbox.answer', { id: handOffId, answer: { text: 'Reviewed' } })
+    await waitForAnswer(handOffId)
+    expect(host.host.agentInbox.get(reportId)?.status).toBe('open')
+
+    const answered = await window.request('agentInbox.answer', {
+      id: reportId,
+      answer: kind === 'approval' ? 'approve' : { option: 'send' },
+    })
+    expect(answered.item.status).toBe('done')
+    await waitForAnswer(reportId)
+
+    const next = await postReport()
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [{ type: 'text', text: '/basic-turn' }],
+    })
+    await window.untilStatus(id, 'ready')
+    expect(host.host.agentInbox.get(next)?.status).toBe('done')
+  },
+)
+
 it('restores an archived session for an explicit approval but not a plain Done', async () => {
   const { host, window, id } = await readySession()
   const handOff = await callMcpTool(host, id, 'post_inbox', {

@@ -2507,6 +2507,7 @@ export class ConfigSyncManager {
               ),
             })
           : undefined
+      const beforeChoice = conflict.localChecksum
       if (
         domain === 'skills' &&
         local.exported.skills[itemId]?.kind === 'custom' &&
@@ -2520,6 +2521,9 @@ export class ConfigSyncManager {
       ) {
         delete conflict.pendingChoice
         await this.saveState()
+        if (conflict.localChecksum === beforeChoice) {
+          throw new SyncBackendError('write_failed', 'The skill could not be saved here')
+        }
         return this.publicConflictCopy(conflict)
       }
       if (batch.expectedPluginSecrets && (batch.upserts.length || batch.deletes.length)) {
@@ -5495,6 +5499,17 @@ export class ConfigSyncManager {
         if (!this.isItemEnabled(domain, itemId, value) || local.gaps.has(domain, itemId)) continue
         seen.add(itemId)
         this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
+      }
+      // Wait for the pull in case the other computer has since reinstalled the skill.
+      if (domain === 'skills' && includeUnknown) {
+        for (const conflict of state.conflicts) {
+          const { itemId } = conflict
+          if (conflict.domain !== domain || conflict.resolved || conflict.pendingChoice) continue
+          if (!itemId.startsWith('custom:') || conflict.remoteChecksum !== 'deleted') continue
+          if (local.exported.skills[itemId] || local.gaps.has(domain, itemId)) continue
+          conflict.resolved = true
+          delete state.items[itemKey(domain, itemId)]
+        }
       }
       for (const [key, entry] of Object.entries(state.items)) {
         const { itemId } = entry.record
