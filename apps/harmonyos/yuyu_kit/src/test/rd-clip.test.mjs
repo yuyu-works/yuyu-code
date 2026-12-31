@@ -27,7 +27,6 @@ async function pair(t) {
     frames: [], controls: [], images: [], progress: [], video: [], sound: [], active: true,
     waiting: 0, large: 0, sent: Promise.withResolvers(), stalled: Promise.withResolvers(),
   };
-  const clips = new ClipDecoder();
   const controls = new RemoteDesktopControlDecoder();
   const phone = new StreamMux({
     role: 'initiator',
@@ -55,10 +54,18 @@ async function pair(t) {
       } else if (channel === 'rd/video') state.display = accept();
       else if (channel === 'rd/audio') state.audio = accept();
       else if (channel === 'rd/clip') {
+        const clips = new ClipDecoder();
         state.open = open;
         state.clip = accept(CLIP_WINDOW);
         state.clip.onData(chunk => {
-          state.frames.push(...clips.push(chunk));
+          for (const frame of clips.push(chunk)) {
+            state.frames.push(frame);
+            if (state.early && frame.kind === CONTENT) {
+              void state.control.write(encodeRemoteDesktopControlMessage({
+                type: 'clipboard.image', id: frame.id, status: 'pasted',
+              }));
+            }
+          }
           if (!state.holdCredit) state.clip.consume(chunk.length);
           else {
             state.waiting += chunk.length;
@@ -70,7 +77,10 @@ async function pair(t) {
   });
   t.after(() => { phone.close(); computer.close(); });
   state.session = await RemoteDesktopBinarySession.attach(phone, { mode: 'control' }, {
-    nowUs: () => 1000, decoderQueueDepth: () => 0, onControl() {}, onClose() {},
+    nowUs: () => 1000, decoderQueueDepth: () => 0, onClose() {},
+    onControl(message) {
+      if (message.type === 'clipboard.image') state.early.resolve(state.link.receipt(message.id));
+    },
     onVideo(packet) { state.video.push(packet.seq); },
     images: {
       active: () => state.active,
@@ -255,6 +265,31 @@ test('rd/clip awaits the target, retires a superseded target and waits for the m
   assert.equal(state.link.receipt(id), false);
   assert.equal(state.link.busy, false);
   assert.deepEqual(state.progress, [0, null, 0, 1, null]);
+});
+
+test('rd/clip keeps IDs across a capability change and accepts a receipt during the last write', async t => {
+  const state = await pair(t);
+  const ready = capabilities => state.control.write(encodeRemoteDesktopControlMessage({
+    type: 'session.ready', viewerId: state.session.viewerId, mode: 'control', activeDisplayIndex: 0,
+    clipboard: true, capabilities,
+  }));
+  const old = state.clip;
+  const first = state.link.offer(png);
+  await settle();
+  await ready([]);
+  assert.equal(old.closed, true);
+  assert.equal(state.link, undefined);
+  await ready(['clipboard.image']);
+  await settle();
+  const id = state.link.offer(png);
+  assert.notEqual(id, first);
+  await settle();
+  state.early = Promise.withResolvers();
+  await state.clip.write(clipFrame(WANT, id));
+  assert.equal(await state.early.promise, true);
+  await settle();
+  assert.equal(state.progress.at(-1), null);
+  assert.equal(state.link.busy, false);
 });
 
 test('rd/clip cancels at zero mux credit and sends only the next picture after credit returns', async t => {

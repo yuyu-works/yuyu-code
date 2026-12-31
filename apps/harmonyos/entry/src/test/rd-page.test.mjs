@@ -971,15 +971,17 @@ test('a late answer or frame never changes a newer choice', async t => {
   assert.deepEqual(saved, []);
 });
 
-function pastePanel() {
+function pastePanel(images = false) {
   const pastes = [], notices = [];
   const phone = { reads: 0, shareOption: 2, text: 'one\ntwo' };
   const system = {
     PasteButtonOnClickResult: { SUCCESS: 1 },
+    KeyType: { Down: 0, Up: 1 },
     pasteboard: {
       MIMETYPE_TEXT_PLAIN: 'text/plain',
       ShareOption: { INAPP: 0, LOCALDEVICE: 1, CROSSDEVICE: 2 },
       getSystemPasteboard: () => ({
+        getChangeCount: () => 12,
         async getData() {
           phone.reads++;
           if (phone.blocked) throw new Error('unavailable');
@@ -993,7 +995,11 @@ function pastePanel() {
     },
     showAppToast: message => notices.push(message),
   };
+  Object.assign(system, load('state/DesktopPasteboard.ets', {
+    ...system, readDesktopImage: async (_, active) => active() ? 'sample' : undefined,
+  }));
   const f = desktop({}, true, system);
+  if (images) f.live({ canPasteImage: true });
   f.stage.viewer.paste = (platform, read) => pastes.push({ platform, held: read(() => true) });
   const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
     ...parts, ...system, ...load('yuyu/RemoteDesktopStrings.ets'),
@@ -1003,6 +1009,69 @@ function pastePanel() {
   const tap = result => all(panel, 'PasteButton')[0].onClick[0]({}, result);
   return { f, panel, phone, pastes, notices, tap };
 }
+
+test('both system paste buttons prefer text, respect the private scope and defer reading the photo', async () => {
+  const { panel, phone, pastes } = pastePanel(true);
+  const buttons = all(panel, 'PasteButton');
+  assert.equal(buttons.length, 2);
+  for (const button of buttons) {
+    button.onClick[0]({}, 0);
+    assert.equal(phone.reads, pastes.length);
+    button.onClick[0]({}, 1);
+    assert.deepEqual(await pastes.at(-1).held, { text: phone.text, shareable: true });
+    phone.text = '';
+    button.onClick[0]({}, 1);
+    const image = await pastes.at(-1).held;
+    assert.equal(image.change, 12);
+    assert.equal(await image.image(() => true), 'sample');
+    phone.shareOption = 1;
+    button.onClick[0]({}, 1);
+    assert.equal(await pastes.at(-1).held, undefined);
+    phone.shareOption = 2;
+    phone.text = 'next';
+  }
+});
+
+test('external Ctrl or Command V starts one paste per press and falls back when no grant is available', async () => {
+  const { f, phone, pastes } = pastePanel(true);
+  const pasteKey = f.see().canvas.onPasteKey;
+  phone.text = '';
+  for (const meta of [0, 1]) {
+    const down = { keyCode: 2038, type: 0, metaKey: meta, getModifierKeyState: ([key]) => !meta && key === 'Ctrl' };
+    const count = phone.reads;
+    assert.equal(pasteKey(down), true);
+    assert.equal(pasteKey(down), true);
+    assert.equal(pasteKey({ ...down, type: 1 }), true);
+    assert.equal(phone.reads, count + 1);
+    const data = await pastes.at(-1).held;
+    if (!meta) assert.equal(data.change, 12);
+    else assert.equal(data.shortcut, true);
+    phone.blocked = true;
+  }
+  f.live({ canPasteImage: false });
+  assert.equal(pasteKey({ keyCode: 2038, type: 0, metaKey: 1 }), false);
+});
+
+test('the desktop transfer toast cancels only the current image and clears on completion', () => {
+  const shown = [], cleared = [];
+  const f = desktop({}, true, {
+    voiceText, showAppToast(...args) { return shown.push(args); },
+    dismissAppToast(id) { cleared.push(id); },
+  });
+  let cancelled = 0;
+  f.stage.viewer.cancelImage = () => cancelled++;
+  f.live({ imagePercent: 37 });
+  assert.equal(shown[0][0], 'Transferring image · 37%');
+  shown[0][2]();
+  assert.equal(cancelled, 1);
+  f.live();
+  assert.deepEqual(cleared, [1]);
+  f.stage.language = 'zh-CN';
+  f.live({ imagePercent: 72 });
+  assert.equal(shown[1][0], '正在送图片 · 72%');
+  f.stage.aboutToDisappear();
+  assert.deepEqual(cleared, [1, 2]);
+});
 
 test('only an authorized PasteButton tap reads text and passes the device sharing policy to the viewer', async () => {
   const { f, panel, phone, pastes, tap } = pastePanel();

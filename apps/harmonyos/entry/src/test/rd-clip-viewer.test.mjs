@@ -113,7 +113,7 @@ async function desktop(t, {
     await setImmediate();
   };
   f.ready = changes => f.send({
-    type: 'session.ready', mode, activeDisplayIndex: 0, clipboard, capabilities, ...changes,
+    type: 'session.ready', mode, activeDisplayIndex: 0, clipboard, capabilities: capabilities ?? undefined, ...changes,
   });
   f.receipt = (id, status = 'pasted') => f.send({ type: 'clipboard.image', id, status });
   f.draw = async (size = 1) => {
@@ -168,6 +168,7 @@ async function desktop(t, {
 test('old computers still get the same two streams and plain text pastes', async t => {
   for (const capabilities of [null, [], ['clipboard'], ['audio.listen']]) {
     const f = await desktop(t, { capabilities });
+    assert.equal(f.state.canPasteImage, false);
     assert.deepEqual(f.channels(), capabilities?.includes('audio.listen') ? [...pair, 'rd/audio'] : pair);
     await f.paste(local());
     assert.deepEqual(f.messages('clipboard.target'), []);
@@ -179,6 +180,7 @@ test('old computers still get the same two streams and plain text pastes', async
   }
   for (const clipboard of [false, 'true']) {
     const f = await desktop(t, { clipboard });
+    assert.equal(f.state.canPasteImage, false);
     await f.paste();
     assert.deepEqual(f.channels(), pair);
     assert.deepEqual(f.messages('clipboard.target'), []);
@@ -198,6 +200,7 @@ test('video and ready can arrive in either order and neither optional stream wai
     }
     await f.release();
     await f.ready();
+    assert.equal(f.state.canPasteImage, true);
     assert.equal(f.channels().filter(c => c === 'rd/clip').length, 1);
     await f.control.end();
     await setImmediate();
@@ -216,6 +219,7 @@ test('refusing, corrupting or ending images leaves video, input, audio and text 
       await setImmediate();
       assert.equal(f.clip.closed, true);
     }
+    assert.equal(f.state.canPasteImage, false);
     await f.draw();
     f.viewer.input(move);
     await f.paste({ text: 'still works', shareable: true });
@@ -241,6 +245,8 @@ test('the target precedes the image, only its receipt confirms it, and a repeat 
   assert.equal(image.paste, true);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(image.data)), info);
   assert.deepEqual(f.frames(CONTENT), []);
+  await f.receipt(image.id, 'stored');
+  assert.deepEqual(f.notices, []);
   await f.write(clipFrame(WANT, image.id));
   await tick(t, 501);
   assert.deepEqual(f.frames(CONTENT).map(part => [part.id, part.value, part.data]), [[image.id, 0, png]]);
@@ -378,6 +384,23 @@ test('progress starts at half a second, cancellation drops late bytes and permit
   assert.deepEqual(f.frames(CONTENT).map(frame => frame.id), [second.id]);
 });
 
+test('cancelling a slow image conversion prevents even the target marker', async t => {
+  clock(t);
+  const f = await desktop(t);
+  const gate = Promise.withResolvers();
+  await f.paste({ ...local(), image: () => gate.promise });
+  await tick(t, 500);
+  assert.equal(f.state.imagePercent, 0);
+  f.viewer.cancelImage();
+  gate.resolve(await local().image(() => true));
+  await setImmediate();
+  assert.equal(f.state.imagePercent, undefined);
+  assert.deepEqual(f.messages('clipboard.target'), []);
+  assert.deepEqual(f.frames(OFFER), []);
+  await f.paste();
+  assert.equal(f.frames(OFFER).length, 1);
+});
+
 test('local and remote size warnings never share an oversized copy', async t => {
   const f = await desktop(t);
   await f.paste({ ...local(), image: async () => 'large' });
@@ -385,6 +408,10 @@ test('local and remote size warnings never share an oversized copy', async t => 
   assert.deepEqual(f.frames(OFFER), []);
   await f.send({ type: 'clipboard.image', status: 'large' });
   assert.deepEqual(f.notices, ['large', 'large']);
+  await f.write(clipFrame(OFFER, 6, 20 * 1024 * 1024 + 1, new TextEncoder().encode(JSON.stringify(info))));
+  assert.deepEqual(f.frames(CANCEL).map(frame => frame.id), [6]);
+  assert.deepEqual(f.frames(WANT), []);
+  assert.deepEqual(f.notices, ['large', 'large', 'large']);
 });
 
 test('two quick pastes of the same image result in a single transfer', async t => {
@@ -394,23 +421,48 @@ test('two quick pastes of the same image result in a single transfer', async t =
   f.viewer.paste('darwin', async () => copy);
   f.viewer.paste('darwin', async () => copy);
   await setImmediate();
-  const offers = f.frames(OFFER);
-  assert.ok(offers.length);
-  for (const image of offers) await f.write(clipFrame(WANT, image.id));
+  assert.equal(f.frames(OFFER).length, 1);
+  const [image] = f.frames(OFFER);
+  await f.write(clipFrame(WANT, image.id));
   await tick(t, 310);
-  assert.deepEqual(f.frames(CONTENT).map(part => part.id), [offers.at(-1).id]);
-  await f.receipt(offers.at(-1).id);
+  assert.deepEqual(f.frames(CONTENT).map(part => part.id), [image.id]);
+  await f.receipt(image.id);
   assert.deepEqual(f.messages('input'), []);
 });
 
 test('view-only sessions cannot exchange images in either direction', async t => {
   const f = await desktop(t, { mode: 'view' });
+  assert.equal(f.state.canPasteImage, false);
   await f.paste();
   if (f.clip) await f.write(offer(9), clipFrame(CONTENT, 9, 0, png));
   assert.deepEqual(f.frames(WANT), []);
   assert.deepEqual(f.frames(OFFER), []);
   assert.deepEqual(f.messages('clipboard.target'), []);
   assert.deepEqual(f.images, []);
+});
+
+test('reopening the clipboard cannot attribute a late receipt to a new image', async t => {
+  clock(t);
+  const f = await desktop(t);
+  await f.paste();
+  const [old] = f.frames(OFFER);
+  await f.write(clipFrame(WANT, old.id));
+  await tick(t, 501);
+  assert.equal(f.state.imagePercent, 100);
+  await f.ready({ clipboard: false });
+  assert.equal(f.state.imagePercent, undefined);
+  assert.equal(f.clip.closed, true);
+  await f.ready();
+  await f.paste(local(2));
+  const next = f.frames(OFFER)[1];
+  assert.notEqual(next.id, old.id);
+  await f.write(clipFrame(WANT, next.id));
+  await tick(t, 501);
+  await f.receipt(old.id, 'stored');
+  assert.equal(f.state.imagePercent, 100);
+  assert.deepEqual(f.notices, []);
+  await f.receipt(next.id);
+  assert.equal(f.state.imagePercent, undefined);
 });
 
 for (const change of ['lock', 'demotion', 'clipboard disabled']) {

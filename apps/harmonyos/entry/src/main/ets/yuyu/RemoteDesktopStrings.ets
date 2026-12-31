@@ -324,6 +324,11 @@ export interface DesktopControlsStrings {
   crisp: string;
   native: string;
   pastePhone: string;
+  pastePhoneContent: string;
+  imageStored: string;
+  imageProgress: string;
+  imageLarge: string;
+  imageFailed: string;
   noText: string;
   pasteFailed: string;
   clipboardTooLong: string;
@@ -384,6 +389,11 @@ const EN_CONTROLS: DesktopControlsStrings = {
   crisp: 'Crisp',
   native: 'Native',
   pastePhone: 'Paste the phone’s text',
+  pastePhoneContent: 'Paste from this device',
+  imageStored: 'The image is on the other computer’s clipboard.',
+  imageProgress: 'Transferring image · %s%',
+  imageLarge: 'This image is too large to transfer.',
+  imageFailed: 'Couldn’t transfer the image.',
   noText: 'No plain text to paste',
   pasteFailed: 'Couldn’t paste text',
   clipboardTooLong: 'This text is too long to share. The limit is one million characters.',
@@ -445,6 +455,11 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   crisp: '清晰',
   native: '原画',
   pastePhone: '粘贴手机上的文字',
+  pastePhoneContent: '粘贴手机上的内容',
+  imageStored: '图已经在那边的剪贴板里了',
+  imageProgress: '正在送图片 · %s%',
+  imageLarge: '这张图太大，没有带过去',
+  imageFailed: '图片没有传过去',
   noText: '没有可粘贴的纯文本',
   pasteFailed: '无法粘贴文字',
   clipboardTooLong: '文字太长，最多可传送 100 万个字符。',

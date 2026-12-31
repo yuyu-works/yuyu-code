@@ -2,6 +2,7 @@ import { connection } from '@kit.NetworkKit';
 import { call, observer } from '@kit.TelephonyKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { harmonyKeyCodeToW3C } from '@yuyu/kit';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
@@ -13,7 +14,8 @@ import { desktopHaptic, RemoteDesktopControls } from '../components/RemoteDeskto
 import { RemoteDesktopKeyRow } from '../components/RemoteDesktopKeyRow';
 import { DesktopFact, DesktopNodeRow, RemoteDesktopPanel } from '../components/RemoteDesktopPanel';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
-import { showAppToast } from '../components/ToastOverlay';
+import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
+import { desktopPaste, desktopWriteImage } from '../state/DesktopPasteboard';
 import { TurnDots } from '../components/TurnDots';
 import { VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -225,6 +227,8 @@ struct DesktopStage {
   private sticky: RemoteDesktopStickyModifiers = new RemoteDesktopStickyModifiers();
   private video: RemoteDesktopVideoController = new RemoteDesktopVideoController();
   private desktopOutput?: DesktopOutput;
+  private imageToast?: number;
+  private pasteHeld: boolean = false;
   private viewer?: RemoteDesktopViewer;
   private gestures?: RemoteDesktopGestures;
   private visible: boolean = false;
@@ -273,6 +277,7 @@ struct DesktopStage {
   }
 
   private openViewer(retry: boolean): void {
+    this.imageProgress();
     this.streamed = false;
     this.cursorShape = 'arrow';
     const output: DesktopOutput = {
@@ -287,9 +292,14 @@ struct DesktopStage {
         const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
         return pasteboard.getSystemPasteboard().setData(data);
       },
+      writeImage: (bytes: Uint8Array, current: () => boolean): Promise<number | undefined> =>
+        desktopWriteImage(bytes, current),
       clipboardNotice: (notice: DesktopClipboardNotice): void => {
         const copy = desktopControlsStrings(this.language);
         if (notice === 'readFailed') showAppToast(copy.pasteFailed);
+        else if (notice === 'large') showAppToast(copy.imageLarge);
+        else if (notice === 'stored') showAppToast(copy.imageStored);
+        else if (notice === 'imageFailed') showAppToast(copy.imageFailed);
         else showAppToast(notice === 'tooLong' ? copy.clipboardTooLong : copy.clipboardWriteFailed);
       },
       log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
@@ -310,6 +320,7 @@ struct DesktopStage {
           this.cursorShape = 'arrow';
         }
         if (state.phase !== 'live') this.answerSwitch?.(false);
+        if (this.info.imagePercent !== state.imagePercent) this.imageProgress(state.imagePercent);
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
@@ -375,6 +386,7 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.imageProgress();
     this.closeVoice();
     this.answerSwitch?.(false);
     this.cancelResume();
@@ -385,6 +397,7 @@ struct DesktopStage {
   }
 
   private pause(): void {
+    this.pasteHeld = false;
     this.closeVoice();
     if (this.security.locked) this.cancelResume();
     else if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
@@ -476,6 +489,37 @@ struct DesktopStage {
   }
 
   private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
+
+  private imageProgress(percent?: number): void {
+    if (percent === undefined) {
+      if (this.imageToast !== undefined) dismissAppToast(this.imageToast);
+      this.imageToast = undefined;
+      return;
+    }
+    const copy = desktopControlsStrings(this.language);
+    const viewer = this.viewer;
+    this.imageToast = showAppToast(copy.imageProgress.replace('%s', String(percent)),
+      voiceText(this.language).cancel, (): void => viewer?.cancelImage(), '', 3600);
+  }
+
+  private pasteKey(event: KeyEvent): boolean {
+    if (!this.info.canPasteImage || this.voiceStep || !this.canSendInput() ||
+      harmonyKeyCodeToW3C(event.keyCode) !== 'KeyV') return false;
+    if (event.type !== KeyType.Down) {
+      const held = this.pasteHeld;
+      this.pasteHeld = false;
+      return held;
+    }
+    try {
+      if (event.getModifierKeyState?.(['Shift']) || event.getModifierKeyState?.(['Alt']) ||
+        (!event.getModifierKeyState?.(['Ctrl']) && event.metaKey !== 1)) return false;
+    } catch { return false; }
+    if (!this.pasteHeld) {
+      this.pasteHeld = true;
+      this.viewer?.paste(this.platform(), active => desktopPaste(active, true));
+    }
+    return true;
+  }
 
   private canSpeak(): boolean {
     return this.canSendInput() && !this.info.screenLocked && !this.info.askingHost && !this.info.approval &&
@@ -1105,6 +1149,7 @@ struct DesktopStage {
         palette: this.dark, language: this.language, platform: this.platform(), canControl: this.canSendInput(),
         wide: this.areaWidth, side: this.side, bottom: this.fullHeight > this.areaHeight ? 0 : this.bottom,
         sticky: this.sticky, stickyRevision: $stickyRevision,
+        onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
         onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
         onClose: (): void => { this.ime = false; },
       });
@@ -1128,6 +1173,7 @@ struct DesktopStage {
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
       canSpeak: this.canSpeak(), onVoice: (): void => this.speak(),
       canListen: this.info.canListen, listening: this.info.listening,
+      canPasteImage: this.info.canPasteImage,
       onSound: (): void => this.viewer?.toggleAudio(),
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
       onPaste: (read: DesktopPasteReader): void => {
@@ -1223,6 +1269,7 @@ struct DesktopStage {
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape, resetId: this.resetId,
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
           onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
+          onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
           onRelease: (): void => this.release(),
           onToggleChrome: (): void => this.toggleChrome(),
           onView: (zoom: number, picture: DesktopRect): void => {

@@ -87,8 +87,8 @@ export class ClipTransfer {
 
   private async announce(item: Outgoing, image: ClipImage, paste: boolean): Promise<void> {
     if (!this.current(item)) return;
-    // The target must precede the offer on the ordered input stream. A new
-    // clipboard or a loss of control may supersede it while the write waits.
+    // Place the target on the input stream before offering over rd/clip.
+    // A newer clipboard or a loss of control can supersede a waiting write.
     if (this.options.aim) await this.options.aim(item.id);
     if (!this.current(item) || !item.bytes) return;
     item.announced = true;
@@ -156,6 +156,7 @@ export class ClipTransfer {
     if (!info || info === 'large' || info.mime !== item.image.mime ||
         info.width !== item.image.width || info.height !== item.image.height) {
       this.cancel();
+      if (info === 'large') this.options.large?.();
       return;
     }
     item.bytes = undefined;

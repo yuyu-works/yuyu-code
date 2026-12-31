@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { desktopPaste } from '../state/DesktopPasteboard';
 import type { RdNode, RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import {
@@ -144,6 +145,7 @@ export struct RemoteDesktopPanel {
   @Prop automatic: boolean = false;
   onNode: (node?: RdNode) => void = () => {};
   onPaste: (read: DesktopPasteReader) => void = () => {};
+  @Prop canPasteImage: boolean = false;
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onLeave: () => void = () => {};
   onRotate: () => void = () => {};
@@ -195,6 +197,9 @@ export struct RemoteDesktopPanel {
   // Only called by the system PasteButton, after a tap on it.
   private async readPaste(active: () => boolean): Promise<DesktopPaste | undefined> {
     try {
+      if (this.canPasteImage) {
+        return await desktopPaste((): boolean => active() && this.open && this.control && this.live, false);
+      }
       const data = await pasteboard.getSystemPasteboard().getData();
       if (!active() || !this.open || !this.control || !this.live) return undefined;
       const text = data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN) ? data.getPrimaryText() : '';
@@ -373,13 +378,25 @@ export struct RemoteDesktopPanel {
   private Shortcuts() {
     Row({ space: SHORTCUT_GAP }) {
       this.Shortcut('KeyC', this.copy().copy);
-      this.Shortcut('KeyV', this.copy().paste);
+      if (this.canPasteImage) {
+        PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
+          .layoutWeight(1).height(48).fontSize(13).maxFontScale(this.shortcutScale()).fontColor(this.palette.ink)
+          .borderRadius(13).backgroundColor(this.palette.raised)
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
+            if (result === PasteButtonOnClickResult.SUCCESS && this.open && this.live && this.control) {
+              this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
+            }
+          });
+      } else {
+        this.Shortcut('KeyV', this.copy().paste);
+      }
       this.Shortcut('KeyZ', this.copy().undo);
       this.Shortcut('Tab', this.copy().switchApp);
     }.width('100%');
     Column() {
       Row({ space: 10 }) {
-        Text(this.copy().pastePhone).layoutWeight(1).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink);
+        Text(this.canPasteImage ? this.copy().pastePhoneContent : this.copy().pastePhone)
+          .layoutWeight(1).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink);
         PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
           .fontSize(14).maxFontScale(1.3).fontColor(this.palette.primaryInk).backgroundColor(this.palette.primaryBg)
           .constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16 }).borderRadius(13)

@@ -44,6 +44,7 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('resetView') resetId: number = 0;
   onInput: (event: RemoteDesktopInputEvent) => void = (): void => {};
   onRelease: () => void = (): void => {};
+  onPasteKey?: (event: KeyEvent) => boolean;
   onToggleChrome: () => void = (): void => {};
   onView: (zoom: number, picture: DesktopRect) => void = (): void => {};
   // The on-screen mouse buttons go through the same gestures.
@@ -282,6 +283,7 @@ export struct RemoteDesktopCanvas {
 
   private handleHardwareKey(event: KeyEvent): boolean {
     if (!this.canControl || this.imeOpen) return false;
+    if (this.onPasteKey?.(event)) return true;
     if (event.type !== KeyType.Down && event.type !== KeyType.Up) {
       this.gestures.cancel();
       return false;
